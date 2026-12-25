@@ -54,7 +54,7 @@ pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 let reference = if s.last_packet_epoch > 0 {
                     s.last_packet_epoch
                 } else {
-                    chrono::Utc::now().timestamp()
+                    crate::timefmt::now_epoch()
                 };
                 let secs = (reference - t).max(0);
                 if secs < 60 {

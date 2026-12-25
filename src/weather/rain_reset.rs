@@ -113,8 +113,9 @@ fn last_two_resets(cal: Calendar, minute: u32, until: i64) -> Option<(i64, i64)>
 /// * No previous reading: the value is today's rain if the gauge has reset
 ///   today, and otherwise only a baseline, because nobody knows how much of
 ///   it fell before midnight. A reading from before yesterday counts as none:
-///   the replay after a restart starts at yesterday's midnight, and both must
-///   give the same day.
+///   the replay after a restart starts one day earlier than that, so that
+///   yesterday's first reading is judged by the one before it, as it was in
+///   the running app. Both must give the same day.
 ///
 /// A total that is exactly the same after the reset time is not added: rain
 /// that lands on the same figure is rare, and a gauge that resets at another

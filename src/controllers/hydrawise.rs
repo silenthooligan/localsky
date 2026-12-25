@@ -271,7 +271,7 @@ impl IrrigationController for Hydrawise {
                     })
                     .collect();
                 let status = ControllerStatus {
-                    observed_epoch: Some(crate::timefmt::now_epoch()),
+                    observed_epoch: Some(chrono::Utc::now().timestamp()),
                     reachable: true,
                     master_enabled: resp.master.map(|m| m != 0),
                     water_level_pct: None,

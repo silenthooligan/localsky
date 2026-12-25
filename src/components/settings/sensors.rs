@@ -20,8 +20,9 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
+use super::page::SettingsPage;
 use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, ConfirmSheet, HelpHint, Icon, Panel};
+use crate::components::ui::{Button, ConfirmSheet, Panel};
 use crate::components::units_fmt::{temp_unit, temp_value, use_unit_prefs, UnitPrefs};
 use crate::docs::doc_url;
 
@@ -429,8 +430,8 @@ pub fn SettingsSensors() -> impl IntoView {
                 let label = crate::config::soil::hidden_probe_label(&id);
                 let again = format!("Show {label} again");
                 view! {
-                    <li class="hidden-probes__row">
-                        <span class="hidden-probes__name">{path_breaks(&label)}</span>
+                    <li class="quiet-list__row">
+                        <span class="quiet-list__name">{path_breaks(&label)}</span>
                         <Button
                             variant="ghost"
                             size="sm"
@@ -444,23 +445,22 @@ pub fn SettingsSensors() -> impl IntoView {
             })
             .collect_view();
         view! {
-            <Panel title="Removed probes".to_string()>
-                <p class="sensors-section__hint" class:u-mb4-only=true>
+            <Panel title="Removed probes">
+                <p class="settings-note">
                     "Their sources still report them. LocalSky leaves them out of its lists."
                 </p>
-                <ul class="hidden-probes">{rows}</ul>
+                <ul class="quiet-list">{rows}</ul>
             </Panel>
         }
         .into_any()
     };
 
-    // SOIL: one card per gateway/source, its probes nested inside.
+    // SOIL: one panel per gateway/source, a row for each of its probes.
     let soil_view = move || {
         let inv = inventory.get();
         let opts = zone_opts();
         let p = prefs.get();
-        let cards: Vec<_> = inv
-            .gateways
+        inv.gateways
             .iter()
             .map(|gw| {
                 let children: Vec<SoilProbe> = inv
@@ -469,15 +469,15 @@ pub fn SettingsSensors() -> impl IntoView {
                     .filter(|p| p.source_id == gw.source_id)
                     .cloned()
                     .collect();
-                gateway_card(gw.clone(), children, opts.clone(), bind, remove, p)
+                gateway_panel(gw.clone(), children, opts.clone(), bind, remove, p)
             })
-            .collect();
-        view! { <div class="soil-grid soil-grid--gateways">{cards}</div> }.into_any()
+            .collect_view()
+            .into_any()
     };
 
     // Probes whose source_id isn't in gateways[] still deserve a home, so
     // they don't silently vanish. Group them under a synthetic "Other
-    // sources" card keyed by their own source label.
+    // sources" panel keyed by their own source label.
     let orphan_view = move || {
         let inv = inventory.get();
         let gw_ids: Vec<String> = inv.gateways.iter().map(|g| g.source_id.clone()).collect();
@@ -503,17 +503,12 @@ pub fn SettingsSensors() -> impl IntoView {
             kind: first.source_kind.clone().unwrap_or_default(),
             online: None,
         };
-        view! {
-            <div class="soil-grid soil-grid--gateways">
-                {gateway_card(synth, orphans, opts, bind, remove, p)}
-            </div>
-        }
-        .into_any()
+        gateway_panel(synth, orphans, opts, bind, remove, p).into_any()
     };
 
-    // FLOW: one card per controller that SUPPORTS flow (omitting controllers
+    // FLOW: one row per controller that SUPPORTS flow (omitting controllers
     // with no flow input at all), or a help line when there are no
-    // flow-capable controllers. A supported card narrates its own state:
+    // flow-capable controllers. A supported row narrates its own state:
     // live gpm, connected-idle, or supported-but-none-connected with how-to.
     let flow_view = move || {
         let inv = inventory.get();
@@ -530,28 +525,25 @@ pub fn SettingsSensors() -> impl IntoView {
             if !off.is_empty() {
                 let verb = if off.len() == 1 { "is" } else { "are" };
                 return view! {
-                    <p class="sensors-section__hint">
+                    <p class="settings-note">
                         {format!("{} {verb} switched off, so LocalSky does not read a flow meter on it. ", off.join(", "))}
-                        <a href="/settings?section=devices" class:u-accent=true>"Switch it on under Devices →"</a>
+                        <a href="/settings?section=devices">"Switch it on under Devices"</a>
                     </p>
                 }
                 .into_any();
             }
             return view! {
-                <p class="sensors-section__hint">
-                    "No flow-capable controller. Flow metering needs a controller with a flow "
-                    "input, such as OpenSprinkler. Wire a pulse flow sensor to its FLOW input "
-                    "and set the K-factor on the device; LocalSky reads it automatically. "
-                    <a href=doc_url("sensors#flow-meters") target="_blank" rel="noopener noreferrer"
-                        class:u-accent=true>
-                        "Flow meters: capable vs connected →"
+                <p class="settings-note">
+                    "None of your controllers has a flow input. LocalSky reads a meter wired to one that does, such as OpenSprinkler. "
+                    <a href=doc_url("sensors#flow-meters") target="_blank" rel="noopener noreferrer">
+                        "How flow meters connect"
                     </a>
                 </p>
             }
             .into_any();
         }
-        let cards: Vec<_> = supported.into_iter().map(flow_card).collect();
-        view! { <div class="soil-grid soil-grid--gateways">{cards}</div> }.into_any()
+        let rows: Vec<_> = supported.into_iter().map(flow_row).collect();
+        view! { <ul class="device-list__rows">{rows}</ul> }.into_any()
     };
 
     // True when there is genuinely nothing to show in the soil lens.
@@ -561,17 +553,11 @@ pub fn SettingsSensors() -> impl IntoView {
     };
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Sensors"<HelpHint topic="soil-sensors"/></h1>
-                <p class="settings-page__subtitle">
-                    "Soil probes and flow meters LocalSky reads, grouped by the gateway or controller they come through."
-                </p>
-            </header>
-
-            {model_explainer()}
-
+        <SettingsPage
+            title="Sensors"
+            help="soil-sensors"
+            intro="Your soil probes and flow meters; a probe steers the zone it is bound to."
+        >
             <Show
                 when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
@@ -585,23 +571,13 @@ pub fn SettingsSensors() -> impl IntoView {
                             // EMPTY STATE: warm explainer + the three ways in.
                             empty_state().into_any()
                         } else {
-                            view! {
-                                <Panel title="Soil probes".to_string()>
-                                    <p class="sensors-section__hint" class:u-mb4-only=true>
-                                        "Grouped by the gateway or source each probe reports through. "
-                                        "Bind a probe to a zone to let it drive that zone's skip decision."
-                                    </p>
-                                    {soil_view}
-                                    {orphan_view}
-                                </Panel>
-                            }
-                            .into_any()
+                            view! { {soil_view} {orphan_view} }.into_any()
                         }
                     }}
 
                     {hidden_view}
 
-                    <Panel title="Flow meters".to_string()>
+                    <Panel title="Flow meters">
                         {flow_view}
                     </Panel>
 
@@ -617,7 +593,7 @@ pub fn SettingsSensors() -> impl IntoView {
                 danger=true
                 on_confirm=do_remove
             />
-        </div>
+        </SettingsPage>
     }
 }
 
@@ -626,8 +602,8 @@ pub fn SettingsSensors() -> impl IntoView {
 // inside its own monomorphization boundary, per the no-deep-nesting rule).
 // ---------------------------------------------------------------------------
 
-/// One gateway/source card with its soil probes nested inside.
-fn gateway_card(
+/// One gateway or source: what it is and whether it answers, then its probes.
+fn gateway_panel(
     gw: Gateway,
     probes: Vec<SoilProbe>,
     zone_opts: Vec<ZoneOpt>,
@@ -636,46 +612,26 @@ fn gateway_card(
     prefs: UnitPrefs,
 ) -> impl IntoView {
     let count = probes.len();
-    let count_label = format!("{count} channel{}", if count == 1 { "" } else { "s" });
-    let kind = kind_label(&gw.kind);
-    let online = gw.online;
-    let dot_class = match online {
-        Some(true) => "source-health__dot",
-        Some(false) => "source-health__dot",
-        None => "source-health__dot",
-    };
-    let dot_style = match online {
-        Some(true) => "background: var(--status-online)",
-        Some(false) => "background: var(--danger, #e5484d)",
-        None => "background: var(--text-faint)",
-    };
-    let online_text = match online {
-        Some(true) => "Online",
-        Some(false) => "Offline",
-        None => "Unknown",
-    };
-
+    let what = [
+        kind_label(&gw.kind),
+        match gw.online {
+            Some(true) => "Online".to_string(),
+            Some(false) => "Offline".to_string(),
+            None => "State unknown".to_string(),
+        },
+        format!("{count} probe{}", if count == 1 { "" } else { "s" }),
+    ]
+    .join(" · ");
     let rows: Vec<_> = probes
         .into_iter()
         .map(|p| soil_probe_row(p, zone_opts.clone(), bind, remove, prefs))
         .collect();
 
     view! {
-        <section class="sensor-detail-card">
-            <div class="soil-card__head">
-                <span class="soil-card__name">{gw.label}</span>
-                <span class="source-health__kind">{kind}</span>
-            </div>
-            <div class="source-health__status" class:u-row=true>
-                <span class=dot_class style=dot_style></span>
-                <span>{online_text}</span>
-                <span class:u-faint=true>"·"</span>
-                <span>{count_label}</span>
-            </div>
-            <div class="soil-grid">
-                {rows}
-            </div>
-        </section>
+        <Panel title=gw.label>
+            <p class="settings-note">{what}</p>
+            <ul class="device-list__rows">{rows}</ul>
+        </Panel>
     }
 }
 
@@ -743,7 +699,8 @@ fn switched_off_controllers(cfg: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One soil probe: live reading, optional chips, and the bind-to-zone select.
+/// One soil probe: its name and what is known about it, the live reading, and
+/// the zone it is bound to.
 fn soil_probe_row(
     p: SoilProbe,
     zone_opts: Vec<ZoneOpt>,
@@ -760,12 +717,7 @@ fn soil_probe_row(
     let reading = p
         .moisture_pct
         .map(|m| format!("{m:.1}%"))
-        .unwrap_or_else(|| "-".to_string());
-    let age = if p.moisture_pct.is_none() {
-        "No reading".to_string()
-    } else {
-        fmt_age(p.age_s)
-    };
+        .unwrap_or_else(|| "No reading".to_string());
     let decision_status = if p.excluded_from_decisions {
         "Excluded"
     } else if p.bound_zone_slug.is_none() {
@@ -777,31 +729,21 @@ fn soil_probe_row(
     };
     let bound_slug = p.bound_zone_slug.clone().unwrap_or_default();
 
-    // Small chips: battery, temp, EC, shown only when present.
-    let mut chips: Vec<_> = Vec::new();
+    // Its state, the age of the reading, then what else it reports.
+    let mut facts = vec![decision_status.to_string()];
+    if p.moisture_pct.is_some() {
+        facts.push(fmt_age(p.age_s));
+    }
     if let Some(b) = p.battery_pct {
-        chips.push(view! {
-            <span class="soil-card__pill" style="--sc: var(--status-online)">
-                {format!("Battery {b:.0}%")}
-            </span>
-        });
+        facts.push(format!("battery {b:.0}%"));
     }
     if let Some(t) = p.temp_f {
         // Source value is Fahrenheit; route through the display-unit formatter
         // so it honors the temp-scale pref (value + °F/°C unit split).
-        let temp_chip = format!("{}{}", temp_value(t, prefs), temp_unit(prefs));
-        chips.push(view! {
-            <span class="soil-card__pill" style="--sc: var(--accent)">
-                {temp_chip}
-            </span>
-        });
+        facts.push(format!("{}{}", temp_value(t, prefs), temp_unit(prefs)));
     }
     if let Some(e) = p.ec {
-        chips.push(view! {
-            <span class="soil-card__pill" style="--sc: var(--accent)">
-                {format!("EC {e:.0}")}
-            </span>
-        });
+        facts.push(format!("EC {e:.0}"));
     }
 
     // Bind dropdown: a "Not bound" sentinel plus every zone. The currently
@@ -809,27 +751,18 @@ fn soil_probe_row(
     let bind_id = probe_id.clone();
     let opts_for_select = zone_opts.clone();
     let selected_slug = bound_slug.clone();
-    // The chip row only when there is a chip: empty, it drew a bordered bar.
-    let chip_row = (!chips.is_empty()).then(|| {
-        view! {
-            <div class="zone-soil-live" style="margin-top:0; flex-wrap:wrap">
-                {chips}
-            </div>
-        }
-    });
+    let zone_name = format!("Zone for {label}");
 
     view! {
-        <div class="soil-card" style="--sc: var(--accent)">
-            <div class="soil-card__head">
-                <span class="soil-card__name">{path_breaks(&label)}</span>
-                <span class="soil-card__pill">{age}</span>
+        <li class="device-row">
+            <div class="device-row__id">
+                <span class="device-row__name">{path_breaks(&label)}</span>
+                <span class="device-row__kind">{facts.join(" · ")}</span>
             </div>
-            <div class="soil-card__value">{reading}</div>
-            <span class="soil-card__pill soil-card__status">{decision_status}</span>
-            {chip_row}
-            <label class="sensor-readout__k" class:u-mt2=true>"Bound zone"</label>
+            <span class="device-row__name">{reading}</span>
             <select
-                class="ui-input"
+                class="device-row__zone"
+                aria-label=zone_name
                 on:change=move |ev| {
                     bind.run((bind_id.clone(), event_target_value(&ev)));
                 }
@@ -845,23 +778,21 @@ fn soil_probe_row(
                     })
                     .collect_view()}
             </select>
-            <button
-                class="soil-card__remove"
-                title="Remove this probe: clears its LocalSky binding and, if the gateway login is set, unregisters it on the gateway too."
-                on:click=move |_| { remove.run(remove_id.clone()); }
-            >
-                "Remove probe"
-            </button>
-        </div>
+            <div class="device-row__more device-row__actions">
+                <Button variant="ghost" size="sm" on_click=Callback::new(move |_| remove.run(remove_id.clone()))>
+                    "Remove probe"
+                </Button>
+            </div>
+        </li>
     }
 }
 
-/// One flow meter card, distinguishing CAPABLE / CONNECTED / LIVE:
+/// One flow meter row, distinguishing CAPABLE / CONNECTED / LIVE:
 ///   supported && connected && gpm>0  -> "Flow meter: X.X gpm"
 ///   supported && connected && idle   -> "Flow meter connected (idle)"
 ///   supported && !connected          -> "Flow meter supported. None connected." + how-to-wire
 ///   !supported                       -> muted "No flow input" (normally filtered upstream)
-fn flow_card(f: FlowMeter) -> impl IntoView {
+fn flow_row(f: FlowMeter) -> impl IntoView {
     let label = f
         .controller_label
         .clone()
@@ -874,7 +805,7 @@ fn flow_card(f: FlowMeter) -> impl IntoView {
     let age = fmt_age(f.age_s);
 
     // Classify into the four states; pick the readout, status line, and
-    // whether to attach the wire-up help. Only connected cards show an age.
+    // whether to attach the wire-up help. Only connected meters show an age.
     let (state_label, value, show_age, show_help) = match (supported, connected, flowing) {
         (true, true, true) => {
             let g = f.gpm.unwrap_or(0.0);
@@ -898,15 +829,18 @@ fn flow_card(f: FlowMeter) -> impl IntoView {
             ),
             None => (
                 "Flow meter supported. None connected.".to_string(),
-                "-".to_string(),
+                String::new(),
                 false,
                 true,
             ),
         },
-        (false, _, _) => ("No flow input".to_string(), "-".to_string(), false, false),
+        (false, _, _) => ("No flow input".to_string(), String::new(), false, false),
     };
 
-    let age_pill = show_age.then(|| view! { <span class="soil-card__pill">{age}</span> });
+    let mut facts = vec![kind, state_label];
+    if show_age {
+        facts.push(age);
+    }
     // Wire-up help is controller-kind-aware: OpenSprinkler gets its specific
     // FLOW-input + K-factor steps; other controllers get a generic line since
     // their flow wiring differs (and we don't want to send them to the wrong
@@ -920,69 +854,36 @@ fn flow_card(f: FlowMeter) -> impl IntoView {
              automatically once the controller reports it."
         };
         view! {
-            <p class="sensors-section__hint" class:u-mt2=true>
+            <p class="device-row__more device-row__readings">
                 {help_text}
                 " "
-                <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer"
-                    class:u-accent=true>
-                    "How to connect a flow meter →"
+                <a href=doc_url("sensors#flow-meters") target="_blank" rel="noopener noreferrer">
+                    "How to connect a flow meter"
                 </a>
             </p>
         }
     });
 
     view! {
-        <section class="sensor-detail-card">
-            <div class="soil-card__head">
-                <span class="soil-card__name">{label}</span>
-                <span class="source-health__kind">{kind}</span>
+        <li class="device-row">
+            <div class="device-row__id">
+                <span class="device-row__name">{label}</span>
+                <span class="device-row__kind">{facts.join(" · ")}</span>
             </div>
-            <div class="soil-card__head">
-                <span class="source-health__status">{state_label}</span>
-                {age_pill}
-            </div>
-            <div class="soil-card__value" class:u-row=true>
-                <Icon name="gauge".to_string() size=22/>
-                {value}
-            </div>
+            <span class="device-row__name">{value}</span>
             {help}
-        </section>
-    }
-}
-
-/// The three-tier model, taught right where a newcomer first meets it.
-/// Controllers open valves; sources/gateways bring data in; sensors are the
-/// probes/meters those carry. Kept to a few sentences so it informs without
-/// crowding the page, and links to the getting-started doc.
-fn model_explainer() -> impl IntoView {
-    view! {
-        <p class="sensors-section__hint" class:u-mb4=true>
-            "How the pieces fit: "<strong>"controllers"</strong>" open valves, "
-            <strong>"sources"</strong>" (a weather station, an Ecowitt gateway, a forecast, "
-            "an MQTT broker, or Home Assistant) bring data in, and "<strong>"sensors"</strong>
-            " are the probes and meters those carry, such as a soil probe on a gateway or a "
-            "flow meter on a controller. Add a source under Devices and its sensors show up here. "
-            <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer"
-                class:u-accent=true>
-                "Add your first soil sensor →"
-            </a>
-        </p>
+        </li>
     }
 }
 
 /// Warm, brief explainer shown when there are no soil sensors at all.
 fn empty_state() -> impl IntoView {
     view! {
-        <Panel title="Soil probes".to_string()>
-            <div class="sensors-empty">
-                <p class:u-section-label=true>
-                    "No soil sensors yet."
+        <Panel title="No soil probes yet">
+                <p class="settings-note">
+                    "A probe comes to LocalSky in one of three ways, and is then listed here to bind to a zone."
                 </p>
-                <p class:u-mb3=true>
-                    "LocalSky can read soil moisture from a few places. Add one and it shows up here, "
-                    "ready to bind to a zone:"
-                </p>
-                <ul class="sensors-empty__ways">
+                <ul>
                     <li>
                         <strong>"Ecowitt gateway"</strong>
                         " on the LAN (recommended, cheapest). Adopt it under Devices and "
@@ -1000,16 +901,12 @@ fn empty_state() -> impl IntoView {
                     </li>
                 </ul>
                 <p class:u-mt3-only=true>
-                    <a href="/settings?section=devices&add=source" class:u-accent=true>
-                        "Add a sensor in Devices →"
-                    </a>
-                    "  ·  "
-                    <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer"
-                        class:u-accent=true>
-                        "Add your first soil sensor"
+                    <a href="/settings?section=devices&add=source">"Add one under Devices"</a>
+                    " · "
+                    <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer">
+                        "Your first soil sensor"
                     </a>
                 </p>
-            </div>
         </Panel>
     }
 }

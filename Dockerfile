@@ -132,6 +132,10 @@ ENV GIT_SHA=${GIT_SHA}
 # it did not contain (hydration never happened in the candidate's e2e).
 # Locked pauses the second writer until the first RUN releases the mount.
 #
+# --precompress writes a brotli and a gzip copy beside every file of the app, at
+# the best setting. The server hands those out as they are; compressing on each
+# request had to use a fast setting and sent a third more.
+#
 # The `touch` is here for the same reason as in the gate stage. This target
 # mount keeps the output of earlier builds, and the sources can come out of
 # the layer cache with file times older than that output: a pull request's
@@ -143,7 +147,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target,sharing=locked \
     rm -rf target/site \
     && find /build -path /build/target -prune -o -type f -exec touch {} + \
-    && cargo leptos build --release \
+    && cargo leptos build --release --precompress \
     && mkdir -p /build/out \
     && cp target/release/localsky /build/out/localsky \
     && cp -r target/site /build/out/site \

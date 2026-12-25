@@ -432,7 +432,7 @@ impl crate::ports::weather_source::WeatherSource for EcowittGwPoll {
         let interval = Duration::from_secs(config.poll_interval_s.max(5) as u64);
         let bus = Some(bus);
         {
-            info!(source_id = %id, host = %config.host, interval_s = config.poll_interval_s,
+            info!(source_id = %id, host = %crate::net::address::public(&config.host), interval_s = config.poll_interval_s,
                   "ecowitt_gw_poll started");
             let mut tick = tokio::time::interval(interval);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

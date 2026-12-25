@@ -3,6 +3,7 @@
 // no card has to stretch to fill a short row, and surfaces dew/wet-bulb, which
 // aren't shown as their own card anywhere else.
 
+use crate::components::units_fmt::fmt_reading;
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 
@@ -12,7 +13,7 @@ pub fn HumidityPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
         <section class="panel humidity">
             <h2 class="panel-title">"Humidity"</h2>
             <div class="big-number">
-                {move || format!("{:.0}", snap.get().rh_pct)}
+                {move || fmt_reading(snap.get().rh_pct, 0, "")}
                 <span class="big-unit">" %"</span>
             </div>
             <div class="panel-substats">

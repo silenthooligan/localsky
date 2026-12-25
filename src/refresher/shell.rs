@@ -293,6 +293,7 @@ pub fn spawn_refresher(
                     // last good values with an "HA unreachable" badge.
                     let mut prev = (*store.snapshot()).clone();
                     prev.ha_reachable = false;
+                    prev.refresh_failed = true;
                     // No controller poll completed on this failed pass. The
                     // resolved meter must not freeze its old controller rate;
                     // independently fresh bus measurements may still report.
@@ -450,9 +451,8 @@ pub(crate) fn states_to_map(states: Vec<Value>) -> HashMap<String, Value> {
     states
         .into_iter()
         .filter_map(|v| {
-            v.get("entity_id")
-                .and_then(|e| e.as_str())
-                .map(|id| (id.to_string(), v.clone()))
+            let id = v.get("entity_id")?.as_str()?.to_string();
+            Some((id, v))
         })
         .collect()
 }
@@ -750,10 +750,19 @@ pub(crate) async fn native_controller_state(
     let mut flow_meter = false;
     let mut flow_connected = false;
     let mut water_level_capable = false;
-    for id in controllers.ids() {
-        let Some(c) = controllers.get(&id) else {
-            continue;
-        };
+    // Asked together: one that is switched off holds the refresh up for its own
+    // timeout, not for the sum of all of them. The answers come back in the
+    // order of the ids, so "the first to report wins" stays what it was.
+    let asked = controllers.ids().into_iter().filter_map(|id| {
+        let c = controllers.get(&id)?;
+        Some(async move {
+            let status = c.status().await;
+            // How old a reading is, is judged when it arrives, not when the
+            // slowest controller has answered.
+            (id, c, status, Utc::now().timestamp())
+        })
+    });
+    for (id, c, status, answered_at) in futures::future::join_all(asked).await {
         // The capability flags come from supports(), not status(), so a
         // controller with a meter that momentarily reports flow_gpm=None
         // (or a water level between reads) still advertises the capability.
@@ -764,11 +773,11 @@ pub(crate) async fn native_controller_state(
         if caps.water_level {
             water_level_capable = true;
         }
-        match c.status().await {
+        match status {
             Ok(st) => {
                 let (meter_connected, meter_rate) = crate::controllers::flow::current_flow(
                     &st,
-                    Utc::now().timestamp(),
+                    answered_at,
                     c.status_poll_interval_s(),
                 );
                 // A cloud adapter is polled on its own interval, so its
@@ -865,12 +874,16 @@ mod controller_state_tests {
         RunHandle, RunRecord, ZoneRuntimeStatus,
     };
 
-    struct Readback(std::sync::Mutex<ControllerStatus>);
+    struct Readback {
+        id: &'static str,
+        takes: std::time::Duration,
+        status: std::sync::Mutex<ControllerStatus>,
+    }
 
     #[async_trait::async_trait]
     impl IrrigationController for Readback {
         fn id(&self) -> &str {
-            "readback"
+            self.id
         }
         fn supports(&self) -> ControllerCaps {
             ControllerCaps {
@@ -895,34 +908,59 @@ mod controller_state_tests {
             Ok(())
         }
         async fn status(&self) -> ControllerResult<ControllerStatus> {
-            Ok(self.0.lock().unwrap().clone())
+            tokio::time::sleep(self.takes).await;
+            Ok(self.status.lock().unwrap().clone())
         }
         async fn run_history(&self, _: i64) -> ControllerResult<Vec<RunRecord>> {
             Ok(Vec::new())
         }
     }
 
+    fn readback(id: &'static str, takes_s: u64, observed_epoch: i64) -> Arc<Readback> {
+        Arc::new(Readback {
+            id,
+            takes: std::time::Duration::from_secs(takes_s),
+            status: std::sync::Mutex::new(ControllerStatus {
+                observed_epoch: Some(observed_epoch),
+                reachable: true,
+                master_enabled: Some(true),
+                water_level_pct: Some(80.0),
+                rain_sensor_tripped: None,
+                current_program: None,
+                zone_states: vec![ZoneRuntimeStatus {
+                    slug: "front".into(),
+                    running: true,
+                    running_known: true,
+                    remaining_s: Some(30),
+                    last_run_epoch: None,
+                }],
+                flow_gpm: Some(4.0),
+                flow_connected: true,
+                firmware: None,
+            }),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_controllers_are_waited_for_together() {
+        let now = Utc::now().timestamp();
+        let registry = ControllerRegistry::new();
+        registry.set(vec![
+            (readback("yard", 10, now), true),
+            (readback("drip", 8, now), false),
+        ]);
+        let asked = tokio::time::Instant::now();
+        let live = native_controller_state(&registry, None).await;
+        assert!(asked.elapsed() < std::time::Duration::from_secs(11));
+        // By id, not by who answered first.
+        assert_eq!(live.flow_source_id.as_deref(), Some("drip"));
+        assert_eq!(live.reporter.get("front").map(String::as_str), Some("yard"));
+    }
+
     #[tokio::test]
     async fn disconnected_controller_cannot_refresh_known_valves_controls_or_flow() {
         let observed_epoch = Utc::now().timestamp();
-        let adapter = Arc::new(Readback(std::sync::Mutex::new(ControllerStatus {
-            observed_epoch: Some(observed_epoch),
-            reachable: true,
-            master_enabled: Some(true),
-            water_level_pct: Some(80.0),
-            rain_sensor_tripped: None,
-            current_program: None,
-            zone_states: vec![ZoneRuntimeStatus {
-                slug: "front".into(),
-                running: true,
-                running_known: true,
-                remaining_s: Some(30),
-                last_run_epoch: None,
-            }],
-            flow_gpm: Some(4.0),
-            flow_connected: true,
-            firmware: None,
-        })));
+        let adapter = readback("readback", 0, observed_epoch);
         let registry = ControllerRegistry::new();
         registry.set(vec![(adapter.clone(), true)]);
         let live = native_controller_state(&registry, None).await;
@@ -931,7 +969,7 @@ mod controller_state_tests {
         assert!(live.flow_connected);
 
         // A real cloud failure shape: Ok carries the entire previous status.
-        adapter.0.lock().unwrap().reachable = false;
+        adapter.status.lock().unwrap().reachable = false;
         let stale = native_controller_state(&registry, None).await;
         assert_eq!(stale.running.get("front"), Some(&(true, false)));
         assert_eq!(stale.observed.get("front"), Some(&observed_epoch));
@@ -945,7 +983,7 @@ mod controller_state_tests {
         );
 
         {
-            let mut recovered = adapter.0.lock().unwrap();
+            let mut recovered = adapter.status.lock().unwrap();
             recovered.reachable = true;
             recovered.flow_connected = false;
             recovered.flow_gpm = None;

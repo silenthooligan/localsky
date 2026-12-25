@@ -1,5 +1,6 @@
 import { test, expect, Page } from "@playwright/test";
 import visualDemo from "./fixtures/visual-demo.json";
+import { live } from "./fixtures/live";
 
 test.use({ serviceWorkers: "block" });
 
@@ -37,10 +38,7 @@ async function fixture(page: Page, pendingSetup = false) {
     // Keep runtime notices consistent with this config, independent of the
     // fresh-install test server. The smallest viewport exercises a real hold.
     if (path === "/api/irrigation/snapshot") return route.fulfill({ json: irrigation });
-    if (path === "/api/irrigation/stream") return route.fulfill({
-      contentType: "text/event-stream",
-      body: `event: snapshot\ndata: ${JSON.stringify(irrigation)}\n\n`,
-    });
+    if (path === "/api/live/stream") return route.fulfill(live({ irrigation }));
     if (!["GET", "HEAD"].includes(req.method())) {
       unexpected.push(path);
       return route.fulfill({ status: 409, body: "Unexpected fixture write" });

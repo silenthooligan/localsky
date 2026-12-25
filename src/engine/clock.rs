@@ -379,86 +379,234 @@ impl LocalStart {
     }
 }
 
-/// Strip comments and string literals, so a guard test matches CODE and
-/// not prose about code. The previous guard matched raw lines, which
-/// meant the moment a module explained the rule in a comment it started
-/// tripping over its own explanation.
+/// What a character of Rust source is, for the guard tests that read
+/// this crate's own files.
 #[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Code,
+    /// Inside a string literal, without its quotes.
+    Text,
+    /// A comment, or the inside of a character literal.
+    Aside,
+}
+
 #[cfg(test)]
-pub fn code_only(src: &str) -> String {
-    let b: Vec<char> = src.chars().collect();
-    let mut out = String::with_capacity(src.len());
-    let (mut i, n) = (0usize, b.len());
+fn parts(b: &[char]) -> Vec<Part> {
+    let n = b.len();
+    let at = |i: usize| b.get(i).copied().unwrap_or(' ');
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = vec![Part::Code; n];
+    let mut i = 0;
     while i < n {
-        // Line comment.
-        if b[i] == '/' && i + 1 < n && b[i + 1] == '/' {
+        let start = i;
+        if b[i] == '/' && at(i + 1) == '/' {
             while i < n && b[i] != '\n' {
                 i += 1;
             }
-            continue;
-        }
-        // Block comment.
-        if b[i] == '/' && i + 1 < n && b[i + 1] == '*' {
-            i += 2;
-            while i + 1 < n && !(b[i] == '*' && b[i + 1] == '/') {
-                i += 1;
-            }
-            i = (i + 2).min(n);
-            continue;
-        }
-        // String literal, including escapes.
-        if b[i] == '"' {
-            i += 1;
-            while i < n && b[i] != '"' {
-                if b[i] == '\\' {
+            out[start..i].fill(Part::Aside);
+        } else if b[i] == '/' && at(i + 1) == '*' {
+            // Block comments nest.
+            let mut depth = 0;
+            while i < n {
+                if b[i] == '/' && at(i + 1) == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == '*' && at(i + 1) == '/' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
                     i += 1;
                 }
+            }
+            i = i.min(n);
+            out[start..i].fill(Part::Aside);
+        } else if b[i] == 'r'
+            && (i == 0 || !word(b[i - 1]) || (b[i - 1] == 'b' && (i == 1 || !word(b[i - 2]))))
+            && at(i + 1 + b[i + 1..].iter().take_while(|c| **c == '#').count()) == '"'
+        {
+            // A raw string ends at a quote with as many hashes behind it.
+            let hashes = b[i + 1..].iter().take_while(|c| **c == '#').count();
+            let text = i + hashes + 2;
+            i = text;
+            while i < n && !(b[i] == '"' && (1..=hashes).all(|h| at(i + h) == '#')) {
                 i += 1;
             }
-            i = (i + 1).min(n);
-            out.push(' ');
-            continue;
+            out[text.min(n)..i].fill(Part::Text);
+            i += hashes + 1;
+        } else if b[i] == '"' {
+            i += 1;
+            while i < n && b[i] != '"' {
+                i += if b[i] == '\\' { 2 } else { 1 };
+            }
+            i = i.min(n);
+            out[start + 1..i].fill(Part::Text);
+            i += 1;
+        } else if b[i] == '\'' && (at(i + 1) == '\\' || at(i + 2) == '\'') {
+            // A character, not a lifetime.
+            i += if at(i + 1) == '\\' { 3 } else { 2 };
+            while i < n && b[i] != '\'' {
+                i += 1;
+            }
+            i = i.min(n);
+            out[start + 1..i].fill(Part::Aside);
+            i += 1;
+        } else {
+            i += 1;
         }
-        out.push(b[i]);
-        i += 1;
     }
     out
 }
 
+/// Blank comments and string literals, so a guard test matches CODE and
+/// not prose about code. The previous guard matched raw lines, which
+/// meant the moment a module explained the rule in a comment it started
+/// tripping over its own explanation. Newlines stay, so a line number in
+/// a guard's message is the line number in the file.
+#[cfg(test)]
+pub fn code_only(src: &str) -> String {
+    let b: Vec<char> = src.chars().collect();
+    b.iter()
+        .zip(parts(&b))
+        .map(|(c, part)| match part {
+            Part::Code => *c,
+            _ if *c == '\n' => '\n',
+            _ => ' ',
+        })
+        .collect()
+}
+
+/// The source without its test-only items, which are blanked where they
+/// stand. A guard about the shipped code reads this.
+///
+/// The guards used to read a file up to its first `#[cfg(test)]`. One
+/// test-only helper near the top of a file hid everything below it, and
+/// the guard stayed green over code it never saw.
+#[cfg(test)]
+pub fn without_tests(src: &str) -> String {
+    const OPEN: [char; 6] = ['#', '[', 'c', 'f', 'g', '('];
+    const ITEMS: &[&str] = &[
+        "pub",
+        "fn",
+        "mod",
+        "use",
+        "const",
+        "static",
+        "struct",
+        "enum",
+        "impl",
+        "type",
+        "trait",
+        "async",
+        "unsafe",
+        "extern",
+        "macro_rules",
+        "let",
+    ];
+    let mut out: Vec<char> = src.chars().collect();
+    let code: Vec<char> = code_only(src).chars().collect();
+    let n = code.len();
+    // The end of the bracketed group that opens at or after `i`.
+    let group = |mut i: usize| {
+        let mut depth = 0usize;
+        while i < n {
+            match code[i] {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        n
+    };
+    let mut from = 0;
+    while let Some(found) = code[from..].windows(OPEN.len()).position(|w| *w == OPEN) {
+        let start = from + found;
+        let mut i = group(start + 1);
+        let condition: String = code[start + OPEN.len()..i]
+            .iter()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let condition = condition.trim_end_matches(']');
+        let test_only = condition == "test)"
+            || (condition.starts_with("all(")
+                && condition.split(['(', ')', ',']).any(|word| word == "test"));
+        if !test_only {
+            from = i;
+            continue;
+        }
+        // Further attributes belong to the same item.
+        loop {
+            while i < n && code[i].is_whitespace() {
+                i += 1;
+            }
+            if i < n && code[i] == '#' {
+                i = group(i + 1);
+            } else {
+                break;
+            }
+        }
+        let first: String = code[i..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric() || **c == '_')
+            .collect();
+        let item = ITEMS.contains(&first.as_str());
+        // An item ends with its body or a semicolon. A field, a variant
+        // or an argument ends with a comma, or where its list closes.
+        while i < n {
+            match code[i] {
+                ')' | ']' | '}' => break,
+                '(' | '[' => i = group(i),
+                '{' => {
+                    i = group(i);
+                    break;
+                }
+                c => {
+                    i += 1;
+                    if c == ';' || (c == ',' && !item) {
+                        break;
+                    }
+                }
+            }
+        }
+        for c in &mut out[start..i] {
+            if *c != '\n' {
+                *c = ' ';
+            }
+        }
+        from = i;
+    }
+    out.into_iter().collect()
+}
+
 /// The text a person reads: string literal contents only, everything
-/// else blanked, newlines kept so line numbers survive. The complement
-/// of `code_only`. Comments and the `#[cfg(test)]` region are dropped,
-/// since a test may quote the very words a guard bans.
+/// else dropped, newlines kept so line numbers survive. The complement
+/// of `code_only`. Comments and test-only items are dropped, since a
+/// test may quote the very words a guard bans.
 #[cfg(test)]
 pub fn strings_only(src: &str) -> String {
-    let prose = src.split("#[cfg(test)]").next().unwrap_or("");
-    let b: Vec<char> = prose.chars().collect();
-    let mut out = String::with_capacity(prose.len());
-    let (mut i, n) = (0usize, b.len());
-    while i < n {
-        if b[i] == '/' && i + 1 < n && b[i + 1] == '/' {
-            while i < n && b[i] != '\n' {
+    let b: Vec<char> = without_tests(src).chars().collect();
+    let parts = parts(&b);
+    let mut out = String::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if parts[i] == Part::Text {
+            if b[i] == '\\' && parts.get(i + 1) == Some(&Part::Text) {
                 i += 1;
             }
-            continue;
-        }
-        if b[i] == '"' {
-            i += 1;
-            while i < n && b[i] != '"' {
-                if b[i] == '\\' && i + 1 < n {
-                    out.push(b[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                out.push(b[i]);
-                i += 1;
-            }
-            i = (i + 1).min(n);
-            out.push(' ');
-            continue;
-        }
-        if b[i] == '\n' {
+            out.push(b[i]);
+        } else if b[i] == '\n' {
             out.push('\n');
+        } else if i > 0 && parts[i - 1] == Part::Text {
+            out.push(' ');
         }
         i += 1;
     }
@@ -622,6 +770,63 @@ mod tests {
         assert!(!stripped.contains("chrono::Local"));
         assert!(!stripped.contains("Utc::now"));
         assert!(stripped.contains("let real = 1;"));
+    }
+
+    /// Only the test-only item goes. What stands below it, beside it and
+    /// around it is shipped code, and a guard has to see it.
+    #[test]
+    fn a_test_only_item_hides_nothing_but_itself() {
+        let cases: &[(&str, &str)] = &[
+            ("a function", "#[cfg(test)]\npub fn gone(a: [u8; 2]) -> u8 { a[0] }\nkept();"),
+            ("a function with more attributes",
+             "#[cfg(test)]\n#[allow(dead_code)]\nfn gone() { if x { y } }\nkept();"),
+            ("a use", "#[cfg(test)]\nuse gone::{a, b};\nkept();"),
+            ("a module file", "#[cfg(test)]\n#[path = \"gone.rs\"]\nmod tests;\nkept();"),
+            ("a module", "#[cfg(test)]\nmod gone {\n    fn a() {}\n}\nkept();"),
+            ("a compound condition",
+             "#[cfg(all(test, feature = \"ssr\"))]\nmod gone { fn a() {} }\nkept();"),
+            ("a field", "struct S {\n    #[cfg(test)]\n    gone: Vec<u8>,\n    kept: u8,\n}"),
+            ("the last field", "S { #[cfg(test)] gone }\nkept();"),
+            ("braces in text",
+             "#[cfg(test)]\nfn gone() { let a = \"}\"; let b = '}'; let c = r#\"}\"}\"#; } // }\nkept();"),
+            ("a lifetime", "#[cfg(test)]\nfn gone<'a>(x: &'a str) -> &'a str { x }\nkept();"),
+            ("two items", "#[cfg(test)]\nfn gone() {}\nkept();\n#[cfg(test)]\nfn gone() {}"),
+        ];
+        for (what, src) in cases {
+            let left = without_tests(src);
+            assert!(!left.contains("gone"), "{what} is still there: {left}");
+            assert!(
+                left.contains("kept"),
+                "{what} hid the code after it: {left}"
+            );
+            assert_eq!(left.lines().count(), src.lines().count(), "{what}");
+        }
+        // A condition that is not about tests, and a marker that is only
+        // written in a comment or a string, remove nothing.
+        for src in [
+            "#[cfg(feature = \"ssr\")]\nfn kept() {}",
+            "#[cfg(not(test))]\nfn kept() {}",
+            "// #[cfg(test)]\nfn kept() {}",
+            "let kept = \"#[cfg(test)]\"; kept();",
+        ] {
+            assert_eq!(without_tests(src), src);
+        }
+    }
+
+    /// Text is read as Rust reads it, so a quote or two slashes inside a
+    /// string cannot turn the rest of a file inside out.
+    #[test]
+    fn a_literal_ends_where_it_ends() {
+        let src = "let a = \"http://x \\\" y\"; let q = '\"'; let r = r#\"say \"hi\"\"#; one();\n\
+                   /* a /* b */ c */ two(); // three()\n";
+        let code = code_only(src);
+        for shown in ["one();", "two();"] {
+            assert!(code.contains(shown), "{shown} went missing: {code}");
+        }
+        for hidden in ["http", "say", "hi", " c ", "three"] {
+            assert!(!code.contains(hidden), "{hidden} is not code: {code}");
+        }
+        assert_eq!(strings_only(src).trim_end(), "http://x \" y say \"hi\"");
     }
 
     /// One tick answers every question about its own moment, so the

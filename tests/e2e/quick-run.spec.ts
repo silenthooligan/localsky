@@ -123,7 +123,7 @@ test('preset, all-zone selection, limits, errors and retry use one request ident
   await dialog.getByRole('checkbox', { name: 'Flower beds', exact: true }).check();
   const duration = dialog.getByRole('spinbutton', { name: 'Minutes for Flower beds', exact: true });
   await duration.fill('16');
-  await expect(dialog).toContainText('Choose 1–15 minutes for this zone.');
+  await expect(dialog).toContainText('Choose 1 to 15 minutes for this zone.');
   await expect(dialog.getByRole('button', { name: 'Start Quick Run', exact: true })).toBeDisabled();
   await duration.fill('0');
   await expect(dialog.getByRole('button', { name: 'Start Quick Run', exact: true })).toBeDisabled();

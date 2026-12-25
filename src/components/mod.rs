@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod config_client;
+pub mod config_rows;
 pub mod connection;
 pub mod controllers_form;
 pub mod feedback;

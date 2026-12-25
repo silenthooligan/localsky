@@ -121,7 +121,7 @@ for (const width of [1280, 390]) {
     await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
     const probe = page.getByText("Old planter soil moisture (HA)", { exact: true });
     await expect(probe).toBeVisible();
-    await expect(page.locator(".hidden-probes__row")).toHaveCount(0);
+    await expect(page.locator(".quiet-list__row")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Remove probe", exact: true }).click();
     await expect(page.getByText("LocalSky clears its zone binding and stops listing it.", { exact: false })).toBeVisible();
@@ -131,7 +131,7 @@ for (const width of [1280, 390]) {
 
     // It is gone from the probe cards and offered back under Removed probes.
     await expect(probe).toHaveCount(0);
-    const row = page.locator(".hidden-probes__row");
+    const row = page.locator(".quiet-list__row");
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("sensor.old_planter_soil_moisture (Home Assistant)");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);

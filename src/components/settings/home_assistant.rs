@@ -1,6 +1,6 @@
 // SettingsHomeAssistant. The Home Assistant relationship as a product
-// surface: a hero status card, then one card per capability written in
-// user outcomes (what it does FOR you), each with a status chip and the
+// surface: how the connection stands, then one row per capability written
+// in user outcomes (what it does FOR you), each with a status chip and the
 // action right there: switch the engine's data source, remove a dead
 // bridge, jump into the matching editor, open the setup guide. Reads
 // the `ha` block on /api/v1/health; actions write through the normal
@@ -8,12 +8,13 @@
 
 use leptos::prelude::*;
 
+use super::page::SettingsPage;
 #[cfg(feature = "hydrate")]
 use crate::components::config_client::{get_config, put_config};
 use crate::components::settings_ui::SettingsResult;
 #[cfg(feature = "hydrate")]
 use crate::components::ui::use_toast;
-use crate::components::ui::{Button, ConfirmSheet, FormField, Icon, SkeletonRows};
+use crate::components::ui::{Button, ConfirmSheet, FormField, Icon, Panel, SkeletonRows};
 use crate::docs::doc_url;
 
 /// One integration capability card: icon, name, plain-language meaning,
@@ -149,7 +150,7 @@ fn HaEntityPrefix() -> impl IntoView {
                         on:input=move |ev| prefix.set(event_target_value(&ev))/>
                 </FormField>
                 <Show when=move || loaded.get() && !invalid.get()>
-                    <p class="settings-help">"Expected HA entities for this prefix:"</p>
+                    <p class="settings-note">"Expected HA entities for this prefix:"</p>
                     <ul>
                         <li><code>{move || format!("switch.{}_enabled", prefix.get())}</code></li>
                         <li><code>{move || format!("sensor.{}_water_level", prefix.get())}</code></li>
@@ -274,16 +275,10 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
     let confirm_switch_ha = Callback::new(move |()| do_switch_mode(false));
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Home Assistant"</h1>
-                <p class="settings-page__subtitle">
-                    "Don't use Home Assistant? Skip this page entirely; LocalSky "
-                    "never needs it. If you do, one integration connects them."
-                </p>
-            </header>
-
+        <SettingsPage
+            title="Home Assistant"
+            intro="How LocalSky and Home Assistant work together, if you use it."
+        >
             {move || {
                 if !loaded.get() {
                     return view! { <SkeletonRows count=3/> }.into_any();
@@ -312,6 +307,11 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             .collect()
                     })
                     .unwrap_or_default();
+                let needs = if passthrough.iter().any(|(_, n)| *n > 0) {
+                    ": the sensors you bridged below."
+                } else {
+                    ": nothing; it runs entirely on its own."
+                };
                 let service_controllers: Vec<String> = h
                     .get("service_call_controllers")
                     .and_then(|v| v.as_array())
@@ -322,35 +322,27 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                 let ha_mode = snapshot_source == "home_assistant";
 
                 view! {
-                    // Hero: identity + one sentence that tells the user
-                    // where they stand.
-                    <div class="ha-hero" class:ha-hero--ok=connected>
-                        <span class="ha-hero__icon"><Icon name="home" size=24/></span>
-                        <div class="ha-hero__text">
-                            <div class="ha-hero__row">
-                                <strong>"Home Assistant"</strong>
-                                <span class=if connected { "ha-chip ha-chip--on" } else if env_configured { "ha-chip ha-chip--warn" } else { "ha-chip ha-chip--off" }>
-                                    <span class="ha-chip__dot" aria-hidden="true"></span>
-                                    {if connected { "Connected" } else if env_configured { "Not responding" } else { "Not linked" }}
-                                </span>
-                            </div>
-                            <p>
-                                {if hacs_streaming {
-                                    "Home Assistant is receiving LocalSky's live data right now. Everything below is optional fine-tuning."
-                                } else if connected {
-                                    "The link is up. Install the LocalSky integration in HA to stream readings and controls into your dashboards."
-                                } else if env_configured {
-                                    "LocalSky is configured to reach Home Assistant but isn't getting answers. Check that HA is up and the token is valid."
-                                } else {
-                                    "Not paired. If you use Home Assistant, install the LocalSky integration there; it finds this device on your network by itself."
-                                }}
-                            </p>
-                        </div>
-                    </div>
+                    <Panel title="Connection" badge=view! {
+                        <span class=if connected { "ha-chip ha-chip--on" } else if env_configured { "ha-chip ha-chip--warn" } else { "ha-chip ha-chip--off" }>
+                            <span class="ha-chip__dot" aria-hidden="true"></span>
+                            {if connected { "Connected" } else if env_configured { "Not responding" } else { "Not linked" }}
+                        </span>
+                    }.into_any()>
+                        <p class="settings-note">
+                            {if hacs_streaming {
+                                "Home Assistant is receiving LocalSky's live data right now. Everything below is optional."
+                            } else if connected {
+                                "Home Assistant answers. Install the LocalSky integration there to bring readings and controls into your dashboards."
+                            } else if env_configured {
+                                "LocalSky is set up to reach Home Assistant but gets no answer. Check that Home Assistant is up and the token is valid."
+                            } else {
+                                "Not paired. If you use Home Assistant, install the LocalSky integration there; it finds this device on your network by itself."
+                            }}
+                        </p>
+                    </Panel>
 
                     {(!hacs_streaming).then(|| view! {
-                        <div class="ha-connect">
-                            <p class="ha-connect__title">"Connect in two steps"</p>
+                        <Panel title="Connect in two steps">
                             <ol class="ha-connect__steps">
                                 <li>
                                     <strong>"Install the integration."</strong>
@@ -358,32 +350,30 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                 </li>
                                 <li>
                                     <strong>"Add it."</strong>
-                                    " Settings > Devices & services: Home Assistant finds this LocalSky on your network by itself; click through and you're done."
+                                    " Under Settings, Devices & services, Home Assistant finds this LocalSky on your network by itself."
                                 </li>
                             </ol>
                             <crate::components::ui::Button variant="primary" size="sm" href=doc_url("hacs") target="_blank" >"Open the setup guide"</crate::components::ui::Button>
-                        </div>
+                        </Panel>
                     })}
 
                     {hacs_streaming.then(|| view! {
-                        <div class="ha-flows-simple">
+                        <Panel title="What goes where">
+                        <div class="settings-rows">
                             <div class="ha-flow-line">
                                 <Icon name="check" size=15/>
                                 <span><strong>"Home Assistant gets"</strong>": live weather, every zone and its valve, forecasts, and run / stop / pause controls."</span>
                             </div>
                             <div class="ha-flow-line">
                                 <Icon name="check" size=15/>
-                                <span><strong>"LocalSky needs from HA"</strong>{format!(": {}.", if passthrough.iter().any(|(_, n)| *n > 0) {
-                                    "the sensors you bridged below"
-                                } else {
-                                    "nothing; it runs entirely on its own"
-                                })}</span>
+                                <span><strong>"LocalSky needs from HA"</strong>{needs}</span>
                             </div>
                         </div>
+                        </Panel>
                     })}
 
                     {ha_mode.then(|| view! {
-                        <div class="ha-cards">
+                        <Panel>
                             <HaCard
                                 icon="gauge"
                                 title="Watering brain"
@@ -396,13 +386,12 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                     on_click=Callback::new(move |_| switch_native_open.set(true))>"Switch to native engine"</crate::components::ui::Button>
                                 <crate::components::ui::Button variant="secondary" size="sm" href=doc_url("migrating-from-ha") target="_blank">"Migration guide"</crate::components::ui::Button>
                             </HaCard>
-                        </div>
+                        </Panel>
                     })}
 
-                    <section class="ha-advanced" aria-labelledby="ha-advanced-title">
-                        <h2 id="ha-advanced-title" class="ha-advanced__title">"Advanced"</h2>
-                        <p class="settings-page__subtitle">"Bridges, valves through Home Assistant, and MQTT. Most installations need none of these."</p>
-                    <div class="ha-cards">
+                    <Panel title="Advanced">
+                    <p class="settings-note">"Most installations need none of these."</p>
+                    <div class="settings-rows">
                         {(ha_mode || env_configured).then(|| view! { <HaEntityPrefix/> })}
                         {(!ha_mode && env_configured).then(|| view! {
                             <HaCard
@@ -449,7 +438,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                     >
                                         <crate::components::ui::Button variant="secondary" size="sm" href=format!("/sensors?source={label}")>"Choose sensors"</crate::components::ui::Button>
                                         {(feeds == 0).then(|| view! {
-                                            <crate::components::ui::Button variant="danger" size="sm"
+                                            <crate::components::ui::Button variant="ghost" size="sm"
                                                 disabled=Signal::derive(move || busy.get())
                                                 on_click=Callback::new(move |_| {
                                                     pending_remove.set(Some(id_for_remove.clone()));
@@ -485,7 +474,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             <crate::components::ui::Button variant="secondary" size="sm" href="/settings/notifications">"Configure"</crate::components::ui::Button>
                         </HaCard>
                     </div>
-                    </section>
+                    </Panel>
                 }.into_any()
             }}
 
@@ -532,6 +521,6 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                 confirm_label=Signal::derive(|| "Use Home Assistant data".to_string())
                 on_confirm=confirm_switch_ha
             />
-        </div>
+        </SettingsPage>
     }
 }

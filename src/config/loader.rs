@@ -223,16 +223,17 @@ pub fn backfill_zone_stations(cfg: &mut Config) -> usize {
 /// any non-ASCII string in the TOML) got silently corrupted on load.
 /// The fix: byte-scan only for the ASCII `$` markers, but push proper
 /// chars from the source string for everything else.
-fn interpolate_env(src: &str) -> Result<String, LoadError> {
+pub(crate) fn interpolate_env(src: &str) -> Result<String, LoadError> {
     let mut out = String::with_capacity(src.len());
     let bytes = src.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
-        // Escape: $${VAR} -> ${VAR} literal.
-        if c == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'$' {
-            out.push('$');
-            i += 2;
+        // Escape: $${VAR} -> ${VAR} literal. Two dollar signs anywhere else
+        // are text: a password that holds them is written as it is.
+        if bytes[i..].starts_with(b"$${") {
+            out.push_str("${");
+            i += 3;
             continue;
         }
         if c == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
@@ -458,6 +459,15 @@ mod tests {
     fn env_interpolation_escape() {
         let out = interpolate_env("price: $${literal}").unwrap();
         assert_eq!(out, "price: ${literal}");
+    }
+
+    /// The store writes a password as it was typed. Its two dollar signs
+    /// came back as one at the next start.
+    #[test]
+    fn two_dollar_signs_are_text() {
+        for text in ["pa$$word", "$$", "a$$$", "$$ {x}"] {
+            assert_eq!(interpolate_env(text).unwrap(), text);
+        }
     }
 
     #[test]

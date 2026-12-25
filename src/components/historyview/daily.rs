@@ -40,6 +40,16 @@ fn days(window: &HistoryWindow, tz: &str, month: Option<(i32, u32)>) -> Vec<DayL
     days.into_values().rev().collect()
 }
 
+/// The same words for a day as the run log's headings.
+fn day_title(day: &DayLog, tz: &str) -> String {
+    let decided = day.decisions.first().map(|d| d.epoch);
+    let epoch = decided.or_else(|| day.runs.first().map(|r| r.start_epoch));
+    epoch.map_or_else(
+        || day.date.clone(),
+        |epoch| super::fmt_day_header(epoch, tz),
+    )
+}
+
 fn render_day(day: DayLog, tz: String) -> AnyView {
     let seconds: i64 = crate::history::rollup::watering_intervals_per_zone(&day.runs)
         .values()
@@ -50,6 +60,7 @@ fn render_day(day: DayLog, tz: String) -> AnyView {
         crate::history::rollup::is_automatic_record(r)
             && crate::history::rollup::is_watering_record(r)
     });
+    let title = day_title(&day, &tz);
     let legacy = day.decisions.iter().any(|d| d.kind == "recorded_decision");
     let mut reasons: Vec<String> = day
         .decisions
@@ -81,7 +92,7 @@ fn render_day(day: DayLog, tz: String) -> AnyView {
     };
     view! {
         <crate::components::ui::Disclosure class="daily-log__day" row=view! {
-            <span class="daily-log__row"><time>{day.date.clone()}</time><strong>{headline}</strong><span>{format!("{} reason{}", reasons.len(), if reasons.len() == 1 { "" } else { "s" })}</span></span>
+            <span class="daily-log__row"><time datetime=day.date.clone()>{title}</time><strong>{headline}</strong><span>{format!("{} reason{}", reasons.len(), if reasons.len() == 1 { "" } else { "s" })}</span></span>
         }.into_any()>
             <div class="daily-log__body">
                 {day.decisions.iter().flat_map(|d| &d.zones).map(|z| {
@@ -119,16 +130,16 @@ pub(super) fn DailyLog(
             {move || {
                 if !loaded.get() { return view! { <crate::components::ui::SkeletonRows count=3/> }.into_any(); }
                 if error.get() { return view! { <p role="alert">"Daily records could not be loaded."</p> }.into_any(); }
-                let mut logs = days(&window.get(), &tz.get(), month.get());
+                let tz = tz.get();
+                let mut logs = days(&window.get(), &tz, month.get());
                 let query = query.get().trim().to_lowercase().replace('_', " ");
                 if !query.is_empty() {
-                    logs.retain(|d| d.date.contains(&query) || d.runs.iter().any(|r| r.zone.replace('_', " ").to_lowercase().contains(&query)
+                    logs.retain(|d| d.date.contains(&query) || day_title(d, &tz).to_lowercase().contains(&query) || d.runs.iter().any(|r| r.zone.replace('_', " ").to_lowercase().contains(&query)
                         || r.skip_reason.as_deref().is_some_and(|reason| plain_watering_reason(reason).to_lowercase().contains(&query)))
                         || d.decisions.iter().flat_map(|d| &d.zones).any(|z| z.name.to_lowercase().contains(&query) || plain_watering_reason(&z.reason).to_lowercase().contains(&query)));
                 }
                 if logs.is_empty() { return view! { <p>"No daily decisions or watering events recorded in this range."</p> }.into_any(); }
                 let total = logs.len();
-                let tz = tz.get();
                 let day: super::pages::DrawDay =
                     std::sync::Arc::new(move |i| render_day(logs[i].clone(), tz.clone()));
                 view! {

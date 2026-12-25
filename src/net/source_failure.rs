@@ -112,7 +112,12 @@ fn from_tls(error: &rustls::Error, operation: &'static str) -> SourceFailure {
     };
     let mut failure = SourceFailure::new(code, operation);
     failure.tls_reason = Some(reason);
-    if reason == "unknown_issuer" {
+    // A verifier of the operating system, as on macOS itself, refuses an
+    // authority nobody trusts without naming the kind.
+    if matches!(
+        reason,
+        "unknown_issuer" | "certificate_verifier_unclassified"
+    ) {
         failure.next_step = UNKNOWN_ISSUER_NEXT_STEP;
     }
     failure

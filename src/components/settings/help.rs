@@ -4,20 +4,17 @@
 
 use leptos::prelude::*;
 
+use super::page::SettingsPage;
 use crate::components::ui::{ChartKey, Icon, Panel};
 use crate::docs::{doc_url, ISSUES_URL, REPO_URL};
 
 #[component]
 pub fn SettingsHelp() -> impl IntoView {
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Help & documentation"</h1>
-                <p class="settings-page__subtitle">
-                    "Guides for every stage, from first install to deep tuning."
-                </p>
-            </header>
+        <SettingsPage
+            title="Help & documentation"
+            intro="Guides for every stage, from first install to deep tuning."
+        >
             <Panel title="Reading your dashboard">
                 <p>"The key beside each plot names its measurement and units. Trend charts keep the same colors across screens."</p>
                 <div class="chart-key">
@@ -78,6 +75,6 @@ pub fn SettingsHelp() -> impl IntoView {
                     <span>"Apache-2.0 on GitHub"</span>
                 </a>
             </div>
-        </div>
+        </SettingsPage>
     }
 }

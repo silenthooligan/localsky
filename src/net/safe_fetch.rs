@@ -145,23 +145,7 @@ pub async fn build_safe_client(
         .port_or_known_default()
         .ok_or(SafeFetchError::InvalidUrl)?;
 
-    // Resolve once. A bare-IP host resolves to itself; a name hits DNS.
-    let candidates: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(SafeFetchError::DnsLookup)?
-        .collect();
-    if candidates.is_empty() {
-        return Err(SafeFetchError::DnsFailed);
-    }
-
-    // Pick the first address that is not a forbidden target. If a name
-    // resolves to a mix, the safe one is used and the connection is pinned
-    // to it; if every address is forbidden, reject.
-    let chosen = candidates
-        .into_iter()
-        .find(|addr| !is_forbidden_target(&addr.ip()))
-        .ok_or(SafeFetchError::BlockedTarget)?;
-
+    let chosen = resolve_safe(&host, port).await?;
     let client = super::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
@@ -172,6 +156,27 @@ pub async fn build_safe_client(
         .map_err(SafeFetchError::ClientBuild)?;
 
     Ok((client, url))
+}
+
+/// The one address to connect to for a host: looked up once, never a
+/// forbidden target. For a connection that is not HTTP, too.
+pub async fn resolve_safe(host: &str, port: u16) -> Result<SocketAddr, SafeFetchError> {
+    // Resolve once. A bare-IP host resolves to itself; a name hits DNS.
+    let candidates: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(SafeFetchError::DnsLookup)?
+        .collect();
+    if candidates.is_empty() {
+        return Err(SafeFetchError::DnsFailed);
+    }
+
+    // Pick the first address that is not a forbidden target. If a name
+    // resolves to a mix, the safe one is used and the connection is pinned
+    // to it; if every address is forbidden, reject.
+    candidates
+        .into_iter()
+        .find(|addr| !is_forbidden_target(&addr.ip()))
+        .ok_or(SafeFetchError::BlockedTarget)
 }
 
 /// Read a response body to completion under a hard byte ceiling
@@ -186,9 +191,9 @@ pub async fn read_body_capped(resp: reqwest::Response) -> Result<Vec<u8>, SafeFe
     read_body_capped_limit(resp, MAX_RESPONSE_BODY_BYTES).await
 }
 
-/// [`read_body_capped`] with an explicit cap, kept separate so tests can
-/// exercise the limit without shoveling 8 MiB through loopback.
-async fn read_body_capped_limit(
+/// [`read_body_capped`] with an explicit cap, for a caller whose payload has
+/// a tighter bound (one radar tile).
+pub async fn read_body_capped_limit(
     mut resp: reqwest::Response,
     cap: usize,
 ) -> Result<Vec<u8>, SafeFetchError> {

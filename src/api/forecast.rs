@@ -217,7 +217,7 @@ async fn snapshot(
     Json(current_calendar_view(&s))
 }
 
-fn current_calendar_view(
+pub(crate) fn current_calendar_view(
     s: &crate::forecast::snapshot::ForecastSnapshot,
 ) -> crate::forecast::snapshot::ForecastSnapshot {
     let cal = crate::timeutil::deployment_calendar();

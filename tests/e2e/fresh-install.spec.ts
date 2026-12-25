@@ -179,6 +179,34 @@ test("a zone edit from settings persists", async ({ page, request }) => {
   expect(cfg.zones.front_lawn.display_name).toBe("Front Lawn (edited)");
 });
 
+test("an ordinary install hands the map its own radar pictures, and stops when the owner says so", async ({ request }) => {
+  // The browser suite's other server is the demo, which keeps no pictures.
+  const marks = async () => {
+    const html = await (await request.get("/")).text();
+    const map = html.slice(html.indexOf('id="radar-map"'), html.indexOf('id="radar-play"'));
+    const head = html.slice(0, html.indexOf("</head>"));
+    expect(map, "the page has the map").toContain("data-radar-providers");
+    return {
+      map: map.match(/data-radar-tiles="([^"]*)"/)?.[1] ?? null,
+      head: head.match(/<meta name="localsky-radar-tiles" content="([^"]*)"/)?.[1] ?? null,
+    };
+  };
+  const keep = async (on: boolean) => {
+    const config = await (await request.get("/api/v1/config")).json();
+    config.ui.radar.keep_tiles = on;
+    const saved = await request.put("/api/v1/config", { data: config });
+    expect(saved.ok(), await saved.text()).toBe(true);
+  };
+  expect(await marks()).toEqual({ map: "/api/v1/radar", head: "/api/v1/radar" });
+  await keep(false);
+  try {
+    expect(await marks()).toEqual({ map: null, head: null });
+  } finally {
+    await keep(true);
+  }
+  expect(await marks()).toEqual({ map: "/api/v1/radar", head: "/api/v1/radar" });
+});
+
 test("re-entering setup explicitly chooses current settings, a saved draft, or a blank draft", async ({page,request})=>{
   test.setTimeout(90_000);
   const config=await (await request.get('/api/v1/config')).json();

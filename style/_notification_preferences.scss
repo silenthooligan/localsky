@@ -1,8 +1,8 @@
 .pwa-preferences {
   display: grid;
-  gap: 1rem;
+  gap: var(--space-5);
   min-width: 0;
-  &__fields { border: 0; padding: 0; margin: 0; display: grid; gap: 1rem; min-width: 0; }
+  &__fields { border: 0; padding: 0; margin: 0; display: grid; gap: var(--space-5); min-width: 0; }
   &__connection { display: flex; flex-wrap: wrap; gap: .65rem; }
   &__times { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 1rem; max-width: 28rem; }
   &__times label, &__summary-time { display: grid; gap: .4rem; min-width: 0; font-weight: 600; }
@@ -11,6 +11,8 @@
   &__state { margin: 0 0 var(--space-3); color: var(--text); font-weight: 600; line-height: 1.5; }
   &__subhead { margin: var(--space-4) 0 var(--space-2); font-size: var(--text-body-sm); }
   &__note { color: var(--text); line-height: 1.6; margin: 0 0 .75rem; }
+  &__steps { color: var(--text); line-height: 1.6; margin: 0 0 .75rem; padding-inline-start: 1.5rem; }
+  &__connection + .notify-test { margin-top: var(--space-4); }
   &__error { color: var(--text); border-inline-start: 3px solid var(--accent-danger); padding: .75rem 1rem; overflow-wrap: anywhere; }
   .ui-toggle { padding-block: .9rem; }
   .ui-toggle + .ui-toggle { border-top: 1px solid var(--border); }

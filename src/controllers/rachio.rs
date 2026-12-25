@@ -63,6 +63,7 @@ const DEFAULT_API_BASE: &str = "https://api.rach.io/1/public";
 /// exhausts the budget before the day ends.
 const DEFAULT_POLL_INTERVAL_S: u32 = 120;
 const MIN_POLL_INTERVAL_S: u32 = 60;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Live running state parsed from GET /device/{id}/current_schedule.
 #[derive(Debug, Clone, PartialEq)]
@@ -222,7 +223,7 @@ impl Rachio {
     /// defaults rather than erroring); the `Result` stays because the
     /// wizard and runtime builders match on it.
     pub fn new(id: impl Into<String>, config: RachioConfig) -> Result<Self, ControllerError> {
-        let client = crate::net::client(Duration::from_secs(15));
+        let client = crate::net::client(REQUEST_TIMEOUT);
         let zones = ZoneMap::new(
             config
                 .zone_uuid_map
@@ -261,6 +262,26 @@ impl Rachio {
             // Applied to the RESULT, so the guard covers the default too.
             // Idempotent for the configured branch, which trimmed above.
             .trim_end_matches('/')
+    }
+
+    /// The client for one request. The vendor's own address needs no check.
+    /// A `base_url` does: the setup test sends a request to whatever address
+    /// its caller names. So it follows the rule of the other probes (address
+    /// checked and pinned, no redirect), with loopback allowed, where the
+    /// override's test server is.
+    async fn client_for(&self, url: &str) -> Result<Client, ControllerError> {
+        if self.api_base() == DEFAULT_API_BASE {
+            return Ok(self.client.clone());
+        }
+        crate::net::build_llm_probe_client(url, REQUEST_TIMEOUT)
+            .await
+            .map(|(client, _)| client)
+            .map_err(|e| {
+                ControllerError::init(crate::net::source_failure::from_safe(
+                    &e,
+                    "Rachio initialize request",
+                ))
+            })
     }
 
     /// Effective status-poll throttle: configured value clamped to the
@@ -327,7 +348,8 @@ impl Rachio {
     ) -> Result<reqwest::Response, ControllerError> {
         let url = format!("{}{}", self.api_base(), path);
         let resp = self
-            .client
+            .client_for(&url)
+            .await?
             .put(&url)
             .bearer_auth(&self.config.api_token)
             .json(&body)
@@ -370,7 +392,8 @@ impl Rachio {
     async fn get_json_opt(&self, path: &str) -> Result<Option<Value>, ControllerError> {
         let url = format!("{}{}", self.api_base(), path);
         let resp = self
-            .client
+            .client_for(&url)
+            .await?
             .get(&url)
             .bearer_auth(&self.config.api_token)
             .send()
@@ -732,7 +755,7 @@ impl IrrigationController for Rachio {
             self.zone_states_from(&device, &schedule, previous.as_ref(), carry_expired);
 
         let status = ControllerStatus {
-            observed_epoch: Some(crate::timefmt::now_epoch()),
+            observed_epoch: Some(chrono::Utc::now().timestamp()),
             reachable: true,
             master_enabled: device
                 .get("status")
@@ -811,6 +834,37 @@ mod tests {
             base_url: Some(base_url.to_string()),
             ..cfg()
         }
+    }
+
+    /// SECURITY: the setup test can name the address, so a metadata address
+    /// is refused, and an answer cannot send the request on.
+    #[tokio::test]
+    async fn a_named_address_is_checked_and_no_redirect_is_followed() {
+        let refused = Rachio::new("r", cfg_at("http://169.254.169.254")).unwrap();
+        let error = refused.resolve_device_id().await.unwrap_err();
+        assert_eq!(
+            error.diagnostic().code,
+            crate::failure::FailureCode::BlockedTarget
+        );
+
+        let elsewhere = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&elsewhere)
+            .await;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("Location", elsewhere.uri().as_str()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let sent_on = Rachio::new("r", cfg_at(&server.uri())).unwrap();
+        assert!(sent_on.resolve_device_id().await.is_err());
+        server.verify().await;
+        elsewhere.verify().await;
     }
 
     /// Recorded-fixture device payload (documented v1 shape; unverified

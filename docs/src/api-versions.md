@@ -29,6 +29,35 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
+**2.8.0** (LocalSky 1.2.3). In the weather snapshot (`GET /snapshot`,
+`/stream`), a reading no source has ever reported is `null`. It was `0`, which
+Home Assistant and other clients recorded as a real 0 °F or 0 inHg. Every field
+is still present, and `null` is the unknown value the contract already used for
+`feels_like_f`, `dew_point_f` and `wet_bulb_f`. A client that computes with these
+numbers must accept `null`. The unversioned `/api/snapshot` and `/api/stream`
+still send `0`, for pages that were open during the update. The irrigation
+snapshot adds `refresh_failed`.
+New endpoint `GET /api/v1/live/stream` sends the weather, irrigation and
+forecast snapshots on one connection
+([details](api-streams.md#all-three-on-one-connection)). The three single
+streams stay as they are.
+New endpoints `GET /api/v1/radar/frames/{provider}`,
+`GET /api/v1/radar/tiles/{provider}/...` and `GET /api/v1/radar/tiles` serve
+the animated radar from this server
+([details](api-devices.md#radar-map-data)). `provider` is `librewxr`,
+`rainviewer`, or `bom` for a home in Australia. With authentication disabled they
+answer only a credential or a caller on your own network. Configuration accepts
+`ui.radar.keep_tiles`, `true` by default.
+New endpoint `POST /api/v1/push/test` sends a test notification to one
+subscribed device ([details](api-admin.md#post-apiv1pushtest)).
+
+A write of the configuration or the setup draft that changes an address and
+leaves `***redacted***` beside it answers `400` with `secret_address_changed`; it
+used to keep the saved secret for the new address
+([details](api-admin.md#get-apiv1config)). A user name and password in an address
+are `***redacted***` in `GET /config`, `/config/raw` and `/wizard/draft`; sent
+back unchanged, they are kept.
+
 **2.7.0** (LocalSky 1.2.2). Additive only. New endpoint
 `POST /api/v1/notifications/test` sends one test message through ntfy or Slack
 ([details](api-admin.md#post-apiv1notificationstest)). The diagnostics bundle
@@ -70,7 +99,6 @@ whichever source reports them, null when none does. In the forecast, hourly
 previously 0, which read as a clear sky. See [Weather and forecasts](api-weather.md).
 
 **2.3.0** (LocalSky 0.9.1) adds extra forecast tracks, inclusive forecast-window queries, and the hourly forecast archive. See [Weather and forecasts](api-weather.md).
-
 
 **2.4.0** (LocalSky 0.9.2). Privileged `/health` and the health section of
 `/diagnostics` add optional `sources[].error`: `{at_epoch, failure}`. `failure`
@@ -114,8 +142,6 @@ of valve-open intervals per zone; summing session or observer records can count
 overlapping water twice. Command provenance is stored separately and supplies
 no applied-water credit.
 
-
-
 Daily and hourly forecast entries add `et0_reported`. A positive legacy
 `et0_in` remains valid; zero is supported only when `et0_reported` is true.
 This preserves old numeric response shapes and does not reinterpret missing
@@ -148,7 +174,6 @@ The unreleased 1.31.0 additions below are included in 2.0.0.
 **1.31.0** (intermediate local candidate). Additive: `/info.build_revision` identifies the compiled source. The irrigation snapshot adds `restart_required` and `restart_reasons` for a persistent hold that clears on process restart, `flow_connected` for actual meter evidence, and `flow` with nullable `rate_gpm`, `rate_source_id`, `total_gal_today`, and `total_source_id`. A supported but unwired meter supplies no reading; an instantaneous rate does not imply a cumulative total. HACS flow descriptors use these resolved paths; existing installations need one LocalSky integration reload to pick up the changed descriptor paths. `skip_check.soil_probe_configured` records probe bindings, and `soil_probe_holds` carries independent per-zone data holds even when another gate wins the headline. `skip_check.script_hold` is `null` or an object with `id`, `name`, and `reason` for the first enabled script hold, including a script evaluation failure. It remains available when an earlier gate wins the headline and still binds manual schedules with a weather waiver. Existing v1 fields retain their types.
 
 **1.29.0** (0.9.0). Minor: additive fields and the deprecation record above. On the irrigation snapshot: `today_window` (`start`, `finish`, `kind` of `pre_dawn` or `post_sunrise`, `min_temp_f`; the watering window chosen for today, after sunrise on a freezing dawn), `next_run_state` (`at`, `no_legal_day`, `no_sunrise`, `no_location`) with `next_run_day_offset`, `restriction_allowed_days` (the weekdays the rules allow, Sun=0); on `skip_check`: `wind_window_max_mph`, `run_window`, `window_min_temp_f`, `watered_days`; on `water_budgets[]`: `dormant`; on `zones[]`: `controller_id`, `throughput_mm_hr`, `ledger_running`, `running_observed_epoch` (when the controller took the `running` reading, `null` when it was read on demand). Manifest: `wet_bulb_f` now publishes on any install whose merge owns a temperature, not only one with a LAN station, because it is derived from the merged temperature and humidity whoever owns them; `wind_lull_mph` and `rain_in_last_min` still need a station that reports them. on run records: `note`, `volume_gal`, `controller_id`, `applied_mm`, `cycle_index`, `cycle_count`. `GET /info` gains `location_configured`. `GET /health` gains `location_configured` and a per-source `note`, and `?strict=1` answers `503` unless the status is `ok`. New endpoint: `GET /diagnostics`. Config: `schema_version` is `2` (see [Configuration](configuration.md#migrations)).
-
 
 **1.27.0** (the soil scheduling model). Minor, following the 1.25.0 precedent: additive fields, and a behavior change only for zones opted into the soil model. `zones[].bucket_mm` and `zones[].math.bucket_mm` gain their producer: the soil model's evidence replay computes the deficit for every zone with a species and a soil texture, whichever model governs, and publishes it under the field's documented sign (negative = needs water). `null` still means no bucket could be derived (a the environment zone list (removed in 0.9.0) list with no per-zone agronomy), so the 1.25.0 rule stands: `null` is the unknown, never a fabricated zero. The manifest's capability-gated `<slug>_soil_bucket` descriptor and the MQTT bucket sensor publish again on zones that carry a value; manifest schema is unchanged, because the gate was already value-based.
 

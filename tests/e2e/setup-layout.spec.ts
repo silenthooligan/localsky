@@ -1,8 +1,9 @@
 import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import visualDemo from './fixtures/visual-demo.json';
+import { live } from './fixtures/live';
 
-test.use({ serviceWorkers: 'block', reducedMotion: 'reduce' });
+test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } });
 const steps = ['welcome','location','sources','controllers','zones','rules','sensors','llm','notifications','account','review'];
 
 // Only this browser's draft changes. Real persistence and apply/restart remain
@@ -77,9 +78,9 @@ for (const mode of ['light', 'dark']) for (const [width, height] of [[320, 740],
         'Your weather sources are not connected yet. Restart to connect them.',
         'Weather source connections changed.',
       ] };
-    await page.route(/\/api\/(v1\/)?irrigation\/(snapshot|stream)$/, route =>
+    await page.route(/\/api\/(v1\/)?(irrigation\/snapshot|live\/stream)$/, route =>
       route.request().url().endsWith('/stream')
-        ? route.fulfill({ contentType: 'text/event-stream', body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` })
+        ? route.fulfill(live({ irrigation: snapshot }))
         : route.fulfill({ json: snapshot }));
     await page.goto('/setup');
     await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
@@ -191,6 +192,7 @@ for (const width of [320,768]) test(`expanded wizard forms and reference guides 
   // Auto follows the OS; high contrast stays available in either visual style.
   await page.getByRole('combobox',{name:'Theme',exact:true}).selectOption('slate');
   await page.getByRole('combobox',{name:'Display mode',exact:true}).selectOption('auto');
+  await expect(page.locator('html')).toHaveAttribute('data-theme','auto');
   await page.emulateMedia({colorScheme:'light'});
   const light = await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--bg-deep'));
   await page.emulateMedia({colorScheme:'dark'});

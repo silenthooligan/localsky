@@ -12,7 +12,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{Button, ConfirmSheet, SkeletonRows};
+use crate::components::ui::{Button, ConfirmSheet, Icon, SkeletonRows};
 use crate::history::types::{TuningRecommendation, TuningReport};
 // use_toast is referenced fully qualified inside the hydrate-only apply
 // continuation, so no import goes unused on the ssr build.
@@ -145,8 +145,13 @@ pub fn provide_tuning_summary() {
     provide_context(summary);
     #[cfg(feature = "hydrate")]
     {
+        let signed_out = crate::components::connection::use_conn_state().map(|c| c.signed_out);
         Effect::new(move |_| {
             let _ = epoch.0.get();
+            // Nobody signed in may read it. This runs again once somebody is.
+            if signed_out.is_some_and(|out| out.get()) {
+                return;
+            }
             let Some(token) = summary.begin_fetch() else {
                 return;
             };
@@ -832,7 +837,10 @@ pub fn TuningStrip(report: RwSignal<Option<TuningReport>>) -> impl IntoView {
                     };
                     view! {
                         <span class="tuning-strip__count">
-                            <a class="tuning-strip__link is-interactive" href="/zones">{label}</a>
+                            <a class="tuning-strip__link is-interactive" href="/zones">
+                                {label}
+                                <Icon name="chevron-right" size=16u32/>
+                            </a>
                         </span>
                     }
                 });

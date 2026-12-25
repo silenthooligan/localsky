@@ -676,7 +676,7 @@ pub fn spawn(
     // session identity (and the broker's retained discovery survives).
     let client_id = format!("localsky-pub-{}", slugify(&deployment_display_name));
     info!(
-        broker = %cfg.host,
+        broker = %crate::net::address::public(&cfg.host),
         port = cfg.port,
         discovery_prefix = %cfg.discovery_prefix,
         "ha mqtt publisher: starting (boot step 6)"
@@ -861,7 +861,7 @@ pub fn spawn(
                         if let AvailabilityAction::WarnUnconfirmed = check.on_deadline(Instant::now()) {
                             warn!(
                                 topic = %publisher.availability_topic,
-                                broker = %cfg.host,
+                                broker = %crate::net::address::public(&cfg.host),
                                 port = cfg.port,
                                 discovery_prefix = %publisher.discovery_prefix,
                                 "ha mqtt publisher: the broker accepted the connection but never delivered LocalSky's \"online\" back, so it is not keeping what LocalSky publishes and Home Assistant will show LocalSky offline. Check that this MQTT user may publish and subscribe to the discovery prefix (for Mosquitto: `topic readwrite <prefix>/#` in the ACL). Mosquitto acknowledges publishes its ACL denies, so LocalSky gets no error"

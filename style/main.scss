@@ -34,6 +34,7 @@
 @use "styles"; // selectable visual styles and searchable Settings
 @use "setup"; // focused, responsive setup with the shared appearance preferences
 @use "quick_run"; // one-time zone selection and server-owned manual run progress
+@use "motion"; // what moves, and why
 
 @use "utilities"; // shared fixed layout recipes
 @use "soil_probes";

@@ -11,13 +11,16 @@ use crate::persistence::SensorHistoryStore;
 use crate::ports::weather_source::WeatherField;
 use crate::weather::live_store::LiveWeatherStore;
 
-/// Two days of one reading a second.
-const MAX_READINGS: usize = 2 * 86_400;
+/// Three days of one reading a second.
+const MAX_READINGS: usize = 3 * 86_400;
 
 /// Replay the stored readings of `sources` through the live rule. Starts at
-/// yesterday's midnight: today's first reading needs one before it, and
-/// yesterday holds the reset before that. Returns how many were rebuilt; a
-/// source with no stored reading keeps what it has.
+/// the midnight before yesterday's: the rule judges a reading by the one
+/// before it, as far back as the day before. Today's first reading needs
+/// yesterday, and yesterday's first needs the day before that. Without it, a
+/// first rise just after yesterday's reset looks like an old total, and its
+/// rain moves to today. Returns how many were rebuilt; a source with no
+/// stored reading keeps what it has.
 pub async fn replay_gauge_days(
     history: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
     store: &LiveWeatherStore,
@@ -25,7 +28,7 @@ pub async fn replay_gauge_days(
     now: i64,
 ) -> usize {
     let Some((from, _)) = crate::timeutil::local_date(now)
-        .and_then(|today| today.pred_opt())
+        .and_then(|today| today.pred_opt()?.pred_opt())
         .and_then(crate::timeutil::local_day_bounds_utc)
     else {
         return 0;
@@ -196,6 +199,86 @@ mod tests {
                 "{heard} {back}: {live} live, {restarted} after a restart"
             );
         }
+    }
+
+    /// A gauge that reports only when its total changes can be silent for
+    /// hours around a reset. Whichever reading a restart comes after, the day
+    /// so far is the one of the app that kept running.
+    #[tokio::test]
+    async fn a_restart_counts_a_gauge_that_reports_on_change_the_same() {
+        // (what, readings, today's rain after the last one)
+        type Case = (&'static str, Vec<(i64, f64)>, f64);
+        let cases: Vec<Case> = vec![
+            (
+                "yesterday's first rise came just after the reset",
+                vec![
+                    (local(8, 12, 0), 0.0),
+                    (local(9, 9, 3), 0.04),
+                    (local(9, 9, 7), 0.06),
+                    (local(10, 7, 0), 0.08),
+                    (local(10, 7, 30), 0.10),
+                ],
+                0.04,
+            ),
+            (
+                "the same after a wet day whose reset report was lost",
+                vec![
+                    (local(8, 12, 0), 0.30),
+                    (local(9, 9, 3), 0.04),
+                    (local(9, 9, 7), 0.06),
+                    (local(10, 7, 0), 0.08),
+                    (local(10, 9, 30), 0.03),
+                ],
+                0.02 + 0.03,
+            ),
+            (
+                "a shower just after each of two resets",
+                vec![
+                    (local(8, 12, 0), 0.0),
+                    (local(9, 9, 2), 0.05),
+                    (local(9, 9, 6), 0.10),
+                    (local(10, 9, 4), 0.12),
+                    (local(10, 9, 20), 0.13),
+                ],
+                0.13,
+            ),
+            (
+                "one tip just after the reset, and the next a day later",
+                vec![
+                    (local(8, 12, 0), 0.0),
+                    (local(9, 9, 1), 0.01),
+                    (local(10, 8, 0), 0.02),
+                    (local(10, 8, 30), 0.03),
+                ],
+                0.02,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (what, readings, today) in cases {
+            for stop in 1..=readings.len() {
+                let (at, value) = readings[stop - 1];
+                let live = gauge_store();
+                feed(&live, &readings[..stop]);
+                let restarted = gauge_store();
+                let rows = stored(&readings[..stop]).await;
+                replay_gauge_days(rows, &restarted, &["gauge".into()], at + 60).await;
+                // The source repeats its last value when it reconnects.
+                for store in [&live, &restarted] {
+                    feed(store, &[(at + 90, value)]);
+                }
+                let running = live.snapshot().rain_in_today;
+                let replayed = restarted.snapshot().rain_in_today;
+                if (running - replayed).abs() > 1e-9 {
+                    wrong.push(format!(
+                        "{what}, stop {stop}: {running:.3} running, {replayed:.3} after a restart"
+                    ));
+                }
+                if stop == readings.len() && (running - today).abs() > 1e-9 {
+                    wrong.push(format!("{what}: {running:.3}, not {today:.3}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// The report of issue 175: the total fell at the reset, the user sets

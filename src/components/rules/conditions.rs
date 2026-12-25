@@ -11,7 +11,8 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{Button, ConfirmSheet};
+use crate::components::config_rows::{row_name, use_came_back, CameBack, DeletedRow};
+use crate::components::ui::{row_style, Button, ToastHub};
 use crate::model::IrrigationSnapshot;
 
 /// (value, label, unit) for every metric a comparison can read. `value`
@@ -86,9 +87,12 @@ fn simple_conditions(
     Some((mode, rows))
 }
 
+/// Where the rules are in the configuration.
+const RULES: &str = "/conditions/rules";
+
 fn rule_list(config: &serde_json::Value) -> Vec<serde_json::Value> {
     config
-        .pointer("/conditions/rules")
+        .pointer(RULES)
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default()
@@ -195,6 +199,125 @@ const RULE_TEMPLATES: &[RuleTemplate] = &[
     },
 ];
 
+/// The rules as they are stored, and the one way every row changes them.
+#[derive(Clone, Copy)]
+struct RuleList {
+    config: RwSignal<serde_json::Value>,
+    busy: RwSignal<bool>,
+    loading: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    editing: RwSignal<Option<usize>>,
+    toast: ToastHub,
+    came_back: CameBack,
+}
+
+impl RuleList {
+    fn rules(self) -> Vec<serde_json::Value> {
+        rule_list(&self.config.get_untracked())
+    }
+
+    /// A change can be sent: the rules are here and no other change is out.
+    fn ready(self) -> bool {
+        !(self.busy.get_untracked()
+            || self.loading.get_untracked()
+            || self.config.get_untracked().is_null())
+    }
+
+    /// Change the rules and save them.
+    fn change(self, f: impl FnOnce(&mut Vec<serde_json::Value>)) {
+        self.save(f, None);
+    }
+
+    /// Delete at once and offer to put the rule back. A rule holds nothing
+    /// that is lost on the way, so Undo restores all of it, in its place.
+    fn delete(self, idx: usize) {
+        let Some(rule) = self.rules().get(idx).cloned() else {
+            return;
+        };
+        let row = DeletedRow::new(RULES, idx, rule);
+        self.save(
+            move |rules| {
+                if idx < rules.len() {
+                    rules.remove(idx);
+                }
+            },
+            Some(row),
+        );
+    }
+
+    #[cfg(feature = "hydrate")]
+    fn put_back(self, row: DeletedRow) {
+        let Some(editing) = self.editing.try_get_untracked() else {
+            // The page is gone, its notice is not.
+            leptos::task::spawn_local(row.bring_back(self.toast, self.came_back));
+            return;
+        };
+        if !self.ready() || editing.is_some() {
+            let again = move || self.put_back(row.clone());
+            self.toast
+                .undo("Finish the rule you have open, then use Undo.", again);
+            return;
+        }
+        self.change(move |rules| row.insert_into(rules));
+    }
+
+    /// One read-modify-write for every change. With `deleted`, the notice
+    /// names the rule and carries Undo; the row leaves or comes back as a move
+    /// instead of a jump.
+    fn save(self, f: impl FnOnce(&mut Vec<serde_json::Value>), deleted: Option<DeletedRow>) {
+        if !self.ready() {
+            return;
+        }
+        let before = self.rules();
+        let mut next = before.clone();
+        f(&mut next);
+        #[cfg(feature = "hydrate")]
+        {
+            use crate::components::ui::{with_move, Move};
+            let rows_change = before.len() != next.len();
+            self.busy.set(true);
+            self.error.set(None);
+            leptos::task::spawn_local(async move {
+                match persist_rules(before, next).await {
+                    Ok((saved, outcome)) => {
+                        if rows_change {
+                            with_move(Move::Rows, move || self.config.set(saved));
+                        } else {
+                            self.config.set(saved);
+                        }
+                        match deleted {
+                            Some(row) => {
+                                let said = format!("{} deleted.", row.name());
+                                self.toast.undo(outcome.confirmation(&said), move || {
+                                    self.put_back(row.clone())
+                                });
+                            }
+                            None => self.toast.success(outcome.save_confirmation()),
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(current) = crate::components::config_client::get_config().await {
+                            self.config.set(current);
+                        }
+                        self.error
+                            .set(Some(format!("Could not confirm the rule change. {e}")));
+                    }
+                }
+                self.busy.set(false);
+            });
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (
+            next,
+            deleted,
+            self.error,
+            self.editing,
+            self.toast,
+            self.came_back,
+        );
+    }
+}
+
 #[component]
 pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let config = RwSignal::new(serde_json::Value::Null);
@@ -205,70 +328,37 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
     // None = list view; Some(idx) = editing rules[idx]; usize::MAX = new.
     let editing: RwSignal<Option<usize>> = RwSignal::new(None);
 
+    let came_back = use_came_back();
     #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
+    Effect::new(move |before: Option<u32>| {
+        use crate::components::ui::{with_move, Move};
         retry.get();
-        loading.set(true);
+        let count = came_back.count();
+        let quiet = before.is_some_and(|seen| seen != count);
+        loading.set(!quiet);
         error.set(None);
         leptos::task::spawn_local(async move {
             match crate::components::config_client::get_config().await {
+                Ok(v) if quiet => with_move(Move::Rows, move || config.set(v)),
                 Ok(v) => config.set(v),
                 Err(e) => error.set(Some(format!("Rules could not be loaded. {e}"))),
             }
             loading.set(false);
         });
+        count
     });
     #[cfg(not(feature = "hydrate"))]
     let _ = config;
 
-    // One read-modify-write for every row mutation: apply `f` to the
-    // stored rules array, then PUT the whole config. Lives on the page,
-    // not the row, so the delete confirmation can reach it too.
-    let mutate_save = move |f: &dyn Fn(&mut Vec<serde_json::Value>)| {
-        if busy.get_untracked() || loading.get_untracked() || config.get_untracked().is_null() {
-            return;
-        }
-        let before = rule_list(&config.get_untracked());
-        let mut next = before.clone();
-        f(&mut next);
-        #[cfg(feature = "hydrate")]
-        {
-            busy.set(true);
-            error.set(None);
-            let toast = crate::components::ui::use_toast();
-            leptos::task::spawn_local(async move {
-                match persist_rules(before, next).await {
-                    Ok((saved, outcome)) => {
-                        config.set(saved);
-                        toast.success(outcome.save_confirmation());
-                    }
-                    Err(e) => {
-                        if let Ok(current) = crate::components::config_client::get_config().await {
-                            config.set(current);
-                        }
-                        error.set(Some(format!("Could not confirm the rule change. {e}")));
-                    }
-                }
-                busy.set(false);
-            });
-        }
+    let list = RuleList {
+        config,
+        busy,
+        loading,
+        error,
+        editing,
+        toast: crate::components::ui::use_toast(),
+        came_back,
     };
-
-    // Delete asks through the shared ConfirmSheet instead of a native
-    // confirm(): the row stages its index and opens the sheet, the sheet's
-    // on_confirm removes the rule once the sheet has closed.
-    let pending_delete: RwSignal<Option<usize>> = RwSignal::new(None);
-    let delete_open = RwSignal::new(false);
-    let do_delete = Callback::new(move |()| {
-        if let Some(i) = pending_delete.get_untracked() {
-            mutate_save(&|arr| {
-                if i < arr.len() {
-                    arr.remove(i);
-                }
-            });
-        }
-        pending_delete.set(None);
-    });
 
     let rules_view = move || {
         let cfg = config.get();
@@ -288,29 +378,24 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
             .into_iter()
             .enumerate()
             .map(|(idx, r)| {
-                let name = r.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-                    .or_else(|| r.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
-                    .unwrap_or_else(|| "rule".to_string());
+                let name = row_name(&r).to_string();
+                let row = row_style("rule", r.get("id").and_then(|v| v.as_str()).unwrap_or(&idx.to_string()));
                 let enabled = r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                 let summary = rule_summary(&r);
                 let editable = simple_conditions(r.get("condition")).is_some();
-                let del = move |_| {
-                    pending_delete.set(Some(idx));
-                    delete_open.set(true);
-                };
+                let del = move |_| list.delete(idx);
                 let toggle = move |_| {
-                    mutate_save(&|arr| {
+                    list.change(|arr| {
                         if let Some(r) = arr.get_mut(idx) {
                             let cur = r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                             r["enabled"] = serde_json::Value::Bool(!cur);
                         }
                     });
                 };
-                let up = move |_| { mutate_save(&|arr| { if idx > 0 && idx < arr.len() { arr.swap(idx, idx - 1); } }); };
-                let down = move |_| { mutate_save(&|arr| { if idx + 1 < arr.len() { arr.swap(idx, idx + 1); } }); };
+                let up = move |_| { list.change(|arr| { if idx > 0 && idx < arr.len() { arr.swap(idx, idx - 1); } }); };
+                let down = move |_| { list.change(|arr| { if idx + 1 < arr.len() { arr.swap(idx, idx + 1); } }); };
                 view! {
-                    <li class="cond-row cond-row--rule" class:cond-row--off=!enabled>
+                    <li class="cond-row cond-row--rule" class:cond-row--off=!enabled style=row>
                         <div class="cond-row__order">
                             <button type="button" class="cond-row__arrow" aria-label="Move rule earlier" title="Evaluated sooner" on:click=up disabled=move || idx == 0 || busy.get() || editing.get().is_some()>{"\u{25B2}"}</button>
                             <button type="button" class="cond-row__arrow" aria-label="Move rule later" title="Evaluated later" on:click=down disabled=move || idx + 1 == total || busy.get() || editing.get().is_some()>{"\u{25BC}"}</button>
@@ -334,7 +419,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                             <span class="toggle-pill__opt toggle-pill__opt--off" class:is-active=!enabled>"Off"</span>
                         </button>
                         <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some() || !editable) on_click=Callback::new(move |_| editing.set(Some(idx)))>"Edit"</Button>
-                        <Button variant="danger" disabled=Signal::derive(move || busy.get() || editing.get().is_some()) on_click=Callback::new(del)>"Delete"</Button>
+                        <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some()) on_click=Callback::new(del)>"Delete"</Button>
                         </div>
                     </li>
                 }
@@ -371,7 +456,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                         let tpl = *t;
                         let add = move |_| {
                             let rule: serde_json::Value = serde_json::from_str(tpl.json).expect("template json");
-                            mutate_save(&|arr| {
+                            list.change(|arr| {
                                 let mut r = rule.clone();
                                 let base = r.get("id").and_then(|v| v.as_str()).unwrap_or("rule");
                                 let mut suffix = arr.len();
@@ -410,17 +495,6 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                     />
                 }
             })}
-
-            // Deleting a rule is destructive, so it asks first. Mounted
-            // unconditionally, outside the row loop: the sheet hides itself.
-            <ConfirmSheet
-                visible=delete_open
-                title="Delete this rule?"
-                body=Signal::derive(|| "This takes effect on the next decision.".to_string())
-                confirm_label=Signal::derive(|| "Delete".to_string())
-                danger=true
-                on_confirm=do_delete
-            />
         </section>
     }
 }

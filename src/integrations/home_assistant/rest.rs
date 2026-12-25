@@ -47,7 +47,7 @@ impl HaClient {
             .bearer_auth(&self.token)
             .send()
             .await
-            .with_context(|| format!("GET {url}"))?;
+            .with_context(|| format!("GET {}", crate::net::address::public(&url)))?;
         if !resp.status().is_success() {
             return Err(anyhow!("GET /api/states returned {}", resp.status()));
         }
@@ -72,7 +72,7 @@ impl HaClient {
             .json(data)
             .send()
             .await
-            .with_context(|| format!("POST {url}"))?;
+            .with_context(|| format!("POST {}", crate::net::address::public(&url)))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();

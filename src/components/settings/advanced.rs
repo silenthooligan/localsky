@@ -1,12 +1,14 @@
 // SettingsAdvanced. Nerd mode toggle + kiosk mode toggle + source
-// freshness + rollback snapshot list + demo mode display.
+// freshness + earlier versions + backup + the raw configuration.
 
 use crate::components::ui::DiagnosticDetails;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
+use super::config_history::ConfigHistory;
+use super::page::{FormDraft, SettingsPage};
 use crate::app::NerdMode;
-use crate::components::ui::{ConfirmSheet, HelpHint, Panel, Toggle};
+use crate::components::ui::{ConfirmSheet, Panel, Toggle};
 
 // The bundle waiting on the restore confirm, between the file pick and
 // the answer. Only the wasm build ever holds one; the SSR build compiles
@@ -30,8 +32,30 @@ pub fn SettingsAdvanced() -> impl IntoView {
     let readonly = RwSignal::new(false);
     let update_check = RwSignal::new(false);
     let update_status: RwSignal<UpdateStatus> = RwSignal::new(UpdateStatus::Idle);
-    let demo_mode_active = RwSignal::new(false);
-    let snapshots = RwSignal::new(Vec::<SnapshotRow>::new());
+    let toml = RwSignal::new(String::new());
+    // Read the file again: another version became the configuration.
+    let toml_retry = RwSignal::new(0u32);
+    let toml_form = FormDraft::new(move || toml.get());
+    // The server refused a save that both drops a zone key and adds one,
+    // because that is what a zone rename looks like from its side and a
+    // zone's slug keys its history, its Home Assistant entities and its
+    // retained MQTT topics. Its own prose shows in the bar, and the editor
+    // offers the one answer to it: these are two unrelated zones.
+    let zone_key_refused = RwSignal::new(false);
+    let save_toml = move |allow_zone_key_change: bool| {
+        #[cfg(feature = "hydrate")]
+        toml_form.save(move |body| async move {
+            let answer = save_raw_toml(body, allow_zone_key_change).await;
+            zone_key_refused.set(matches!(answer, Err(SaveRawError::ZoneKeyRenamed(_))));
+            match answer {
+                Ok(()) => Ok(crate::voice::SAVED_NEEDS_RESTART),
+                Err(SaveRawError::ZoneKeyRenamed(why)) => Err(why),
+                Err(SaveRawError::Other(why)) => Err(format!("Not saved: {why}")),
+            }
+        });
+        #[cfg(not(feature = "hydrate"))]
+        let _ = allow_zone_key_change;
+    };
     let restore_msg = RwSignal::new(String::new());
     let restore_input = NodeRef::<leptos::html::Input>::new();
     // A restore is destructive, so the file pick asks before it uploads.
@@ -176,113 +200,49 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 update_status.set(UpdateStatus::Idle);
             }
         });
-        // Fetch current config + snapshot list on mount.
-        Effect::new(move |_| {
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(demo) = fetch_demo_mode().await {
-                    demo_mode_active.set(demo);
-                }
-            });
-        });
     }
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Advanced"<HelpHint topic="advanced"/></h1>
-                <p class="settings-page__subtitle">
-                    "Device preferences, source status, and maintenance."
-                </p>
-            </header>
-
-            <section class="settings-band">
-                <header class="settings-band__head">
-                    <h2 class="settings-band__title">"This device"</h2>
-                    <p class="settings-band__sub">
-                        "Preferences saved on this browser."
-                    </p>
-                </header>
-
-            <Panel title="Nerd mode".to_string()>
-                <Toggle
-                    checked=nerd_mode
-                    label="Show detailed readings and watering math".to_string()
-                    helptext="Adds soil estimates, water-use calculations, and rule checks.".to_string()
-                />
+        <SettingsPage
+            title="Advanced"
+            help="advanced"
+            intro="Switches for this device, the state of your sources, backups and the configuration file."
+        >
+            <Panel title="This device">
+                <div class="settings-rows">
+                    <Toggle
+                        checked=nerd_mode
+                        label="Nerd mode"
+                        helptext="Shows soil estimates, the watering math and every rule check."
+                    />
+                    <Toggle
+                        checked=readonly
+                        label="Kiosk mode"
+                        helptext="Hides the watering and editing controls, for a shared screen."
+                    />
+                    <div>
+                        <Toggle
+                            checked=update_check
+                            label="Check for new releases"
+                            helptext="Asks localsky.io once a day. The request carries this device's address and nothing else."
+                        />
+                        <UpdateStatusLine status=update_status/>
+                    </div>
+                </div>
             </Panel>
 
-            <Panel title="Kiosk mode".to_string()>
-                <Toggle
-                    checked=readonly
-                    label="Hide destructive controls on this device".to_string()
-                    helptext="For shared screens. Hides watering and editing controls.".to_string()
-                />
-            </Panel>
-
-            <div id="source-freshness"><Panel title="Source freshness".to_string()>
+            <div id="source-freshness"><Panel title="Source freshness">
                 <SourceStatusList/>
             </Panel></div>
 
-            <Panel title="Update check".to_string()>
-                <Toggle
-                    checked=update_check
-                    label="Check for new LocalSky releases".to_string()
-                    helptext="Checks localsky.io once a day for a newer version. That request shows this device's IP to that server and sends nothing else. This device only.".to_string()
-                />
-                <UpdateStatusLine status=update_status/>
-            </Panel>
-            </section>
+            <ConfigHistory on_restored=Callback::new(move |()| toml_retry.update(|n| *n += 1))/>
 
-            <section class="settings-band settings-band--danger">
-                <header class="settings-band__head">
-                    <h2 class="settings-band__title">"Maintenance"</h2>
-                    <p class="settings-band__sub">
-                        "Backups and configuration for this LocalSky instance."
-                    </p>
-                </header>
-
-            <Panel title="Demo mode".to_string()>
-                <p class="settings-page__subtitle" class:u-m0=true>
-                    {move || if demo_mode_active.get() {
-                        "Active. All controller actions are recorded but not fired; weather data is simulated."
-                    } else {
-                        "Inactive. To enable, set LOCALSKY_DEMO=1 in the container env or features.demo_mode = true in /data/localsky.toml."
-                    }}
+            <div id="backup"><Panel title="Backup and restore">
+                <p class="settings-note">
+                    "A backup holds the configuration and the history, not the push keys. Restoring one replaces what is here and needs a restart."
                 </p>
-            </Panel>
-
-            <Panel title="Configuration history".to_string()>
-                <p class="settings-page__subtitle" class:u-mb4=true>
-                    "The last 20 saved configurations."
-                </p>
-                <Show
-                    when=move || !snapshots.get().is_empty()
-                    fallback=|| view! {
-                        <p class="settings-page__subtitle" class:u-m0=true>
-                            "No snapshots yet. The first save records version 1."
-                        </p>
-                    }
-                >
-                    <ul class="setup-source-list">
-                        {move || snapshots.get().into_iter().map(|s| view! {
-                            <li>
-                                <strong>{format!("v{}", s.version)}</strong>
-                                " applied "
-                                {format_epoch(s.applied_at_epoch)}
-                                {s.note.map(|n| format!(", {n}"))}
-                            </li>
-                        }).collect_view()}
-                    </ul>
-                </Show>
-            </Panel>
-
-            <div id="backup"><Panel title="Backup and restore".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Download your configuration and history. Restoring replaces existing data and requires a restart. Instance identity and push keys are not included."
-                </p>
-                <div class="settings-form-actions" style="justify-content:flex-start; gap: var(--space-2)">
-                    <crate::components::ui::Button variant="secondary" size="sm"  class="setup-footer__btn" href="/api/v1/backup" download=true>
+                <div class="settings-actions">
+                    <crate::components::ui::Button variant="secondary" size="sm" href="/api/v1/backup" download=true>
                         "Download backup"
                     </crate::components::ui::Button>
                     <crate::components::ui::Button variant="secondary" size="sm"
@@ -297,19 +257,24 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 {move || {
                     let m = restore_msg.get();
                     (!m.is_empty()).then(|| view! {
-                        <p class="settings-page__subtitle" style="margin: 0.5rem 0 0">{m}</p>
+                        <p class="settings-note" role="status">{m}</p>
                     })
                 }}
-            </Panel>
+            </Panel></div>
 
-            </div>
-            <Panel title="Raw TOML editor".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Edit the complete configuration. Changes are validated on save. This editor displays stored secrets."
+            <Panel title="Raw TOML editor">
+                <p class="settings-note">
+                    "The whole configuration file, stored passwords and keys included. It is checked before it is saved."
                 </p>
-                <RawTomlEditor/>
+                <RawTomlEditor text=toml form=toml_form retry=toml_retry/>
+                {move || (zone_key_refused.get() && !toml_form.problem().get().is_empty()).then(|| view! {
+                    <div class="settings-actions">
+                        <crate::components::ui::Button variant="secondary" on_click=Callback::new(move |_| save_toml(true))>
+                            "These are unrelated zones, save anyway"
+                        </crate::components::ui::Button>
+                    </div>
+                })}
             </Panel>
-            </section>
 
             // Always mounted; hidden until the file picker stages a bundle.
             // Its Restore button is the only path to the upload.
@@ -325,22 +290,11 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 danger=true
                 on_confirm=do_restore
             />
-        </div>
-    }
-}
-
-#[derive(Clone)]
-struct SnapshotRow {
-    version: u32,
-    applied_at_epoch: i64,
-    note: Option<String>,
-}
-
-fn format_epoch(epoch: i64) -> String {
-    use chrono::{Local, TimeZone};
-    match Local.timestamp_opt(epoch, 0).single() {
-        Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
-        None => format!("epoch {epoch}"),
+            {toml_form.bar(
+                Callback::new(move |()| save_toml(false)),
+                move |text| toml.set(text),
+            )}
+        </SettingsPage>
     }
 }
 
@@ -389,7 +343,7 @@ fn SourceStatusList() -> impl IntoView {
                 } else {
                     "Loading source freshness…"
                 };
-                view! { <p class="settings-page__subtitle" class:u-m0=true>{msg}</p> }
+                view! { <p class="settings-note">{msg}</p> }
             }
         >
             <ul class="source-status-list">
@@ -401,10 +355,9 @@ fn SourceStatusList() -> impl IntoView {
 
 #[component]
 fn SourceStatusRowView(row: SourceStatusRow) -> impl IntoView {
-    use chrono::Utc;
     let label = row.label;
     let age_s = if row.last_epoch > 0 {
-        (Utc::now().timestamp() - row.last_epoch).max(0)
+        (crate::timefmt::now_epoch() - row.last_epoch).max(0)
     } else {
         i64::MAX
     };
@@ -457,29 +410,25 @@ fn UpdateStatusLine(status: RwSignal<UpdateStatus>) -> impl IntoView {
     view! {
         <div>
             {move || match status.get() {
-                UpdateStatus::Idle => view! {
-                    <p class="settings-page__subtitle" class:u-m0=true>
-                        "Enable the toggle above to check for updates."
-                    </p>
-                }.into_any(),
+                UpdateStatus::Idle => ().into_any(),
                 UpdateStatus::Checking => view! {
-                    <p class="settings-page__subtitle" class:u-m0=true>
-                        "Checking GitHub..."
+                    <p class="settings-note">
+                        "Looking for a newer release."
                     </p>
                 }.into_any(),
                 UpdateStatus::UpToDate { current, latest } => view! {
-                    <p class="settings-page__subtitle" class:u-m0=true>
+                    <p class="settings-note">
                         {format!("LocalSky v{current} is the latest release (GitHub: v{latest}).")}
                     </p>
                 }.into_any(),
                 UpdateStatus::Available { current, latest, url } => view! {
-                    <p class="settings-page__subtitle" class:u-m0=true>
+                    <p class="settings-note">
                         {format!("Update available: v{latest} (running v{current}). ")}
-                        <a href=url target="_blank" rel="noopener">"Release notes ->"</a>
+                        <a href=url target="_blank" rel="noopener">"Release notes"</a>
                     </p>
                 }.into_any(),
                 UpdateStatus::Error(e) => view! {
-                    <p class="settings-page__subtitle" class:u-m0=true>
+                    <p class="settings-note">
                         {format!("Update check failed: {e}")}
                     </p>
                 }.into_any(),
@@ -504,7 +453,7 @@ async fn fetch_update_status() -> Result<UpdateStatus, String> {
                     ts.parse::<i64>(),
                     serde_json::from_str::<CachedUpdate>(&json).ok(),
                 ) {
-                    let now = chrono::Utc::now().timestamp();
+                    let now = crate::timefmt::now_epoch();
                     if now - ts < 24 * 3600 {
                         return Ok(parsed.into_status());
                     }
@@ -566,10 +515,7 @@ async fn fetch_update_status() -> Result<UpdateStatus, String> {
     // Persist for the cache window.
     if let Some(win) = web_sys::window() {
         if let Ok(Some(storage)) = win.local_storage() {
-            let _ = storage.set_item(
-                "update_check_at",
-                &chrono::Utc::now().timestamp().to_string(),
-            );
+            let _ = storage.set_item("update_check_at", &crate::timefmt::now_epoch().to_string());
             let cached = CachedUpdate::from_status(&status);
             if let Ok(json) = serde_json::to_string(&cached) {
                 let _ = storage.set_item("update_check_result", &json);
@@ -742,19 +688,6 @@ async fn fetch_source_status() -> Result<Vec<SourceStatusRow>, ()> {
     Ok(rows)
 }
 
-/// Read `features.demo_mode` off the shared config client. A non-2xx
-/// answer is an Err (the caller keeps the "inactive" default) rather than
-/// an error body decoded as if it were the config.
-#[cfg(feature = "hydrate")]
-async fn fetch_demo_mode() -> Result<bool, String> {
-    let val = crate::components::config_client::get_config().await?;
-    Ok(val
-        .get("features")
-        .and_then(|f| f.get("demo_mode"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false))
-}
-
 // ------------------------------------------------------------
 // Raw TOML editor.
 //
@@ -762,27 +695,6 @@ async fn fetch_demo_mode() -> Result<bool, String> {
 // renders in a textarea, PUTs back as text/plain. Server-side validates
 // (TOML parse + schema invariants) before writing.
 // ------------------------------------------------------------
-
-// Variants are only constructed from the hydrate branch; SSR build sees
-// them as dead because the Effect + spawn_local block is cfg-gated.
-#[derive(Clone, PartialEq)]
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
-enum RawSaveState {
-    Idle,
-    Loading,
-    Saving,
-    Saved,
-    Error(String),
-    /// The server refused a save that both drops a zone key and adds one,
-    /// because that is what a zone rename looks like from its side and a
-    /// zone's slug keys its history, its Home Assistant entities and its
-    /// retained MQTT topics. Carries the server's own prose so the operator
-    /// can affirm two genuinely unrelated zones without leaving the editor.
-    /// Before this, the refusal named a query flag this editor had no way to
-    /// send. The retry re-reads the textarea rather than replaying a stored
-    /// body, so an edit made while the message is up is what gets saved.
-    NeedsZoneKeyConfirm(String),
-}
 
 /// Pull the readable half out of an `ApiError` body, falling back to the
 /// raw text when it is not the shape we expect. The status span used to
@@ -805,73 +717,38 @@ fn api_error_parts(body: &str) -> (Option<String>, String) {
 }
 
 #[component]
-fn RawTomlEditor() -> impl IntoView {
-    let text = RwSignal::new(String::new());
-    let state: RwSignal<RawSaveState> = RwSignal::new(RawSaveState::Idle);
-
+fn RawTomlEditor(
+    text: RwSignal<String>,
+    form: FormDraft<String>,
+    retry: RwSignal<u32>,
+) -> impl IntoView {
+    // Why the file could not be read. With nothing loaded the form has
+    // nothing to save, so an empty editor never goes over the real file.
+    let load_error = RwSignal::new(None::<String>);
     #[cfg(feature = "hydrate")]
-    {
-        // Toast handle captured at component scope; the load task runs
-        // detached, where context lookup isn't reliable.
-        let toast = crate::components::ui::use_toast();
-        // Initial load on mount.
-        Effect::new(move |_| {
-            state.set(RawSaveState::Loading);
-            wasm_bindgen_futures::spawn_local(async move {
-                match fetch_raw_toml().await {
-                    Ok(s) => {
-                        text.set(s);
-                        state.set(RawSaveState::Idle);
-                    }
-                    Err(e) => {
-                        state.set(RawSaveState::Error(format!("load: {e}")));
-                        toast.error(format!("Couldn't load localsky.toml: {e}"));
-                    }
-                }
-            });
-        });
-    }
-
-    // `allow_zone_key_change` is the operator affirming that a dropped key
-    // and a new one are two unrelated zones, not one renamed. Only the
-    // confirm button below passes true.
-    let run_save = move |allow_zone_key_change: bool| {
-        let body = text.get_untracked();
-        state.set(RawSaveState::Saving);
-        #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        retry.track();
         wasm_bindgen_futures::spawn_local(async move {
-            match save_raw_toml(body, allow_zone_key_change).await {
-                Ok(_) => state.set(RawSaveState::Saved),
-                Err(SaveRawError::ZoneKeyRenamed(detail)) => {
-                    state.set(RawSaveState::NeedsZoneKeyConfirm(detail))
+            match fetch_raw_toml().await {
+                Ok(s) => {
+                    text.set(s);
+                    form.loaded();
+                    load_error.set(None);
                 }
-                Err(SaveRawError::Other(e)) => state.set(RawSaveState::Error(e)),
+                Err(e) => load_error.set(Some(e)),
             }
         });
-        #[cfg(not(feature = "hydrate"))]
-        let _ = (body, allow_zone_key_change);
-    };
-    let on_save = move |_| run_save(false);
-
-    let status_class = move || match state.get() {
-        RawSaveState::Saved => "raw-toml-status is-ok",
-        RawSaveState::Error(_) | RawSaveState::NeedsZoneKeyConfirm(_) => "raw-toml-status is-err",
-        _ => "raw-toml-status",
-    };
-    let status_text = move || match state.get() {
-        RawSaveState::Idle => String::new(),
-        RawSaveState::Loading => "loading…".to_string(),
-        RawSaveState::Saving => "saving…".to_string(),
-        RawSaveState::Saved => crate::voice::SAVED_NEEDS_RESTART.to_string(),
-        RawSaveState::Error(e) => format!("error: {e}"),
-        // The server's own prose, which already explains what a zone slug
-        // holds and why renaming one is not recoverable.
-        RawSaveState::NeedsZoneKeyConfirm(detail) => detail,
-    };
+    });
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (form, retry);
 
     view! {
+        {move || load_error.get().map(|e| view! {
+            <p class="setup-result setup-result--err" role="alert">{format!("The file could not be read: {e}")}</p>
+        })}
         <textarea
             class="raw-toml-textarea"
+            hidden=move || load_error.get().is_some()
             spellcheck="false"
             autocomplete="off"
             on:input=move |ev| {
@@ -880,31 +757,6 @@ fn RawTomlEditor() -> impl IntoView {
             }
             prop:value=move || text.get()
         />
-        <div class="raw-toml-actions">
-            <crate::components::ui::Button
-    variant="primary"
-    size="md"
-    on_click=Callback::new(on_save)
-    disabled=Signal::derive(move || matches!(state.get(), RawSaveState::Saving | RawSaveState::Loading))>
-                "Save"
-            </crate::components::ui::Button>
-            // Only rendered on the one refusal an operator can legitimately
-            // answer. Keeps the guard's friction (they still have to affirm)
-            // while making it answerable from the editor that was refused.
-            {move || {
-                matches!(state.get(), RawSaveState::NeedsZoneKeyConfirm(_)).then(|| {
-                    view! {
-                        <button
-                            class="btn"
-                            on:click=move |_| run_save(true)
-                        >
-                            "These are unrelated zones, save anyway"
-                        </button>
-                    }
-                })
-            }}
-            <span class=status_class>{status_text}</span>
-        </div>
     }
 }
 
@@ -917,8 +769,13 @@ async fn fetch_raw_toml() -> Result<String, String> {
     // An error body (auth page, JSON error) must not land in the
     // textarea, where saving it back would clobber the real config.
     if !resp.ok() {
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("{} {}", resp.status(), detail));
+        let status = resp.status();
+        let (_, detail) = api_error_parts(&resp.text().await.unwrap_or_default());
+        return Err(if detail.trim().is_empty() {
+            format!("the server answered {status}")
+        } else {
+            detail
+        });
     }
     resp.text().await.map_err(|e| e.to_string())
 }

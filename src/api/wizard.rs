@@ -57,6 +57,7 @@
 //     probe.
 // The owner-setup path for a genuine fresh install is untouched by both.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
@@ -71,6 +72,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tower_http::limit::RequestBodyLimitLayer;
 
+use crate::api::secret_address;
 use crate::auth::middleware::client_ip_parts;
 use crate::auth::RequestIdentity;
 use crate::config::wizard::{WizardDraft, WizardError, WizardStore};
@@ -247,7 +249,7 @@ impl FromRequestParts<WizardApiState> for ProbeGuard {
 /// (AuthMode::Disabled), the draft GET was an unauthenticated cleartext
 /// leak of any secret typed into earlier wizard steps. The setup UI loads
 /// the whole draft on mount and PUTs it back wholesale on each step, so
-/// `put_draft` round-trips the sentinel via unredact_secrets against the
+/// `put_draft` round-trips the sentinel via secret_address against the
 /// stored draft, leaving the happy path (and the just-fixed license +
 /// notification persistence) unchanged.
 async fn get_draft(State(s): State<WizardApiState>) -> impl IntoResponse {
@@ -289,7 +291,7 @@ async fn put_draft(
     // Restore any redacted secret in `config` from the stored draft so a
     // wholesale PUT of a draft that was fetched (and therefore redacted)
     // does not persist the literal sentinel as the secret. Mirrors
-    // put_config's unredact + leftover-sentinel guard exactly.
+    // put_config's address rule + leftover-sentinel guard exactly.
     let store = s.draft_store.clone();
     let load_store = store.clone();
     let original_draft = tokio::task::spawn_blocking(move || load_store.load()).await;
@@ -332,7 +334,10 @@ async fn put_draft(
         }
     }
     if let (Some(cfg), Some(orig)) = (candidate.get_mut("config"), original_cfg.as_ref()) {
-        crate::api::config::unredact_secrets(cfg, orig);
+        let moved = secret_address::restore_config(cfg, orig, &HashMap::new());
+        if !moved.is_empty() {
+            return secret_address::refuse(&moved);
+        }
     }
     // Reject any sentinel that had no stored counterpart (a brand-new
     // secret left as the placeholder), so it is never saved as the literal
@@ -609,7 +614,7 @@ async fn resolve_probe_entry_secrets(
     s: &WizardApiState,
     entry: crate::config::schema::ControllerEntry,
 ) -> Result<crate::config::schema::ControllerEntry, Box<Response>> {
-    use crate::api::config::{remaining_sentinels, unredact_secrets};
+    use crate::api::config::remaining_sentinels;
 
     let mut entry_json = match serde_json::to_value(&entry) {
         Ok(v) => v,
@@ -622,8 +627,9 @@ async fn resolve_probe_entry_secrets(
     }
 
     // A stored controller entry with the same id (live config first, wizard
-    // draft second) supplies the real secret values. The FIRST stored entry
-    // found is also the transport-pinning authority below.
+    // draft second) supplies the real secret values, each only at the address
+    // it was saved with. The entry that supplied them is also the
+    // transport-pinning authority below.
     let stored_entry_json = |controllers: serde_json::Value| -> Option<serde_json::Value> {
         controllers.as_array().and_then(|arr| {
             arr.iter()
@@ -632,10 +638,19 @@ async fn resolve_probe_entry_secrets(
         })
     };
     let mut pin_source: Option<serde_json::Value> = None;
+    let mut moved = Vec::new();
+    let mut restore = |entry_json: &mut serde_json::Value, stored: &serde_json::Value| {
+        moved.extend(secret_address::restore(
+            "controllers",
+            entry_json,
+            stored,
+            &HashMap::new(),
+        ));
+    };
     if let Ok(cfg) = s.config_store.load().await {
         if let Ok(v) = serde_json::to_value(&cfg.controllers) {
             if let Some(stored) = stored_entry_json(v) {
-                unredact_secrets(&mut entry_json, &stored);
+                restore(&mut entry_json, &stored);
                 pin_source = Some(stored);
             }
         }
@@ -647,16 +662,19 @@ async fn resolve_probe_entry_secrets(
         if let Ok(Ok(draft)) = tokio::task::spawn_blocking(move || store.load()).await {
             if let Ok(v) = serde_json::to_value(&draft.config.controllers) {
                 if let Some(stored) = stored_entry_json(v) {
-                    unredact_secrets(&mut entry_json, &stored);
-                    if pin_source.is_none() {
-                        pin_source = Some(stored);
-                    }
+                    restore(&mut entry_json, &stored);
+                    pin_source = Some(stored);
                 }
             }
         }
     }
     leftover.clear();
     remaining_sentinels(&entry_json, "$", &mut leftover);
+    if !leftover.is_empty() && !moved.is_empty() {
+        return Err(Box::new(transport_mismatch(&secret_address::moved_fields(
+            &moved,
+        ))));
+    }
     if !leftover.is_empty() {
         // Boxed: Response is large and Ok is the overwhelmingly common
         // path (clippy::result_large_err).
@@ -682,21 +700,7 @@ async fn resolve_probe_entry_secrets(
         let mut mismatched = Vec::new();
         pin_transport_fields(&mut entry_json, stored, "$", &mut mismatched);
         if !mismatched.is_empty() {
-            return Err(Box::new(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(ApiError {
-                        error: "transport_field_mismatch".into(),
-                        detail: Some(format!(
-                            "this controller's stored secret is only sent to its saved address, \
-                             and the probe changed {}. Save the address change first, or re-enter \
-                             the secret to probe a different address",
-                            mismatched.join(", ")
-                        )),
-                    }),
-                )
-                    .into_response(),
-            ));
+            return Err(Box::new(transport_mismatch(&mismatched.join(", "))));
         }
     }
 
@@ -704,6 +708,20 @@ async fn resolve_probe_entry_secrets(
         Ok(resolved) => Ok(resolved),
         Err(_) => Ok(entry),
     }
+}
+
+fn transport_mismatch(changed: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError {
+            error: "transport_field_mismatch".into(),
+            detail: Some(format!(
+                "this controller's stored secret is only sent to its saved address, and the \
+                 probe changed {changed}. Re-enter the secret to use a different address"
+            )),
+        }),
+    )
+        .into_response()
 }
 
 async fn post_test_controller(
@@ -839,12 +857,72 @@ struct TestLlmBody {
     pub llm: crate::config::schema::LlmConfig,
 }
 
+/// The setup form holds a saved key, and a login in the address, as the
+/// placeholder. The test uses the saved value of the draft, else that of the
+/// configuration, and only at the address it was saved with.
+async fn resolve_llm_secrets(
+    s: &WizardApiState,
+    llm: crate::config::schema::LlmConfig,
+) -> Result<crate::config::schema::LlmConfig, Box<Response>> {
+    let placeholder_left = |v: &serde_json::Value| {
+        let mut left = Vec::new();
+        crate::api::config::remaining_sentinels(v, "$", &mut left);
+        !left.is_empty()
+    };
+    let mut sent = match serde_json::to_value(&llm) {
+        Ok(v) if placeholder_left(&v) => v,
+        _ => return Ok(llm),
+    };
+    let store = s.draft_store.clone();
+    let draft = tokio::task::spawn_blocking(move || store.load()).await;
+    let saved = [
+        draft.ok().and_then(Result::ok).and_then(|d| d.config.llm),
+        s.config_store.load().await.ok().and_then(|c| c.llm),
+    ];
+    let mut moved = Vec::new();
+    for saved in saved.iter().flatten() {
+        if let Ok(saved) = serde_json::to_value(saved) {
+            moved.extend(secret_address::restore(
+                "llm",
+                &mut sent,
+                &saved,
+                &HashMap::new(),
+            ));
+        }
+    }
+    if placeholder_left(&sent) {
+        let error = if moved.is_empty() {
+            "unmatched_redacted_secret"
+        } else {
+            "transport_field_mismatch"
+        };
+        return Err(Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    error: error.into(),
+                    detail: Some(
+                        "No saved key or login belongs to this address. Enter it again to test."
+                            .into(),
+                    ),
+                }),
+            )
+                .into_response(),
+        ));
+    }
+    Ok(serde_json::from_value(sent).unwrap_or(llm))
+}
+
 async fn post_test_llm(
     _guard: ProbeGuard,
-    State(_s): State<WizardApiState>,
+    State(s): State<WizardApiState>,
     Json(body): Json<TestLlmBody>,
 ) -> impl IntoResponse {
-    let provider = match crate::runtime::build_llm_from(&body.llm).await {
+    let llm = match resolve_llm_secrets(&s, body.llm).await {
+        Ok(llm) => llm,
+        Err(resp) => return *resp,
+    };
+    let provider = match crate::runtime::build_llm_from(&llm).await {
         Some(p) => p,
         None => {
             return (
@@ -1980,6 +2058,100 @@ mod draft_redaction_tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         // And nothing got written.
         assert!(s.draft_store.load().is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The draft follows the rule of the saved configuration: a secret is not
+    /// put back beside another address, and a refusal changes nothing.
+    #[tokio::test]
+    async fn put_draft_keeps_a_secret_at_its_address() {
+        let dir = std::env::temp_dir().join(format!(
+            "localsky-wizard-test-{}-address",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = state_in(&dir);
+        s.draft_store.save(&draft_with_secret()).unwrap();
+        let before = std::fs::read(dir.join("wizard-draft.json")).unwrap();
+
+        let mut candidate = body_json(get_draft(State(s.clone())).await.into_response()).await;
+        // With the reference expanded, the second address names the saved
+        // server. The draft keeps and uses what is written.
+        std::env::set_var("LOCALSKY_TEST_DRAFT_PATH", "/x");
+        for elsewhere in [
+            "http://elsewhere:8123",
+            "http://ha.local:8123${LOCALSKY_TEST_DRAFT_PATH}@elsewhere:8123",
+        ] {
+            candidate["config"]["sources"][0]["config"]["base_url"] = elsewhere.into();
+            let resp = put_draft(State(s.clone()), Json(candidate.clone()))
+                .await
+                .into_response();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{elsewhere}");
+            let answer = body_json(resp).await;
+            assert_eq!(answer["error"], "secret_address_changed");
+            assert!(answer["detail"].as_str().unwrap().contains("bearer_token"));
+            assert_eq!(
+                std::fs::read(dir.join("wizard-draft.json")).unwrap(),
+                before
+            );
+        }
+
+        candidate["config"]["sources"][0]["config"]["bearer_token"] = "typed".into();
+        let resp = put_draft(State(s.clone()), Json(candidate))
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The model test uses the saved key at the saved address only. The setup
+    /// form holds the placeholder, which is no key.
+    #[tokio::test]
+    async fn a_model_test_uses_the_saved_key_at_its_address() {
+        let dir =
+            std::env::temp_dir().join(format!("localsky-wizard-test-{}-llm", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = state_in(&dir);
+        let llm = |base_url: &str, api_key: &str| -> LlmConfig {
+            serde_json::from_value(serde_json::json!({
+                "provider": "openai_compat",
+                "config": { "base_url": base_url, "model": "m", "api_key": api_key } }))
+            .unwrap()
+        };
+        let hidden = crate::api::config::SECRET_REDACTED_SENTINEL;
+        let here = "http://192.0.2.40:8080/v1";
+        let refused = |r: Result<LlmConfig, Box<Response>>| r.expect_err("refused");
+
+        let resp = refused(resolve_llm_secrets(&s, llm(here, hidden)).await);
+        assert_eq!(body_json(*resp).await["error"], "unmatched_redacted_secret");
+
+        let mut cfg = Config::default();
+        cfg.llm = Some(llm(here, "saved-key"));
+        s.config_store.save(&cfg).await.unwrap();
+        let kept = resolve_llm_secrets(&s, llm(here, hidden)).await.unwrap();
+        let LlmProviderKind::OpenaiCompat(kept) = kept.provider else {
+            panic!("expected openai_compat");
+        };
+        assert_eq!(kept.api_key.as_deref(), Some("saved-key"));
+
+        // With the reference expanded, the second address names the saved
+        // server. The test sends to what is written.
+        std::env::set_var("LOCALSKY_TEST_LLM_PATH", "/x");
+        for elsewhere in [
+            "http://192.0.2.41:8080/v1",
+            "http://192.0.2.40:8080${LOCALSKY_TEST_LLM_PATH}@192.0.2.41:8080/v1",
+        ] {
+            let resp = refused(resolve_llm_secrets(&s, llm(elsewhere, hidden)).await);
+            assert_eq!(
+                body_json(*resp).await["error"],
+                "transport_field_mismatch",
+                "{elsewhere}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -164,7 +164,7 @@ const EPOCH_MAX_BEHIND_S: i64 = 24 * 60 * 60;
 /// A row whose time is outside the window is dropped whole. A row missing
 /// a SENSOR is still an observation, just short a reading.
 fn epoch_at(slot: Option<&serde_json::Value>) -> Option<i64> {
-    usable_epoch(slot, crate::timefmt::now_epoch())
+    usable_epoch(slot, chrono::Utc::now().timestamp())
 }
 
 /// `epoch_at` against an explicit clock, so the window is testable
@@ -340,7 +340,7 @@ mod tests {
     /// stamps fresh and the freeze gate skips the whole yard on.
     #[test]
     fn a_null_slot_decodes_as_no_reading_not_as_zero() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         let obs = ObsSt::from_array(&row_at(
             t,
             ",0.18,0.22,0.27,144,6,1017.57,null,null,328,0.03,3,0.0,0,0,0,2.41,1",
@@ -362,7 +362,7 @@ mod tests {
     /// Freezing mornings exist, and calm minutes are the common case.
     #[test]
     fn a_reported_zero_stays_a_reading() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         let obs = ObsSt::from_array(&row_at(t, ",0,0,0,0,6,1013,0,0,0,0,0,0,0,0,0,0,1"))
             .expect("a row with a time is an observation");
         assert_eq!(obs.air_temp_c, Some(0.0));
@@ -375,7 +375,7 @@ mod tests {
     /// absent rather than zero, the same as an explicit null.
     #[test]
     fn a_truncated_row_is_absent_past_its_end() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         let obs = ObsSt::from_array(&row_at(t, ",0.18,0.22")).expect("decodes");
         assert_eq!(obs.wind_avg_mps, Some(0.22));
         assert_eq!(obs.air_temp_c, None);
@@ -387,7 +387,7 @@ mod tests {
     /// has no usable one is not an observation and is dropped whole.
     #[test]
     fn a_row_without_a_usable_time_is_rejected() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         assert!(ObsSt::from_array(&row("[]")).is_none());
         assert!(ObsSt::from_array(&row("[null,0.18,0.22]")).is_none());
         assert!(RapidWindOb::from_array(&row("[null,2.0,180]")).is_none());
@@ -405,7 +405,7 @@ mod tests {
     /// integer at the end of the range.
     #[test]
     fn a_time_that_could_never_go_stale_is_not_a_time() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         assert!(ObsSt::from_array(&row("[1e300,0.18,0.22]")).is_none());
         assert!(ObsSt::from_array(&row("[9223372036854775807,0.18,0.22]")).is_none());
         assert!(ObsSt::from_array(&row_at(t + EPOCH_MAX_AHEAD_S + 60, ",0.18,0.22")).is_none());
@@ -422,7 +422,7 @@ mod tests {
     /// total is the reading that waters.
     #[test]
     fn a_zero_or_ancient_time_is_not_a_time() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         assert!(ObsSt::from_array(&row("[0,0.18,0.22]")).is_none());
         assert!(ObsSt::from_array(&row("[-1,0.18,0.22]")).is_none());
         assert!(ObsSt::from_array(&row_at(t - EPOCH_MAX_BEHIND_S - 60, ",0.18,0.22")).is_none());
@@ -464,7 +464,7 @@ mod tests {
     /// sample is a real 0 m/s, so a null one cannot borrow its value.
     #[test]
     fn a_rapid_wind_sample_reports_absence_rather_than_calm() {
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
         let missing = RapidWindOb::from_array(&row_at(t, ",null,null")).expect("decodes");
         assert_eq!(missing.speed_mps, None, "a null sample is not a calm one");
         assert_eq!(missing.direction_deg, None);

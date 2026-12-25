@@ -1,5 +1,6 @@
 import visualDemo from "./fixtures/visual-demo.json";
 import { test, expect, Page } from "@playwright/test";
+import { LIVE, live, liveFrom, startEmpty } from "./fixtures/live";
 
 // Run against an isolated configured demo/fresh-install instance. All writes,
 // including vendor scans, are intercepted; no action can reach a valve.
@@ -24,6 +25,7 @@ const config = {
 async function fixture(page: Page, restartReasons?: string[]) {
   const writes: any[] = [];
   let irrigation: any = null;
+  await startEmpty(page);
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1/", "/api/");
@@ -34,7 +36,7 @@ async function fixture(page: Page, restartReasons?: string[]) {
     }
     if (path === "/api/sensors/soil") return route.fulfill({ json: [] });
     if (path === "/api/irrigation/soil-invite") return route.fulfill({ json: { eligible: false } });
-    if (path === "/api/irrigation/stream") {
+    if (path === "/api/live/stream") {
       if (!irrigation) {
         const response = await page.request.get("/api/v1/irrigation/snapshot");
         irrigation = await response.json();
@@ -49,8 +51,7 @@ async function fixture(page: Page, restartReasons?: string[]) {
           last_run_epoch: 0, bucket_mm: null,
         }];
       }
-      return route.fulfill({ contentType: "text/event-stream",
-        body: `event: snapshot\ndata: ${JSON.stringify(irrigation)}\n\n` });
+      return route.fulfill(live({ irrigation }));
     }
     if (!["GET", "HEAD"].includes(request.method())) {
       writes.push(request.postDataJSON());
@@ -226,7 +227,7 @@ test("Irrigation explains the recorded morning and uses water need instead of we
         water_need: "No water needed", depletion_mm: 0, depletion_range_mm: [0, 1], trigger_mm: 10, capacity_mm: 20,
         demand_mm: 3, demand_source: "forecast_et0", model: "soil", session_capped: false }] }],
   };
-  await page.route("**/api/irrigation/stream", route => route.fulfill({ contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` }));
+  await page.route(LIVE, route => route.fulfill(live({ irrigation: snapshot })));
   await page.route("**/api/irrigation/history?days=2", route => route.fulfill({ json: {
     from_epoch: 0, to_epoch: now.getTime() / 1000, runs: [], daily: [{ date_local: "2026-09-12",
       epoch: Date.parse("2026-09-12T10:00:00Z") / 1000, kind: "scheduled_legacy",
@@ -305,7 +306,7 @@ test("All months restores older runs and the daily log includes waterless mornin
   await expect(page.locator(".hist-panel").first()).toContainText("old garden");
   await page.getByRole("group", { name: "History view" }).getByRole("button", { name: "Daily log", exact: true }).click();
   const daily = page.locator(".daily-log");
-  await daily.locator("summary").filter({ hasText: "2026-09-12" }).click();
+  await daily.locator("summary").filter({ hasText: "Saturday, Sep 12" }).click();
   await expect(daily).toContainText("Recent measured rain filled the root zone");
   expect(requests.filter(value => value === "0").length).toBeGreaterThanOrEqual(2);
   expect(writes).toEqual([]);
@@ -350,9 +351,8 @@ async function sourceFixture(page: Page, source: any) {
     if (path === "/api/irrigation/snapshot" && req.method() === "GET") {
       return route.fulfill({ json: irrigation });
     }
-    if (path === "/api/irrigation/stream" && req.method() === "GET") {
-      return route.fulfill({ contentType: "text/event-stream",
-        body: `event: snapshot\ndata: ${JSON.stringify(irrigation)}\n\n` });
+    if (path === "/api/live/stream" && req.method() === "GET") {
+      return route.fulfill(live({ irrigation }));
     }
     if (path === "/api/config/source_catalog" && req.method() === "GET") {
       return route.fulfill({ json: { lat: 51.5, lon: -0.1, cloud_sources: [] } });
@@ -545,11 +545,6 @@ test("watering sessions group cycles and observations across midnight without in
     row(null, start + 45000, 60),
   ];
   const responses: Record<string, any> = visualDemo.responses;
-  const streams: Record<string, string> = {
-    "/api/stream": "/api/snapshot",
-    "/api/irrigation/stream": "/api/irrigation/snapshot",
-    "/api/forecast/stream": "/api/forecast/snapshot",
-  };
   await page.clock.setFixedTime(new Date(visualDemo.now));
   await page.route("**/api/**", async route => {
     const request = route.request();
@@ -563,12 +558,9 @@ test("watering sessions group cycles and observations across midnight without in
       return route.fulfill({ json: { from_epoch: start - 86400, to_epoch: start + 86400, runs } });
     }
     const key = path + url.search;
-    const response = responses[streams[key] ?? key];
+    if (key === "/api/live/stream") return route.fulfill(liveFrom(responses));
+    const response = responses[key];
     if (response === undefined) return route.continue();
-    if (streams[key]) return route.fulfill({
-      contentType: "text/event-stream",
-      body: "event: snapshot\ndata: " + JSON.stringify(response) + "\n\n",
-    });
     return route.fulfill({ json: response });
   });
   await page.goto("/history", { waitUntil: "domcontentloaded" });
@@ -615,6 +607,32 @@ test("restore bundle picker works from the keyboard and cancel does not upload",
 });
 
 
+test("an earlier configuration is listed, and going back to it asks first", async ({ page }) => {
+  await fixture(page);
+  const asked: any[] = [];
+  let kept = [
+    { ts: 1780000100, applied_at_epoch: 1780000100, schema_version: 4, note: null },
+    { ts: 1780000000, applied_at_epoch: 1780000000, schema_version: 4, note: null },
+  ];
+  await page.route("**/api/v1/config/snapshots", (route) => route.fulfill({ json: { snapshots: kept } }));
+  await page.route("**/api/v1/config/rollback", (route) => {
+    asked.push(route.request().postDataJSON());
+    kept = [{ ts: 1780000200, applied_at_epoch: 1780000200, schema_version: 4, note: null }, ...kept];
+    return route.fulfill({ json: { ok: true, restored_ts: 1780000000, restart_required: false, restart_reasons: [] } });
+  });
+  await open(page, "/settings/advanced");
+
+  const rows = page.locator(".quiet-list__row");
+  await expect(rows).toHaveCount(2);
+  await rows.last().getByRole("button", { name: /^Go back to / }).click();
+  const dialog = page.getByRole("dialog", { name: "Go back to this configuration?" });
+  await expect(dialog).toBeVisible();
+  expect(asked).toEqual([]);
+  await dialog.getByRole("button", { name: "Go back", exact: true }).click();
+  await expect(rows).toHaveCount(3);
+  expect(asked).toEqual([{ ts: 1780000000 }]);
+});
+
 test("Wind distinguishes measured average from estimated fallback and keeps details open", async ({ page }, testInfo) => {
   let modeled = false;
   let empty = false;
@@ -628,7 +646,7 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
       return route.fulfill({ status: 409, json: { error: "No writes in wind review" } });
     }
     const responses = visualDemo.responses as Record<string, any>;
-    if (["/api/irrigation/snapshot", "/api/irrigation/stream"].includes(path)) {
+    if (["/api/irrigation/snapshot", "/api/live/stream"].includes(path)) {
       const snap = structuredClone(responses["/api/irrigation/snapshot"]);
       snap.last_refresh_epoch = 1789089400;
       snap.current_weather = { wind_mph: {
@@ -639,7 +657,7 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
       if (empty) snap.current_weather = {};
       if (path.endsWith("stream")) {
         deliveries++;
-        return route.fulfill({ contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n` });
+        return route.fulfill(live({ irrigation: snap }));
       }
       return route.fulfill({ json: snap });
     }

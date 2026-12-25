@@ -23,16 +23,23 @@ use {
     crate::weather::rain_reset::{rain_since, GaugeMark, FALL_EPSILON_IN},
     arc_swap::ArcSwap,
     std::collections::{HashMap, VecDeque},
-    std::sync::{Arc, Mutex},
+    std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     tokio::sync::watch,
 };
 
 /// One immutable snapshot of every value the dashboard renders. Rebuilt on
 /// each Tempest packet and atomically swapped into the store. Cheap to
 /// clone (it's `Arc`-wrapped before any client touches it).
+///
+/// Inside the store a reading nobody has reported is 0. As served it is
+/// unknown: NaN here, `null` on the wire (`mask_unreported`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub last_packet_epoch: i64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub air_temp_f: f64,
     #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub feels_like_f: f64,
@@ -40,28 +47,45 @@ pub struct Snapshot {
     pub dew_point_f: f64,
     #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub wet_bulb_f: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub rh_pct: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub pressure_inhg: f64,
     pub pressure_trend_inhg: Vec<(i64, f64)>,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub wind_lull_mph: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub wind_avg_mph: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub wind_gust_mph: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub wind_dir_deg: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub rapid_wind_mph: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub rapid_wind_dir: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub illuminance_lx: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub uv_index: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub solar_w_m2: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub rain_in_last_min: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub rain_in_today: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub rain_intensity_in_hr: f64,
     /// Reference evapotranspiration today (mm). From a source that reports ET0
     /// directly (HA-passthrough `et0today` / MQTT `et0_today` / Open-Meteo) or
     /// the native ET0 engine. 0.0 = unknown (engine falls back).
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub et0_today: f64,
     /// Instantaneous flow (US gpm) from a flow meter on a controller or a
     /// standalone pulse meter, plus cumulative flow today (US gal).
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub flow_gpm: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub flow_total_gal_today: f64,
     /// Probability of precipitation (%) from a forecast source's current step.
     /// `None` until a configured source actually provides Pop: a bare 0 here
@@ -98,7 +122,9 @@ pub struct Snapshot {
     /// last strike ages out.
     pub last_strike_distance_mi: Option<f64>,
     pub last_strike_epoch: Option<i64>,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub battery_v: f64,
+    #[serde(deserialize_with = "crate::weather::derived::deserialize_optional_reading")]
     pub battery_pct: f64,
     pub station_serial: String,
     pub hub_serial: String,
@@ -225,6 +251,61 @@ impl Snapshot {
     /// hydrate-side hero consults it).
     pub fn has_any_reading(&self) -> bool {
         self.last_packet_epoch > 0 || !self.source_label.is_empty()
+    }
+
+    /// Every plain numeric reading, with the name the store records its
+    /// owner under. One missing from this list would be served as 0 when
+    /// nobody reports it; `no_reading_is_served_as_zero_by_default` checks.
+    fn readings_mut(&mut self) -> [(&'static str, &mut f64); 20] {
+        [
+            ("air_temp_f", &mut self.air_temp_f),
+            ("rh_pct", &mut self.rh_pct),
+            ("pressure_inhg", &mut self.pressure_inhg),
+            ("wind_lull_mph", &mut self.wind_lull_mph),
+            ("wind_avg_mph", &mut self.wind_avg_mph),
+            ("wind_gust_mph", &mut self.wind_gust_mph),
+            ("wind_dir_deg", &mut self.wind_dir_deg),
+            ("rapid_wind_mph", &mut self.rapid_wind_mph),
+            ("rapid_wind_dir", &mut self.rapid_wind_dir),
+            ("illuminance_lx", &mut self.illuminance_lx),
+            ("uv_index", &mut self.uv_index),
+            ("solar_w_m2", &mut self.solar_w_m2),
+            ("rain_in_last_min", &mut self.rain_in_last_min),
+            ("rain_in_today", &mut self.rain_in_today),
+            ("rain_intensity_in_hr", &mut self.rain_intensity_in_hr),
+            ("et0_today", &mut self.et0_today),
+            ("flow_gpm", &mut self.flow_gpm),
+            ("flow_total_gal_today", &mut self.flow_total_gal_today),
+            ("battery_v", &mut self.battery_v),
+            // Computed from the voltage, so it is known when that is.
+            ("battery_v", &mut self.battery_pct),
+        ]
+    }
+
+    /// Every unknown reading as the 0 it was before API 2.8.0, for the pages
+    /// that were opened before it.
+    pub fn zero_unknowns(&mut self) {
+        for (_, value) in self.readings_mut() {
+            if value.is_nan() {
+                *value = 0.0;
+            }
+        }
+    }
+
+    /// A snapshot in which nobody has reported anything: every reading is
+    /// unknown. The page draws this until the first live update arrives, on
+    /// the server and in the browser alike.
+    pub fn unreported() -> Self {
+        let mut snap = Self {
+            feels_like_f: f64::NAN,
+            dew_point_f: f64::NAN,
+            wet_bulb_f: f64::NAN,
+            ..Self::default()
+        };
+        for (_, value) in snap.readings_mut() {
+            *value = f64::NAN;
+        }
+        snap
     }
 
     /// State-of-charge curve for the Tempest's lithium-titanate (LTO)
@@ -444,6 +525,9 @@ pub struct LiveWeatherStore {
     /// locked independently, never nested) so the display map never perturbs the
     /// hot arbitration path.
     field_provenance: Mutex<HashMap<&'static str, String>>,
+    /// Set by `store`: the snapshot arrived whole, so all of it was reported
+    /// and `field_provenance` cannot say otherwise.
+    stored_whole: AtomicBool,
     /// PER-FIELD user overrides: snapshot-field key -> the writer LABEL the
     /// operator pinned to own that field (its config id), installed from
     /// `config.field_source_overrides`. Empty (the
@@ -611,6 +695,7 @@ impl LiveWeatherStore {
             fill_owners: Mutex::new(HashMap::new()),
             flow_samples: Mutex::new((None, None)),
             field_provenance: Mutex::new(HashMap::new()),
+            stored_whole: AtomicBool::new(false),
             field_overrides: ArcSwap::from(Arc::new(HashMap::new())),
             field_override_seen: Mutex::new(HashMap::new()),
             field_chains: ArcSwap::from(Arc::new(HashMap::new())),
@@ -634,6 +719,21 @@ impl LiveWeatherStore {
             }
         }
         out
+    }
+
+    /// Make every reading no source has ever reported unknown, in a copy that
+    /// is about to be served. The store's own zeros stay: they are how the
+    /// merge starts, and the engine asks the owner maps, not the number.
+    pub fn mask_unreported(&self, served: &mut Snapshot) {
+        if self.stored_whole.load(Ordering::Relaxed) {
+            return;
+        }
+        let reported = self.field_provenance.lock().unwrap();
+        for (key, value) in served.readings_mut() {
+            if !reported.contains_key(key) {
+                *value = f64::NAN;
+            }
+        }
     }
 
     pub fn flow_readout(&self, now: i64) -> crate::model::FlowReadout {
@@ -962,7 +1062,7 @@ impl LiveWeatherStore {
             let mut snap = (*prev).clone();
             snap.rain_today_suspect_source = None;
             snap.rain_today_suspect_epoch = None;
-            self.store(snap);
+            self.publish(snap);
         }
         changed
     }
@@ -1048,7 +1148,7 @@ impl LiveWeatherStore {
             snap.rain_today_day_ordinal = day;
             snap.rain_today_suspect_source = fell_at.map(|_| source.to_string());
             snap.rain_today_suspect_epoch = fell_at;
-            self.store(snap);
+            self.publish(snap);
         }
         true
     }
@@ -1092,6 +1192,12 @@ impl LiveWeatherStore {
     /// the bus. Real readings arrive through `apply_source_fields` so the
     /// rolling buffers and the ownership maps stay accurate.
     pub fn store(&self, snap: Snapshot) {
+        self.stored_whole.store(true, Ordering::Relaxed);
+        self.publish(snap);
+    }
+
+    /// Put `snap` in place and tell everyone who listens.
+    fn publish(&self, snap: Snapshot) {
         let arc = Arc::new(snap);
         self.current.store(arc.clone());
         let _ = self.tx.send(arc);
@@ -1503,6 +1609,9 @@ impl LiveWeatherStore {
                     // The minute and its integrated total must have the
                     // same owner; a backup gauge cannot overwrite either.
                     if let Some(total) = accumulated_today_in {
+                        // It competes under the day's total; that it was
+                        // reported at all is its own fact.
+                        prov_keys.push("rain_in_last_min");
                         snap.rain_in_last_min = v;
                         snap.rain_in_today = total;
                         snap.rain_today_day_ordinal = local_day_ordinal(at_epoch);
@@ -2162,6 +2271,25 @@ mod rain_day_tests {
         // Back to midnight: the gauge's own total is taken as given.
         store.set_rain_resets(HashMap::new());
         assert!((total(&store, at + 120, 0.50) - 0.50).abs() < 1e-9);
+    }
+
+    /// Saving a gauge's reset time rewrites the snapshot, and says nothing
+    /// about the readings nobody has.
+    #[test]
+    fn a_saved_reset_time_leaves_the_unknown_readings_unknown() {
+        let store = nine_oclock_store();
+        let start = local_epoch(2026, 6, 10, 12, 0);
+        for minute in 0..240 {
+            let value = if minute & 1 == 0 { 0.02 } else { 0.0 };
+            total(&store, start + minute * 60, value);
+        }
+        assert!(store.snapshot().rain_today_suspect_source.is_some());
+        store.set_rain_resets(HashMap::from([("gauge".to_string(), 11 * 60)]));
+        assert_eq!(store.snapshot().rain_today_suspect_source, None);
+        let mut served = (*store.snapshot()).clone();
+        store.mask_unreported(&mut served);
+        assert!(served.air_temp_f.is_nan());
+        assert!((served.rain_in_today - 0.02).abs() < 1e-9);
     }
 
     /// Back to midnight on a rainy day: LocalSky's rebuilt total is above the

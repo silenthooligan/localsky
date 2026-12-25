@@ -213,6 +213,32 @@ for (const width of [1440, 390]) {
       await expect(line(page)).toHaveText(ALL);
     });
 
+    test("Download CSV asks for the range the page shows", async ({ page, baseURL }) => {
+      await history(page, baseURL!);
+      const link = page.getByRole("link", { name: "Download CSV", exact: true });
+      const range = page.getByRole("group", { name: "Run log range" });
+      const days = async () => new URL((await link.getAttribute("href"))!, baseURL).searchParams.get("days");
+      // It opens with All: the most the route gives.
+      expect(await days()).toBe("3650");
+      for (const [name, asked] of [["30d", "30"], ["7d", "7"], ["90d", "90"], ["All", "3650"]]) {
+        await range.getByRole("button", { name, exact: true }).click();
+        await expect.poll(days).toBe(asked);
+      }
+      // A month: back to its first day.
+      const month = page.getByLabel("Jump to a month");
+      await month.selectOption((await month.locator("option").nth(3).getAttribute("value"))!);
+      await expect.poll(async () => Number(await days())).toBeLessThan(65);
+      expect(Number(await days())).toBeGreaterThan(28);
+      // The file is what the link names.
+      await range.getByRole("button", { name: "30d", exact: true }).click();
+      await expect.poll(days).toBe("30");
+      const file = await page.request.get((await link.getAttribute("href"))!);
+      expect(file.headers()["content-type"]).toContain("text/csv");
+      const stamps = (await file.text()).trim().split("\n").slice(1).map((l) => Date.parse(l.split(",")[0]));
+      expect(stamps.length).toBeGreaterThan(0);
+      expect(Math.min(...stamps)).toBeGreaterThan(Date.now() - 31 * 86_400_000);
+    });
+
     test("printing covers every day of the range, and the short page comes back", async ({ page, baseURL }) => {
       test.setTimeout(60_000);
       // Added before the page's own listener, which puts the short page back. A
@@ -278,6 +304,7 @@ for (const width of [1440, 390]) {
 
       const day = rows.nth(shown - 5);
       const date = await day.locator("time").innerText();
+      const key = await day.locator("time").getAttribute("datetime");
       await day.locator("summary").click();
       const sessions = day.getByRole("link", { name: "View this day's sessions →", exact: true });
       await day.evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
@@ -285,7 +312,7 @@ for (const width of [1440, 390]) {
       const y = await scrollY(page);
       expect(y).toBeGreaterThan(900);
       await sessions.evaluate((e: HTMLElement) => e.click());
-      await expect(page).toHaveURL(new RegExp(`date=${date}`));
+      await expect(page).toHaveURL(new RegExp(`date=${key}`));
       await expect(days(page)).toHaveCount(1);
       await page.goBack();
       await expect(rows.filter({ hasText: date })).toBeInViewport();

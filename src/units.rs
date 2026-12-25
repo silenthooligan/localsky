@@ -128,7 +128,7 @@ mod tests {
         if name.ends_with("_tests.rs") {
             return String::new();
         }
-        crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap())
+        crate::engine::clock::code_only(&crate::engine::clock::without_tests(&src))
     }
 
     /// One definition per conversion: no adapter, engine module or view

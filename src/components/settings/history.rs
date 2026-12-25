@@ -1,7 +1,8 @@
 use leptos::prelude::*;
 
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, ConfirmSheet, FormField, Panel, SkeletonRows};
+use super::page::{FormDraft, SettingsPage};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{ConfirmSheet, FormField, Panel, SkeletonRows};
 
 fn days(value: &str) -> Result<u32, String> {
     value
@@ -33,9 +34,11 @@ pub fn SettingsHistory() -> impl IntoView {
     let original = RwSignal::new(None::<(u32, u32)>);
     let load_error = RwSignal::new(None::<String>);
     let retry = RwSignal::new(0u32);
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+    let form = FormDraft::new(move || (sensor_days.get(), run_days.get()));
+    let fill = move |(sensor, runs): (String, String)| {
+        sensor_days.set(sensor);
+        run_days.set(runs);
+    };
     let confirm_open = RwSignal::new(false);
     let pending = RwSignal::new(None::<(u32, u32)>);
 
@@ -48,8 +51,8 @@ pub fn SettingsHistory() -> impl IntoView {
                 .and_then(|v| limits(&v));
             match result {
                 Ok((sensor, runs)) => {
-                    sensor_days.set(sensor.to_string());
-                    run_days.set(runs.to_string());
+                    fill((sensor.to_string(), runs.to_string()));
+                    form.loaded();
                     original.set(Some((sensor, runs)));
                     load_error.set(None);
                 }
@@ -65,50 +68,25 @@ pub fn SettingsHistory() -> impl IntoView {
         let (Some(next), Some(previous)) = (pending.get(), original.get()) else {
             return;
         };
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
-        leptos::task::spawn_local(async move {
-            let result = async {
-                let mut config = crate::components::config_client::get_config().await?;
-                if limits(&config)? != previous {
-                    return Err(
-                        "Retention changed in another session. Reload before saving.".to_string(),
-                    );
-                }
-                config["persistence"]["retention_days"] = serde_json::json!(next.0);
-                config["persistence"]["runs_retention_days"] = serde_json::json!(next.1);
-                crate::components::config_client::put_config(&config).await
+        form.save(move |_| async move {
+            let mut config = crate::components::config_client::get_config().await?;
+            if limits(&config)? != previous {
+                return Err(
+                    "Retention changed in another session. Reload before saving.".to_string(),
+                );
             }
-            .await;
-            match result {
-                Ok(outcome) => {
-                    original.set(Some(next));
-                    result_ok.set(true);
-                    result_msg.set(outcome.save_confirmation().to_string());
-                }
-                Err(e) => {
-                    result_ok.set(false);
-                    result_msg.set(e);
-                }
-            }
-            saving.set(false);
-            pending.set(None);
+            config["persistence"]["retention_days"] = serde_json::json!(next.0);
+            config["persistence"]["runs_retention_days"] = serde_json::json!(next.1);
+            let outcome = crate::components::config_client::put_config(&config).await?;
+            original.set(Some(next));
+            Ok(outcome.save_confirmation())
         });
         #[cfg(not(feature = "hydrate"))]
-        {
-            let _ = (next, previous);
-            saving.set(false);
-        }
+        let _ = (next, previous);
     });
 
-    let save = move |_| {
-        if saving.get() {
-            return;
-        }
+    let on_save = Callback::new(move |()| {
         let Some(previous) = original.get() else {
             return;
         };
@@ -121,50 +99,37 @@ pub fn SettingsHistory() -> impl IntoView {
                     do_save.run(());
                 }
             }
-            Err(e) => {
-                result_ok.set(false);
-                result_msg.set(e);
-            }
+            Err(e) => form.fail(e),
         }
-    };
+    });
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"History retention"</h1>
-                <p class="settings-page__subtitle">"Choose how long LocalSky keeps your data. These limits apply to this instance."</p>
-            </header>
+        <SettingsPage title="History retention" intro="How long LocalSky keeps your data.">
             <Show when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=retry/> }>
                 <Show when=move || original.get().is_some() fallback=|| view! { <SkeletonRows count=3/> }>
-                    <Panel title="Keep history".to_string()>
-                        <p class="settings-page__subtitle">"Use 0 to keep forever. Shorter limits permanently remove older records during cleanup."</p>
-                        <FormField label="Sensor readings (days)" helptext="Temperature, rain, wind, and other raw readings. Default: 90 days.">
+                    <Panel title="Keep history">
+                        <p class="settings-note">"0 keeps everything. A shorter limit deletes the older records for good; only a backup brings them back."</p>
+                        <FormField label="Sensor readings (days)" helptext="Temperature, rain, wind and the other raw readings.">
                             <input class="ui-input" type="number" min="0" max="4294967295" step="1" required
                                 prop:value=move || sensor_days.get() on:input=move |ev| sensor_days.set(event_target_value(&ev))/>
                         </FormField>
-                        <FormField label="Watering history (days)" helptext="Run and skip records and decision details. Default: forever. Keep at least 365 days for yearly comparisons.">
+                        <FormField label="Watering history (days)" helptext="Runs, skips and the reasons for them. Comparing years needs at least 365.">
                             <input class="ui-input" type="number" min="0" max="4294967295" step="1" required
                                 prop:value=move || run_days.get() on:input=move |ev| run_days.set(event_target_value(&ev))/>
                         </FormField>
-                        <p class="settings-page__subtitle">"Sensor cleanup runs hourly as readings arrive; watering cleanup runs daily. Changes need no restart. Deleted records cannot be recovered without a backup."</p>
                         <a href="/api/v1/backup" download>"Download a backup"</a>
                     </Panel>
-                    <div class="settings-actions">
-                        <Button variant="primary" disabled=Signal::derive(move || saving.get())
-                            on_click=Callback::new(save)>{move || if saving.get() { "Saving…" } else { "Save retention" }}</Button>
-                    </div>
                 </Show>
             </Show>
-            <SettingsResult result_msg result_ok/>
             <ConfirmSheet visible=confirm_open title="Shorten history retention?"
                 body=Signal::derive(move || {
                     let Some((sensor, runs)) = pending.get() else { return String::new(); };
                     let describe = |v| if v == 0 { "forever".to_string() } else { format!("{v} days") };
                     format!("Keep sensor readings for {} and watering history for {}. Older records will be permanently deleted during cleanup. Download a backup first if you need them.", describe(sensor), describe(runs))
                 }) confirm_label=Signal::derive(|| "Save shorter limits".to_string()) danger=true on_confirm=do_save/>
-        </div>
+            {form.bar(on_save, fill)}
+        </SettingsPage>
     }
 }
 

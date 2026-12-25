@@ -1,22 +1,11 @@
-// Settings UI components.
-//
-// Shipped:
-//   home.rs   - section list with 9 navigable sections
-//   theme.rs  - preset picker (dark/light/auto/hc); persists to localStorage
-//
-// Planned (Phase 10 follow-up):
-//   location.rs        - lat/lon/elevation/timezone via /api/config
-//   sources.rs         - per-source editor with Test
-//   controllers.rs     - per-controller editor with Test + Scan + Stop
-//   zones.rs           - per-zone editor (calibration modal, Kc preview)
-//   llm.rs             - provider picker + test prompt
-//   notifications.rs   - Web Push + MQTT + ntfy + Slack
-//   units.rs           - imperial / metric / custom per-field
-//   advanced.rs        - nerd mode, rollback snapshots
+// The settings pages. `page.rs` is the frame every one of them stands in, on
+// its own route (/settings/<key>) and in the shell's pane (`home.rs`,
+// /settings?section=<key>); a new page starts from it.
 
 pub mod account;
 pub mod advanced;
 pub mod cloud_weather;
+mod config_history;
 pub mod data_sources;
 pub mod devices;
 pub mod engine;
@@ -27,8 +16,10 @@ pub mod home;
 pub mod home_assistant;
 pub mod llm;
 pub mod location;
+pub(crate) mod notification_permission;
 pub(crate) mod notification_test;
 pub mod notifications;
+pub mod page;
 pub mod pwa_notifications;
 pub mod radar;
 pub mod restrictions;
@@ -106,6 +97,7 @@ pub use home_assistant::SettingsHomeAssistant;
 pub use llm::SettingsLlm;
 pub use location::SettingsLocation;
 pub use notifications::SettingsNotifications;
+pub use page::SettingsPage;
 pub use radar::SettingsRadar;
 pub use restrictions::SettingsRestrictions;
 pub use schedules::SettingsSchedules;

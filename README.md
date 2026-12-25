@@ -10,7 +10,6 @@
 <p align="center">
 <a href="https://github.com/silenthooligan/localsky/releases/latest"><img src="https://img.shields.io/github/v/release/silenthooligan/localsky?label=release" alt="Latest release"></a>
 <a href="https://github.com/silenthooligan/localsky/actions/workflows/ci.yml"><img src="https://github.com/silenthooligan/localsky/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="https://github.com/silenthooligan/localsky/releases/latest"><img src="https://img.shields.io/github/v/release/silenthooligan/localsky?label=release" alt="Latest release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="Apache 2.0 license"></a>
 </p>
 
@@ -20,11 +19,14 @@ Run it on your own server, NAS, Raspberry Pi, or Home Assistant OS. Use your exi
 
 **New in 1.2**
 
-- A calmer interface. Settings for Devices and Notifications are in full view, with no closed sections to hunt through.
-- **Send test notification** for ntfy and Slack, with the result right below the button.
+- Pages open with their readings in them, also on a slow phone. The app is about half the download.
+- A calmer interface. Every settings page has the same frame, nothing hides in closed sections, and a deleted rule comes back with **Undo**.
+- **Send test notification** for this device, ntfy and Slack, with the result right below the button.
 - Encrypted MQTT, and [your own certificate authority](https://localsky.io/docs/notifications) for every encrypted connection LocalSky opens.
 - Rain gauges that [reset at a set time](https://localsky.io/docs/sources), such as 09:00, count each calendar day right.
-- The radar is drawn over the map again, and its loop keeps playing while you move around.
+- The radar is drawn over the map again, and its loop keeps playing while you move around. Your server keeps the radar's pictures, so several devices no longer use up the source's request limit. In Australia, the Bureau of Meteorology's own radar is a source of its own.
+- A reading no source reports is unknown, on the pages and in Home Assistant. It is never shown as 0.
+- A saved password, token or key goes only to the server it was saved for.
 
 [Release notes](https://github.com/silenthooligan/localsky/releases/latest)
 

@@ -4,11 +4,13 @@ import type { Page } from "@playwright/test";
 // The routes that calm.spec.ts and in-view.spec.ts both walk, and how to open
 // one: hydrated, fonts in, and the height at rest.
 
-const SETTINGS = [
+export const SETTINGS = [
   "devices", "sensors", "zones", "home-assistant", "location", "skip-rules",
   "engine", "restrictions", "schedules", "llm", "account", "notifications",
   "units", "radar", "theme", "help", "history", "advanced",
 ];
+// The bare routes the app itself links to; each is the pane's page on its own.
+const LINKED = ["zones", "skip-rules", "engine", "devices", "location", "restrictions", "notifications"];
 const SETUP = [
   "welcome", "location", "sources", "controllers", "zones", "rules", "sensors",
   "llm", "notifications", "account", "review",
@@ -18,6 +20,7 @@ export const PAGES = [
   "/zones/back_yard", "/simulator", "/rules", "/history", "/sensors",
   "/settings", ...SETTINGS.map((s) => `/settings?section=${s}`),
   "/settings?section=devices&view=services", "/settings?section=devices&view=priority",
+  "/settings?section=data-sources", ...LINKED.map((s) => `/settings/${s}`),
   ...SETUP.map((s) => `/setup/${s}`), "/login", "/about",
 ];
 

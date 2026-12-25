@@ -24,21 +24,18 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
+use super::page::SettingsPage;
+use crate::components::config_rows::{sanitize_name, ConfigRows};
 use crate::components::settings_ui::{
     BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsResult,
 };
 use crate::components::ui::{
-    Button, ConfirmSheet, FormField, HelpHint, Panel, SegmentedControl, Sheet, SheetVariant, Toggle,
+    row_style, Button, ConfirmSheet, FormField, Panel, SegmentedControl, Sheet, SheetVariant,
+    SkeletonRows, Toggle,
 };
 
-/// Replace em-dashes, en-dashes, and the Latin-1-decoded UTF-8 mojibake
-/// of either with a plain hyphen so old toml entries written before the
-/// `feedback_no_em_dashes` rule still render legibly.
-fn sanitize_name(raw: &str) -> String {
-    raw.replace(['\u{2014}', '\u{2013}'], "-")
-        .replace("\u{00e2}\u{0080}\u{0094}", "-")
-        .replace("\u{00e2}\u{0080}\u{0093}", "-")
-}
+/// Where the schedules are in the configuration.
+const LIST: &str = "/manual_schedules";
 
 /// Config key for the per-schedule weather waiver. Named once so the
 /// checkbox that writes it and the list badge that reads it cannot drift
@@ -103,7 +100,8 @@ fn waiver_effect_line(waived: bool) -> &'static str {
 
 #[component]
 pub fn SettingsSchedules() -> impl IntoView {
-    let config_json = RwSignal::new(serde_json::Value::Null);
+    let rows = ConfigRows::new(None);
+    let config_json = rows.config;
 
     let add_open = RwSignal::new(false);
     let editing_id: RwSignal<Option<String>> = RwSignal::new(None);
@@ -139,73 +137,29 @@ pub fn SettingsSchedules() -> impl IntoView {
         open
     });
 
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
-
-    // Commit-immediately: every add / edit / delete persists on its own (no more
-    // "Add to list -> Save all changes" two-step that lost work on navigation).
-    let persist = Callback::new(move |()| {
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        let cfg = config_json.get();
-        #[cfg(feature = "hydrate")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                match crate::components::config_client::put_config(&cfg)
-                    .await
-                    .map(|_| ())
-                {
-                    Ok(()) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = cfg;
+    rows.load(move |cfg| {
+        // The form starts on the first zone, and keeps the one that was picked.
+        if new_zone.with_untracked(String::is_empty) {
+            if let Some(slug) = cfg
+                .get("zones")
+                .and_then(|z| z.as_object())
+                .and_then(|m| m.keys().next())
+            {
+                new_zone.set(slug.clone());
+            }
         }
     });
 
-    #[cfg(feature = "hydrate")]
-    {
-        Effect::new(move |_| {
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(cfg) = crate::components::config_client::get_config().await {
-                    // Pre-select the first zone in cfg.zones for the form's
-                    // zone picker; falls back to empty if no zones yet.
-                    if let Some(slug) = cfg
-                        .get("zones")
-                        .and_then(|z| z.as_object())
-                        .and_then(|m| m.keys().next().cloned())
-                    {
-                        new_zone.set(slug);
-                    }
-                    config_json.set(cfg);
-                }
-            });
-        });
-        // The scroll-into-view that used to live here is gone with the
-        // panel it chased: the form opened below the list, so it could
-        // open somewhere off screen. A drawer opens where it opens.
-    }
-
     let schedules_view = move || {
         let cfg = config_json.get();
+        if cfg.is_null() {
+            // Not here yet, or refused: the line under the list says why.
+            return rows
+                .result_msg
+                .with(String::is_empty)
+                .then(|| view! { <li><SkeletonRows count=2/></li> })
+                .into_any();
+        }
         let arr = cfg
             .get("manual_schedules")
             .and_then(|v| v.as_array())
@@ -218,8 +172,7 @@ pub fn SettingsSchedules() -> impl IntoView {
                     <span class="settings-list__text">
                         <span class="settings-list__label">"No manual schedules configured"</span>
                         <span class="settings-list__helptext">
-                            "Smart irrigation runs on the mornings the weekly water balance says a zone still needs water. "
-                            "Add a manual schedule below to fire a zone at a fixed weekday + time instead."
+                            "LocalSky waters on the mornings a zone needs it. Add a schedule for a zone that runs at a fixed time instead."
                         </span>
                     </span>
                 </li>
@@ -234,7 +187,6 @@ pub fn SettingsSchedules() -> impl IntoView {
                     <ScheduleCard
                         id=id
                         schedule=s
-                        config_json=config_json
                         new_id=new_id
                         new_name=new_name
                         new_zone=new_zone
@@ -247,7 +199,7 @@ pub fn SettingsSchedules() -> impl IntoView {
                         new_ignore_weather=new_ignore_weather
                         editing_id=editing_id
                         add_open=add_open
-                        persist=persist
+                        rows=rows
                     />
                 })
             })
@@ -256,33 +208,13 @@ pub fn SettingsSchedules() -> impl IntoView {
     };
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Manual schedules"<HelpHint topic="schedules"/></h1>
-                <p class="settings-page__subtitle">
-                    "Fire a zone at a fixed weekday + time, on top of (or instead of) "
-                    "the smart-irrigation auto-mode. Watering restrictions apply to "
-                    "manual schedules just like they do to smart runs: a blocked "
-                    "dispatch logs a skip row with the rule's reason."
-                </p>
-                <p class="settings-page__subtitle" class:u-mt2=true>
-                    <strong>"Override"</strong>
-                    " (default) replaces the smart engine for the zone: on the days this "
-                    "schedule covers, smart watering will not run for that zone at all. "
-                    "The zone card says so too. "
-                    <strong>"Floor"</strong>
-                    " fires the manual run AND lets smart add runs on top when the "
-                    "weekly budget calls for more."
-                </p>
-            </header>
-
-            <Panel title="Configured schedules".to_string()>
-                <ul class="settings-card-list">{schedules_view}</ul>
-                <crate::components::ui::Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
-
-                    class="setup-footer__btn setup-footer__btn--primary u-mt4"
-
+        <SettingsPage
+            title="Manual schedules"
+            help="schedules"
+            intro="Runs at a fixed day and time, beside the watering LocalSky plans itself."
+        >
+            <Panel title="Configured schedules" badge=view! {
+                <Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
                     on_click=Callback::new(move |_| {
                         let now_open = add_open.get();
                         add_open.set(!now_open);
@@ -303,15 +235,17 @@ pub fn SettingsSchedules() -> impl IntoView {
                     {move || {
                         if add_open.get() {
                             if editing_id.get().is_some() {
-                                "× Cancel edit"
+                                "Cancel edit"
                             } else {
-                                "× Cancel add"
+                                "Cancel add"
                             }
                         } else {
                             "+ Add schedule"
                         }
                     }}
-                </crate::components::ui::Button>
+                </Button>
+            }.into_any()>
+                <ul class="settings-card-list">{schedules_view}</ul>
             </Panel>
 
             <Sheet
@@ -336,14 +270,12 @@ pub fn SettingsSchedules() -> impl IntoView {
                     new_ignore_weather=new_ignore_weather
                     editing_id=editing_id
                     add_open=add_open
-                    result_msg=result_msg
-                    result_ok=result_ok
-                    persist=persist
+                    rows=rows
                 />
             </Sheet>
 
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
-        </div>
+            <SettingsResult result_msg=rows.result_msg result_ok=rows.result_ok/>
+        </SettingsPage>
     }
 }
 
@@ -369,10 +301,9 @@ fn ScheduleForm(
     new_ignore_weather: RwSignal<bool>,
     editing_id: RwSignal<Option<String>>,
     add_open: RwSignal<bool>,
-    result_msg: RwSignal<String>,
-    result_ok: RwSignal<bool>,
-    persist: Callback<()>,
+    rows: ConfigRows,
 ) -> impl IntoView {
+    let (result_msg, result_ok) = (rows.result_msg, rows.result_ok);
     let zone_options = move || {
         let cfg = config_json.get();
         let zones = cfg.get("zones").and_then(|v| v.as_object()).cloned();
@@ -403,7 +334,7 @@ fn ScheduleForm(
         if new_zone.get().is_empty() {
             result_ok.set(false);
             result_msg
-                .set("Pick a zone (configure one under /settings/zones first if needed)".into());
+                .set("Pick a zone (add one under Settings, Zones first if there is none)".into());
             return;
         }
         if new_weekdays.get().is_empty() {
@@ -473,7 +404,7 @@ fn ScheduleForm(
         );
         add_open.set(false);
         // Commit immediately instead of staging for a separate "Save".
-        persist.run(());
+        rows.save();
     };
 
     let on_cancel = move |_| {
@@ -492,19 +423,10 @@ fn ScheduleForm(
     };
 
     view! {
-        <div id="schedule-form-panel"><Panel title="Schedule form".to_string()>
-            <Show when=move || editing_id.get().is_some()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Editing "
-                    <code>{move || editing_id.get().unwrap_or_default()}</code>
-                    ". Save below applies to this id; the id field is read-only."
-                </p>
-            </Show>
-
+        <div id="schedule-form-panel">
             <FormField
-                label="ID".to_string()
-                helptext="snake_case identifier (e.g. back_yard_morning, drip_xeri_wed). Read-only while editing.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="ID"
+                helptext="Lower case, with underscores. It stays the same once added."
             >
                 <input
                     type="text"
@@ -517,9 +439,8 @@ fn ScheduleForm(
             </FormField>
 
             <FormField
-                label="Display name".to_string()
-                helptext="Human label for the dashboard's runs log. Defaults to the id.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Display name"
+                helptext="Shown with its runs. Blank uses the ID."
             >
                 <input
                     type="text"
@@ -531,9 +452,7 @@ fn ScheduleForm(
             </FormField>
 
             <FormField
-                label="Zone".to_string()
-                helptext="Which configured zone this schedule fires. Configure zones under /settings/zones first if the picker is empty.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Zone"
             >
                 <SegmentedControl
                     value=new_zone
@@ -542,31 +461,22 @@ fn ScheduleForm(
                 />
             </FormField>
 
-            <FormField
-                label="Enabled".to_string()
-                helptext="Disable to keep the entry but skip evaluation.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <Toggle
-                    checked=new_enabled
-                    label="Fire this schedule".to_string()
-                    helptext="".to_string()
-                />
-            </FormField>
+            <Toggle
+                checked=new_enabled
+                label="Fire this schedule"
+                helptext="Off keeps it in the list without running it."
+            />
 
             <FormField
-                label="Weekdays".to_string()
-                helptext="Days this schedule runs. Empty = never.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Weekdays"
             >
                 {weekday_checkboxes(new_weekdays)}
             </FormField>
 
             <div class:u-grid-two=true>
                 <FormField
-                    label="Start hour (0-23, local time)".to_string()
-                    helptext="24-hour. 5 = 05:00. Watering restrictions can still block this hour; the dispatch logs a skip if so.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Start hour (0-23, local time)"
+                    helptext="A watering restriction can still block it; the run is then listed as skipped."
                 >
                     <input
                         type="number"
@@ -585,9 +495,7 @@ fn ScheduleForm(
                 </FormField>
 
                 <FormField
-                    label="Start minute (0-59)".to_string()
-                    helptext="Resolution is 1 minute (the dispatcher ticks every 60s).".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Start minute (0-59)"
                 >
                     <input
                         type="number"
@@ -607,9 +515,8 @@ fn ScheduleForm(
             </div>
 
             <FormField
-                label="Duration (minutes)".to_string()
-                helptext="How long the zone runs per fire. Tightened if a Phase C restriction caps run length.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Duration (minutes)"
+                helptext="Shorter where a watering restriction caps a run."
             >
                 <input
                     type="number"
@@ -625,9 +532,8 @@ fn ScheduleForm(
             </FormField>
 
             <FormField
-                label="Mode".to_string()
-                helptext="Override replaces smart watering on these days. Floor runs alongside it.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Mode"
+                helptext="Override replaces LocalSky's own watering on these days. Floor runs as well, and LocalSky adds what is missing."
             >
                 <SegmentedControl
                     value=new_mode
@@ -643,9 +549,8 @@ fn ScheduleForm(
             // control on this page that can open a valve into a freeze,
             // so it is the only one with a confirmation in front of it.
             <FormField
-                label="Weather checks".to_string()
-                helptext="Weather normally stops this schedule. Check the box only if it must run regardless.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Weather checks"
+                helptext="Weather normally stops this schedule. Check the box only if it must run regardless."
             >
                 <label class:u-touch-row=true>
                     <input
@@ -715,7 +620,7 @@ fn ScheduleForm(
                 danger=true
                 on_confirm=arm_waiver
             />
-        </Panel></div>
+        </div>
     }
 }
 
@@ -819,7 +724,6 @@ fn weekday_checkboxes(value: RwSignal<Vec<u8>>) -> impl IntoView {
 fn ScheduleCard(
     id: String,
     schedule: serde_json::Value,
-    config_json: RwSignal<serde_json::Value>,
     new_id: RwSignal<String>,
     new_name: RwSignal<String>,
     new_zone: RwSignal<String>,
@@ -832,8 +736,9 @@ fn ScheduleCard(
     new_ignore_weather: RwSignal<bool>,
     editing_id: RwSignal<Option<String>>,
     add_open: RwSignal<bool>,
-    persist: Callback<()>,
+    rows: ConfigRows,
 ) -> impl IntoView {
+    let row = row_style("schedule", &id);
     let raw_name = schedule
         .get("name")
         .and_then(|v| v.as_str())
@@ -965,21 +870,10 @@ fn ScheduleCard(
         editing_id.set(Some(id_for_edit.clone()));
         add_open.set(true);
     };
-    let on_delete = move |_| {
-        let target = id_for_delete.clone();
-        config_json.update(|cfg| {
-            if let Some(arr) = cfg
-                .get_mut("manual_schedules")
-                .and_then(|v| v.as_array_mut())
-            {
-                arr.retain(|s| s.get("id").and_then(|v| v.as_str()) != Some(&target));
-            }
-        });
-        persist.run(());
-    };
+    let on_delete = move |_| rows.delete(LIST, &id_for_delete);
 
     view! {
-        <li class="settings-card-list__item">
+        <li class="settings-card-list__item" style=row>
             <SettingsCard
                 icon="calendar".into()
                 title=name
@@ -1016,8 +910,9 @@ fn ScheduleCard(
                         "Edit"
                     </Button>
                     <Button
-                        variant="danger"
+                        variant="ghost"
                         aria_label=format!("Delete schedule {id_for_delete_label}")
+                        disabled=rows.busy
                         on_click=Callback::new(on_delete)
                     >
                         "Delete"

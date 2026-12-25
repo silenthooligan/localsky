@@ -17,7 +17,6 @@ const DYNAMIC_PREFIXES: &[&str] = &[
     "btn--",
     "cloud-word--",
     "daily-card-rainchar--",
-    "entity-badge--",
     "entity-stripe--",
     "ha-card__icon--",
     "ha-chip--",

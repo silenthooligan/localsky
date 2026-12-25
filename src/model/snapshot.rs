@@ -1120,6 +1120,18 @@ fn default_bias_multiplier() -> f64 {
 }
 
 impl IrrigationSnapshot {
+    /// Whether the server has said anything yet. Before the first update an
+    /// empty field is not an answer: no zones is not "no zones configured".
+    /// A refresh that failed is an answer.
+    pub fn has_arrived(&self) -> bool {
+        self.last_refresh_epoch > 0 || self.refresh_failed
+    }
+
+    /// Nothing has ever come back from what the zones are read from.
+    pub fn never_reached(&self) -> bool {
+        self.last_refresh_epoch == 0 && self.refresh_failed
+    }
+
     /// Does this zone actually water at the next dispatch? The ONE
     /// skip-aware predicate for every rollup (hero Tonight minutes and
     /// zone count, the Zones-page KPI strip), so no surface can promise
@@ -1188,6 +1200,10 @@ pub struct IrrigationSnapshot {
     /// reachability is per source in `GET /health` (`sources[].status`),
     /// and the snapshot's own age is `last_refresh_epoch`.
     pub ha_reachable: bool,
+    /// The most recent refresh did not complete, so everything here is from
+    /// `last_refresh_epoch`, or from nowhere when that is 0.
+    #[serde(default)]
+    pub refresh_failed: bool,
 
     /// Process-lifetime watering hold while startup configuration is pending.
     /// This is runtime evidence, not an operator override; only restart clears it.

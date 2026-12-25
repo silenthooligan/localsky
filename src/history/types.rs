@@ -4,6 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The longest stretch `GET /api/v1/irrigation/export` covers, in days. What
+/// History's Download CSV asks for when its range is All.
+pub const EXPORT_MAX_DAYS: u32 = 3650;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     /// Durable watering job identity. None on legacy/unattributable rows.

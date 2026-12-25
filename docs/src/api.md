@@ -1,6 +1,6 @@
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.2** uses response contract **2.7.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.3** uses response contract **2.8.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
 
@@ -68,8 +68,9 @@ Both `/api/v1/push` and the legacy `/api/push` prefix expose these routes:
 | POST | `/unsubscribe` | Remove a subscription |
 | POST | `/preferences/read` | Read choices for the supplied subscription |
 | POST | `/preferences` | Validate and save choices for the supplied subscription |
+| POST | `/test` | Send one message to the supplied subscription ([details](api-admin.md#post-apiv1pushtest)) |
 
-Preference requests require `endpoint` plus `keys: {p256dh, auth}` matching the
+Preference and test requests require `endpoint` plus `keys: {p256dh, auth}` matching the
 stored subscription. A save also includes `preferences: {enabled, events,
 quiet_hours: {enabled, start, end, allow_urgent}, daily_outlook: {enabled, time}}`.
 Times use `HH:MM` in the returned location timezone. Invalid times or an enabled

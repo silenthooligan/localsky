@@ -12,7 +12,7 @@ Use **Display mode** beside **Simple / Nerd** at the top of any screen, or open
 **Settings → Theme**. Choices stay in sync with setup and apply immediately.
 
 On an existing installation without an explicit theme choice, an upgrade offers
-**Keep Classic Blue** or **Use Field Green**. Classic Blue stays active until you choose;
+**Keep Classic Blue** or **Use Field Green** below the readings on the Weather page. Classic Blue stays active until you choose;
 **Decide later** dismisses the prompt for this visit. Your display mode is preserved.
 Previously selected themes are kept, and new installations start with Field Green.
 

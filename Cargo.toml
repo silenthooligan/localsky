@@ -1,6 +1,6 @@
 [package]
 name = "localsky"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2021"
 license = "Apache-2.0"
 description = "Local-first weather and irrigation control with native FAO-56 ET, multi-source weather merge, multi-controller HAL, optional Home Assistant, and optional local LLM advisor."
@@ -140,6 +140,9 @@ p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem", "getrandom"], op
 # decoding never runs in the WASM bundle (the hydrate build sees the NoaaMrms
 # SourceKind variant in the shared schema but never the adapter or this dep).
 gribberish = { version = "1", default-features = false, features = ["png"], optional = true }
+# Reads the Bureau of Meteorology's radar pictures and writes the map tiles
+# drawn from them. The same pure-Rust crate, in the version gribberish brings.
+png = { version = "0.17", optional = true }
 
 # WASM
 wasm-bindgen = { version = "=0.2.126", optional = true }
@@ -291,6 +294,7 @@ ssr = [
     "dep:hex",
     "dep:p256",
     "dep:gribberish",
+    "dep:png",
     "dep:argon2",
     "dep:rand",
     "dep:ipnet",
@@ -330,6 +334,10 @@ bin-default-features = false
 lib-features = ["hydrate"]
 lib-default-features = false
 lib-profile-release = "wasm-release"
+# Not `always-erase-components`: it makes the browser program 30 % smaller, but
+# a view that is drawn again then rewrites every attribute of its elements. The
+# radar map lost the class its library had set, and one live update of Zones
+# wrote 11,000 attributes in place of 14 (measured 25 December 2026).
 
 # Server (SSR) binary profile. Cargo's default release profile keeps the full
 # symbol table (roughly 15MB of the binary); stripping it shrinks the binary and

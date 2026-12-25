@@ -561,10 +561,10 @@ async fn run_websocket(
         // Degrade quietly (volunteer-run network, outages are normal):
         // warn once on the streaming -> down transition, debug after.
         if was_streaming {
-            warn!(source_id = %id, host = %url, error = %failure,
+            warn!(source_id = %id, host = %crate::net::address::public(url), error = %failure,
                   "blitzortung connection lost; rotating host with backoff");
         } else {
-            debug!(source_id = %id, host = %url, error = %failure,
+            debug!(source_id = %id, host = %crate::net::address::public(url), error = %failure,
                    "blitzortung still unreachable");
         }
         was_streaming = false;
@@ -590,7 +590,7 @@ async fn run_mqtt(
     let mut was_streaming = true;
     info!(
         source_id = %id,
-        host = %mqtt.host,
+        host = %crate::net::address::public(&mqtt.host),
         port = mqtt.port,
         topic = %mqtt.topic,
         radius_mi = config.radius_mi,
@@ -610,10 +610,10 @@ async fn run_mqtt(
             was_streaming = true;
         }
         if was_streaming {
-            warn!(source_id = %id, host = %mqtt.host, error = %failure,
+            warn!(source_id = %id, host = %crate::net::address::public(&mqtt.host), error = %failure,
                   "blitzortung mqtt connection lost; backing off");
         } else {
-            debug!(source_id = %id, host = %mqtt.host, error = %failure,
+            debug!(source_id = %id, host = %crate::net::address::public(&mqtt.host), error = %failure,
                    "blitzortung mqtt still unreachable");
         }
         was_streaming = false;
@@ -643,7 +643,7 @@ async fn connect_and_stream(
     ws.send(Message::Text(SUBSCRIBE_MSG.into()))
         .await
         .context("send subscription")?;
-    debug!(source_id = %id, host = %url, "blitzortung connected + subscribed");
+    debug!(source_id = %id, host = %crate::net::address::public(url), "blitzortung connected + subscribed");
     let mut pending: Vec<StrikeEvent> = Vec::new();
     let mut last_flush = tokio::time::Instant::now();
     loop {

@@ -17,6 +17,8 @@ The page has two parts. **This device** holds the choices for the phone or brows
 
 Open **Settings > Notifications** in each phone or browser and select **Connect this device**. Choices are saved on your LocalSky server for that subscription, so they apply while the PWA is closed and survive server restarts. Reconnecting an existing subscription keeps its choices. Disconnecting removes that subscription; use **Notifications on this device** to pause delivery and retain your preferences.
 
+**Send test notification** in the same panel sends one message, titled **LocalSky test**, to the phone or browser you are holding and to no other. It arrives also during quiet hours and while this device is paused. The result appears below the button: what to look for, or what went wrong and what to change.
+
 Watering starts, finishes, equipment problems, soil sensor problems, an offline forecast source and watering configuration changes are enabled by default. Weather alerts, weekly tuning suggestions and daily outlooks are opt-in. Each switch explains its trigger.
 
 **Quiet hours** default to **10 PM to 7 AM**, using the timezone displayed on the page (your LocalSky location, not a traveling phone's timezone). Routine alerts during quiet hours are skipped. Enabled **urgent equipment alerts** bypass quiet hours by default: a valve that may still be open, or measured flow with no zone commanded on. You can turn off that exception. Pausing the device or disabling the urgent category silences those alerts too.
@@ -57,7 +59,7 @@ A test sends to servers on your network and on the LocalSky host as well as on t
 
 The saved access token belongs to the saved base URL. If you change the address, a test does not send the token and **Save changes** removes it, so enter it again for the new server. The same happens in the setup wizard when you leave the step with another address. Changing only the topic keeps the token.
 
-This holds for the Settings form, the setup wizard and the test only. If you change the base URL in the raw configuration editor (**Settings > Advanced**) or through the API and leave the token as `***redacted***`, LocalSky keeps the saved token and sends it to the new server with the next notification. Enter the new server's token there in the same change, or remove the token.
+The raw configuration editor (**Settings > Advanced**) and the API follow the same rule. If you change the server in the base URL there and leave the token as `***redacted***`, LocalSky refuses the save and changes nothing. Enter the token again in the same change, or remove it. A user name and password in the base URL (`https://user:password@host`) are hidden and kept the same way; see [Saved secrets](configuration.md#saved-secrets).
 
 A code such as `LS_HTTP_401` below a failed test is a diagnostic code; [Connection error codes](source-errors.md) explains each one. For ntfy and Slack messages that fail later, during normal use, check the container logs.
 
@@ -167,9 +169,12 @@ To remove a device: tap **Disconnect** in the same panel, or clear the site data
 
 ### Troubleshooting
 
+- **This browser is blocking notifications from LocalSky**: only the browser can allow them, and it does not ask again. The page lists the steps for the browser in use, usually behind the icon to the left of the address. It notices the change by itself; then select **Connect this device**.
+- **The browser's question was closed without an answer**: select **Connect this device** again and choose **Allow**. A browser that saw its question closed several times stops asking for a while and blocks quietly; the steps on the page still work.
+- **Connected, but nothing arrives**: select **Send test notification**. If LocalSky reports that the message was sent, look at the notification settings of the phone or computer and at its focus or do-not-disturb mode. If the push service refused it, select **Disconnect**, then connect the device again.
 - **The subscribe control reports push as unavailable**: the server did not load a VAPID keypair, or the history database (where subscriptions are stored) was not openable at startup. `GET /api/v1/push/vapid-key` distinguishes the two: `503` means keys, and `503` from `POST /api/v1/push/subscribe` with `"history db not configured"` means the database.
 - **iOS does not show notifications**: iOS 16.4+ supports Web Push but only for PWAs added to the home screen via Share -> Add to Home Screen. A regular Safari tab will not ring.
-- **No notifications after subscribing**: confirm the server side with `GET /api/v1/push/vapid-key`, then check delivery during a supervised run you already intend to make. Check the container logs for `push: send ... failed` lines.
+- **No notifications after subscribing**: confirm the server side with `GET /api/v1/push/vapid-key`, then select **Send test notification** on that device. Check the container logs for `push: send ... failed` lines.
 
 ## What fires when
 

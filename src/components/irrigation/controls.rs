@@ -107,12 +107,12 @@ pub fn RainDelayPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let until = move || snap.get().pause_until_epoch;
     let active = move || {
         let u = until();
-        u > 0 && u > chrono::Utc::now().timestamp()
+        u > 0 && u > crate::timefmt::now_epoch()
     };
     // Re-renders on each snapshot (every ~10s via SSE), so the countdown stays
     // current without a dedicated ticker.
     let time_left = move || {
-        let secs = (until() - chrono::Utc::now().timestamp()).max(0);
+        let secs = (until() - crate::timefmt::now_epoch()).max(0);
         let days = secs / 86_400;
         let hours = (secs % 86_400) / 3_600;
         let mins = (secs % 3_600) / 60;
@@ -127,7 +127,7 @@ pub fn RainDelayPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     let done = toast_on_err("Rain delay failed");
     let set_hours = move |hours: i64| {
-        let epoch = chrono::Utc::now().timestamp() + hours * 3_600;
+        let epoch = crate::timefmt::now_epoch() + hours * 3_600;
         post_action_then(json!({ "kind": "set_pause_until", "epoch": epoch }), done);
     };
     let cancel = move |_| {

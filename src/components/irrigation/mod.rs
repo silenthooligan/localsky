@@ -22,7 +22,8 @@ pub mod quick_run_client;
 pub mod running_banner;
 pub mod verdict_strip;
 
-use crate::components::ui::EmptyState;
+use crate::components::ui::{EmptyState, SkeletonRows};
+use crate::components::zones::{zones_view, ZonesUnreachable, ZonesView};
 use crate::model::IrrigationSnapshot;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
@@ -87,7 +88,8 @@ pub fn IrrigationPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         crate::components::zones::tuning::refresh_tuning_report();
     });
 
-    let has_zones = Memo::new(move |_| !snap.get().zones.is_empty());
+    let has_irrigation = use_context::<crate::app::HasIrrigation>();
+    let zones = Memo::new(move |_| zones_view(&snap.get(), has_irrigation));
     let has_suggestions = Memo::new(move |_| {
         tuning_report
             .get()
@@ -95,11 +97,22 @@ pub fn IrrigationPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             .unwrap_or(false)
     });
     let body = move || {
-        // No controller/zones: every irrigation primitive below acts on nothing,
-        // so swap the whole control surface for a no-hardware CTA instead of
-        // rendering inert hero/Stop-All/rain-delay/override controls.
-        if !has_zones.get() {
-            return view! { <NoZonesEmpty/> }.into_any();
+        match zones.get() {
+            ZonesView::Loading => {
+                return view! {
+                    <div class="ir-stack" role="status" aria-label="Loading irrigation">
+                        <SkeletonRows count=4/>
+                    </div>
+                }
+                .into_any();
+            }
+            ZonesView::Unreachable => return view! { <ZonesUnreachable/> }.into_any(),
+            // No controller/zones: every irrigation primitive below acts on
+            // nothing, so swap the whole control surface for a no-hardware CTA
+            // instead of rendering inert hero/Stop-All/rain-delay/override
+            // controls.
+            ZonesView::Empty => return view! { <NoZonesEmpty/> }.into_any(),
+            ZonesView::Listed => {}
         }
         // Actionable suggestions precede the data. Rain-decision history
         // lives in History rather than a current-status footer.

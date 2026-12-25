@@ -167,7 +167,11 @@ pub fn synthesize() -> (Config, crate::config::ledger::Ledger) {
         .or_else(|_| env::var("HA_TOKEN"))
         .ok();
     if let (Some(url), Some(token)) = (ha_url.clone(), ha_token.clone()) {
-        log_lines.push(format!("HA env detected; synthesizing ha_passthrough source + ha_service_call controller ({url})"));
+        // Without the address, which may hold a login.
+        log_lines.push(
+            "HA env detected; synthesizing ha_passthrough source + ha_service_call controller"
+                .into(),
+        );
         let _ = token;
         // Reading-side source so legacy sensors keep contributing to merge.
         cfg.sources.push(SourceEntry {
@@ -240,7 +244,7 @@ pub fn synthesize() -> (Config, crate::config::ledger::Ledger) {
     if let Ok(host) = env::var("MQTT_HOST") {
         if !host.is_empty() {
             cfg.notifications.mqtt = Some(MqttConfig {
-                host: host.clone(),
+                host,
                 port: env::var("MQTT_PORT")
                     .ok()
                     .and_then(|s| s.parse().ok())
@@ -253,7 +257,7 @@ pub fn synthesize() -> (Config, crate::config::ledger::Ledger) {
                 publish_enabled: true,
                 subscribe_enabled: false,
             });
-            log_lines.push(format!("synthesized mqtt config (broker={host})"));
+            log_lines.push("synthesized mqtt config from MQTT_HOST".into());
         }
     }
 

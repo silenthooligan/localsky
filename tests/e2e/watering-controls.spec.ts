@@ -2,6 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { runInNewContext } from 'node:vm';
 import demo from './fixtures/visual-demo.json';
+import { liveFrom, startEmpty } from './fixtures/live';
 
 async function fixture(page: Page, style = 'field', theme = 'dark', quick = true) {
   await page.addInitScript(({ style, theme }) => {
@@ -19,7 +20,7 @@ async function fixture(page: Page, style = 'field', theme = 'dark', quick = true
   let release: (() => void) | undefined;
   let delay = false;
   const writes: any[] = [];
-  const streams: any = { '/api/stream': '/api/snapshot', '/api/forecast/stream': '/api/forecast/snapshot', '/api/irrigation/stream': '/api/irrigation/snapshot' };
+  await startEmpty(page);
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url());
     const key = url.pathname.replace('/api/v1/', '/api/') + url.search;
@@ -41,9 +42,9 @@ async function fixture(page: Page, style = 'field', theme = 'dark', quick = true
       }
       return route.fulfill({ json: { ok: true, scope: device ? 'device' : 'zone', failed: partial ? ['controller'] : [] } });
     }
-    const value = responses[streams[key] ?? key];
-    if (value === undefined) return route.continue();
-    return streams[key] ? route.fulfill({ contentType: 'text/event-stream', body: `event: snapshot\ndata: ${JSON.stringify(value)}\n\n` }) : route.fulfill({ json: value });
+    if (key === '/api/live/stream') return route.fulfill(liveFrom(responses));
+    const value = responses[key];
+    return value === undefined ? route.continue() : route.fulfill({ json: value });
   });
   return { writes, fail: (value: boolean) => fail = value, partial: () => partial = true, delay: () => delay = true,
     meteredDevice: () => { device = true; responses['/api/irrigation/snapshot'].flow.rate_gpm = 1.8; },

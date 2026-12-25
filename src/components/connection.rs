@@ -1,17 +1,36 @@
-// Connection state for the live SSE streams. One shared ConnState is
-// provided from App; every stream subscription reports activity into it
-// and the PageHeader pill renders it. SSR and the first hydrate frame
-// always render the Live default (status only changes client-side after
-// hydration, so the DOM matches).
+// Connection state for the page's live stream. One shared ConnState is
+// provided from App; the stream reports activity into it and the PageHeader
+// pill renders it. SSR and the first hydrate frame always render the Live
+// default (status only changes client-side after hydration, so the DOM
+// matches).
 //
 // Status model:
-//   Live         - at least one stream is connected and events flow
-//   Reconnecting - a stream dropped; subscribe loop is backing off
+//   Live         - the stream is connected and events flow
+//   Reconnecting - the stream dropped; follow_live is backing off
 //   Offline      - the browser itself reports no network
 // plus an orthogonal `stale` flag: connected but no data event for 90s
-// (backend hung, station dark). Staleness clears on the next event.
+// (backend hung). Staleness clears on the next event.
+//
+// A tab nobody looks at has no stream. Over plain HTTP a browser opens at
+// most six connections to one address and a stream holds one, so tabs left in
+// the background would keep new ones from loading. The tab catches up the
+// moment it is looked at again: a stream starts with every snapshot.
+//
+// An event this page cannot read means the server was updated and the page
+// was not: the values on screen have stopped moving, and nothing else would
+// say so. UpdatedBanner offers the reload. It never reloads by itself, which
+// would throw away a half-filled form.
+//
+// Where a sign-in is required, a page nobody is signed in to asks for nothing:
+// no stream, no polling, no report. The sign-in page starts that way
+// (`FirstFrame::signed_out`) and loads the app anew once it succeeds. A page
+// whose session ends while it is open stops too and says so (SignedOutBanner);
+// it asks again when it is next looked at, because signing in may happen in
+// another tab.
 
 use leptos::prelude::*;
+
+use crate::components::ui::{Button, Icon};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConnStatus {
@@ -24,23 +43,41 @@ pub enum ConnStatus {
 pub struct ConnState {
     pub status: RwSignal<ConnStatus>,
     pub stale: RwSignal<bool>,
-    /// ms timestamp (Date.now) of the last data event on any stream.
+    /// ms timestamp (Date.now) of the last data event.
     pub last_event_ms: RwSignal<f64>,
+    /// The stream sent an event this page cannot read.
+    pub outdated: RwSignal<bool>,
+    /// A sign-in is required and nobody is signed in, so nothing asks for
+    /// readings.
+    pub signed_out: RwSignal<bool>,
 }
 
 impl ConnState {
-    pub fn new() -> Self {
+    pub fn new(signed_out: bool) -> Self {
         Self {
             status: RwSignal::new(ConnStatus::Live),
             stale: RwSignal::new(false),
             last_event_ms: RwSignal::new(0.0),
+            outdated: RwSignal::new(false),
+            signed_out: RwSignal::new(signed_out),
         }
     }
-}
 
-impl Default for ConnState {
-    fn default() -> Self {
-        Self::new()
+    /// Run `start` once, as soon as somebody is signed in or none has to be:
+    /// at once on every page but the sign-in page, and on that of a setup
+    /// that creates the first account.
+    #[cfg(feature = "hydrate")]
+    pub fn when_signed_in(self, start: impl Fn() + 'static) {
+        Effect::new(move |started: Option<bool>| {
+            if started == Some(true) {
+                return true;
+            }
+            if self.signed_out.get() {
+                return false;
+            }
+            start();
+            true
+        });
     }
 }
 
@@ -53,51 +90,151 @@ fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
-/// Subscribe to one SSE stream forever: parse each `snapshot` event into T,
-/// write it into `set`, and report connection health into `conn`. On stream
-/// error/end, flips to Reconnecting and retries with capped exponential
-/// backoff. Never returns.
 #[cfg(feature = "hydrate")]
-pub fn subscribe_sse<T>(url: &'static str, set: WriteSignal<T>, conn: ConnState)
+fn hidden() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.hidden())
+}
+
+/// Something to await that wakes whenever the tab is hidden or shown.
+#[cfg(feature = "hydrate")]
+fn visibility_changes() -> futures::channel::mpsc::UnboundedReceiver<()> {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+
+    let (changed, changes) = futures::channel::mpsc::unbounded();
+    let listener = Closure::<dyn FnMut()>::new(move || {
+        let _ = changed.unbounded_send(());
+    });
+    if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+        let _ = document.add_event_listener_with_callback(
+            "visibilitychange",
+            listener.as_ref().unchecked_ref(),
+        );
+    }
+    listener.forget();
+    changes
+}
+
+/// Replace `set`'s value with the snapshot in `data`. False when this page
+/// cannot read it.
+#[cfg(feature = "hydrate")]
+fn take_snapshot<T>(data: &str, set: WriteSignal<T>) -> bool
 where
     T: serde::de::DeserializeOwned + Send + Sync + 'static,
 {
+    serde_json::from_str::<T>(data)
+        .map(|snapshot| set.set(snapshot))
+        .is_ok()
+}
+
+/// Whether the stream ended because the session did. Anything but a plain
+/// refusal is an outage, which the stream waits out.
+#[cfg(feature = "hydrate")]
+async fn session_ended() -> bool {
+    gloo_net::http::Request::get(&crate::base::url("/api/v1/auth/session"))
+        .send()
+        .await
+        .is_ok_and(|answer| answer.status() == 401)
+}
+
+/// Follow the page's live stream while the tab is visible: write each snapshot
+/// into its signal and report connection health into `conn`. When the stream
+/// ends, flips to Reconnecting and retries with capped exponential backoff,
+/// unless nobody is signed in any more: then it rests until the tab is looked
+/// at again. Never returns.
+#[cfg(feature = "hydrate")]
+pub fn follow_live(
+    weather: WriteSignal<crate::tempest::state::Snapshot>,
+    irrigation: WriteSignal<crate::model::IrrigationSnapshot>,
+    forecast: WriteSignal<crate::forecast::snapshot::ForecastSnapshot>,
+    conn: ConnState,
+) {
+    use futures::future::{select, Either};
+    use futures::stream::select_all;
     use futures::StreamExt;
     use gloo_net::eventsource::futures::EventSource;
 
+    const KINDS: [&str; 3] = ["weather", "irrigation", "forecast"];
+
+    let mut visibility = visibility_changes();
     leptos::task::spawn_local(async move {
         let mut backoff_ms: u32 = 1_000;
+        let mut unreadable = [false; KINDS.len()];
         loop {
-            let connected = async {
-                let mut es = EventSource::new(url).ok()?;
-                let mut sub = es.subscribe("snapshot").ok()?;
-                let mut got_any = false;
-                while let Some(Ok((_, msg))) = sub.next().await {
-                    if let Some(payload) = msg.data().as_string() {
-                        if let Ok(s) = serde_json::from_str::<T>(&payload) {
-                            set.set(s);
-                            got_any = true;
-                            backoff_ms = 1_000;
-                            conn.last_event_ms.set(now_ms());
-                            conn.stale.set(false);
-                            if conn.status.get_untracked() != ConnStatus::Live {
-                                conn.status.set(ConnStatus::Live);
+            if hidden() {
+                while hidden() {
+                    visibility.next().await;
+                }
+                // The silence was ours, not the server's.
+                conn.last_event_ms.set(now_ms());
+            }
+            let stream = EventSource::new("/api/v1/live/stream")
+                .ok()
+                .and_then(|mut source| {
+                    let kinds = KINDS.map(|kind| source.subscribe(kind));
+                    let kinds = kinds.into_iter().collect::<Result<Vec<_>, _>>().ok()?;
+                    Some((source, select_all(kinds)))
+                });
+            // `_source` is the connection: dropping it closes it.
+            if let Some((_source, mut events)) = stream {
+                let mut first = true;
+                loop {
+                    match select(events.next(), visibility.next()).await {
+                        Either::Left((Some(Ok((kind, message))), _)) => {
+                            // An open stream outlives its session. The poll
+                            // for Quick Run finds out first.
+                            if conn.signed_out.get_untracked() {
+                                if !first {
+                                    break;
+                                }
+                                conn.signed_out.set(false);
+                            }
+                            first = false;
+                            let data = message.data().as_string().unwrap_or_default();
+                            let (at, read) = match kind.as_str() {
+                                "weather" => (0, take_snapshot(&data, weather)),
+                                "irrigation" => (1, take_snapshot(&data, irrigation)),
+                                _ => (2, take_snapshot(&data, forecast)),
+                            };
+                            unreadable[at] = !read;
+                            let outdated = unreadable.contains(&true);
+                            if conn.outdated.get_untracked() != outdated {
+                                conn.outdated.set(outdated);
+                            }
+                            if read {
+                                backoff_ms = 1_000;
+                                conn.last_event_ms.set(now_ms());
+                                conn.stale.set(false);
+                                if conn.status.get_untracked() != ConnStatus::Live {
+                                    conn.status.set(ConnStatus::Live);
+                                }
+                            }
+                        }
+                        Either::Left(_) => break,
+                        Either::Right(_) => {
+                            if hidden() {
+                                break;
                             }
                         }
                     }
                 }
-                // Keep `es` alive until the subscription ends.
-                drop(es);
-                Some(got_any)
             }
-            .await;
-            let _ = connected;
+            if hidden() {
+                continue;
+            }
 
             // Stream ended or failed to open: back off and retry. Only
             // downgrade Live -> Reconnecting; never stomp Offline (the
             // window listeners own that).
             if conn.status.get_untracked() == ConnStatus::Live {
                 conn.status.set(ConnStatus::Reconnecting);
+            }
+            if conn.signed_out.get_untracked() || session_ended().await {
+                conn.signed_out.set(true);
+                visibility.next().await;
+                continue;
             }
             gloo_timers::future::TimeoutFuture::new(backoff_ms).await;
             backoff_ms = (backoff_ms * 2).min(30_000);
@@ -117,7 +254,7 @@ pub fn spawn_conn_watchdog(conn: ConnState) {
             conn.status.set(ConnStatus::Offline);
         });
         let on_online = Closure::<dyn FnMut()>::new(move || {
-            // Streams reconnect on their own; show the intermediate state.
+            // The stream reconnects on its own; show the intermediate state.
             conn.status.set(ConnStatus::Reconnecting);
         });
         let _ =
@@ -132,6 +269,7 @@ pub fn spawn_conn_watchdog(conn: ConnState) {
             gloo_timers::future::TimeoutFuture::new(15_000).await;
             let last = conn.last_event_ms.get_untracked();
             if conn.status.get_untracked() == ConnStatus::Live
+                && !hidden()
                 && last > 0.0
                 && now_ms() - last > 90_000.0
             {
@@ -148,7 +286,8 @@ pub fn spawn_conn_watchdog(conn: ConnState) {
 pub fn ConnPill() -> impl IntoView {
     let conn = use_conn_state();
     move || {
-        let Some(conn) = conn else {
+        // The banner says it when nobody is signed in; nothing reconnects.
+        let Some(conn) = conn.filter(|conn| !conn.signed_out.get()) else {
             return ().into_any();
         };
         let status = conn.status.get();
@@ -166,5 +305,57 @@ pub fn ConnPill() -> impl IntoView {
             </span>
         }
         .into_any()
+    }
+}
+
+fn reload_page() {
+    #[cfg(feature = "hydrate")]
+    if let Some(win) = web_sys::window() {
+        let _ = win.location().reload();
+    }
+}
+
+/// Shown when the session of an open page has ended. Loading the page again
+/// leads to the sign-in page. Not for a page that starts signed out: that one
+/// is the sign-in page.
+#[component]
+pub fn SignedOutBanner() -> impl IntoView {
+    let signed_out = move || use_conn_state().is_some_and(|conn| conn.signed_out.get());
+    view! {
+        <Show when=signed_out>
+            <div class="health-banner" role="status">
+                <span class="health-banner__icon" aria-hidden="true">
+                    <Icon name="info" size=16/>
+                </span>
+                <span class="health-banner__text">
+                    <strong>"You are signed out."</strong>
+                    " This page shows the last values it received."
+                </span>
+                <Button variant="secondary" size="sm" on_click=Callback::new(|_| reload_page())>
+                    "Sign in"
+                </Button>
+            </div>
+        </Show>
+    }
+}
+
+/// Shown on every page while the server sends events this page cannot read.
+#[component]
+pub fn UpdatedBanner() -> impl IntoView {
+    let outdated = move || use_conn_state().is_some_and(|conn| conn.outdated.get());
+    let reload = Callback::new(|_| reload_page());
+    view! {
+        <Show when=outdated>
+            <div class="health-banner" role="status">
+                <span class="health-banner__icon" aria-hidden="true">
+                    <Icon name="refresh" size=16/>
+                </span>
+                <span class="health-banner__text">
+                    <strong>"LocalSky was updated."</strong>
+                    " This page still shows the last values it could read."
+                </span>
+                <Button size="sm" on_click=reload>"Reload"</Button>
+            </div>
+        </Show>
     }
 }

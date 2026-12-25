@@ -5,7 +5,9 @@
 //                                    SECRET_REDACTED_SENTINEL by redact_secrets()
 //   PUT  /api/config              -> validate + save; restores any field still
 //                                    set to the sentinel from the stored value
-//                                    via unredact_secrets() so partial edits work
+//                                    so partial edits work, and refuses the write
+//                                    when the address beside it changed
+//                                    (secret_address.rs)
 //   GET  /api/config/schema       -> JsonSchema for the settings UI forms
 //   POST /api/config/preview      -> dry-run validation against a candidate
 //   GET  /api/config/snapshots    -> file snapshots (<config_dir>/snapshots)
@@ -15,6 +17,7 @@
 // Not wired into the main api router yet. Phase 5 composition root passes
 // a constructed FileConfigStore via state.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
@@ -28,6 +31,7 @@ use schemars::schema_for;
 use serde::{Deserialize, Serialize};
 use tower_http::limit::RequestBodyLimitLayer;
 
+use crate::api::secret_address;
 use crate::config::schema::Config;
 use crate::config::FileConfigStore;
 use crate::ports::config_store::{ConfigStore, ConfigStoreError};
@@ -868,7 +872,7 @@ fn query_flag(v: Option<&String>) -> bool {
 /// their own raw config in the Advanced editor. A bare public/anonymous
 /// caller never reaches this handler (the gate refuses it). Redaction is
 /// still the DEFAULT; reveal must be explicitly requested. The editor PUT
-/// also round-trips the sentinel via `unredact_secrets`, so saving a
+/// also round-trips the sentinel via `secret_address`, so saving a
 /// redacted edit preserves untouched secrets.
 ///
 /// Empty 200 when the file hasn't been written yet so the wizard can
@@ -1010,7 +1014,7 @@ fn zone_key_rename_detail(
 /// sentinel for each secret, exactly like the form-based settings UI). So
 /// the body that comes back here may contain the sentinel for any secret
 /// the operator did not retype. We restore those from the stored config
-/// (same unredact_secrets pass as PUT /api/config) before saving, and
+/// (same secret_address pass as PUT /api/config) before saving, and
 /// reject any sentinel that has no stored counterpart so the literal
 /// "***redacted***" is never persisted as a secret. An operator who opened
 /// the editor with ?reveal=1 and typed real secrets simply has no sentinels
@@ -1058,7 +1062,10 @@ async fn put_raw_toml(
         Err(e) => return store_err(e).into_response(),
     };
     if let Some(orig) = original.as_ref() {
-        unredact_secrets(&mut candidate_json, orig);
+        let moved = secret_address::restore_config(&mut candidate_json, orig, &HashMap::new());
+        if !moved.is_empty() {
+            return secret_address::refuse(&moved);
+        }
     }
     let mut leftover = Vec::new();
     remaining_sentinels(&candidate_json, "$", &mut leftover);
@@ -1265,28 +1272,11 @@ async fn get_config(
 /// and preserves the existing stored value.
 pub const SECRET_REDACTED_SENTINEL: &str = "***redacted***";
 
-/// A configured source/controller URL carries a credential when it has
-/// userinfo (`user:pass@host`) or a secret-looking query parameter (RestPoll's
-/// docs say "put query-param API keys in the url"). Used to decide whether GET
-/// /api/config must redact the WHOLE url. Conservative: a substring match on the
-/// query is fine, a false positive only hides a non-secret url, which still
-/// round-trips through PUT via the by-id unredact.
-fn url_carries_secret(url: &str) -> bool {
-    if let Some((_, rest)) = url.split_once("://") {
-        // Userinfo is everything before '@' within the authority (before the
-        // first '/').
-        let authority = rest.split('/').next().unwrap_or("");
-        if authority.contains('@') {
-            return true;
-        }
-    }
-    if let Some((_, query)) = url.split_once('?') {
-        return query_carries_secret(query);
-    }
-    false
-}
-
 /// Whether the query of an address names a parameter that holds a key.
+/// RestPoll's docs say "put query-param API keys in the url", so GET
+/// /api/config redacts the whole `url` then. Conservative: a substring match
+/// is fine, a false positive only hides a non-secret url, which still
+/// round-trips through PUT.
 pub(crate) fn query_carries_secret(query: &str) -> bool {
     let q = query.to_ascii_lowercase();
     const SECRET_PARAMS: &[&str] = &[
@@ -1350,6 +1340,12 @@ pub(crate) fn secret_values(v: &serde_json::Value) -> Vec<String> {
 }
 
 pub(crate) fn redact_secrets(v: &mut serde_json::Value) {
+    redact_field("", v);
+}
+
+/// `field` is the name `v` stands under, through a list as well: it says
+/// whether a text without a scheme is an address.
+fn redact_field(field: &str, v: &mut serde_json::Value) {
     use serde_json::Value;
     match v {
         Value::Object(map) => {
@@ -1364,10 +1360,12 @@ pub(crate) fn redact_secrets(v: &mut serde_json::Value) {
                 match lk.as_str() {
                     "url" => {
                         if let Value::String(s) = val {
-                            if url_carries_secret(s) {
+                            if s.split_once('?')
+                                .is_some_and(|(_, query)| query_carries_secret(query))
+                            {
                                 *s = SECRET_REDACTED_SENTINEL.to_string();
+                                continue;
                             }
-                            continue;
                         }
                     }
                     "headers" => {
@@ -1469,12 +1467,19 @@ pub(crate) fn redact_secrets(v: &mut serde_json::Value) {
                         continue;
                     }
                 }
-                redact_secrets(val);
+                redact_field(k, val);
             }
         }
         Value::Array(arr) => {
             for v in arr.iter_mut() {
-                redact_secrets(v);
+                redact_field(field, v);
+            }
+        }
+        // `https://user:password@host`: only the login goes, so the host and
+        // the port stay readable.
+        Value::String(s) => {
+            if let Some(shown) = secret_address::without_login(field, s) {
+                *s = shown;
             }
         }
         _ => {}
@@ -1490,7 +1495,7 @@ pub(crate) fn redact_secrets(v: &mut serde_json::Value) {
 /// JSON form, and re-serializing to TOML preserves every field the loader
 /// and restore path read while replacing each secret with the sentinel.
 /// The wizard/config PUT side already round-trips the sentinel back to the
-/// stored value via `unredact_secrets`, so a redacted backup re-imports
+/// stored value via `secret_address`, so a redacted backup re-imports
 /// without losing secrets when restored onto the SAME instance.
 ///
 /// Parse/serialize failures return `None`; the caller decides whether to
@@ -1503,107 +1508,15 @@ pub(crate) fn redact_toml_str(raw: &str) -> Option<String> {
     toml::to_string_pretty(&redacted).ok()
 }
 
-/// Inverse of redact_secrets: walks the candidate config alongside the
-/// stored config, and any place the candidate contains the sentinel,
-/// substitutes the original value back in. Lets clients PUT a redacted
-/// JSON without losing the secret.
-///
-/// Arrays whose elements carry an `id` field (sources, controllers) are
-/// matched BY ID, not by index: a reorder or delete in the candidate
-/// must not attach one entry's stored secret to a different entry.
-/// Id-less arrays still match positionally.
-pub(crate) fn unredact_secrets(candidate: &mut serde_json::Value, original: &serde_json::Value) {
-    use serde_json::Value;
-    match (candidate, original) {
-        (Value::Object(c), Value::Object(o)) => {
-            for (k, c_val) in c.iter_mut() {
-                if let Some(o_val) = o.get(k) {
-                    if let Value::String(s) = c_val {
-                        if s == SECRET_REDACTED_SENTINEL {
-                            *c_val = o_val.clone();
-                            continue;
-                        }
-                    }
-                    unredact_secrets(c_val, o_val);
-                }
-            }
-        }
-        (Value::Array(c), Value::Array(o)) => {
-            // The stored side decides the matching mode: it is always
-            // server-serialized, so sources/controllers reliably carry
-            // string ids there. Candidate entries without an id (or
-            // with an unknown id) simply get nothing restored; any
-            // sentinel left in them is rejected by the caller.
-            let id_keyed = !o.is_empty()
-                && o.iter()
-                    .all(|v| v.get("id").map(|id| id.is_string()).unwrap_or(false));
-            if id_keyed {
-                for c_v in c.iter_mut() {
-                    let id = c_v.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-                    let Some(id) = id else { continue };
-                    if let Some(o_v) = o
-                        .iter()
-                        .find(|ov| ov.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
-                    {
-                        unredact_secrets(c_v, o_v);
-                    }
-                }
-            } else {
-                for (i, c_v) in c.iter_mut().enumerate() {
-                    if let Some(o_v) = o.get(i) {
-                        unredact_secrets(c_v, o_v);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Before the by-id unredact pass, restore a RENAMED entry's secrets from its
-/// OLD stored counterpart. `renames` maps new_id -> old_id (the client sends it
-/// as a transient `__renames` hint when a source/controller id is renamed).
-/// Without this, a renamed entry has no stored counterpart under its new id, so
-/// its redacted-secret sentinel would survive `unredact_secrets` and the PUT
-/// would be rejected as `unmatched_redacted_secret`, breaking rename for any
-/// keyed source (api keys, tokens, passwords, private keys).
-pub(crate) fn apply_rename_unredact(
-    candidate: &mut serde_json::Value,
-    original: &serde_json::Value,
-    renames: &std::collections::HashMap<String, String>,
-) {
-    for key in ["sources", "controllers"] {
-        let Some(c_arr) = candidate.get_mut(key).and_then(|v| v.as_array_mut()) else {
-            continue;
-        };
-        let Some(o_arr) = original.get(key).and_then(|v| v.as_array()) else {
-            continue;
-        };
-        for c_v in c_arr.iter_mut() {
-            let Some(new_id) = c_v.get("id").and_then(|v| v.as_str()).map(str::to_owned) else {
-                continue;
-            };
-            let Some(old_id) = renames.get(&new_id) else {
-                continue;
-            };
-            if let Some(o_v) = o_arr
-                .iter()
-                .find(|ov| ov.get("id").and_then(|v| v.as_str()) == Some(old_id.as_str()))
-            {
-                unredact_secrets(c_v, o_v);
-            }
-        }
-    }
-}
-
-/// JSON paths of every string still equal to the sentinel. A non-empty
-/// result after unredact_secrets means a redacted placeholder had no
-/// stored counterpart (new/renamed entry); saving it would persist the
-/// literal sentinel as the secret, so the PUT handler rejects instead.
+/// JSON paths of every string that still holds the sentinel, alone or as the
+/// login of an address. A non-empty result after the secrets were put back
+/// means a redacted placeholder had no stored counterpart (new/renamed
+/// entry); saving it would persist the literal sentinel as the secret, so the
+/// PUT handler rejects instead.
 pub(crate) fn remaining_sentinels(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
     use serde_json::Value;
     match v {
-        Value::String(s) if s == SECRET_REDACTED_SENTINEL => out.push(path.to_string()),
+        Value::String(s) if secret_address::holds_placeholder(s) => out.push(path.to_string()),
         Value::Object(map) => {
             for (k, val) in map {
                 remaining_sentinels(val, &format!("{path}.{k}"), out);
@@ -1653,16 +1566,16 @@ async fn put_config(
     // Extract + strip the client's transient rename hint (new_id -> old_id) so a
     // renamed source/controller can resolve its redacted secrets from the entry
     // stored under its OLD id. Not part of Config; removed before deserialize.
-    let renames: std::collections::HashMap<String, String> = candidate_json
+    let renames: HashMap<String, String> = candidate_json
         .as_object_mut()
         .and_then(|o| o.remove("__renames"))
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     if !original.is_null() {
-        if !renames.is_empty() {
-            apply_rename_unredact(&mut candidate_json, &original, &renames);
+        let moved = secret_address::restore_config(&mut candidate_json, &original, &renames);
+        if !moved.is_empty() {
+            return secret_address::refuse(&moved);
         }
-        unredact_secrets(&mut candidate_json, &original);
     }
     // Any sentinel that survived has no stored counterpart (new entry,
     // renamed id, or no config on disk). Saving would persist the
@@ -2393,6 +2306,170 @@ mod tests {
         ledger_intact(&store);
     }
 
+    /// Two installs with saved secrets of every shape, as they stand on disk:
+    /// one an old release wrote, and one of today.
+    fn stores_with_secrets(tag: &str) -> [Arc<FileConfigStore>; 2] {
+        let entries = r#"
+[[sources]]
+id = "ha"
+priority = 20
+enabled = true
+kind = "ha_passthrough"
+
+[sources.config]
+base_url = "http://me:LEAK-login@192.0.2.30:8123"
+bearer_token = "LEAK-bearer"
+
+[[sources]]
+id = "rest"
+priority = 10
+enabled = true
+kind = "rest_poll"
+
+[sources.config]
+url = "https://192.0.2.31/now?api_key=LEAK-query"
+fields = [{ field = "air_temp_f", json_path = "t" }]
+
+[sources.config.headers]
+Authorization = "LEAK-header"
+
+[notifications.ntfy]
+base_url = "https://ntfy.example"
+topic = "lawn"
+auth_token = "LEAK-token"
+"#;
+        [
+            (
+                "v1",
+                include_str!("../../tests/fixtures/real_shaped_config_v1.toml"),
+            ),
+            (
+                "v2",
+                include_str!("../../tests/fixtures/real_shaped_config.toml"),
+            ),
+        ]
+        .map(|(version, text)| {
+            let path = ledger_dir(&format!("{tag}-{version}")).join("localsky.toml");
+            let text = text.replace("REDACTED", "LEAK-device");
+            std::fs::write(&path, format!("{text}\n{entries}")).unwrap();
+            Arc::new(FileConfigStore::new(path))
+        })
+    }
+
+    /// The configuration as the Settings pages or the raw editor get it.
+    async fn read_as_shown(store: &Arc<FileConfigStore>, raw: bool) -> String {
+        let state = State(ConfigApiState::store_only(store.clone()));
+        let resp = if raw {
+            let ask = axum::extract::Request::new(axum::body::Body::empty());
+            get_raw_toml(state, Query(RawQuery::default()), ask)
+                .await
+                .into_response()
+        } else {
+            get_config(state).await.into_response()
+        };
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    async fn send(
+        store: &Arc<FileConfigStore>,
+        raw: bool,
+        text: String,
+    ) -> (StatusCode, serde_json::Value) {
+        let state = State(ConfigApiState::store_only(store.clone()));
+        let params = Query(ConfigSaveParams::default());
+        let resp = if raw {
+            put_raw_toml(state, params, text).await.into_response()
+        } else {
+            let body = Json(serde_json::from_str(&text).unwrap());
+            put_config(state, params, body).await.into_response()
+        };
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn loaded(store: &Arc<FileConfigStore>) -> serde_json::Value {
+        serde_json::to_value(store.load().await.unwrap()).unwrap()
+    }
+
+    /// The ordinary save: a page reads the settings, changes something else
+    /// and sends everything back, placeholders included.
+    #[tokio::test]
+    async fn a_save_that_moves_no_address_keeps_every_secret() {
+        for raw in [false, true] {
+            for store in stores_with_secrets(&format!("kept-{raw}")) {
+                let mut wanted = loaded(&store).await;
+                assert_eq!(wanted.to_string().matches("LEAK").count(), 7);
+                let shown = read_as_shown(&store, raw).await;
+                assert!(!shown.contains("LEAK"), "{shown}");
+                assert!(shown.contains("http://***redacted***@192.0.2.30:8123"));
+                let sent = shown.replace("Example Garden", "Another name");
+                assert_ne!(sent, shown);
+                let (status, answer) = send(&store, raw, sent).await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                wanted["deployment"]["display_name"] = "Another name".into();
+                assert_eq!(loaded(&store).await, wanted, "raw: {raw}");
+            }
+        }
+    }
+
+    /// A refused save leaves the file as it was, and its answer says what to
+    /// enter again.
+    #[tokio::test]
+    async fn a_save_that_moves_an_address_is_refused_and_changes_nothing() {
+        for raw in [false, true] {
+            for store in stores_with_secrets(&format!("moved-{raw}")) {
+                // The first load brings an old file up to date.
+                loaded(&store).await;
+                let before = std::fs::read(store.path()).unwrap();
+                let shown = read_as_shown(&store, raw).await;
+                for (from, to, named) in [
+                    (
+                        "@192.0.2.30:8123",
+                        "@192.0.2.99:8123",
+                        "The base_url of source \"ha\" changed",
+                    ),
+                    (
+                        "https://ntfy.example",
+                        "https://elsewhere.example",
+                        "Enter the auth_token again",
+                    ),
+                ] {
+                    let sent = shown.replace(from, to);
+                    assert_ne!(sent, shown);
+                    let (status, answer) = send(&store, raw, sent).await;
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+                    assert_eq!(answer["error"], "secret_address_changed");
+                    assert_eq!(
+                        answer["diagnostic"]["failure"]["code"],
+                        "LS_CONFIG_SECRET_ADDRESS"
+                    );
+                    let detail = answer["detail"].as_str().unwrap();
+                    assert!(detail.starts_with("Nothing was saved."), "{detail}");
+                    assert!(detail.contains(named), "{detail}");
+                    assert!(!answer.to_string().contains("LEAK"), "{answer}");
+                    assert_eq!(std::fs::read(store.path()).unwrap(), before);
+                }
+                // The same move with the secret entered again is saved.
+                let sent = shown.replace("https://ntfy.example", "https://elsewhere.example");
+                let at = sent.find("auth_token").unwrap();
+                let (head, tail) = sent.split_at(at);
+                let sent = format!("{head}{}", tail.replacen("***redacted***", "typed", 1));
+                let (status, answer) = send(&store, raw, sent).await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                let saved = loaded(&store).await;
+                assert_eq!(saved["notifications"]["ntfy"]["auth_token"], "typed");
+                assert_eq!(saved.to_string().matches("LEAK").count(), 6);
+            }
+        }
+    }
+
     /// A rollback restores values; the ledger is not a value and stays.
     #[tokio::test]
     async fn a_rollback_keeps_the_ledger() {
@@ -2487,6 +2564,12 @@ mod tests {
             "cloud",
             "Open-Meteo owning wind is tier cloud, never forecast"
         );
+    }
+
+    /// The secrets put back, by a write that changes no address.
+    fn unredact_secrets(candidate: &mut serde_json::Value, original: &serde_json::Value) {
+        let moved = secret_address::restore("", candidate, original, &HashMap::new());
+        assert!(moved.is_empty(), "{moved:?}");
     }
 
     fn cfg_with_secrets() -> serde_json::Value {
@@ -3248,10 +3331,10 @@ mod tests {
             entry["id"] = serde_json::json!("ha_backup");
             assert_eq!(entry["config"]["bearer_token"], SECRET_REDACTED_SENTINEL);
         }
-        let renames: std::collections::HashMap<String, String> =
+        let renames: HashMap<String, String> =
             [("ha_backup".to_string(), "ha_pass".to_string())].into();
-        apply_rename_unredact(&mut candidate, &original, &renames);
-        unredact_secrets(&mut candidate, &original);
+        let moved = secret_address::restore("", &mut candidate, &original, &renames);
+        assert!(moved.is_empty(), "{moved:?}");
         let renamed = candidate["sources"]
             .as_array()
             .unwrap()

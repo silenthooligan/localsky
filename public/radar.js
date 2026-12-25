@@ -8,6 +8,11 @@
 //                          or recommended-by-region). kind "rainviewer"
 //                          drives the animated frame machinery; kind "wms"
 //                          becomes an L.tileLayer.wms overlay.
+//   data-radar-tiles     : prefix of LocalSky's own frame list and tile
+//                          routes (src/api/radar_tiles.rs), present when this
+//                          server keeps the animated radar's pictures. The
+//                          loop then comes from here, and from the source
+//                          itself should the server fail to answer.
 //   data-radar-features  : feature descriptors. Known ids:
 //                          precip_forecast  Open-Meteo precip forecast
 //                          warnings_us      NWS active-alert polygons
@@ -59,6 +64,7 @@
   var currentMap = null;
   var mapResizeObserver = null;
   var radarPollTimer = null;
+  var radarAgeTimer = null;
   var strikePollTimer = null;
   var warningsPollTimer = null;
   var hurricanePollTimer = null;
@@ -75,6 +81,19 @@
   var tileStamps = [];     // start times of radar tile requests, oldest first
   var frameHoldUntil = 0;  // no new radar frame before this time, after a failure
   var frameRefusals = 0;   // pauses in a row; each one is longer
+  // Sources fetched directly for now, because LocalSky's own copy did not
+  // answer: provider id -> the time from which LocalSky is asked again. A
+  // wall display that never reloads finds its way back to the shared copy.
+  var LOCAL_RETRY_MS = 10 * 60 * 1000;
+  var directSources = {};
+  // Sources that kept refusing their tiles while another one was on offer:
+  // provider id -> the time from which it is preferred again. Until then
+  // the others go before it.
+  var STEP_ASIDE_MS = 30 * 60 * 1000;
+  var steppedAside = {};
+  var localFailures = 0;   // tile requests in a row that LocalSky failed
+  var localListAt = NaN;   // the server's clock when it sent the frame list
+  var localHoldUntil = 0;  // the time its last 429 named
 
   // One console.warn per failed source per page lifetime (not per init):
   // a flaky upstream on a 2-minute refresh loop must not spam the console.
@@ -91,6 +110,7 @@
     if (framePumpTimer) { clearTimeout(framePumpTimer); framePumpTimer = null; }
     if (frameSettleTimer) { clearTimeout(frameSettleTimer); frameSettleTimer = null; }
     if (radarPollTimer) { clearInterval(radarPollTimer); radarPollTimer = null; }
+    if (radarAgeTimer) { clearInterval(radarAgeTimer); radarAgeTimer = null; }
     if (strikePollTimer) { clearInterval(strikePollTimer); strikePollTimer = null; }
     if (warningsPollTimer) { clearInterval(warningsPollTimer); warningsPollTimer = null; }
     if (hurricanePollTimer) { clearInterval(hurricanePollTimer); hurricanePollTimer = null; }
@@ -121,6 +141,7 @@
       url: raw.url || '',
       wmsLayer: dget(raw, 'wmsLayer', 'wms_layer') || '',
       attribution: raw.attribution || '',
+      attributionUrl: dget(raw, 'attributionUrl', 'attribution_url') || '',
       crossfade: raw.crossfade === true,
     };
   }
@@ -167,7 +188,8 @@
       kind: 'rainviewer',
       coverageLabel: 'US, Canada, Europe, Japan, Taiwan, SE Asia',
       url: 'https://api.librewxr.net/public/weather-maps.json',
-      attribution: 'LibreWXR',
+      attribution: 'Weather data via LibreWXR (librewxr.net)',
+      attributionUrl: 'https://librewxr.net/',
       crossfade: false,
     },
     {
@@ -176,7 +198,8 @@
       kind: 'rainviewer',
       coverageLabel: 'Global',
       url: 'https://api.rainviewer.com/public/weather-maps.json',
-      attribution: 'RainViewer.com',
+      attribution: 'Weather data by RainViewer',
+      attributionUrl: 'https://www.rainviewer.com/',
       crossfade: false,
     },
     {
@@ -239,6 +262,15 @@
     wind: 'Wind',
   };
 
+  // The name of an animated source inside the time line ("via ...").
+  var SOURCE_NAMES = { librewxr: 'LibreWXR', rainviewer: 'RainViewer.com', bom: 'Bureau of Meteorology' };
+
+  // A source LocalSky draws itself, from pictures it keeps. There is no other
+  // address to ask for it.
+  function isOurs(provider) {
+    return provider.url.charAt(0) === '/';
+  }
+
   function shortLabelFor(id, label) {
     if (SHORT_LABELS[id]) return SHORT_LABELS[id];
     return String(label || id).replace(/\s*\(.*$/, '');
@@ -284,6 +316,14 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+
+  // A source's credit for Leaflet's credit line, with the link its terms
+  // ask for.
+  function creditHtml(desc) {
+    var text = escHtml(desc.attribution);
+    if (desc.attributionUrl.indexOf('https://') !== 0) return text;
+    return '<a href="' + escHtml(desc.attributionUrl) + '" target="_blank" rel="noopener">' + text + '</a>';
   }
 
   function init() {
@@ -334,7 +374,7 @@
     // renders data-default-layers="" and means start with everything off.
     var defaultLayersAttr = el.dataset.defaultLayers;
     if (defaultLayersAttr == null) {
-      defaultLayersAttr = 'librewxr,rainviewer,nexrad_iem,lightning_tempest';
+      defaultLayersAttr = 'librewxr,rainviewer,bom,nexrad_iem,lightning_tempest';
     }
     var defaultLayerIds = defaultLayersAttr
       .split(',')
@@ -504,13 +544,15 @@
     // skipped). The precip_forecast FEATURE appends Open-Meteo forecast
     // overlays after the observed frames when toggled on.
 
-    var rainviewerDesc = null;
-    for (var pi = 0; pi < providers.length; pi++) {
-      if (providers[pi].kind === 'rainviewer') { rainviewerDesc = providers[pi]; break; }
-    }
+    var animated = providers.filter(function (p) { return p.kind === 'rainviewer'; });
+    var rainviewerDesc = animated[0] || null;
 
     var radarLayer = rainviewerDesc ? L.layerGroup() : null;
     var activeRadarProvider = rainviewerDesc;
+    // Prefix of LocalSky's own radar routes; '' asks the sources directly.
+    var localPrefix = el.dataset.radarTiles || '';
+    var activeRadarLocal = false; // the frames on the map come from there
+    var sourceSilent = false; // the source gave no list the last time it was asked
     var radarProviderStatus = '';
     // One record per radar tile frame of the loop, in playing order
     // (buildFrame, below, describes a record).
@@ -549,7 +591,7 @@
           // works at any zoom; past the source's native resolution it
           // just goes soft. The errorTileUrl covers upstream timeouts.
           errorTileUrl: TRANSPARENT_TILE,
-          attribution: p.attribution,
+          attribution: creditHtml(p),
         });
         return { desc: p, layer: layer };
       });
@@ -615,9 +657,20 @@
     // 'loading' and 'load': a zoom out and straight back cancels the
     // tiles in flight and needs no new ones, and Leaflet then never fires
     // 'load' for that layer.
+    //
+    // Tiles from LocalSky itself cost the source nothing when they are
+    // kept there, and those are taken off the count again (countLocalTile,
+    // below). What stays on it are the ones LocalSky had to fetch, and it
+    // fetches 90 a minute from RainViewer and 240 from LibreWXR for all
+    // devices together. The local budgets sit below that, so the frame on
+    // screen finds room while the rest of the loop fills.
     var TILE_BUDGETS = {
       rainviewer: { windowMs: 60000, windowMax: 330, burstMs: 10000, burstMax: 180 },
       other: { windowMs: 60000, windowMax: 1500, burstMs: 10000, burstMax: 600 },
+    };
+    var LOCAL_TILE_BUDGETS = {
+      rainviewer: { windowMs: 60000, windowMax: 75, burstMs: 10000, burstMax: 75 },
+      other: { windowMs: 60000, windowMax: 200, burstMs: 10000, burstMax: 200 },
     };
     var FRAMES_AT_ONCE = 3;        // frames fetching their tiles at the same time
     var FRAME_TIMEOUT_MS = 15000;  // a frame whose tiles go quiet this long counts as failed
@@ -638,7 +691,8 @@
 
     function tileBudget() {
       var id = activeRadarProvider && activeRadarProvider.id;
-      return TILE_BUDGETS[id] || TILE_BUDGETS.other;
+      var budgets = activeRadarLocal ? LOCAL_TILE_BUDGETS : TILE_BUDGETS;
+      return budgets[id] || budgets.other;
     }
 
     // How many more tile requests fit the budget right now.
@@ -691,6 +745,101 @@
       return host + frame.path + '/512/{z}/{x}/{y}/2/1_1.png';
     }
 
+    // Tiles from LocalSky are fetched by script, not by an <img> address:
+    // an image that fails does not say whether the server was busy (429),
+    // had no such tile (404) or was broken (5xx), and the loop treats the
+    // three differently. The image gets the answer as a blob address. The
+    // tile events are Leaflet's own.
+    var LocalTileLayer = L.TileLayer.extend({
+      createTile: function (coords, done) {
+        var img = document.createElement('img');
+        img.alt = '';
+        var load = { abort: new AbortController(), url: '', stamp: 0 };
+        img.radarLoad = load;
+        fetch(this.getTileUrl(coords), { signal: load.abort.signal })
+          .then(function (r) {
+            countLocalTile(r, load);
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.blob();
+          }, function (e) {
+            if (!load.abort.signal.aborted) countLocalTile(null, load);
+            throw e;
+          })
+          .then(function (blob) {
+            if (load.abort.signal.aborted) return;
+            load.url = URL.createObjectURL(blob);
+            img.onload = function () { dropLoad(img); done(null, img); };
+            img.onerror = function () { fail(new Error('not a picture')); };
+            img.src = load.url;
+          })
+          .catch(fail);
+        function fail(e) {
+          if (load.abort.signal.aborted) return;
+          dropLoad(img);
+          img.onload = img.onerror = null;
+          img.src = TRANSPARENT_TILE;
+          done(e, img);
+        }
+        return img;
+      },
+      // Leaflet's own version passes over an image without an address yet,
+      // which is every tile here still on its way.
+      _abortLoading: function () {
+        Object.keys(this._tiles).forEach(function (key) {
+          var tile = this._tiles[key];
+          if (tile.coords.z === this._tileZoom || !tile.el.radarLoad) return;
+          dropLoad(tile.el);
+          L.DomUtil.remove(tile.el);
+          delete this._tiles[key];
+          this.fire('tileabort', { tile: tile.el, coords: tile.coords });
+        }, this);
+      },
+    });
+
+    // End a tile's load: finished, given up or taken away.
+    function dropLoad(img) {
+      var load = img.radarLoad;
+      if (!load) return;
+      img.radarLoad = null;
+      load.abort.abort();
+      if (load.url) URL.revokeObjectURL(load.url);
+    }
+
+    // What LocalSky's answer to one tile says about the budget and about
+    // LocalSky. `r` is null when there was no answer at all.
+    function countLocalTile(r, load) {
+      var broken = !r || r.status >= 500;
+      localFailures = broken ? localFailures + 1 : 0;
+      if (r && r.status === 429) {
+        var wait = parseInt(r.headers.get('retry-after'), 10) || 0;
+        localHoldUntil = nowMs() + Math.min(60, wait) * 1000;
+      }
+      // Only a tile the source was asked for costs budget. One that says so
+      // but was sent before this frame list comes from the browser's cache.
+      var sent = r ? Date.parse(r.headers.get('date')) : NaN;
+      if (r && (r.headers.get('x-localsky-tile') !== 'miss' || sent < localListAt)) {
+        var at = tileStamps.indexOf(load.stamp);
+        if (at >= 0) tileStamps.splice(at, 1);
+      }
+      // One that keeps no pictures any more says so on every tile.
+      var off = !!r && r.headers.get('x-localsky-tile') === 'off';
+      var broke = localFailures >= 3 && !isOurs(activeRadarProvider);
+      if ((off || broke) && activeRadarLocal && !tearingDown) goDirect(activeRadarProvider.id);
+    }
+
+    function isDirect(id) {
+      return directSources[id] > nowMs();
+    }
+
+    // LocalSky does not deliver: ask the source itself for the next ten
+    // minutes. Nothing on screen says so, the map just goes on.
+    function goDirect(id) {
+      localFailures = 0;
+      if (isDirect(id)) return;
+      directSources[id] = nowMs() + LOCAL_RETRY_MS;
+      refreshRainViewer();
+    }
+
     // The tile frame that stays on the map through a view change: the one
     // on screen, or the latest observed frame while a forecast overlay
     // (not a tile frame) is showing.
@@ -723,7 +872,8 @@
         asked: 0, whole: false, since: 0,
         fails: 0, lastBad: null, gaps: false, retryAt: 0, retries: 0, startedAt: 0, failedFrom: 0,
       };
-      fr.layer = L.tileLayer(radarTileUrl(host, meta), {
+      var TileLayer = activeRadarLocal ? LocalTileLayer : L.TileLayer;
+      fr.layer = new TileLayer(radarTileUrl(host, meta), {
         opacity: 0,
         zIndex: 100,
         minZoom: 0,
@@ -733,13 +883,14 @@
         minNativeZoom: 1,
         maxNativeZoom: 8,
         errorTileUrl: TRANSPARENT_TILE,
-        attribution: activeRadarProvider.attribution,
+        attribution: creditHtml(activeRadarProvider),
         className: 'radar-frame',
       });
       fr.layer.on('tileloadstart', function (e) {
         fr.pending.set(e.tile, tileKey(e.coords));
         fr.since = nowMs();
         tileStamps.push(fr.since);
+        if (e.tile.radarLoad) e.tile.radarLoad.stamp = fr.since;
         if (fr.state === 'ready') {
           // The view moved and this frame needs more tiles: it is not
           // ready again until they are in. This draw begins now: a
@@ -768,6 +919,7 @@
       fr.layer.on('tileabort', function (e) { tileDone(fr, e.tile); });
       // Taken away, loaded or not, when the view or the layer goes.
       fr.layer.on('tileunload', function (e) {
+        dropLoad(e.tile);
         fr.bad.delete(e.tile);
         fr.good.delete(e.tile);
         tileDone(fr, e.tile);
@@ -846,12 +998,31 @@
     // One pause for every frame that failed together. The provider counts
     // a refused request too, so asking again at once only extends the
     // refusal. A failure after the pause makes the next one longer: 12,
-    // 24, 48, then 60 seconds.
+    // 24, 48, then 60 seconds. LocalSky's own 429 names the time instead.
     function holdAfterFailure() {
       var t = nowMs();
       if (t < frameHoldUntil) return;
       frameRefusals++;
       frameHoldUntil = t + Math.min(60000, 12000 * Math.pow(2, frameRefusals - 1));
+      if (activeRadarLocal && localHoldUntil > t) frameHoldUntil = localHoldUntil;
+      if (frameRefusals >= 2) stepAside();
+    }
+
+    function isAside(provider) {
+      return steppedAside[provider.id] > nowMs();
+    }
+
+    // The source refused again after a pause: another one that has a loop,
+    // and was not in the same trouble lately, plays for half an hour. With
+    // none, the pauses go on as they are.
+    function stepAside() {
+      var id = activeRadarProvider.id;
+      var others = animated.filter(function (p) { return p.id !== id && !isAside(p); });
+      loadRainViewer(others).then(function (result) {
+        if (tearingDown || activeRadarProvider.id !== id || isOldLoop(result)) return;
+        steppedAside[id] = nowMs() + STEP_ASIDE_MS;
+        takeLoop(result);
+      }, function () {});
     }
 
     // The notice stands while a frame is failed or plays with holes, and
@@ -1185,6 +1356,33 @@
       return new Date(epochS * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
 
+    // The newest observed frame is "now" while it is at most this old. Both
+    // sources publish one every ten minutes.
+    var NOW_MAX_S = 20 * 60;
+    function ageS(epochS) {
+      return Date.now() / 1000 - epochS;
+    }
+    function observedTag(epochS) {
+      var age = ageS(epochS);
+      if (age <= NOW_MAX_S) return ' (now)';
+      if (age < 3600) return ' (' + Math.floor(age / 60) + ' min ago)';
+      return ' (' + Math.floor(age / 3600) + ' h ago)';
+    }
+    function forecastTag(epochS) {
+      // The list of a silent source names forecast frames whose time is past.
+      var lead = Math.round(-ageS(epochS) / 60);
+      return lead > 0 ? ' (+' + lead + 'm forecast)' : ' (forecast)';
+    }
+
+    // Added to the time line while the loop has grown old because its source
+    // is silent. It stands in for the notice of failing tiles: they fail for
+    // the same reason, and this one says which.
+    function sourceNotice() {
+      var newest = radarFrames[radarPastCount - 1];
+      return sourceSilent && map.hasLayer(radarLayer) && ageS(newest.time) > NOW_MAX_S
+        ? ' · the radar source is not answering' : '';
+    }
+
     // Added to the time line while a grid on screen has points the model
     // gave no value for. The grid spans the view it was fetched for.
     function gapNotice(what) {
@@ -1209,11 +1407,10 @@
         var f = radarFrames[idx];
         if (f && timeEl) {
           var tag = '';
-          if (idx === nowN - 1) tag = ' (now)';
-          else if (idx >= nowN) {
-            tag = ' (+' + Math.max(1, Math.round((f.time - Date.now() / 1000) / 60)) + 'm forecast)';
-          }
-          timeEl.textContent = clockLabel(f.time) + tag + radarProviderStatus + radarNotice + windNotice();
+          if (idx === nowN - 1) tag = observedTag(f.time);
+          else if (idx >= nowN) tag = forecastTag(f.time);
+          timeEl.textContent = clockLabel(f.time) + tag + radarProviderStatus +
+            (sourceNotice() || radarNotice) + windNotice();
         }
       } else {
         // Open-Meteo model overlay (where the provider has no radar
@@ -1247,30 +1444,76 @@
       radarTimer = animationTimer = setTimeout(radarTick, 600);
     }
 
-    function loadRainViewer() {
-      // Only configured/recommended providers participate. A denied or quiet
-      // preferred endpoint must not blank the animation while a listed backup
-      // is usable; regional WMS layers remain independent throughout.
-      var candidates = providers.filter(function (p) { return p.kind === 'rainviewer'; });
-      function attempt(index) {
-        if (index >= candidates.length) return Promise.reject(new Error('No radar provider answered'));
-        var provider = candidates[index];
+    // A silent source's loop, too old for its newest frame to be "now". It
+    // plays only when no other source has a newer one.
+    function isOldLoop(result) {
+      var past = result.data.radar.past;
+      return result.silent && ageS(past[past.length - 1].time) > NOW_MAX_S;
+    }
+
+    // The loop of the first of these sources that has one. Only configured
+    // or recommended providers participate. A denied or quiet preferred
+    // endpoint must not blank the animation while a listed backup is usable;
+    // regional WMS layers remain independent throughout.
+    function loadRainViewer(candidates) {
+      function load(provider, local) {
         var abort = new AbortController();
         var timer = setTimeout(function () { abort.abort(); }, 8000);
-        return fetch(provider.url, { signal: abort.signal, cache: 'no-cache' })
-          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        var url = local ? localPrefix + '/frames/' + provider.id : provider.url;
+        var answeredAt = NaN;
+        var silent = false;
+        return fetch(url, { signal: abort.signal, cache: 'no-cache' })
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            if (local) {
+              answeredAt = Date.parse(r.headers.get('date'));
+              silent = r.headers.get('x-localsky-source') === 'silent';
+            }
+            return r.json();
+          })
           .then(function (data) {
-            if (!data || typeof data.host !== 'string' || !data.host.startsWith('https://') ||
+            // The tiles' address: the source's own host, or exactly the
+            // route this page was given.
+            var hostOk = data && typeof data.host === 'string' && (local
+              ? data.host === localPrefix + '/tiles/' + provider.id
+              : data.host.startsWith('https://'));
+            if (!hostOk ||
                 !data.radar || !Array.isArray(data.radar.past) || !data.radar.past.length ||
                 !data.radar.past.every(function (f) { return Number.isFinite(f.time) && typeof f.path === 'string' && f.path.startsWith('/v2/radar/'); })) {
               throw new Error('Incomplete radar frame metadata');
             }
-            return { data: data, provider: provider };
+            if (local) localListAt = answeredAt;
+            return { data: data, provider: provider, local: local, silent: silent };
           })
-          .finally(function () { clearTimeout(timer); })
-          .catch(function () { return attempt(index + 1); });
+          .finally(function () { clearTimeout(timer); });
       }
-      return attempt(0);
+      function listOf(provider) {
+        var direct = !localPrefix || isDirect(provider.id);
+        if (isOurs(provider)) {
+          return direct ? Promise.reject(new Error('Not drawn here')) : load(provider, true);
+        }
+        if (direct) return load(provider, false);
+        return load(provider, true).catch(function () {
+          return load(provider, false).then(function (result) {
+            // LocalSky has no list, or none for this browser, and the
+            // source does: go on without it for now. With both silent the
+            // source is down, and LocalSky is asked first again next time.
+            directSources[provider.id] = nowMs() + LOCAL_RETRY_MS;
+            return result;
+          });
+        });
+      }
+      function attempt(index, old) {
+        if (index >= candidates.length) {
+          return old ? Promise.resolve(old) : Promise.reject(new Error('No radar provider answered'));
+        }
+        return listOf(candidates[index]).then(function (result) {
+          return isOldLoop(result) ? attempt(index + 1, old || result) : result;
+        }, function () {
+          return attempt(index + 1, old);
+        });
+      }
+      return attempt(0, null);
     }
 
     // (Re)build the observed RainViewer frame set (history through now)
@@ -2203,7 +2446,8 @@
       if (d.desc && d.desc.attribution) {
         var attr = document.createElement('span');
         attr.className = 'radar-drawer-attr';
-        attr.textContent = 'Source: ' + d.desc.attribution;
+        if (d.desc.attributionUrl) attr.innerHTML = creditHtml(d.desc);
+        else attr.textContent = 'Source: ' + d.desc.attribution;
         legend.appendChild(attr);
       }
 
@@ -2498,23 +2742,42 @@
 
     // ---------- Bootstrap ----------
 
+    function takeLoop(result) {
+      var changed = activeRadarProvider !== result.provider || activeRadarLocal !== result.local;
+      activeRadarProvider = result.provider;
+      if (radarFrames.length && changed) {
+        // The count and the pause were about the other one's answers.
+        tileStamps.length = 0;
+        frameHoldUntil = 0;
+        frameRefusals = 0;
+        deadTiles.clear();
+      }
+      activeRadarLocal = result.local;
+      sourceSilent = result.silent;
+      radarProviderStatus = result.provider.id === rainviewerDesc.id
+        ? ''
+        : ' · via ' + (SOURCE_NAMES[result.provider.id] || result.provider.label);
+      rebuildRadarFrames(result.data);
+    }
+
     function refreshRainViewer() {
       if (!rainviewerDesc) return;
-      loadRainViewer()
+      var preferred = animated.filter(function (p) { return !isAside(p); });
+      loadRainViewer(preferred.concat(animated.filter(isAside)))
         .then(function (result) {
           // The answer can arrive after this map is gone. Its timers are
           // shared with the next map, so it must not start any.
           if (tearingDown) return;
-          activeRadarProvider = result.provider;
-          radarProviderStatus = result.provider.id === rainviewerDesc.id ? '' : ' · via ' + result.provider.attribution;
-          rebuildRadarFrames(result.data);
+          takeLoop(result);
         })
         .catch(function (e) {
           if (tearingDown) return;
-          radarProviderStatus = ' · radar unavailable';
+          warnOnce('rainviewer', 'Radar providers unavailable', e);
+          sourceSilent = true;
+          // The frames on the map stay, with their age.
+          if (radarFrames.length) { showRadarFrame(radarCurrent); return; }
           var timeEl = document.getElementById('radar-time');
           if (timeEl) timeEl.textContent = 'Radar unavailable';
-          warnOnce('rainviewer', 'Radar providers unavailable', e);
         });
     }
 
@@ -2539,6 +2802,10 @@
     refreshPrecip();
     if (rainviewerDesc) {
       radarPollTimer = setInterval(refreshRainViewer, 5 * 60 * 1000);
+      // The age in the time line grows also while the loop is stopped.
+      radarAgeTimer = setInterval(function () {
+        if (radarFrames.length) showRadarFrame(radarCurrent);
+      }, 60 * 1000);
     }
     if (strikeLayer) {
       // Strike poll: 60s. Was 30s, doubled to halve the per-IP request

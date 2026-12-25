@@ -8,7 +8,8 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::HelpHint;
+use super::page::SettingsPage;
+use crate::components::ui::{with_move, Button, Move};
 
 /// One browser preference shared by the header and Settings. A header choice
 /// must update an already-open Settings card without a reload (and vice versa).
@@ -45,70 +46,105 @@ pub fn provide_theme() {
     });
 }
 
+/// Keep a choice in this browser. At once, not with the change of the colors: a
+/// page that is reloaded or closed while they change must not lose it.
+#[cfg(feature = "hydrate")]
+fn remember(key: &str, id: &str) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(key, id);
+    }
+}
+
 impl StylePreference {
+    /// The owner's choice: the new colors open from the card that was picked.
     pub fn pick(self, id: &str) {
         if !matches!(id, "field" | "slate" | "classic") {
             return;
         }
         #[cfg(feature = "hydrate")]
-        if let Some(win) = web_sys::window() {
-            if let Ok(Some(storage)) = win.local_storage() {
-                let _ = storage.set_item("style", id);
-            }
-            if let Some(html) = win.document().and_then(|d| d.document_element()) {
-                let _ = html.set_attribute("data-style", id);
-            }
+        remember("style", id);
+        if self.0.get_untracked() != id {
+            let id = id.to_string();
+            with_move(Move::Theme, move || self.show(&id));
+        }
+    }
+
+    fn show(self, id: &str) {
+        #[cfg(feature = "hydrate")]
+        if let Some(html) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            let _ = html.set_attribute("data-style", id);
         }
         self.0.set(id.to_string());
     }
 }
 
+/// The style of a browser that has not chosen one. A configured installation
+/// predates the theme picker: its blue palette stays until the owner chooses. A
+/// new install gets Field Green, and so does a demo, which isn't an upgrade.
+pub fn default_style(configured: bool, demo: bool) -> &'static str {
+    if configured && !demo {
+        "classic"
+    } else {
+        "field"
+    }
+}
+
+/// `default_style` for the page being drawn. The shell writes it on `<html>`, so
+/// the page starts in the style the program would give it.
+#[cfg(feature = "ssr")]
+pub fn page_style() -> &'static str {
+    let configured = use_context::<crate::first_frame::PageConfig>()
+        .and_then(|page| page.0)
+        .is_some_and(|cfg| cfg.deployment.location.is_set());
+    let demo = crate::install_facts::InstallFacts::current().demo;
+    default_style(configured, demo)
+}
+
+#[cfg(not(feature = "ssr"))]
+pub fn page_style() -> &'static str {
+    default_style(false, false)
+}
+
 impl ThemeUpgrade {
-    /// A configured installation without an explicit style predates the theme
-    /// picker. Keep its blue palette until the owner chooses. New installs get
-    /// Field Green; explicit choices (including the local 0.9.4 preview) always win.
+    /// Settle this browser's style once the installation is known. A stored
+    /// choice (including one from the local 0.9.4 preview) always wins.
+    /// True when this visit asks the owner to choose, so that nothing else does.
     #[cfg(feature = "hydrate")]
-    pub fn resolve(self, style: StylePreference, configured: bool, demo: bool) {
+    pub fn resolve(self, style: StylePreference, configured: bool, demo: bool) -> bool {
         let storage = web_sys::window().and_then(|w| w.local_storage().ok().flatten());
         let saved = storage
             .as_ref()
             .and_then(|s| s.get_item("style").ok().flatten());
         if matches!(saved.as_deref(), Some("field" | "slate" | "classic")) {
-            return;
+            return false;
         }
+        let default = default_style(configured, demo);
+        style.show(default);
         if !configured {
-            style.pick("field");
-        } else if demo {
-            // A demo isn't an upgrade. Do not persist an unsolicited choice.
-            if let Some(html) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.document_element())
-            {
-                let _ = html.set_attribute("data-style", "field");
-            }
-            style.0.set("field".into());
-        } else {
-            if let Some(html) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.document_element())
-            {
-                let _ = html.set_attribute("data-style", "classic");
-            }
-            style.0.set("classic".into());
+            remember("style", default);
+            return false;
+        }
+        // Not stored: nobody chose it.
+        if !demo {
             self.0.set(true);
         }
+        !demo
     }
 }
 
-/// Inline, non-blocking upgrade choice. A selection is explicit; merely opening
-/// the app never opts an existing installation into the new appearance.
+/// Inline, non-blocking upgrade choice, after the content of the Weather page.
+/// A selection is explicit; merely opening the app never opts an existing
+/// installation into the new appearance. "Decide later" asks again on the next
+/// visit.
 #[component]
 pub fn ThemeUpgradeChoice() -> impl IntoView {
     let upgrade = expect_context::<ThemeUpgrade>();
     let style = expect_context::<StylePreference>();
-    let visible = RwSignal::new(true);
     view! {
-        <Show when=move || upgrade.0.get() && visible.get()>
+        <Show when=move || upgrade.0.get()>
             <section class="theme-upgrade" aria-labelledby="theme-upgrade-title">
                 <div>
                     <h2 id="theme-upgrade-title">"Make yourself at home"</h2>
@@ -127,8 +163,8 @@ pub fn ThemeUpgradeChoice() -> impl IntoView {
                     }).collect_view()}
                 </div>
                 <div class="theme-upgrade__footer">
-                    <span>"Change this anytime in Settings → Theme."</span>
-                    <button type="button" class="btn btn--ghost" on:click=move |_| visible.set(false)>"Decide later"</button>
+                    <span>"You can change this at any time in Settings, Theme."</span>
+                    <Button variant="ghost" on_click=Callback::new(move |_| upgrade.0.set(false))>"Decide later"</Button>
                 </div>
             </section>
         </Show>
@@ -141,21 +177,28 @@ pub fn use_theme() -> ThemePreference {
 }
 
 impl ThemePreference {
+    /// The owner's choice: the new colors open from the control in use.
     pub fn pick(self, id: String) {
         if !matches!(id.as_str(), "dark" | "light" | "auto" | "hc") {
             return;
         }
         #[cfg(feature = "hydrate")]
-        if let Some(win) = web_sys::window() {
-            if let Ok(Some(storage)) = win.local_storage() {
-                let _ = storage.set_item("theme", &id);
-            }
-            if let Some(html) = win.document().and_then(|d| d.document_element()) {
-                if id == "dark" {
-                    let _ = html.remove_attribute("data-theme");
-                } else {
-                    let _ = html.set_attribute("data-theme", &id);
-                }
+        remember("theme", &id);
+        if self.0.get_untracked() != id {
+            with_move(Move::Theme, move || self.show(id));
+        }
+    }
+
+    fn show(self, id: String) {
+        #[cfg(feature = "hydrate")]
+        if let Some(html) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            if id == "dark" {
+                let _ = html.remove_attribute("data-theme");
+            } else {
+                let _ = html.set_attribute("data-theme", &id);
             }
         }
         self.0.set(id);
@@ -250,14 +293,11 @@ pub fn SettingsTheme() -> impl IntoView {
         .unwrap_or_else(|| StylePreference(RwSignal::new("field".to_string())));
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Theme"<HelpHint topic="theme"/></h1>
-                <p class="settings-page__subtitle">
-                    "Choose a theme and display mode. Saved on this browser."
-                </p>
-            </header>
+        <SettingsPage
+            title="Theme"
+            help="theme"
+            intro="A theme and a display mode, saved on this browser."
+        >
 
             <section aria-label="Theme">
             <h2 class="theme-section-title">"Theme"</h2>
@@ -333,6 +373,19 @@ pub fn SettingsTheme() -> impl IntoView {
                 }).collect_view()}
             </div>
             </section>
-        </div>
+        </SettingsPage>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_style;
+
+    #[test]
+    fn only_an_upgraded_installation_starts_blue() {
+        assert_eq!(default_style(true, false), "classic");
+        assert_eq!(default_style(true, true), "field", "a demo");
+        assert_eq!(default_style(false, false), "field", "a new install");
+        assert_eq!(default_style(false, true), "field");
     }
 }

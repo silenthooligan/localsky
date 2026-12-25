@@ -1,7 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-test.use({ serviceWorkers: 'block', reducedMotion: 'reduce' });
+test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } });
 
 test.describe('mobile More navigation', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -131,6 +131,66 @@ for (const width of [390, 1440]) test(`daily outlook is opt-in and saves without
   expect(saved.notifications.daily_outlook).toEqual({ enabled: false, time: '10:30' });
 });
 
+test('setup keeps the MQTT settings its Notifications step does not show', async ({ page }) => {
+  test.setTimeout(60_000);
+  const broker = { host: 'broker.example', port: 8883, tls: true, username: 'sky', password: '***redacted***',
+    discovery_prefix: 'garden', publish_enabled: true, subscribe_enabled: true };
+  const seed = await (await page.request.get('/api/wizard/draft')).json();
+  let draft: any;
+  let applied: any;
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1/', '/api/');
+    if (path === '/api/wizard/draft') {
+      if (route.request().method() === 'PUT') draft = route.request().postDataJSON();
+      return route.fulfill({ json: draft });
+    }
+    if (path === '/api/wizard/apply') {
+      applied = structuredClone(draft.config.notifications.mqtt);
+      // An answer that holds the step, so the page does not leave.
+      return route.fulfill({ json: { saved: 1, restart_required: true, restart_reasons: ['the broker connection is made at start'] } });
+    }
+    if (path === '/api/wizard/state') return route.fulfill({ json: { config_present: false, draft_present: true } });
+    if (path === '/api/auth/status') return route.fulfill({ json: { setup_complete: false, authenticated: false } });
+    if (path === '/api/info') {
+      const response = await route.fetch();
+      return route.fulfill({ json: { ...await response.json(), demo: false } });
+    }
+    if (route.request().method() !== 'GET') return route.fulfill({ status: 403, json: {} });
+    return route.continue();
+  });
+  const host = page.getByLabel('MQTT broker host', { exact: true });
+  const removed = page.getByText(/^The saved login is removed, because the broker changed\./);
+  // Open the step with the saved broker, do something there, pass it and finish.
+  const finish = async (act: () => Promise<void>) => {
+    draft = structuredClone(seed);
+    draft.license_accepted = true;
+    draft.config.notifications = { ...draft.config.notifications, mqtt: structuredClone(broker) };
+    applied = undefined;
+    await ready(page, '/setup/notifications');
+    await expect(host).toHaveValue('broker.example');
+    await expect(removed).toHaveCount(0);
+    await act();
+    await page.getByRole('link', { name: 'Next', exact: true }).click();
+    await expect(page).toHaveURL(/\/setup\/account$/);
+    await ready(page, '/setup/review');
+    await expect(page.locator('.review-row').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Save and finish', exact: true }).click();
+    await expect(page.getByText('Settings saved. Restart needed.', { exact: true })).toBeVisible();
+    return applied;
+  };
+  expect(await finish(async () => {})).toEqual(broker);
+  // Another host: a login never follows a changed address, and the step says so.
+  expect(await finish(async () => {
+    await host.fill('new.example');
+    await expect(removed).toBeVisible();
+    await expect.poll(() => draft.config.notifications.mqtt.host).toBe('new.example');
+  })).toEqual({ ...broker, host: 'new.example', username: null, password: null });
+  expect(await finish(async () => {
+    await page.getByRole('switch', { name: /^Publish sensors to MQTT/ }).click();
+    await expect.poll(() => draft.config.notifications.mqtt).toBeNull();
+  })).toBeNull();
+});
+
 for (const width of [390, 1440]) {
   test(`rain decision history stays out of the current irrigation status at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -160,7 +220,7 @@ for (const [theme, choice] of [['light', 'classic'], ['dark', 'field'], ['auto',
     await info(page, true);
     const writes: string[] = [];
     page.on('request', r => { if (r.url().includes('/api/') && r.method() !== 'GET') writes.push(r.url()); });
-    await ready(page, '/history');
+    await ready(page, '/');
     await expect(page.getByRole('region', { name: 'Make yourself at home' })).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-style', 'classic');
     await readable(page, '.theme-upgrade');
@@ -168,8 +228,7 @@ for (const [theme, choice] of [['light', 'classic'], ['dark', 'field'], ['auto',
     await expect(page.locator('.theme-upgrade')).toHaveCount(0);
     expect(await page.evaluate(() => localStorage.getItem('style'))).toBe(choice);
     expect(await page.evaluate(() => localStorage.getItem('theme'))).toBe(theme);
-    await page.reload();
-    await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
+    await ready(page, '/');
     await expect(page.locator('html')).toHaveAttribute('data-style', choice);
     await expect(page.locator('.theme-upgrade')).toHaveCount(0);
     expect(writes).toEqual([]);
@@ -178,16 +237,17 @@ for (const [theme, choice] of [['light', 'classic'], ['dark', 'field'], ['auto',
 
 test('upgrade dismissal defers the choice; explicit preferences and fresh/demo installs stay respected', async ({ page }) => {
   await info(page, true);
-  await ready(page, '/history');
+  await ready(page, '/');
   await page.getByRole('button', { name: 'Decide later' }).click();
+  await expect(page.locator('.theme-upgrade')).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('style'))).toBeNull();
   await expect(page.locator('html')).toHaveAttribute('data-style', 'classic');
-  await page.reload();
+  await ready(page, '/');
   await expect(page.locator('.theme-upgrade')).toBeVisible();
   // A previously selected style is an explicit choice, even if made in 0.9.4.
   for (const style of ['slate', 'field', 'classic']) {
     await page.evaluate(s => localStorage.setItem('style', s), style);
-    await ready(page, '/history');
+    await ready(page, '/');
     await expect(page.locator('html')).toHaveAttribute('data-style', style);
     await expect(page.locator('.theme-upgrade')).toHaveCount(0);
   }
@@ -198,9 +258,68 @@ test('upgrade dismissal defers the choice; explicit preferences and fresh/demo i
   await expect(page.locator('.theme-upgrade')).toHaveCount(0);
   await page.evaluate(() => localStorage.removeItem('style'));
   await info(page, true, true);
-  await ready(page, '/history');
+  await ready(page, '/');
   await expect(page.locator('html')).toHaveAttribute('data-style', 'field');
   await expect(page.locator('.theme-upgrade')).toHaveCount(0);
+});
+
+// The browser says that the page can be installed. Before the program runs, a
+// script in the page keeps the event, so the moment does not matter.
+const installable = (page: Page) => page.evaluate(() => { window.dispatchEvent(new Event('beforeinstallprompt', { cancelable: true })); });
+const offers = (page: Page) => ({
+  theme: page.getByRole('region', { name: 'Make yourself at home', exact: true }),
+  install: page.getByRole('region', { name: 'Install LocalSky', exact: true }),
+});
+/** Opens a page and waits until it knows what it may offer. */
+async function settled(page: Page, path: string) {
+  const known = page.waitForResponse(/\/api\/(v1\/)?info$/);
+  await ready(page, path);
+  await known;
+  await installable(page);
+  await page.waitForTimeout(300);
+}
+/** How far below the readings of Weather an offer starts. */
+const belowReadings = (page: Page, offer: string) => page.evaluate(offer =>
+  document.querySelector(offer)!.getBoundingClientRect().top
+    - document.querySelector('.weather-grid')!.getBoundingClientRect().bottom, offer);
+
+for (const width of [390, 1440]) test(`offers stand after the readings of Weather, one in a visit, at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 });
+  // Not the first visit of this browser.
+  await page.addInitScript(() => localStorage.setItem('install_prompt_first_visit', '1'));
+  await info(page, true);
+  const { theme, install } = offers(page);
+  for (const path of ['/login', '/history', '/settings/notifications']) {
+    await settled(page, path);
+    await expect(theme.or(install), path).toHaveCount(0);
+  }
+  await settled(page, '/');
+  await expect(theme).toBeVisible();
+  await expect(install).toHaveCount(0);
+  await expect.poll(() => belowReadings(page, '.theme-upgrade')).toBeGreaterThanOrEqual(0);
+  // The answer does not bring the next question.
+  await page.getByRole('button', { name: /Use Field Green/ }).click();
+  await expect(theme).toHaveCount(0);
+  await expect(install).toHaveCount(0);
+
+  await settled(page, '/');
+  await expect(theme).toHaveCount(0);
+  await expect(install).toBeVisible();
+  await expect.poll(() => belowReadings(page, '.install-prompt')).toBeGreaterThanOrEqual(0);
+  await readable(page, '.install-prompt');
+  await install.getByRole('button', { name: 'No thanks', exact: true }).click();
+  await expect(install).toHaveCount(0);
+  await settled(page, '/');
+  await expect(theme.or(install)).toHaveCount(0);
+});
+
+test('a first visit is not asked to install', async ({ page }) => {
+  await appearance(page, 'field');
+  await info(page, true);
+  await settled(page, '/');
+  await expect(offers(page).install).toHaveCount(0);
+  // Noted, so a later visit is not the first one.
+  expect(Number(await page.evaluate(() => localStorage.getItem('install_prompt_first_visit')))).toBeGreaterThan(1_700_000_000);
 });
 
 test('blocked browser storage does not break the upgrade choice', async ({ page }) => {
@@ -209,7 +328,7 @@ test('blocked browser storage does not break the upgrade choice', async ({ page 
   });
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await info(page, true);
-  await ready(page, '/history');
+  await ready(page, '/');
   await page.getByRole('button', { name: /Use Field Green/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-style', 'field');
   await expect(page.locator('.theme-upgrade')).toHaveCount(0);
@@ -536,9 +655,10 @@ for (const width of [390, 1440]) test(`Settings, Radar is two lists of switches 
   const start = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'When the map opens', exact: true }) });
   const sources = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Radar sources', exact: true }) });
   const mode = sources.getByRole('radiogroup', { name: 'Which radar sources the map offers' });
-  // Save stays disabled until the settings have loaded; a click before that could be undone by the load.
-  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
+  // The lists are there once the settings have loaded; Save is there once one of them has changed.
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
   await expect(start.getByRole('switch').first()).toBeVisible();
+  await expect(bar).toHaveCount(0);
   // The old page's pill cloud and status card are gone.
   await expect(page.locator('.radar-settings__chip, .toggle-pill, .ha-hero')).toHaveCount(0);
 
@@ -577,11 +697,113 @@ for (const width of [390, 1440]) test(`Settings, Radar is two lists of switches 
   await expect(sources.getByRole('alert')).toContainText('Switch on at least one source');
   await expect(start.getByText('No radar source is switched on under Radar sources.')).toBeVisible();
   await expect(layers).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
+  await bar.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(bar.getByRole('alert')).toHaveText('Switch on at least one source, or choose Recommended.');
   await sources.getByRole('switch').first().click();
   await expect(sources.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
+  await expect(bar.getByRole('alert')).toHaveCount(0);
+  // Discard puts the page back as it came.
+  await bar.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(bar).toHaveCount(0);
+  await expect(first).toHaveAttribute('aria-checked', was!);
+  await mode.getByRole('radio', { name: 'Custom', exact: true }).click();
 
   await readable(page);
   await page.screenshot({ path: test.info().outputPath(`radar-settings-${width}.png`), fullPage: true });
+});
+
+// Both lists are stored in the catalog's order, whatever order the switches were pressed in, and
+// Recommended is stored as an empty list of sources. The rest of the document goes back as it came.
+test('Settings, Radar saves its two lists in catalog order and nothing else', async ({ page }) => {
+  let saved: any = {
+    deployment: { name: 'Test yard', location: { lat: 39.8, lon: -98.6 } },
+    sources: [{ id: 'forecast', kind: 'open_meteo', enabled: true, config: { include_radar: true } }],
+    zones: [{ slug: 'front', name: 'Front' }],
+    ui: { units: 'metric', radar: { providers: ['rainviewer', 'dwd_de'], default_layers: ['wind', 'nexrad_iem', 'librewxr'], keep_tiles: false } },
+  };
+  const before = structuredClone(saved);
+  const stored = (providers: string[], default_layers: string[]) =>
+    ({ ...before, ui: { ...before.ui, radar: { ...before.ui.radar, providers, default_layers } } });
+  let writes = 0;
+  await page.route(/\/api\/(v1\/)?config$/, async route => {
+    if (route.request().method() === 'PUT') {
+      saved = route.request().postDataJSON();
+      writes++;
+      return route.fulfill({ json: { ok: true, restart_required: false, restart_reasons: [] } });
+    }
+    return route.fulfill({ json: saved });
+  });
+  await ready(page, '/settings/radar');
+  const start = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'When the map opens', exact: true }) });
+  const sources = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Radar sources', exact: true }) });
+  const mode = sources.getByRole('radiogroup', { name: 'Which radar sources the map offers' });
+  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+  await expect(mode.getByRole('radio', { name: 'Custom', exact: true })).toHaveAttribute('aria-checked', 'true');
+  // A switch flipped there and back is no change.
+  for (const there of [1, 0]) {
+    await start.getByRole('switch', { name: /^Wind flow/ }).click();
+    await expect(save).toHaveCount(there);
+  }
+
+  // Recommended: the chosen list is emptied.
+  await mode.getByRole('radio', { name: 'Recommended', exact: true }).click();
+  await start.getByRole('switch', { name: /nowCOAST/ }).click();
+  await save.click();
+  await expect.poll(() => writes).toBe(1);
+  await expect(save).toHaveCount(0);
+  expect(saved).toEqual(stored([], ['librewxr', 'nexrad_iem', 'nowcoast', 'wind']));
+
+  // Custom, from the settings as they are stored now: the menu starts from the recommended four.
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
+  await expect(mode.getByRole('radio', { name: 'Recommended', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await mode.getByRole('radio', { name: 'Custom', exact: true }).click();
+  await expect(sources.getByRole('switch', { checked: true })).toHaveCount(4);
+  for (const name of [/FMI Radar Composite/, /DWD Niederschlagsradar/, /RainViewer/, /IEM NEXRAD/, /RainViewer/]) {
+    await sources.getByRole('switch', { name }).click();
+  }
+  for (const name of [/^Lightning strikes/, /^Precipitation forecast/, /^Wind flow/]) {
+    await start.getByRole('switch', { name }).click();
+  }
+  await save.click();
+  await expect.poll(() => writes).toBe(2);
+  // A layer whose source is no longer offered keeps its place for the day the source comes back.
+  expect(saved).toEqual(stored(
+    ['librewxr', 'rainviewer', 'nowcoast', 'dwd_de', 'fmi_fi'],
+    ['librewxr', 'nexrad_iem', 'nowcoast', 'precip_forecast', 'lightning_tempest'],
+  ));
+
+  // The map this visit opens next offers what was saved, without a reload.
+  await expect(save).toHaveCount(0);
+  await page.locator(".sidebar a[href='/']:not(.sidebar-brand)").first().click();
+  const map = page.locator('#radar-map');
+  await expect(map).toHaveAttribute('data-default-layers', 'librewxr,nexrad_iem,nowcoast,precip_forecast,lightning_tempest');
+  const offered = await map.evaluate(el => JSON.parse(el.dataset.radarProviders!).map((source: { id: string }) => source.id));
+  expect(offered).toEqual(['librewxr', 'rainviewer', 'nowcoast', 'dwd_de', 'fmi_fi']);
+});
+
+// A switch is flipped where it stands: the lists are drawn again, the page does not move.
+for (const width of [390, 1440]) test(`Settings, Radar stays where it is when a switch flips at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 600 });
+  await ready(page, '/settings/radar');
+  const start = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'When the map opens', exact: true }) });
+  const sources = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Radar sources', exact: true }) });
+  await sources.getByRole('radio', { name: 'Custom', exact: true }).click();
+  // A typeface that arrives between the two measurements would move the page by itself.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // RainViewer is LibreWXR's backup here and has no layer of its own, so no row comes or goes.
+  await expect(sources.getByRole('switch', { name: /LibreWXR/ })).toHaveAttribute('aria-checked', 'true');
+  for (const flip of [
+    start.getByRole('switch', { name: /^Wind flow/ }),
+    sources.getByRole('switch', { name: /RainViewer/ }),
+  ]) {
+    await flip.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const at = await page.evaluate(() => scrollY);
+    expect(at).toBeGreaterThan(0);
+    const was = await flip.getAttribute('aria-checked');
+    await flip.click();
+    await expect(flip).toHaveAttribute('aria-checked', was === 'true' ? 'false' : 'true');
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await page.evaluate(() => scrollY)).toBe(at);
+  }
 });

@@ -9,7 +9,7 @@ import { test, expect, Page } from '@playwright/test';
 
 const origin = new URL(process.env.BASE_URL ?? 'http://localhost:8091').origin;
 
-test.use({ serviceWorkers: 'block', reducedMotion: 'reduce', channel: 'chromium', launchOptions: {
+test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' }, channel: 'chromium', launchOptions: {
   // The isolated CI fixture reaches the app over a Docker HTTP hostname.
   // Geolocation is a secure-context API, so treat that origin as secure;
   // the button's own HTTPS message is covered by the server header test.

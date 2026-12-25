@@ -1,7 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-test.use({ serviceWorkers: 'block', reducedMotion: 'reduce', channel: 'chromium', launchOptions: {
+test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' }, channel: 'chromium', launchOptions: {
   // The isolated CI fixture uses a Docker HTTP hostname. Expose browser push
   // APIs for mocks only; no real permission prompt or subscription is used.
   // Full Chromium honors this flag; the separate headless shell does not.
@@ -14,7 +14,7 @@ test.use({ serviceWorkers: 'block', reducedMotion: 'reduce', channel: 'chromium'
 async function device(page: Page, style = 'field', theme = 'dark', connected = true) {
   await page.addInitScript(({ style, theme, connected }) => {
     localStorage.setItem('style', style); localStorage.setItem('theme', theme);
-    Object.defineProperty(Notification, 'permission', { get: () => 'granted' });
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'granted' });
     const sub = Object.create(PushSubscription.prototype);
     Object.defineProperties(sub, {
       endpoint: { value: 'https://push.example/this-device' },
@@ -150,6 +150,108 @@ test('an insecure browser explains the requirement without offering a broken con
   await expect(page.getByRole('switch', { name: /^Notifications on this device/ })).toHaveCount(0);
   await expect(page.getByRole('switch', { name: /^Send push alerts/ })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+});
+
+// What the browser itself decides about notifications from this address, which
+// a test can change the way its owner does. Asking gets no answer: the question
+// is closed.
+async function permission(page: Page, first: NotificationPermission) {
+  await page.addInitScript(first => {
+    const w = window as any, record = new EventTarget();
+    w.__permission = first; w.__asked = 0;
+    w.__announce = () => record.dispatchEvent(new Event('change'));
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => w.__permission });
+    Object.defineProperty(Notification, 'requestPermission', { value: async () => { w.__asked++; return w.__permission; } });
+    Object.defineProperty(Permissions.prototype, 'query', { value: async () => record });
+  }, first);
+}
+const thisDevice = (page: Page) => page.getByRole('region', { name: "This device's notifications", exact: true });
+const steps = (page: Page) => thisDevice(page).locator('.pwa-preferences__steps li');
+const BLOCKED = 'This browser is blocking notifications from LocalSky.';
+
+for (const [how, notice] of [
+  ['the browser announces it', () => (window as any).__announce()],
+  ['somebody comes back to the page', () => window.dispatchEvent(new Event('focus'))],
+] as const) test(`a blocked browser says where to allow notifications, and the page notices when ${how}`, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await device(page);
+  await permission(page, 'denied');
+  await page.goto('/settings/notifications');
+  await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
+  const own = thisDevice(page);
+  await expect(own.getByText(BLOCKED, { exact: true })).toBeVisible();
+  await expect(own.getByText('Blocked', { exact: true })).toBeVisible();
+  await expect(steps(page)).toHaveText([
+    'Click the icon to the left of the address.',
+    'Turn on Notifications, or set them to Allow.',
+  ]);
+  // Asking would do nothing, so it is not offered.
+  await expect(own.getByRole('button', { name: 'Connect this device', exact: true })).toHaveCount(0);
+  await expect(own.locator('.notify-test')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  const axe = await new AxeBuilder({ page }).include('.pwa-preferences').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  expect(axe.violations.filter(v => ['serious', 'critical'].includes(v.impact ?? ''))).toEqual([]);
+  await own.screenshot({ path: `test-results/notifications-blocked-${how.split(' ')[1]}.png` });
+
+  const choices = page.getByRole('switch', { name: /^Notifications on this device/ });
+  await page.evaluate(() => { (window as any).__permission = 'granted'; });
+  await page.evaluate(notice);
+  await expect(choices).toHaveAttribute('aria-checked', 'true');
+  await expect(own.getByText(BLOCKED, { exact: true })).toHaveCount(0);
+  await expect(steps(page)).toHaveCount(0);
+  // And back: blocked somewhere else while the page is open.
+  await page.evaluate(() => { (window as any).__permission = 'denied'; });
+  await page.evaluate(notice);
+  await expect(own.getByText(BLOCKED, { exact: true })).toBeVisible();
+  await expect(choices).toHaveCount(0);
+});
+
+test('a closed question says so and can be asked again', async ({ page }) => {
+  await device(page, 'field', 'dark', false);
+  await permission(page, 'default');
+  await page.goto('/settings/notifications');
+  await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
+  const own = thisDevice(page);
+  const connect = own.getByRole('button', { name: 'Connect this device', exact: true });
+  await expect(connect).toBeEnabled();
+  await expect(steps(page)).toHaveCount(0);
+  for (const asked of [1, 2]) {
+    await connect.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__asked)).toBe(asked);
+    await expect(own.getByRole('status')).toContainText("The browser's question was closed without an answer. Press Connect this device and choose Allow this time.");
+    await expect(connect).toBeEnabled();
+  }
+  await expect(steps(page)).toHaveCount(2);
+  await expect(own.getByRole('alert')).toHaveCount(0);
+});
+
+test('a connected device can send itself a test', async ({ page }) => {
+  const fixture = await device(page);
+  const sent: any[] = [];
+  let answer: Answer = { status: 200, json: { ok: true } };
+  await page.route(/\/api\/v1\/push\/test$/, route => {
+    expect(route.request().method()).toBe('POST');
+    sent.push(route.request().postDataJSON());
+    return route.fulfill(answer);
+  });
+  await open(page);
+  const own = thisDevice(page);
+  const button = testButton(own);
+  const status = own.locator('.notify-test').getByRole('status');
+  await expect(button).toBeEnabled();
+  await button.dblclick();
+  await expect(status).toHaveText('Sent. Look for "LocalSky test" in this device\'s notifications.');
+  // To this browser's own subscription, once, and nothing was saved.
+  expect(sent).toEqual([{ endpoint: 'https://push.example/this-device', keys: { p256dh: 'AQID', auth: 'AQID' } }]);
+  expect(fixture.writes()).toBe(0);
+  await expect(page.locator('.settings-page .btn--primary')).toHaveCount(0);
+  await own.locator('.panel').first().screenshot({ path: 'test-results/notifications-device-test.png' });
+
+  const gone = 'This device is not connected any more. Press Disconnect, then connect it again.';
+  answer = { status: 404, json: { error: 'device_not_connected', detail: gone } };
+  await button.click();
+  await expect(status).toHaveText(gone);
+  await expect(button).toBeEnabled();
 });
 
 // The shared channels: "Send test notification", the ntfy access token and the
@@ -492,11 +594,11 @@ for (const width of [1280, 390]) {
     await url.fill('https://ntfy.example/garden');
     await expect(line).toHaveCount(0);
 
-    // Another broker starts without the saved one's encryption and login; the
-    // saved name, typed back, brings them back.
+    // Another broker starts without the saved one's login; the saved name,
+    // typed back, brings it back.
     const host = page.getByLabel('MQTT broker host', { exact: true });
     await host.fill('broker.exampl');
-    await expect.poll(() => draft.config.notifications.mqtt).toMatchObject({ host: 'broker.exampl', port: 1883, tls: false, password: null });
+    await expect.poll(() => draft.config.notifications.mqtt).toMatchObject({ host: 'broker.exampl', port: 8883, tls: true, password: null });
     await host.pressSequentially('e');
     await expect.poll(() => draft.config.notifications.mqtt).toEqual(broker);
 
@@ -672,18 +774,28 @@ test('Discard puts back both parts, a token and an address, also after a failed 
   expect(f.device.writes()).toBe(0);
 });
 
-for (const [width, height] of [[1440, 900], [390, 844]]) {
-  test(`the save bar does not cover the field being edited at ${width}px`, async ({ page }) => {
+for (const [width, height, short] of [[1440, 900, false], [390, 844, false], [1440, 900, true]] as const) {
+  test(`the save bar does not cover the field being edited at ${width}px${short ? ', on a short page' : ''}`, async ({ page }) => {
     const f = await channels(page, savedNtfy, width);
+    // This device takes no room at all.
+    if (short) await page.addStyleTag({ content: '.pwa-preferences { display: none; }' });
     await page.setViewportSize({ width, height });
     const topic = f.ntfy.getByLabel('Topic', { exact: true });
-    // The field in the lowest part of the window, above the phone's own bar.
-    const tabs = page.locator('.mobile-tab-bar');
-    const foot = width === 390 ? (await tabs.boundingBox())!.y : height;
-    await topic.focus();
-    await topic.evaluate((e, foot) => scrollBy({ top: e.getBoundingClientRect().bottom - foot + 6, behavior: 'instant' }), foot);
     const bottom = async () => { const b = (await topic.boundingBox())!; return b.y + b.height; };
-    await expect.poll(bottom).toBeGreaterThan(foot - 20);
+    // The lowest part of the window ends above the phone's own bar.
+    const foot = async () => width === 390
+      ? (await page.locator('.mobile-tab-bar').boundingBox())!.y : page.viewportSize()!.height;
+    await topic.focus();
+    // Bring the field there. Where the page is too short for that, the window
+    // gets lower until its foot meets the field, so the height of This device
+    // does not decide whether this test can start.
+    await expect.poll(async () => {
+      await page.evaluate(by => scrollBy({ top: by, behavior: 'instant' }), await bottom() - await foot() + 6);
+      const above = await foot() - await bottom();
+      if (above >= 20) await page.setViewportSize({ width, height: Math.floor(page.viewportSize()!.height - above + 6) });
+      return above;
+    }).toBeLessThan(20);
+    expect(await foot() - await bottom()).toBeGreaterThan(0);
     await expect(f.bar).toHaveCount(0);
     await page.keyboard.type('x');
     await expect(f.bar).toBeInViewport({ ratio: 1 });
@@ -725,8 +837,7 @@ test('leaving Notifications before an answer arrives leaves a working app', asyn
   });
   const leave = async () => {
     await page.evaluate(() => { (window as any).__same = true; });
-    // Its own page has a link, the settings shell a button.
-    await page.locator('.settings-page__back:visible, .settings-shell__back:visible').first().click();
+    await page.locator('.settings-page__back').click();
     await expect(page).toHaveURL(/\/settings$/);
     await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeVisible();
     await expect(page.locator('.notify-shared')).toHaveCount(0);

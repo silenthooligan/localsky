@@ -4,7 +4,7 @@ Open **Settings > Units**. Choose whether a change applies to the household or t
 
 | Scope | Behavior |
 |---|---|
-| Household default | Saved to the server with **Save**. Devices following the household update with it. |
+| Household default | Saved to the server with **Save changes**. Devices following the household update with it. |
 | This device | Saved immediately in this browser. Other devices keep their preferences. |
 
 Choose Imperial or Metric, or use the device's Custom option for individual measurements. Temperature, rainfall, wind, pressure, distance, and zone area have separate unit choices.

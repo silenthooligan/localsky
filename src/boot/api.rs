@@ -10,6 +10,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::http::request::Parts;
 use axum::http::{header, HeaderName, HeaderValue};
 use axum::routing::get;
 use axum::Router;
@@ -20,6 +21,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::api;
 use crate::app::{shell, App};
 use crate::config::wizard::WizardStore;
+use crate::first_frame::{FirstFrame, PageConfig, PageStores};
 
 use super::config::BootConfig;
 use super::control::Control;
@@ -181,21 +183,39 @@ pub fn build(
         crate::updates::spawn(&updates, storage.upstream_cache());
     }
 
+    // Radar tiles kept for every device of the install. Never on the demo:
+    // the providers' terms allow a cache for one's own use, not a service.
+    let radar_tiles = if storage.demo_mode {
+        api::radar_tiles::RadarTiles::off()
+    } else {
+        api::radar_tiles::RadarTiles::open(&storage.data_dir, cfg_store.clone())
+    };
+    radar_tiles.spawn_tidy();
+
+    // What pages are drawn from, and what their live stream goes on with.
+    let pages = PageStores {
+        weather: stores.tempest.clone(),
+        irrigation: stores.irrigation.clone(),
+        forecast: stores.forecast.clone(),
+    };
+    let live = api::live::router(pages.clone());
+
     let app = Router::new()
         .route("/metrics", get(metrics_handler))
         .leptos_routes_with_context(
             &leptos_options,
             routes,
             {
-                let tempest = stores.tempest.clone();
-                let irrigation = stores.irrigation.clone();
-                let forecast = stores.forecast.clone();
                 let cfg = cfg_store.clone();
+                let tiles = api::radar_tiles::RadarTilesAvailable(radar_tiles.available());
                 move || {
-                    provide_context(tempest.clone());
-                    provide_context(irrigation.clone());
-                    provide_context(forecast.clone());
-                    provide_context(cfg.clone());
+                    let cfg = cfg.load_blocking().map(Arc::new);
+                    provide_context(tiles);
+                    provide_context(crate::install_facts::InstallFacts::read(cfg.as_deref()));
+                    if let Some(parts) = use_context::<Parts>() {
+                        provide_context(first_frame(&pages, &parts, cfg.as_deref()));
+                    }
+                    provide_context(PageConfig(cfg));
                 }
             },
             {
@@ -282,6 +302,7 @@ pub fn build(
         .nest("/api/v1/ingest", ingest);
     let app = mount_both(app, "/zones", api::photos::router(photos_dir.clone()));
     let app = app
+        .nest("/api/v1/live", live)
         // Radar map data services, canonical-prefix only (both shipped
         // after the /api/v1 split, so there is no legacy alias to honor).
         .nest(
@@ -296,7 +317,8 @@ pub fn build(
             .merge(api::precip::router(api::precip::PrecipState::new(
                 Some(cfg_store.clone()),
                 storage.upstream_cache(),
-            ))),
+            )))
+            .merge(api::radar_tiles::router(radar_tiles)),
         )
         .nest(
             "/api/v1/backup",
@@ -396,10 +418,10 @@ pub fn build(
         crate::api::error_boundary::envelope,
     ));
 
-    // gzip/brotli. The hydrate wasm ships ~2.8 MB (brotli) instead of
-    // ~24.5 MB, the single highest cold-load win on every RPi and
-    // HA-OS-ingress deploy. DefaultPredicate skips text/event-stream (the
-    // live /stream SSE), images and tiny bodies.
+    // gzip/brotli for what is made per request: pages and JSON. The files of
+    // the app are compressed once, at the best setting, when the image is
+    // built (`--precompress`), and pass through here untouched.
+    // DefaultPredicate skips text/event-stream, images and tiny bodies.
     let app = app.layer(tower_http::compression::CompressionLayer::new());
 
     // mDNS announce so the HACS zeroconf step and LAN clients find this
@@ -416,6 +438,24 @@ pub fn build(
     })
 }
 
+/// The values one page starts from. A page that has some must not be kept
+/// anywhere: going back to it would show old readings as current.
+fn first_frame(
+    pages: &PageStores,
+    parts: &Parts,
+    cfg: Option<&crate::config::Config>,
+) -> FirstFrame {
+    let place = cfg.map(|c| (c.deployment.location.lat, c.deployment.location.lon));
+    let center = api::location::resolve_map_center(place);
+    let frame = pages.frame(parts, center.located.then_some((center.lat, center.lon)));
+    if frame.live.is_some() {
+        if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
+            response.insert_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+    }
+    frame
+}
+
 /// Prometheus exposition. Public (auth-exempt in the middleware).
 async fn metrics_handler() -> impl axum::response::IntoResponse {
     (
@@ -430,8 +470,11 @@ async fn metrics_handler() -> impl axum::response::IntoResponse {
 /// Cache policy, path-aware. CONTENT-HASHED /pkg assets (the
 /// LEPTOS_HASH_FILES output, a basename with 3+ dot segments) are
 /// immutable BY NAME: a new deploy mints new URLs, so browsers may cache
-/// them forever. EVERYTHING ELSE (the HTML shell, hashless assets, /docs)
-/// stays no-cache, forcing revalidation on every request; without it
+/// them forever. A radar tile's route says itself how long its picture
+/// holds, because only it knows whether the frame is observed. A `no-store`
+/// stays, whoever said it: a page drawn with readings does (`first_frame`).
+/// EVERYTHING ELSE (hashless assets, /docs, a page without readings) is
+/// no-cache, forcing revalidation on every request; without it
 /// mobile Chrome applies heuristic caching and serves stale bytes from a
 /// previous deploy.
 async fn cache_policy(
@@ -444,7 +487,12 @@ async fn cache_policy(
         .strip_prefix("/pkg/")
         .map(|f| f.split('.').count() >= 3)
         .unwrap_or(false);
+    let radar_tile = req.uri().path().starts_with("/api/v1/radar/tiles/");
     let mut res = next.run(req).await;
+    let own = res.headers().get(header::CACHE_CONTROL);
+    if own.is_some_and(|own| radar_tile || own == "no-store") {
+        return res;
+    }
     let v = if immutable {
         "public, max-age=31536000, immutable"
     } else {
@@ -453,4 +501,48 @@ async fn cache_policy(
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(v));
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn a_page_with_readings_is_never_stored() {
+        let app = Router::new()
+            .fallback(|| async { [(header::CACHE_CONTROL, "no-store")] })
+            .layer(axum::middleware::from_fn(cache_policy));
+        let req = axum::http::Request::get("/irrigation")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[tokio::test]
+    async fn only_a_radar_tile_keeps_the_cache_time_its_route_gave() {
+        async fn answered(path: &str) -> String {
+            let app = Router::new()
+                .fallback(|| async { [(header::CACHE_CONTROL, "private, max-age=7200")] })
+                .layer(axum::middleware::from_fn(cache_policy));
+            let req = axum::http::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            res.headers()[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .to_string()
+        }
+        assert_eq!(
+            answered("/api/v1/radar/tiles/rainviewer/v2/radar/a/512/1/0/0/2/1_1.png").await,
+            "private, max-age=7200"
+        );
+        assert_eq!(answered("/api/v1/radar/precip").await, "no-cache");
+        assert_eq!(
+            answered("/pkg/localsky.abc123.js").await,
+            "public, max-age=31536000, immutable"
+        );
+    }
 }

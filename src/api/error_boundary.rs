@@ -1,9 +1,11 @@
 //! One request correlation and error envelope at the HTTP boundary.
+use crate::api::radar_tiles::RESULT_HEADER;
+use crate::auth::middleware::SignedOut;
 use crate::failure::{Failure, FailureCode, FailureRecord};
 use axum::{
     body::to_bytes,
     extract::{MatchedPath, Request},
-    http::{header, HeaderValue},
+    http::{header, HeaderMap, HeaderValue},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -11,6 +13,23 @@ use axum::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::Instrument;
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Refusals of the kept radar pictures (src/api/radar_tiles.rs) that say all
+/// is well: 429 for a tile is the request budget doing its work, dozens of
+/// times a minute while a loop fills, and 404 for the status says that this
+/// server keeps none. As warnings they would push everything else out of the
+/// log lines the diagnostics bundle sends. `/metrics` counts the refused
+/// tiles. A 404 marked `off` is a server that keeps no pictures for now: the
+/// module logged that once, and a map asks here again every few minutes.
+fn is_expected(path: &str, status: u16, headers: &HeaderMap) -> bool {
+    match status {
+        429 => path.starts_with("/api/v1/radar/tiles/"),
+        404 => {
+            path == "/api/v1/radar/tiles" || headers.get(RESULT_HEADER).is_some_and(|v| v == "off")
+        }
+        _ => false,
+    }
+}
 
 pub async fn envelope(req: Request, next: Next) -> Response {
     if !req.uri().path().starts_with("/api/") {
@@ -23,6 +42,7 @@ pub async fn envelope(req: Request, next: Next) -> Response {
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     );
     let method = req.method().to_string();
+    let path = req.uri().path().to_owned();
     // Matched route patterns contain no query strings, credentials or path values.
     let route = req
         .extensions()
@@ -66,7 +86,11 @@ pub async fn envelope(req: Request, next: Next) -> Response {
             serde_json::to_value(FailureRecord::now(failure)).expect("serializable diagnostic");
     }
     value["request"] = serde_json::json!({"id": request_id, "method": method, "route": route});
-    tracing::warn!(%request_id, %method, %route, status = status.as_u16(), code = value.pointer("/diagnostic/failure/code").and_then(|v| v.as_str()).unwrap_or("unknown"), "API request failed");
+    if parts.extensions.get::<SignedOut>().is_some() {
+        tracing::debug!(%request_id, %method, %route, "API request refused, nobody is signed in");
+    } else if !is_expected(&path, status.as_u16(), &parts.headers) {
+        tracing::warn!(%request_id, %method, %route, status = status.as_u16(), code = value.pointer("/diagnostic/failure/code").and_then(|v| v.as_str()).unwrap_or("unknown"), "API request failed");
+    }
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.insert(
         header::CONTENT_TYPE,
@@ -136,5 +160,46 @@ mod tests {
             value["diagnostic"]["failure"]["operation"],
             "controller status"
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_nobody_is_signed_in_to_is_no_warning_and_a_refused_credential_is() {
+        use axum::routing::get;
+        use tracing_subscriber::prelude::*;
+        let app = Router::new()
+            .route(
+                "/api/signed-out",
+                get(|| async {
+                    let mut refusal = StatusCode::UNAUTHORIZED.into_response();
+                    refusal.extensions_mut().insert(SignedOut);
+                    refusal
+                }),
+            )
+            .route("/api/refused", get(|| async { StatusCode::UNAUTHORIZED }))
+            .layer(axum::middleware::from_fn(envelope));
+        let (layer, ring) = crate::logring::layer();
+        let _listening =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        // While only one subscriber exists, a test on another thread that
+        // reaches this line first settles for all that nobody listens.
+        let _second = tracing::dispatcher::Dispatch::new(tracing_subscriber::registry());
+        let ask = |path: &'static str| {
+            app.clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        };
+        let warnings = || {
+            let lines = ring.recent(500);
+            lines
+                .iter()
+                .filter(|line| line.contains("API request failed"))
+                .count()
+        };
+
+        let quiet = ask("/api/signed-out").await.unwrap();
+        assert_eq!(quiet.status(), StatusCode::UNAUTHORIZED);
+        assert!(quiet.headers().contains_key("x-localsky-request-id"));
+        assert_eq!(warnings(), 0);
+        assert_eq!(ask("/api/refused").await.unwrap().status(), 401);
+        assert_eq!(warnings(), 1);
     }
 }

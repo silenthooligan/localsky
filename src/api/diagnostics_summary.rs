@@ -196,10 +196,7 @@ pub fn build_lines(cfg: Option<&Config>, facts: &Facts) -> Vec<Line> {
         let is_on = crate::api::health::source_effectively_enabled;
         let location = &cfg.deployment.location;
         add("Location set", yes_no(location.is_set()).into());
-        add(
-            "Irrigation in use",
-            yes_no(!cfg.controllers.is_empty() || !cfg.zones.is_empty()).into(),
-        );
+        add("Irrigation in use", yes_no(cfg.has_irrigation()).into());
         add("Zones", cfg.zones.len().to_string());
         add(
             "Controllers",
@@ -263,7 +260,8 @@ pub fn build_lines(cfg: Option<&Config>, facts: &Facts) -> Vec<Line> {
         add(
             "Radar sources",
             if radar.providers.is_empty() {
-                let offered = crate::radar_catalog::recommended(location.lat, location.lon);
+                let kept = radar.keep_tiles && !facts.demo;
+                let offered = crate::radar_catalog::recommended(location.lat, location.lon, kept);
                 format!("recommended: {}", list(offered.iter().map(|p| p.id)))
             } else {
                 let offered = known(&radar.providers, |id| {

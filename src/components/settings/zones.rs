@@ -13,14 +13,12 @@ use leptos::tachys::view::any_view::IntoAny;
 use leptos_router::hooks::{use_location, use_navigate};
 
 use crate::components::controllers_form::can_scan_zones;
-use crate::components::settings::{form_state_url, FormState};
+use crate::components::settings::{form_state_url, FormState, SettingsPage};
 use crate::components::settings_ui::{
-    BadgeTone, EntityKind, SettingsBadge, SettingsCard, SettingsKv, SettingsLoadError,
-    SettingsResult,
+    BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsLoadError, SettingsResult,
 };
 use crate::components::ui::{
-    Button, ConfirmSheet, FormField, HelpHint, Panel, PhotoField, SegmentedControl, Sheet,
-    SheetVariant,
+    Button, ConfirmSheet, FormField, Panel, PhotoField, SegmentedControl, Sheet, SheetVariant,
 };
 use crate::components::units_fmt::{
     area_unit, depth_unit, depth_value_mm, fmt_area_sqft, fmt_rain_amount, fmt_rain_rate_mm,
@@ -574,27 +572,7 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
             .collect_view()
     };
 
-    view! {
-        <div class=if show_list { "settings-page" } else { "zone-editor-host" }>
-            <Show when=move || show_list>
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Zones"<HelpHint topic="zones"/></h1>
-                <p class="settings-page__subtitle">
-                    "One zone is one chunk of yard on one valve. What you plant, the soil, and the measured precip rate decide how long it runs. "
-                    "See "
-                    <a href=doc_url("grass-species")
-                        target="_blank" rel="noopener noreferrer"
-                        class:u-accent=true>"the species catalog"</a>
-                    " and "
-                    <a href=doc_url("soil-textures")
-                        target="_blank" rel="noopener noreferrer"
-                        class:u-accent=true>"soil textures"</a>
-                    " for reference."
-                </p>
-            </header>
-            </Show>
-
+    let body = view! {
             <crate::components::settings::RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
 
             <Show
@@ -602,14 +580,10 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
             <Show when=move || show_list>
-            <Panel title="Configured zones".to_string()>
-                <ul class="settings-card-list">
-                    {zones_view}
-                </ul>
-
-                <div class="settings-add-btn">
+            <Panel title="Configured zones" badge=view! {
                 <Button
                     variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string())
+                    size="sm"
                     on_click=Callback::new(move |_| {
                         // Toggle: open the (blank) add form, or close what's
                         // open. The seeding Effect blanks the draft on ?add=1, so
@@ -624,13 +598,14 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                 >
                     {move || {
                         if add_open.get() && editing_slug.get().is_none() {
-                            "× Cancel add"
+                            "Cancel add"
                         } else {
                             "+ Add zone"
                         }
                     }}
                 </Button>
-                </div>
+            }.into_any()>
+                <ul class="settings-card-list">{zones_view}</ul>
             </Panel>
             </Show>
 
@@ -696,7 +671,21 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
             </Show>
 
             <SettingsResult result_msg=result_msg result_ok=result_ok/>
-        </div>
+    }
+    .into_any();
+    if show_list {
+        view! {
+            <SettingsPage
+                title="Zones"
+                help="zones"
+                intro="The parts of your yard, each on a valve of its own."
+            >
+                {body}
+            </SettingsPage>
+        }
+        .into_any()
+    } else {
+        view! { <div class="zone-editor-host">{body}</div> }.into_any()
     }
 }
 
@@ -1362,19 +1351,11 @@ pub fn ZoneForm(
 
     view! {
         <div id="zone-form-panel"><Panel title=panel_title>
-            <Show when=move || editing_slug.get().is_some()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Editing "
-                    <code>{move || editing_slug.get().unwrap_or_default()}</code>
-                    ". Save below applies to this slug; the slug field is read-only."
-                </p>
-            </Show>
             // Name leads and auto-derives the internal slug, so a beginner
             // never has to know what snake_case is. (When editing, the slug is
             // fixed; only the display name changes.)
             <FormField
                 label="Name".to_string()
-                helptext="What you call this zone, e.g. \"Back Yard\". Used everywhere in the app.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 <input
@@ -1394,7 +1375,7 @@ pub fn ZoneForm(
 
             <FormField
                 label="Grass species".to_string()
-                helptext="Sets how much water the planting uses, how deep it roots, and how dry it may get before watering.".to_string()
+                helptext="Decides how much water the planting uses, how deep it roots and how dry it may get.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 <SegmentedControl
@@ -1420,11 +1401,16 @@ pub fn ZoneForm(
                     aria_label="Grass species".to_string()
                 />
             </FormField>
-            <p class="zone-form__facts">{move || species_facts()}</p>
+            <p class="zone-form__facts">
+                {move || species_facts()} " "
+                <a href=doc_url("grass-species") target="_blank" rel="noopener noreferrer">
+                    "The species catalog"
+                </a>
+            </p>
 
             <FormField
                 label="Soil texture".to_string()
-                helptext="USDA texture class (used internationally). Drives field capacity, wilting point, and infiltration rate.".to_string()
+                helptext="Decides how much water the soil holds and how fast it takes it in.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 <SegmentedControl
@@ -1441,6 +1427,11 @@ pub fn ZoneForm(
                     aria_label="Soil texture".to_string()
                 />
             </FormField>
+            <p class="zone-form__facts">
+                <a href=doc_url("soil-textures") target="_blank" rel="noopener noreferrer">
+                    "How to tell your soil texture"
+                </a>
+            </p>
 
             <FormField
                 // Editable input bound to the stored sq ft value (round-trips
@@ -1449,7 +1440,7 @@ pub fn ZoneForm(
                 // imperial unit sourced from the helper (always "sq ft"), not a
                 // pref-reactive label that would desync from the stored value.
                 label=format!("Area ({})", area_unit(UnitPrefs::default()))
-                helptext="Rough is fine. Used for leak detection and flow checks when a meter is configured.".to_string()
+                helptext="Rough is fine: it is used to check a flow meter.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 <input
@@ -1468,7 +1459,6 @@ pub fn ZoneForm(
 
             <FormField
                 label="Controller".to_string()
-                helptext="Which controller fires this zone. Add controllers on the Devices page first.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 {move || view! { <SegmentedControl
@@ -1495,7 +1485,7 @@ pub fn ZoneForm(
 
             <FormField
                 label="Controller station".to_string()
-                helptext="Which of the controller's own zones this one fires. Pick from the list, or enter the id it uses.".to_string()
+                helptext="The zone on that controller that waters this one.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 // The picker, only once a real list is in hand. It shows the
@@ -1670,7 +1660,7 @@ pub fn ZoneForm(
             // reads as a fact instead of a pointer to another page.
             <FormField
                 label="Scheduling model".to_string()
-                helptext="Engine default follows the Engine page. Weekly waters toward the weekly target; Soil waters when this zone's deficit crosses its trigger.".to_string()
+                helptext="Engine default follows the Engine page. Weekly waters toward the weekly target; Soil waters when the soil has dried enough.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 {move || {
@@ -1735,18 +1725,14 @@ pub fn ZoneForm(
                     let (label, help, hint) = if soil_governed() {
                         (
                             format!("Weekly delivery ceiling ({unit} a week, optional)"),
-                            "The most sprinkler water this zone may receive over any \
-                             trailing 7 days. The soil deficit decides when and how much \
-                             to water; this only caps it. Rain does not count against the \
-                             ceiling. Blank = no ceiling.",
+                            "The most sprinkler water in any 7 days. The soil still decides \
+                             when and how much; rain does not count against it.",
                             "(blank for no ceiling)".to_string(),
                         )
                     } else {
                         (
                             format!("Weekly target ({unit} a week)"),
-                            "Gross weekly depth this zone should receive. Sizes every \
-                             run, and rain counts toward the target. Blank = the starting \
-                             value taken from this zone's species, shown in the box.",
+                            "Water from the sprinklers and the rain together.",
                             format!(
                                 "(blank for the default {:.*})",
                                 dim.precision(p),
@@ -1793,7 +1779,7 @@ pub fn ZoneForm(
                     <Show when=move || !soil_governed()>
                         <FormField
                             label="Sessions per week".to_string()
-                            helptext="How many mornings the weekly target is split across, 1 to 7, spaced evenly. Blank uses this zone's species default, shown in the box.".to_string()
+                            helptext="How many mornings a week share the target.".to_string()
                             error=Signal::derive(|| None::<String>)
                         >
                             <input
@@ -1826,7 +1812,7 @@ pub fn ZoneForm(
                 view! {
                     <FormField
                         label=format!("Rain the soil can bank per day ({})", dim.unit(p))
-                        helptext="The most rain one day can count toward the weekly target; the rest drains past the roots. Blank follows soil texture and roots; sandy soils want it low.".to_string()
+                        helptext="The most rain one day can count; the rest drains past the roots.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input
@@ -1857,7 +1843,7 @@ pub fn ZoneForm(
 
                 <FormField
                     label="Internal id (slug)".to_string()
-                    helptext="Made from the name, and permanent: run history, sensor bindings and entity ids are stored under it. Rename with Name above; this stays.".to_string()
+                    helptext="Made from the name and permanent: history, probes and entity ids are stored under it.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <input
@@ -1871,7 +1857,7 @@ pub fn ZoneForm(
 
                 <FormField
                     label="Sprinkler type".to_string()
-                    helptext="Drives the default precip rate when the measured value is blank.".to_string()
+                    helptext="Sets the rate below unless you measure it.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <SegmentedControl
@@ -1890,7 +1876,7 @@ pub fn ZoneForm(
 
                 <FormField
                     label="Measured precip rate (mm/hr)".to_string()
-                    helptext="Catch-cup measurement. Blank uses the catalog default for the sprinkler type.".to_string()
+                    helptext="From a catch-cup test.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <input
@@ -1909,7 +1895,7 @@ pub fn ZoneForm(
 
                 <FormField
                     label="Max run time (minutes)".to_string()
-                    helptext="Longest single run for this zone. Blank = 60. Over 60 asks for confirmation; long runs are still cycle-and-soaked.".to_string()
+                    helptext="One run; a long one is still split to soak in. More than 60 asks you to confirm.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <input
@@ -1926,7 +1912,6 @@ pub fn ZoneForm(
 
             <FormField
                 label="Photo (optional)".to_string()
-                helptext="Drop or browse an image, or paste a URL.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 <PhotoField value=new_photo_url/>
@@ -1958,7 +1943,6 @@ pub fn ZoneForm(
 
             <FormField
                 label="Saturation % (skip at/above)".to_string()
-                helptext="When this zone's sensor reads at or above this, the zone skips watering.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 <input
@@ -3102,7 +3086,6 @@ fn ZoneCard(
                 icon="zones".into()
                 title=display
                 subtitle=subtitle
-                entity=Some(EntityKind::Zone)
                 badges=Box::new(move || view! {
                     {ctrl_id_for_badges.is_empty().then(|| view! {
                         <SettingsBadge label="No controller".into() tone=BadgeTone::Warm/>
@@ -3114,10 +3097,9 @@ fn ZoneCard(
                     {(!bound).then(|| view! {
                         <SettingsBadge label="Unbound".into() tone=BadgeTone::Warm/>
                     })}
-                    {match precip {
-                        Some(_) => view! { <SettingsBadge label="Measured PR".into() tone=BadgeTone::Good/> }.into_any(),
-                        None => view! { <SettingsBadge label="Catalog PR".into() tone=BadgeTone::Muted/> }.into_any(),
-                    }}
+                    {precip.map(|_| view! {
+                        <SettingsBadge label="Measured rate".into() tone=BadgeTone::Good/>
+                    })}
                 }.into_any())
                 details=Box::new(move || view! {
                     <SettingsKv label="Slug" value=slug_kv/>
@@ -3149,7 +3131,7 @@ fn ZoneCard(
                         "Edit"
                     </Button>
                     <Button
-                        variant="danger"
+                        variant="ghost"
                         aria_label=format!("Delete zone {slug_for_delete_label}")
                         on_click=Callback::new(on_delete)
                     >

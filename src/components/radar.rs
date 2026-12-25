@@ -39,11 +39,181 @@ struct PanelInputs {
     default_layers: Vec<String>,
 }
 
+/// Where the map gets the animated radar from this server: the prefix of
+/// the frame list and tile routes (src/api/radar_tiles.rs). None on the
+/// demo, without a data folder, and with the owner's switch off; radar.js
+/// then asks the sources itself.
+#[cfg(feature = "ssr")]
+fn local_tiles() -> Option<String> {
+    use_context::<crate::api::radar_tiles::RadarTilesAvailable>().filter(|a| a.0)?;
+    // No config yet reads as the default, on.
+    let keep = use_context::<crate::first_frame::PageConfig>()
+        .and_then(|page| page.0)
+        .is_none_or(|cfg| cfg.ui.radar.keep_tiles);
+    keep.then(|| crate::base::url("/api/v1/radar"))
+}
+
+/// The browser mounts this panel itself after a navigation from another
+/// page, with no config at hand: the shell left the answer in the head.
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+fn local_tiles() -> Option<String> {
+    head_note(TILES_NOTE)
+}
+
+#[cfg(not(any(feature = "ssr", feature = "hydrate")))]
+fn local_tiles() -> Option<String> {
+    None
+}
+
+/// What the owner chose for the map (`ui.radar`): the sources it offers,
+/// empty for the ones recommended for the home, and what is on when it opens.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct MapChoice {
+    providers: Vec<String>,
+    default_layers: Vec<String>,
+    /// This server can keep radar pictures, whether or not it does now.
+    can_keep: bool,
+}
+
+impl Default for MapChoice {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            default_layers: stock_default_layers(),
+            can_keep: false,
+        }
+    }
+}
+
+#[cfg(feature = "ssr")]
+impl MapChoice {
+    fn current() -> Self {
+        let can_keep = use_context::<crate::api::radar_tiles::RadarTilesAvailable>()
+            .is_some_and(|available| available.0);
+        let cfg = use_context::<crate::first_frame::PageConfig>().and_then(|page| page.0);
+        cfg.map_or_else(
+            || Self {
+                can_keep,
+                ..Self::default()
+            },
+            |c| Self {
+                providers: c.ui.radar.providers.clone(),
+                default_layers: c.ui.radar.default_layers.clone(),
+                can_keep,
+            },
+        )
+    }
+}
+
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+impl MapChoice {
+    fn current() -> Self {
+        head_note(CHOICE_NOTE)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(not(any(feature = "ssr", feature = "hydrate")))]
+impl MapChoice {
+    fn current() -> Self {
+        Self::default()
+    }
+}
+
+#[cfg(any(test, all(feature = "hydrate", not(feature = "ssr"))))]
+impl MapChoice {
+    /// The choice once `cfg` is the configuration, and whether the map then
+    /// takes its pictures from this server.
+    fn after(&self, cfg: &serde_json::Value) -> (Self, bool) {
+        let stored = |key: &str| cfg.pointer("/ui/radar").and_then(|radar| radar.get(key));
+        let list = |key: &str| {
+            stored(key).and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        };
+        let keep = stored("keep_tiles")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let next = Self {
+            providers: list("providers").unwrap_or_default(),
+            default_layers: list("default_layers").unwrap_or_else(stock_default_layers),
+            can_keep: self.can_keep,
+        };
+        (next, self.can_keep && keep)
+    }
+}
+
+/// The two notes the shell leaves in the head for a map the browser mounts.
+const TILES_NOTE: &str = "localsky-radar-tiles";
+const CHOICE_NOTE: &str = "localsky-radar-choice";
+
+/// The shell's half of `local_tiles` and `MapChoice::current`, on every page:
+/// the map may be the second page of a visit. A regional source tells where the
+/// home is, so a caller who has not signed in gets no choice; signing in loads
+/// the page again.
+pub fn head_notes() -> impl IntoView {
+    let signed_out = with_context::<crate::first_frame::FirstFrame, _>(|frame| frame.signed_out)
+        .unwrap_or(false);
+    let choice = (!signed_out)
+        .then(|| serde_json::to_string(&MapChoice::current()).ok())
+        .flatten();
+    view! {
+        {local_tiles().map(|prefix| view! { <meta name=TILES_NOTE content=prefix/> })}
+        {choice.map(|choice| view! { <meta name=CHOICE_NOTE content=choice/> })}
+    }
+}
+
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+fn head_note(name: &str) -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .query_selector(&format!("meta[name='{name}']"))
+        .ok()??
+        .get_attribute("content")
+}
+
+/// Write a note over the one the page came with; None takes it away.
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+fn write_head_note(name: &str, content: Option<&str>) -> Option<()> {
+    let document = web_sys::window()?.document()?;
+    let present = document
+        .query_selector(&format!("meta[name='{name}']"))
+        .ok()?;
+    let Some(content) = content else {
+        if let Some(note) = present {
+            note.remove();
+        }
+        return Some(());
+    };
+    let note = match present {
+        Some(note) => note,
+        None => {
+            let note = document.create_element("meta").ok()?;
+            note.set_attribute("name", name).ok()?;
+            document
+                .query_selector("head")
+                .ok()??
+                .append_child(&note)
+                .ok()?;
+            note
+        }
+    };
+    note.set_attribute("content", content).ok()
+}
+
+/// `cfg` is the configuration now: the next map of this visit follows it
+/// without a reload. Called by the one function that saves it.
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+pub fn config_saved(cfg: &serde_json::Value) {
+    let (choice, keeps) = MapChoice::current().after(cfg);
+    if let Ok(choice) = serde_json::to_string(&choice) {
+        let _ = write_head_note(CHOICE_NOTE, Some(&choice));
+    }
+    let prefix = keeps.then(|| crate::base::url("/api/v1/radar"));
+    let _ = write_head_note(TILES_NOTE, prefix.as_deref());
+}
+
 #[cfg(feature = "ssr")]
 fn panel_inputs() -> PanelInputs {
-    use crate::config::FileConfigStore;
-    use std::sync::Arc;
-
     // Prefer the live deployment.location from the config so changes
     // made in Settings -> Location actually flow through to the radar
     // center. Earlier this read env vars only; env_compat seeds the
@@ -52,7 +222,7 @@ fn panel_inputs() -> PanelInputs {
     // recentering on the env defaults (40.0, -75.0, NYC area) regardless
     // of what the user configured. One load also supplies the radar UI
     // block (provider menu + default layer set).
-    let cfg = use_context::<Arc<FileConfigStore>>().and_then(|store| store.load_blocking());
+    let cfg = use_context::<crate::first_frame::PageConfig>().and_then(|page| page.0);
 
     // One resolution shared with GET /api/v1/location, so the SSR attrs and
     // the SPA recenter fetch can never disagree about where (or whether) the
@@ -63,38 +233,37 @@ fn panel_inputs() -> PanelInputs {
     );
     let (lat, lon, zoom, located) = (center.lat, center.lon, center.zoom, center.located);
 
-    // ui.radar.providers: empty = Auto (region-recommended menu).
-    // ui.radar.default_layers seeds the visible set for browsers with
-    // no stored preference; radar.js persists per-browser toggles to
-    // localStorage, which then win over this list.
-    let (providers, default_layers) = cfg
-        .map(|c| (c.ui.radar.providers, c.ui.radar.default_layers))
-        .unwrap_or_else(|| (Vec::new(), stock_default_layers()));
-
+    // The default layers seed the visible set for browsers with no stored
+    // preference; radar.js persists per-browser toggles to localStorage,
+    // which then win over this list.
+    let choice = MapChoice::current();
     PanelInputs {
         lat,
         lon,
         zoom,
         located,
-        providers,
-        default_layers,
+        providers: choice.providers,
+        default_layers: choice.default_layers,
     }
 }
 
 #[cfg(not(feature = "ssr"))]
 fn panel_inputs() -> PanelInputs {
-    // Hydrate-side fallback mirrors the stock unlocated view so a non-SSR
-    // mount renders byte-identical attributes to the SSR no-config default:
-    // continental center, unlocated, Auto provider menu (empty list) + the
-    // catalog default layer trio. radar.js recenters (and re-flags) from
-    // GET /api/v1/location on init either way.
+    // A map the browser mounts after a navigation: the home as the page
+    // knows it, so the sources that cover it are offered here too, and the
+    // owner's choice from the page's head. Without a home it mirrors the
+    // stock unlocated view: continental center, unlocated. radar.js recenters
+    // (and re-flags) from GET /api/v1/location on init either way.
+    let site = use_context::<crate::app::SiteCoordinates>().and_then(|site| site.0.get_untracked());
+    let (lat, lon, zoom) = site.map_or((39.8, -98.6, 4), |(lat, lon)| (lat, lon, 8));
+    let choice = MapChoice::current();
     PanelInputs {
-        lat: 39.8,
-        lon: -98.6,
-        zoom: 4,
-        located: false,
-        providers: Vec::new(),
-        default_layers: stock_default_layers(),
+        lat,
+        lon,
+        zoom,
+        located: site.is_some(),
+        providers: choice.providers,
+        default_layers: choice.default_layers,
     }
 }
 
@@ -126,13 +295,38 @@ fn default_layers_attr(ids: &[String]) -> String {
     out.join(",")
 }
 
+/// The credit line under the map, with the links the sources' terms ask
+/// for. As HTML in one piece, not as elements: the server knows the station
+/// and the browser's first render does not, so their lists can differ, and
+/// hydration only forgives that inside `inner_html`. Every part is a
+/// constant of the catalog.
+fn credits_html(providers: &[&radar_catalog::RadarProvider]) -> String {
+    providers
+        .iter()
+        .map(|p| match p.attribution_url {
+            Some(url) => format!(
+                "<a href=\"{url}\" target=\"_blank\" rel=\"noopener\">{}</a>",
+                p.attribution
+            ),
+            None => p.attribution.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 #[component]
 pub fn RadarPanel() -> impl IntoView {
     let inputs = panel_inputs();
     // Resolve the configured menu (or the region recommendation) to
     // descriptors once, server-side; radar.js builds the overlay menu
     // from the serialized JSON and never needs the catalog itself.
-    let effective = radar_catalog::effective_providers(&inputs.providers, inputs.lat, inputs.lon);
+    let kept = local_tiles();
+    let effective = radar_catalog::effective_providers(
+        &inputs.providers,
+        inputs.lat,
+        inputs.lon,
+        kept.is_some(),
+    );
     let providers_attr = radar_catalog::providers_json(&effective);
     // Feature catalog localizes to the station: the tropical entry's
     // label/endpoint order follow the home basin for these coords.
@@ -140,11 +334,7 @@ pub fn RadarPanel() -> impl IntoView {
     let layers_attr = default_layers_attr(&inputs.default_layers);
     // Attribution for the offered providers, rendered server-side so
     // it is correct before (and without) radar.js running.
-    let attribution = effective
-        .iter()
-        .map(|p| p.attribution)
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let credits = credits_html(&effective);
     view! {
         <section class="panel radar-panel">
             <h2 class="panel-title">"Live Radar"</h2>
@@ -168,13 +358,14 @@ pub fn RadarPanel() -> impl IntoView {
                     data-located=if inputs.located { "yes" } else { "no" }
                     data-radar-providers=providers_attr
                     data-radar-features=features_attr
-                    data-default-layers=layers_attr>
+                    data-default-layers=layers_attr
+                    data-radar-tiles=kept>
                 </div>
             </div>
             <div class="radar-controls">
                 <crate::components::ui::Button id="radar-play" class="radar-btn" variant="secondary" size="sm">"⏸ pause"</crate::components::ui::Button>
                 <span id="radar-time" class="radar-time"></span>
-                <span id="radar-attributions" class="radar-attr">{attribution}</span>
+                <span id="radar-attributions" class="radar-attr" inner_html=credits></span>
             </div>
         </section>
     }
@@ -185,8 +376,9 @@ mod tests {
     use super::*;
 
     fn fallback() -> PanelInputs {
-        // Mirror of the non-ssr panel_inputs(), reproduced here so the
-        // test also guards the ssr no-config defaults against drift.
+        // Mirror of the non-ssr panel_inputs() without a home, reproduced
+        // here so the test also guards the ssr no-config defaults against
+        // drift.
         PanelInputs {
             lat: 39.8,
             lon: -98.6,
@@ -205,7 +397,7 @@ mod tests {
         // exactly this shape from data-radar-providers.
         let inputs = fallback();
         let effective =
-            radar_catalog::effective_providers(&inputs.providers, inputs.lat, inputs.lon);
+            radar_catalog::effective_providers(&inputs.providers, inputs.lat, inputs.lon, true);
         assert_eq!(
             radar_catalog::providers_json(&effective),
             concat!(
@@ -213,11 +405,13 @@ mod tests {
                 "\"kind\":\"rainviewer\",\"coverage\":\"librewxr\",",
                 "\"coverageLabel\":\"US, Canada, Europe, Japan, Taiwan, SE Asia\",",
                 "\"url\":\"https://api.librewxr.net/public/weather-maps.json\",",
-                "\"attribution\":\"LibreWXR\",\"crossfade\":false},",
+                "\"attribution\":\"Weather data via LibreWXR (librewxr.net)\",",
+                "\"attributionUrl\":\"https://librewxr.net/\",\"crossfade\":false},",
                 "{\"id\":\"rainviewer\",\"label\":\"RainViewer (global composite)\",",
                 "\"kind\":\"rainviewer\",\"coverage\":\"global\",\"coverageLabel\":\"Global\",",
                 "\"url\":\"https://api.rainviewer.com/public/weather-maps.json\",",
-                "\"attribution\":\"RainViewer.com\",\"crossfade\":false},",
+                "\"attribution\":\"Weather data by RainViewer\",",
+                "\"attributionUrl\":\"https://www.rainviewer.com/\",\"crossfade\":false},",
                 "{\"id\":\"nexrad_iem\",\"label\":\"IEM NEXRAD Base Reflectivity (CONUS)\",",
                 "\"kind\":\"wms\",\"coverage\":\"conus\",\"coverageLabel\":\"US (CONUS)\",",
                 "\"url\":\"https://mesonet.agron.iastate.edu/cgi-bin/wms/nexrad/n0r-t.cgi\",",
@@ -234,7 +428,54 @@ mod tests {
         );
         assert_eq!(
             default_layers_attr(&inputs.default_layers),
-            "librewxr,rainviewer,nexrad_iem,lightning_tempest"
+            "librewxr,rainviewer,bom,nexrad_iem,lightning_tempest"
+        );
+    }
+
+    #[test]
+    fn a_save_changes_what_the_next_map_of_the_visit_offers() {
+        let before = MapChoice {
+            can_keep: true,
+            ..MapChoice::default()
+        };
+        let saved = serde_json::json!({ "ui": { "radar": {
+            "providers": ["rainviewer"], "default_layers": [], "keep_tiles": false,
+        } } });
+        let (choice, keeps) = before.after(&saved);
+        assert_eq!(choice.providers, ["rainviewer"]);
+        assert!(choice.default_layers.is_empty(), "nothing on is a choice");
+        assert!(choice.can_keep && !keeps);
+        // A document without the block is the stock map.
+        assert_eq!(
+            choice.after(&serde_json::json!({})),
+            (before.clone(), true),
+            "the switch can be turned on again"
+        );
+        // Where the server cannot keep pictures no save makes it.
+        let demo = MapChoice::default();
+        assert!(!demo.after(&serde_json::json!({})).1);
+        let text = serde_json::to_string(&choice).unwrap();
+        assert_eq!(serde_json::from_str::<MapChoice>(&text).unwrap(), choice);
+    }
+
+    #[test]
+    fn the_credit_line_links_the_sources_that_ask_for_it() {
+        let html = credits_html(&radar_catalog::effective_providers(&[], 39.8, -98.6, true));
+        assert!(html.starts_with(
+            "<a href=\"https://librewxr.net/\" target=\"_blank\" rel=\"noopener\">\
+             Weather data via LibreWXR (librewxr.net)</a> · \
+             <a href=\"https://www.rainviewer.com/\" target=\"_blank\" rel=\"noopener\">\
+             Weather data by RainViewer</a> · Iowa"
+        ));
+        // In Sydney the Bureau stands behind RainViewer, with its credit.
+        let html = credits_html(&radar_catalog::effective_providers(&[], -33.9, 151.2, true));
+        assert!(
+            html.ends_with(
+                "Weather data by RainViewer</a> · \
+                 <a href=\"https://www.bom.gov.au/\" target=\"_blank\" rel=\"noopener\">\
+                 Bureau of Meteorology</a>"
+            ),
+            "{html}"
         );
     }
 
@@ -261,7 +502,7 @@ mod tests {
         // A non-empty ui.radar.providers list is the menu, verbatim,
         // even where Auto would have offered more (or fewer) sources.
         let configured: Vec<String> = vec!["geomet_ca".to_string()];
-        let effective = radar_catalog::effective_providers(&configured, 40.0, -75.0);
+        let effective = radar_catalog::effective_providers(&configured, 40.0, -75.0, true);
         let json = radar_catalog::providers_json(&effective);
         assert!(json.contains("\"id\":\"geomet_ca\""));
         assert!(!json.contains("\"id\":\"nexrad_iem\""));

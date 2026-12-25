@@ -124,7 +124,7 @@ impl WeatherSource for MqttSubscribe {
         // loss until the container restarted.
         info!(
             source = self.id,
-            broker = self.config.broker_host,
+            broker = %crate::net::address::public(&self.config.broker_host),
             count = self.config.subscriptions.len(),
             "mqtt source starting; subscriptions issued on each connect"
         );

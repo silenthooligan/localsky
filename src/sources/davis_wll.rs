@@ -381,7 +381,7 @@ impl WeatherSource for DavisWll {
         // The LAN host is the first thing an operator needs when this source
         // goes quiet; the shared loop logs the start, this line names the
         // target it will poll.
-        info!(source_id = %self.id, host = %self.config.host, "DavisWll polling LAN host");
+        info!(source_id = %self.id, host = %crate::net::address::public(&self.config.host), "DavisWll polling LAN host");
         let id = self.id.clone();
         run_polling(
             self,

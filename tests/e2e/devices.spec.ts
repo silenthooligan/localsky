@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, Page } from "@playwright/test";
+import { live } from "./fixtures/live";
 
 // Settings, Devices: three views chosen with one control. The demo's own
 // answers are used where they can be, with two gauges added whose rain total
@@ -19,9 +20,10 @@ const GAUGES = [
 ];
 const NAMES: Record<string, string> = { paddock: "Paddock gauge", shed: "Shed gauge" };
 
-async function fixture(page: Page, more: any[] = []) {
+async function fixture(page: Page, more: any[] = [], controller: object = {}) {
   let stored: any;
   let catalog: any;
+  let refusal: object | null = null;
   const writes: any[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -34,17 +36,26 @@ async function fixture(page: Page, more: any[] = []) {
       if (!stored) {
         const seed = await (await route.fetch({ url: new URL("/api/config", request.url()).href })).json();
         seed.sources.push(...structuredClone([...GAUGES, ...more]));
+        Object.assign(seed.controllers[0], controller);
         stored ??= seed;
       }
       return stored;
     };
     if (path === "/api/config" && request.method() === "PUT") {
+      if (refusal) {
+        const json = refusal;
+        refusal = null;
+        return route.fulfill({ status: 400, json });
+      }
       stored = request.postDataJSON();
       writes.push(stored);
       return route.fulfill({ json: { saved: 1, restart_required: false, restart_reasons: [] } });
     }
     if (!["GET", "HEAD"].includes(request.method())) return route.fulfill({ status: 409, json: { error: "Unexpected fixture write" } });
     if (path === "/api/config") return route.fulfill({ json: await config() });
+    if (path === "/api/config/field_sources") {
+      return route.fulfill({ json: { ...await own(), forecast_provider: (await config()).forecast_provider ?? null } });
+    }
     if (path === "/api/devices") {
       const gauges = GAUGES.map((g) => ({ id: `source:${g.id}`, source_id: g.id, source_kind: g.kind, name: NAMES[g.id],
         model: g.kind === "mqtt" ? "MQTT" : "REST API", kind: g.kind === "mqtt" ? "virtual" : "weather_cloud", origin: "native",
@@ -72,7 +83,9 @@ async function fixture(page: Page, more: any[] = []) {
     }
     return route.continue();
   });
-  return { writes, errors, catalog: () => catalog };
+  // The next save is answered with this error, once.
+  const refuse = (detail: string) => { refusal = { error: "config_write_failed", detail }; };
+  return { writes, errors, refuse, catalog: () => catalog };
 }
 
 async function open(page: Page, path: string) {
@@ -219,13 +232,13 @@ for (const width of [1440, 390]) {
       test.setTimeout(60_000);
       const f = await fixture(page);
       // A wind reading with its source, which the Wind panel's link sits beside.
-      await page.route(/\/api\/(v1\/)?irrigation\/(snapshot|stream)$/, async (route) => {
+      await page.route(/\/api\/(v1\/)?(irrigation\/snapshot|live\/stream)$/, async (route) => {
         const url = new URL("/api/irrigation/snapshot", route.request().url()).href;
         const snap = await (await route.fetch({ url, headers: { accept: "application/json" } })).json();
         snap.current_weather = { ...snap.current_weather, wind_mph: { value: 4.6, source_id: "nws",
           observed_epoch: snap.last_refresh_epoch, max_age_s: 2100, measured: true, selection_reason: "Preferred source" } };
         return route.request().url().endsWith("stream")
-          ? route.fulfill({ contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n` })
+          ? route.fulfill(live({ irrigation: snap }))
           : route.fulfill({ json: snap });
       });
       const wind = page.locator("details.wind-evidence");
@@ -333,11 +346,96 @@ for (const width of [1440, 390]) {
       await open(page, `${DEVICES}&view=priority`);
       await expect(page.locator(".data-source-chain").first()).toBeVisible();
       await expect(page.getByText(/if it goes quiet the next takes over/)).toHaveCount(1);
-      await expect(filled(page)).toHaveText(["Save changes"]);
+      // Every choice is stored as it is made, so there is nothing to press.
+      await expect(filled(page)).toHaveCount(0);
       // An order changes with the arrows, and goes back.
       await page.getByRole("button", { name: /^Move .* down, position 1 of/ }).first().click();
       await expect.poll(() => f.writes.length).toBe(1);
       await readable(page);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("the forecast provider is stored at once, and Undo puts it back", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, `${DEVICES}&view=priority`);
+      const pick = page.getByLabel("Forecast provider");
+      const undo = page.locator(".ui-toast").getByRole("button", { name: "Undo", exact: true });
+      await expect(pick).toHaveValue("open_meteo");
+      await pick.selectOption("nws");
+      await expect.poll(() => f.writes.map((w) => w.forecast_provider)).toEqual(["nws"]);
+      await undo.click();
+      await expect.poll(() => f.writes.map((w) => w.forecast_provider)).toEqual(["nws", "open_meteo"]);
+      await expect(pick).toHaveValue("open_meteo");
+      const undone = page.locator(".ui-toast").filter({ hasText: "Undone. The previous forecast provider is saved again." });
+      await expect(undone).toBeVisible();
+      await expect(undo).toHaveCount(0); // not a second one
+      await undone.getByRole("button", { name: "Dismiss", exact: true }).click();
+      // It is not lost with a change of view, and neither is Undo.
+      await pick.selectOption("");
+      await expect.poll(() => f.writes.length).toBe(3);
+      expect(f.writes[2].forecast_provider).toBeNull();
+      await view(page, "Your devices").click();
+      await expect(row(page, "Shed gauge")).toBeVisible();
+      await undo.click();
+      await expect(undone).toBeVisible();
+      await expect.poll(() => f.writes.length).toBe(4);
+      expect(f.writes[3].forecast_provider).toBe("open_meteo");
+      expect(f.writes[3].field_source_chains).toEqual(f.writes[0].field_source_chains);
+      await view(page, "Reading priority").click();
+      await expect(pick).toHaveValue("open_meteo");
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a refused choice in reading priority says why and shows what is stored", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, `${DEVICES}&view=priority`);
+      const pick = page.getByLabel("Forecast provider");
+      const reason = page.locator(".ui-toast--error");
+      f.refuse("The configuration folder is read-only.");
+      await pick.selectOption("nws");
+      await expect(reason).toContainText("The configuration folder is read-only.");
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      await expect(pick).toHaveValue("open_meteo");
+      await reason.getByRole("button", { name: "Dismiss", exact: true }).click();
+      // The same for an order.
+      const chain = page.locator(".data-source-chain").first();
+      const before = await chain.innerText();
+      f.refuse("The configuration folder is read-only.");
+      await chain.getByRole("button", { name: /^Move .* down, position 1 of/ }).click();
+      await expect(reason).toContainText("The configuration folder is read-only.");
+      await expect.poll(() => chain.innerText()).toBe(before);
+      // And the next choice is stored as usual.
+      await pick.selectOption("nws");
+      await expect.poll(() => f.writes.map((w) => w.forecast_provider)).toEqual(["nws"]);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a refused save says why in the editor and keeps what was typed", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, DEVICES);
+      await row(page, "Paddock gauge").getByRole("button", { name: /^Edit/ }).click();
+      const id = page.getByRole("textbox", { name: "ID", exact: true });
+      const time = page.getByRole("textbox", { name: "Reset time", exact: true });
+      const bar = page.getByRole("region", { name: "Unsaved changes" });
+      const save = bar.getByRole("button", { name: "Save changes", exact: true });
+      await id.fill("north_paddock");
+      await time.fill("08:30");
+      f.refuse("The configuration folder is read-only.");
+      await save.click();
+      await expect(bar.getByRole("alert")).toContainText("The configuration folder is read-only.");
+      await expect(bar).toBeInViewport({ ratio: 1 });
+      await expect(id).toHaveValue("north_paddock");
+      await expect(time).toHaveValue("08:30");
+      expect(f.writes).toHaveLength(0);
+      await readable(page);
+      await page.screenshot({ path: test.info().outputPath(`editor-refused-${width}-dark.png`) });
+      // Pressed again, it is stored once, under the new name.
+      await save.click();
+      await expect.poll(() => f.writes.length).toBe(1);
+      const paddocks = f.writes[0].sources.filter((s: any) => /paddock/.test(s.id));
+      expect(paddocks.map((s: any) => s.id)).toEqual(["north_paddock"]);
+      expect(paddocks[0].config.subscriptions[1].resets_at).toBe("08:30");
+      await expect(row(page, "Paddock gauge")).toBeVisible();
       expect(f.errors).toEqual([]);
     });
 
@@ -354,6 +452,50 @@ for (const width of [1440, 390]) {
     });
   });
 }
+
+test("the controller editor says why a save or a bind was refused", async ({ page }) => {
+  const f = await fixture(page, [], { kind: "rachio", config: { api_token: "***redacted***", device_id: "device-0001", zone_uuid_map: {} } });
+  await page.route(/\/api\/(v1\/)?wizard\/scan_zones$/, (route) => route.fulfill({ json: { zones: [
+    { station_id: "zone-a", name: "Front Lawn" }, { station_id: "zone-b", name: "Back Lawn" },
+  ] } }));
+  await open(page, DEVICES);
+  await page.locator("section.panel").filter({ has: page.getByRole("heading", { name: /^Controllers/ }) })
+    .getByRole("button", { name: /^Edit/ }).click();
+  const reason = page.locator(".source-editor__error");
+  await page.getByRole("button", { name: /^Probe the controller/ }).click();
+  const zone = (station: string) => page.getByRole("combobox", { name: `LocalSky zone for controller zone ${station}`, exact: true });
+  const bind = page.getByRole("button", { name: "Bind the chosen zones to this controller", exact: true });
+  // Two of the controller's zones on one zone: the table says so itself.
+  await zone("zone-a").selectOption("front_yard");
+  await zone("zone-b").selectOption("front_yard");
+  await bind.click();
+  await expect(reason).toContainText(/Front Lawn and Back Lawn are both pointed at "front_yard"/);
+  expect(f.writes).toHaveLength(0);
+  // The server refuses: the choices are still there.
+  await zone("zone-b").selectOption("back_yard");
+  f.refuse("The configuration folder is read-only.");
+  await bind.click();
+  await expect(reason).toContainText("The configuration folder is read-only.");
+  await expect(zone("zone-b")).toHaveValue("back_yard");
+  await bind.click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await expect(reason).toHaveCount(0);
+  expect(f.writes[0].zones.back_yard.controller_station).toBe("zone-b");
+  // The same for the form's own Save.
+  const id = page.getByRole("textbox", { name: "ID", exact: true });
+  const save = page.getByRole("button", { name: "Save controller changes", exact: true });
+  await id.fill("yard_controller");
+  f.refuse("The configuration folder is read-only.");
+  await save.click();
+  await expect(reason).toContainText("The configuration folder is read-only.");
+  await expect(id).toHaveValue("yard_controller");
+  await save.click();
+  await expect.poll(() => f.writes.length).toBe(2);
+  expect(f.writes[1].controllers.map((c: any) => c.id)).toEqual(["yard_controller"]);
+  expect(f.writes[1].zones.back_yard.controller_id).toBe("yard_controller");
+  await expect(id).toHaveCount(0);
+  expect(f.errors).toEqual([]);
+});
 
 test("with no device yet, the page offers the one thing to do", async ({ page }) => {
   await fixture(page);

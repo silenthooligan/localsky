@@ -8,7 +8,9 @@ Always mounted. Until the wizard writes `/data/localsky.toml`, `GET /api/v1/conf
 
 ### `GET /api/v1/config`
 
-Current config as JSON, with secrets redacted. Every known secret-bearing string (API keys, bearer tokens, controller passwords, and similar) is replaced with the sentinel `***redacted***` on the wire. The PUT handler accepts the sentinel back and preserves the stored value, so a GET-edit-PUT round trip never needs to know the real secrets. It does so whatever address stands beside the secret: when you change a base URL or host, send the new secret in place of the sentinel, or `null` where the field is optional. Otherwise the saved secret goes to the new address. The same holds for `PUT /api/v1/config/raw` and `PUT /api/v1/wizard/draft`.
+Current config as JSON, with secrets redacted. Every known secret-bearing string (API keys, bearer tokens, controller passwords, and similar) is replaced with the sentinel `***redacted***` on the wire. The PUT handler accepts the sentinel back and preserves the stored value, so a GET-edit-PUT round trip never needs to know the real secrets. Of an address with a user name and password only those are replaced (`https://***redacted***@host`), and they are restored the same way.
+
+A stored secret is restored only for the address it was saved with: the scheme, host and port must be the stored ones, a changed path does not matter. When you change the address, send the secret itself in place of the sentinel, or `null` where the field is optional. Otherwise the write answers `400` with `error: "secret_address_changed"`, a `detail` that names what changed and what to enter again, and the diagnostic code `LS_CONFIG_SECRET_ADDRESS`, and nothing is saved. Entries in `sources` and `controllers` are matched by `id`. The same holds for `PUT /api/v1/config/raw` and `PUT /api/v1/wizard/draft`.
 
 ### `GET /api/v1/config/schema`
 
@@ -22,7 +24,7 @@ curl http://localhost:8090/api/v1/config/schema | jq '.properties.deployment'
 
 Replace the entire config. Body is a JSON object matching the schema. The server validates structurally (serde decode) and semantically, snapshots the previous config (retention: last 20 versions), writes `/data/localsky.toml`, and applies supported runtime changes. Check `restart_required` and `restart_reasons` for changes that need a restart.
 
-Returns `200` with `{ "saved": <version info>, "validation": <report> }` on success (the report can carry non-blocking warnings); `422` with `{ "error": "config_invalid", "validation": <report> }` on validation failure (the on-disk file is untouched).
+Returns `200` with `{ "saved": <version info>, "validation": <report> }` on success (the report can carry non-blocking warnings); `422` with `{ "error": "config_invalid", "validation": <report> }` on validation failure; `400` for a sentinel without a stored value (`unmatched_redacted_secret`) or beside a changed address (`secret_address_changed`). The on-disk file is untouched after a refusal.
 
 ```bash
 curl -X PUT http://localhost:8090/api/v1/config \
@@ -89,7 +91,7 @@ Used during first-run; always mounted, and **public only until the first account
 | `/api/v1/wizard/seed_current` | POST | Seed the draft from the current live config (re-running the wizard) |
 | `/api/v1/wizard/test_source` | POST | Deprecated since 0.9.0. `{ "source": <SourceEntry> }`; structural validation only, answers ok for any well-formed entry. Receiver sources confirm via live readings on the Sensors hub, polled sources within one cycle after apply |
 | `/api/v1/wizard/test_controller` | POST | `{ "controller": <ControllerEntry> }`; live connect + status read. Returns `{ ok, reachable, master_enabled, water_level_pct, zone_count, firmware }`, `502` if unreachable, `422` if unsupported. Rachio entries add `discovered_device` (the account's first device, resolved when the entry has a token but no device id) and `rate_limit_remaining`; redacted secrets in the posted entry are restored from the stored config by entry id (`400 unmatched_redacted_secret` when unresolvable) |
-| `/api/v1/wizard/test_llm` | POST | `{ "llm": <LlmConfig> }`; live probe of the configured LLM provider |
+| `/api/v1/wizard/test_llm` | POST | `{ "llm": <LlmConfig> }`; live probe of the configured LLM provider. A redacted key is restored from the draft or the stored config, for the address it was saved with (`400 unmatched_redacted_secret` or `transport_field_mismatch` otherwise) |
 | `/api/v1/wizard/scan_zones` | POST | `{ "controller": <ControllerEntry> }`; zone discovery for controllers that support it. Returns `{ "zones": [ { "station_id", "name" } ] }`. Callers use it to offer the controller's own zones as choices: the zone editor's station picker, the controller editor's bind table, and the setup wizard's zone import. A redacted secret in the posted entry is restored from the stored config by entry id (`400 unmatched_redacted_secret` when no stored value matches). `422 controller_unsupported` when the kind is not probeable at all (`mqtt_command`, `ha_service_call`, `esphome_native`); `502 zone_scan_failed` when the controller is unreachable, rejects the credential, is rate limited, **or has no zone-discovery endpoint** (`hydrawise`, `bhyve`, `rainbird`, whose detail reads "operation not supported by this controller"). A client cannot tell "this kind cannot enumerate" from "this controller is offline" by status alone, so gate on the kind before calling: only `rachio`, `opensprinkler_direct`, `http_generic` and `dry_run` can enumerate |
 | `/api/v1/wizard/probe_soil` | POST | `{ "host": "<gateway host>", "source_id": "..." }` (`source_id` optional); reads an Ecowitt gateway's live soil channels off its local API so the Sensors step can offer them for zone binding. `422` for an empty or non-LAN host, `502` if unreachable |
 | `/api/v1/wizard/discover` | GET | One LAN sweep: passive Tempest, Ecowitt broadcast, OpenSprinkler probe |
@@ -130,6 +132,18 @@ Body: `{ "endpoint": "..." }`. Returns `{ "ok": true, "removed": <n> }`.
 
 Both subscribe endpoints return `503` if the history database was not openable at startup.
 
+### `POST /api/v1/push/test`
+
+Send one message, titled `LocalSky test`, to one subscribed device. Same authorization as subscribing. Body: `{ endpoint, keys: { p256dh, auth } }` as at registration; the keys must match, so a caller reaches only a device whose subscription it holds. Quiet hours and the device's choices do not hold a test back. Nothing is saved.
+
+| Status | Body |
+|---|---|
+| `200` | `{ "ok": true }`: the browser's push service accepted the message |
+| `404` | `{ "error": "device_not_connected", "detail" }`, nothing was sent: no such subscription, or other keys |
+| `429` | `{ "error": "notification_test_running", "detail" }`, nothing was sent: another device test has no answer yet |
+| `502` | `{ "error": "notification_test_failed", "detail", "diagnostic" }`: the push service was not reached or refused the message. `diagnostic.failure.code` is a [connection error code](source-errors.md). After a 404 or 410 from the push service LocalSky removes the subscription |
+| `503` | `{ "error", "detail" }`, nothing was sent: `web_push_unavailable` (no key or no database), `web_push_off` (server delivery is off) or `device_not_read` |
+
 ## Shared channel test
 
 ### `POST /api/v1/notifications/test`
@@ -143,14 +157,14 @@ curl -X POST http://localhost:8090/api/v1/notifications/test \
     -d '{"channel": "ntfy", "ntfy": {"base_url": "https://ntfy.sh", "topic": "your-private-topic", "auth_token": null}}'
 ```
 
-`channel` is `ntfy` or `slack`. The `ntfy` and `slack` objects have the shape of the same sections in `GET /api/v1/config`; leave the object out to test the saved values. A redacted secret stands for the saved one, and a test uses the saved access token only with the saved `base_url`.
+`channel` is `ntfy` or `slack`. The `ntfy` and `slack` objects have the shape of the same sections in `GET /api/v1/config`; leave the object out to test the saved values. A redacted secret stands for the saved one, and a test uses a saved access token, or a saved login in the address, only at the saved server: the scheme, host and port of `base_url` must match.
 
 The test follows no redirect and does not send to link-local, unspecified, multicast or broadcast addresses or to the metadata addresses of Alibaba Cloud, AWS and Google Cloud. Private and loopback addresses are allowed.
 
 | Status | Body |
 |---|---|
 | `200` | `{ "ok": true, "channel": "ntfy" }`: the service accepted the message |
-| `400` | `{ "error", "detail" }`, nothing was sent: `channel_not_configured`, `invalid_address`, `topic_missing`, `unmatched_redacted_secret`, `transport_field_mismatch` (a redacted token with another `base_url`) or `blocked_address` |
+| `400` | `{ "error", "detail" }`, nothing was sent: `channel_not_configured`, `invalid_address`, `topic_missing`, `unmatched_redacted_secret`, `transport_field_mismatch` (a redacted token or login with another server in `base_url`) or `blocked_address` |
 | `429` | `{ "error": "notification_test_running", "channel", "detail" }`, nothing was sent: another test of this channel has no answer yet |
 | `502` | `{ "error": "notification_test_failed", "channel", "detail", "diagnostic" }`: the send failed. `detail` says what to change; `diagnostic.failure.code` is a [connection error code](source-errors.md). After a redirect (`LS_HTTP_REDIRECT`) `detail` names the server it points to |
 

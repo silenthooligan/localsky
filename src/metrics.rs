@@ -37,16 +37,30 @@ const COUNTER_META: &[(&str, &str)] = &[
         "Outbound fetches per source and outcome (ok / error)",
     ),
     (
+        "localsky_radar_tiles_total",
+        "Radar tile answers per provider and result: hit (kept, or shared with a fetch under way), miss (fetched from the provider), refused (request budget spent), error",
+    ),
+    (
         "localsky_upstream_cache_total",
         "Kept outside answers by kind and result (memory / kept / kept_past_fresh / fetched / error)",
     ),
 ];
 
 /// Gauge metric names + HELP text.
-const GAUGE_META: &[(&str, &str)] = &[(
-    "localsky_last_refresh_epoch",
-    "Unix time of the last completed refresh (freshness; alert if it stops advancing)",
-)];
+const GAUGE_META: &[(&str, &str)] = &[
+    (
+        "localsky_last_refresh_epoch",
+        "Unix time of the last completed refresh (freshness; alert if it stops advancing)",
+    ),
+    (
+        "localsky_radar_tile_cache_bytes",
+        "Size of the kept radar tiles on disk",
+    ),
+];
+
+/// Gauges that not every install measures. Until the first value is set they
+/// are left out: a 0 would read as a measured one.
+const UNMEASURED_GAUGES: &[&str] = &["localsky_radar_tile_cache_bytes"];
 
 /// Histogram metric names + HELP text. One histogram today: outbound fetch
 /// latency per source, recorded by `observe_fetch` around every poll-style
@@ -190,11 +204,21 @@ pub fn set_gauge(name: &'static str, value: f64) {
     }
 }
 
+fn render_gauges(out: &mut String, gauges: &BTreeMap<&'static str, f64>) {
+    for (name, help) in GAUGE_META {
+        let value = gauges.get(name).copied();
+        if value.is_none() && UNMEASURED_GAUGES.contains(name) {
+            continue;
+        }
+        out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
+        out.push_str(&format!("{name} {}\n", value.unwrap_or(0.0)));
+    }
+}
+
 /// Render the full registry in Prometheus text exposition format.
 pub fn render() -> String {
     let mut out = String::new();
     let counters = registry().counters.lock().ok();
-    let gauges = registry().gauges.lock().ok();
 
     for (name, help) in COUNTER_META {
         out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} counter\n"));
@@ -216,14 +240,9 @@ pub fn render() -> String {
         }
     }
 
-    for (name, help) in GAUGE_META {
-        out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
-        let v = gauges
-            .as_ref()
-            .and_then(|g| g.get(name))
-            .copied()
-            .unwrap_or(0.0);
-        out.push_str(&format!("{name} {v}\n"));
+    match registry().gauges.lock() {
+        Ok(gauges) => render_gauges(&mut out, &gauges),
+        Err(_) => render_gauges(&mut out, &BTreeMap::new()),
     }
 
     let histograms = registry().histograms.lock().ok();
@@ -306,6 +325,22 @@ mod tests {
         assert!(body.contains("localsky_verdict_total{verdict=\"skip\"} 1"));
         assert!(body.contains("# TYPE localsky_last_refresh_epoch gauge"));
         assert!(body.contains("localsky_last_refresh_epoch 1782000000"));
+    }
+
+    #[test]
+    fn the_radar_cache_has_no_size_until_it_is_measured() {
+        let name = "localsky_radar_tile_cache_bytes";
+        let mut gauges = BTreeMap::new();
+        let mut out = String::new();
+        render_gauges(&mut out, &gauges);
+        assert!(!out.contains(name), "{out}");
+        assert!(out.contains("\nlocalsky_last_refresh_epoch 0\n"), "{out}");
+
+        // An empty folder is a measured 0.
+        gauges.insert(name, 0.0);
+        let mut out = String::new();
+        render_gauges(&mut out, &gauges);
+        assert!(out.contains(&format!("\n{name} 0\n")), "{out}");
     }
 
     #[test]

@@ -61,7 +61,7 @@ pub fn provide_quick_run_client(#[allow(unused_variables)] has_irrigation: RwSig
                     }
                 });
                 offline.set(false);
-                clock.set(chrono::Utc::now().timestamp());
+                clock.set(crate::timefmt::now_epoch());
             }
             Err(message) => error.set(message),
         }
@@ -79,6 +79,7 @@ pub fn provide_quick_run_client(#[allow(unused_variables)] has_irrigation: RwSig
     provide_context(client);
     #[cfg(feature = "hydrate")]
     {
+        let signed_out = crate::components::connection::use_conn_state().map(|c| c.signed_out);
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cleanup = cancelled.clone();
         on_cleanup(move || cleanup.store(true, std::sync::atomic::Ordering::Relaxed));
@@ -86,7 +87,10 @@ pub fn provide_quick_run_client(#[allow(unused_variables)] has_irrigation: RwSig
             gloo_timers::future::TimeoutFuture::new(0).await;
             while !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                 let token = client.revision.get_untracked();
-                if has_irrigation.get_untracked() && !client.pending.get_untracked() {
+                // Nobody signed in may read it, and asking every five seconds
+                // does not change that.
+                let may_read = !signed_out.is_some_and(|out| out.get_untracked());
+                if may_read && has_irrigation.get_untracked() && !client.pending.get_untracked() {
                     let result = async {
                         let response = gloo_net::http::Request::get(&crate::base::url(
                             "/api/v1/irrigation/quick-run",
@@ -94,6 +98,9 @@ pub fn provide_quick_run_client(#[allow(unused_variables)] has_irrigation: RwSig
                         .send()
                         .await
                         .ok()?;
+                        if let (401, Some(signed_out)) = (response.status(), signed_out) {
+                            signed_out.set(true);
+                        }
                         if !response.ok() {
                             return None;
                         }
@@ -110,7 +117,7 @@ pub fn provide_quick_run_client(#[allow(unused_variables)] has_irrigation: RwSig
                         }
                     }
                 }
-                client.clock.set(chrono::Utc::now().timestamp());
+                client.clock.set(crate::timefmt::now_epoch());
                 let active = client
                     .state
                     .get_untracked()

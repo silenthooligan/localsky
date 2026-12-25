@@ -1,6 +1,7 @@
 // UV / Illuminance / Solar radiation row. UV uses the WHO 0 to 11+ scale
 // with its standard color steps (green/yellow/orange/red/purple).
 
+use crate::components::units_fmt::{fmt_reading, meter_pct};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 
@@ -23,7 +24,8 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
             x if x < 6.0 => "uv-moderate",
             x if x < 8.0 => "uv-high",
             x if x < 11.0 => "uv-very-high",
-            _ => "uv-extreme",
+            x if x.is_finite() => "uv-extreme",
+            _ => "",
         }
     };
     let uv_label = move || {
@@ -33,10 +35,11 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
             x if x < 6.0 => "moderate",
             x if x < 8.0 => "high",
             x if x < 11.0 => "very high",
-            _ => "extreme",
+            x if x.is_finite() => "extreme",
+            _ => "not reported",
         }
     };
-    let uv_pct = move || (snap.get().uv_index / 11.0 * 100.0).clamp(0.0, 100.0);
+    let uv_pct = move || meter_pct(snap.get().uv_index, 11.0);
     // Illuminance (lux) comes only from a physical station's light sensor;
     // Open-Meteo provides solar irradiance + UV but never lux. For a cloud-only
     // deployment, show a one-line explainer in that slot instead of a
@@ -48,7 +51,7 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
             <h2 class="panel-title">"Sun"</h2>
             <div class="solar-row">
                 <div class={move || format!("uv-block {}", uv_class())}>
-                    <div class="uv-number">{move || format!("{:.1}", snap.get().uv_index)}</div>
+                    <div class="uv-number">{move || fmt_reading(snap.get().uv_index, 1, "")}</div>
                     <div class="uv-label">{uv_label}</div>
                     <div class="uv-bar">
                         <div class="uv-bar-fill" style=move || format!("width: {:.1}%;", uv_pct())></div>
@@ -57,7 +60,7 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 <div class="solar-stats">
                     <div class="kv">
                         <span class="k">"solar"</span>
-                        <span class="v">{move || format!("{:.0} W/m²", snap.get().solar_w_m2)}</span>
+                        <span class="v">{move || fmt_reading(snap.get().solar_w_m2, 0, " W/m²")}</span>
                     </div>
                     <Show
                         when=move || !cloud_only()
@@ -85,6 +88,6 @@ fn format_lux(lx: f64) -> String {
     if lx >= 1000.0 {
         format!("{:.1} klx", lx / 1000.0)
     } else {
-        format!("{:.0} lx", lx)
+        fmt_reading(lx, 0, " lx")
     }
 }

@@ -1,9 +1,10 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { PAGES, open } from "./fixtures/pages";
+import { PAGES, SETTINGS, open } from "./fixtures/pages";
 import visualDemo from "./fixtures/visual-demo.json";
+import { LIVE, live } from "./fixtures/live";
 
-// Two promises every page keeps, at a desktop and a phone width.
+// Promises every page keeps, at a desktop and a phone width.
 //
 // 1. Nothing the app pins to the window covers what the page shows. A bar that
 //    is docked to a whole edge may have content scroll beneath it, provided the
@@ -16,6 +17,9 @@ import visualDemo from "./fixtures/visual-demo.json";
 //    nothing, has no hardware to find and no Home Assistant.
 //    One exception: while a restart is owed, the restart notice adds its own
 //    filled button to any page. A dialog is judged by itself.
+// 3. No page is wider than its window, down to 320 px.
+// 4. Every settings page stands in the same frame, on its own route and in the
+//    pane of Settings.
 //
 // Runs against the demo build in pre-merge.sh. To try a style change before a
 // build exists, serve the demo with a locally compiled sheet and point BASE_URL
@@ -25,6 +29,7 @@ test.use({ serviceWorkers: "block", contextOptions: { reducedMotion: "reduce" } 
 
 // The filled button each page must show at rest: what the user came to do.
 // null where nothing on the page outranks the rest, so nothing may be filled.
+// A settings form shows its Save with the first change (OPENED).
 const MAIN: Record<string, string | null> = {
   "/": null, // conditions to read
   "/irrigation": "Quick Run",
@@ -39,24 +44,31 @@ const MAIN: Record<string, string | null> = {
   "/settings": null, // a list of sections
   "/settings?section=devices": "Add a device",
   "/settings?section=devices&view=services": null, // a list of switches
-  "/settings?section=devices&view=priority": "Save changes",
+  "/settings?section=devices&view=priority": null, // a choice is stored at once
   "/settings?section=sensors": null, // one Remove and one zone picker per probe
   "/settings?section=zones": "+ Add zone",
   "/settings?section=home-assistant": "Open the setup guide",
-  "/settings?section=location": "Save changes",
-  "/settings?section=skip-rules": "Save changes",
-  "/settings?section=engine": "Save changes",
+  "/settings?section=location": null,
+  "/settings?section=skip-rules": null,
+  "/settings?section=engine": null,
   "/settings?section=restrictions": "+ Add restriction",
   "/settings?section=schedules": "+ Add schedule",
-  "/settings?section=llm": "Save changes",
+  "/settings?section=llm": null,
   "/settings?section=account": "Create owner account", // the demo has no owner yet
-  "/settings?section=notifications": null, // Save arrives with a change; the demo has no HTTPS, so no Connect
-  "/settings?section=units": "Save household default",
-  "/settings?section=radar": "Save changes",
+  "/settings?section=notifications": null, // the demo has no HTTPS, so no Connect
+  "/settings?section=units": null,
+  "/settings?section=radar": null,
   "/settings?section=theme": null, // a choice applies at once
   "/settings?section=help": null, // links
-  "/settings?section=history": "Save retention",
-  "/settings?section=advanced": "Save",
+  "/settings?section=history": null,
+  "/settings?section=advanced": null, // switches, downloads and a raw editor
+  "/settings/zones": "+ Add zone",
+  "/settings/skip-rules": null,
+  "/settings/engine": null,
+  "/settings/devices": "Add a device",
+  "/settings/location": null,
+  "/settings/restrictions": "+ Add restriction",
+  "/settings/notifications": null,
   "/setup/welcome": "Next",
   "/setup/location": "Next",
   "/setup/sources": "Next",
@@ -71,6 +83,8 @@ const MAIN: Record<string, string | null> = {
   "/login": "Create and sign in", // the demo has no owner yet
   "/about": null, // links
 };
+// The old address of the reading order opens that view.
+MAIN["/settings?section=data-sources"] = MAIN["/settings?section=devices&view=priority"];
 
 const json = (page: Page, url: string, body: unknown) =>
   page.route(url, (route) => route.fulfill({ json: body }));
@@ -98,8 +112,7 @@ const oweRestart = async (page: Page) => {
   const snapshot = { ...(visualDemo.responses as Record<string, object>)["/api/irrigation/snapshot"],
     restart_required: true, restart_reasons: ["Controller settings changed."] };
   await page.route(/\/api\/(v1\/)?irrigation\/snapshot$/, (route) => route.fulfill({ json: snapshot }));
-  await page.route(/\/api\/(v1\/)?irrigation\/stream$/, (route) => route.fulfill({
-    contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` }));
+  await page.route(LIVE, (route) => route.fulfill(live({ irrigation: snapshot })));
 };
 const widerThanWindow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
@@ -127,25 +140,38 @@ const addDevice = async (page: Page, choice: RegExp) => {
   await click(page, "Add a device");
   await page.getByRole("dialog", { name: "Add a device" }).getByRole("button", { name: choice }).click();
 };
-const haCards = async (page: Page) => { await expect(page.locator(".ha-advanced .ha-card").first()).toBeVisible(); };
+// Settings pages whose Save waits for a change, and a change to each.
+const CHANGES: Record<string, (page: Page) => Promise<void>> = {
+  "location": (p) => p.getByLabel("Deployment name", { exact: true }).fill("unsaved"),
+  "skip-rules": (p) => p.getByLabel("Heat advisory dry days", { exact: true }).fill("9"),
+  "engine": (p) => p.getByRole("switch", { name: /^Interleave cycles/ }).click(),
+  "llm": (p) => p.getByRole("radio", { name: "Ollama", exact: true }).click(),
+  "notifications": (p) => p.getByRole("textbox", { name: "Topic", exact: true }).fill("unsaved"),
+  "units": (p) => p.getByRole("radiogroup", { name: "Household unit system" }).getByRole("radio", { name: "Metric", exact: true }).click(),
+  "radar": (p) => p.getByRole("switch", { name: /^Wind flow/ }).click(),
+  "history": (p) => p.getByLabel("Sensor readings (days)", { exact: true }).fill("91"),
+};
+const haCards = async (page: Page) => { await expect(page.locator(".ha-card").first()).toBeVisible(); };
 
 // States a tap away from a page at rest. `main` is the filled button the state
 // must keep; null where nothing on the page is the main thing to do. `behind`
-// is the page's own button that opened a side panel: it must be there, and
-// nothing on the page behind the panel may be filled.
+// is the page's own button that a side panel makes step back (the one that
+// opened it, or Setup's Next): it must be there, and nothing on the page behind
+// the panel may be filled.
 type Opened = { name: string; path: string; main: string | null; behind?: string; before?: (page: Page) => Promise<void>; open: (page: Page) => Promise<void> };
 const OPENED: Opened[] = [
   { name: "Rule Lab with a new rule open", path: "/rules", main: "Save rule",
     open: async (p) => { await click(p, "+ New rule"); await expect(p.locator(".cond-editor__fields")).toBeVisible(); } },
   { name: "Settings Zones with a zone open", path: "/settings?section=zones", main: "+ Add zone",
     open: async (p) => { await p.locator(".settings-card__header").first().click(); await expect(p.locator(".settings-card.is-expanded .settings-card__actions")).toBeVisible(); } },
-  { name: "Settings Zones with the zone form open", path: "/settings?section=zones", main: "Add zone", behind: "× Cancel add",
+  { name: "Settings Zones with the zone form open", path: "/settings?section=zones", main: "Add zone", behind: "Cancel add",
     open: async (p) => { await click(p, "+ Add zone"); await expect(p.getByRole("dialog")).toBeVisible(); } },
-  { name: "Notifications with a change to save", path: "/settings?section=notifications", main: "Save changes",
-    open: async (p) => { await p.getByRole("textbox", { name: "Topic", exact: true }).fill("unsaved"); await expect(p.locator(".ui-save-bar")).toBeVisible(); } },
-  { name: "Restrictions with the form open", path: "/settings?section=restrictions", main: "Add restriction", behind: "× Cancel add",
+  ...Object.entries(CHANGES).map(([key, change]) => ({ name: `Settings ${key} with a change to save`,
+    path: `/settings?section=${key}`, main: "Save changes",
+    open: async (p: Page) => { await change(p); await expect(p.locator(".ui-save-bar")).toBeVisible(); } })),
+  { name: "Restrictions with the form open", path: "/settings?section=restrictions", main: "Add restriction", behind: "Cancel add",
     open: async (p) => { await click(p, "+ Add restriction"); await expect(p.locator("#restriction-form-panel")).toBeVisible(); } },
-  { name: "Schedules with the form open", path: "/settings?section=schedules", main: "Add schedule", behind: "× Cancel add",
+  { name: "Schedules with the form open", path: "/settings?section=schedules", main: "Add schedule", behind: "Cancel add",
     open: async (p) => { await click(p, "+ Add schedule"); await expect(p.locator("#schedule-form-panel")).toBeVisible(); } },
   { name: "Devices with the source form open", path: "/settings?section=devices", main: "Add source",
     open: async (p) => { await addDevice(p, /^Weather source/); await expect(p.locator(".source-kind-tile").first()).toBeVisible(); } },
@@ -161,6 +187,9 @@ const OPENED: Opened[] = [
     open: async (p) => { await click(p, "+ Add a weather station"); await expect(p.locator(".source-kind-tile").first()).toBeVisible(); } },
   { name: "Setup, controller form open", path: "/setup/controllers", main: "Add controller",
     open: async (p) => { await click(p, "+ Add a controller"); await expect(p.locator("#controller-form-panel")).toBeVisible(); } },
+  { name: "Setup, zone form open", path: "/setup/zones", main: "Add zone", behind: "Next",
+    before: saveableDraft,
+    open: async (p) => { await click(p, /^\+ Add (your first|another) zone$/); await expect(p.getByRole("dialog", { name: "Zone details" })).toBeVisible(); } },
   { name: "Setup, stations found by the scan", path: "/setup/sources", main: "Next",
     before: (p) => json(p, "**/api/wizard/discover", SCAN),
     open: async (p) => { await click(p, "Scan my network"); await expect(p.locator(".scan-row")).toHaveCount(3); } },
@@ -335,6 +364,26 @@ function covered(): Promise<string[]> {
   })();
 }
 
+// Runs in the page: how a settings page stands, with what is out of place.
+function frame() {
+  const page = document.querySelector<HTMLElement>(".settings-page")!;
+  const shown = (sel: string) => [...page.querySelectorAll<HTMLElement>(sel)]
+    .filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 1 && !e.closest(".sheet"));
+  const own = page.getBoundingClientRect();
+  const off = (a: number, b: number) => Math.abs(a - b) > 1;
+  const name = (e: Element) => (e.querySelector("h1, h2, h3") ?? e).textContent!.trim().slice(0, 40);
+  const panels = shown(".panel");
+  return {
+    left: Math.round(own.left), width: Math.round(own.width),
+    back: shown(".settings-page__back").map((e) => e.textContent!.trim()),
+    titles: shown("h1").length,
+    sentences: shown(".settings-page__header .settings-page__subtitle").map((e) => /^[^.]+\.$/.test(e.textContent!.trim())),
+    notOnTheLeftEdge: shown(":scope > *").filter((e) => off(e.getBoundingClientRect().left, own.left)).map(name),
+    notAsWideAsThePage: panels.filter((p) => off(p.getBoundingClientRect().right, own.right)).map(name),
+    insideAnotherPanel: panels.filter((p) => p.parentElement!.closest(".panel")).map(name),
+  };
+}
+
 for (const screen of [
   { name: "desktop", width: 1280, height: 800 },
   { name: "phone", width: 390, height: 844 },
@@ -361,15 +410,29 @@ for (const screen of [
         await open(page, state.path, baseURL!);
         await state.open(page);
         await page.screenshot({ path: info.outputPath("opened.png"), fullPage: true });
-        expect(await filledOn(page)).toEqual(state.main === null ? [] : [state.main]);
+        // A tile under the pointer is still on its way to its hover color.
+        await expect.poll(() => filledOn(page)).toEqual(state.main === null ? [] : [state.main]);
         if (state.behind) {
           await expect(page.getByText(state.behind, { exact: true })).toBeVisible();
-          expect(await filledOn(page, true), "filled on the page behind the form").toEqual([]);
+          await expect.poll(() => filledOn(page, true), "filled on the page behind the form").toEqual([]);
         }
         expect(await widerThanWindow(page), "page wider than the window").toBeLessThanOrEqual(0);
         if (screen.name === "phone") {
           await page.setViewportSize({ width: 320, height: screen.height });
           await expect.poll(() => widerThanWindow(page), "page wider than a 320 px window").toBeLessThanOrEqual(0);
+        }
+      });
+    }
+    for (const [where, address] of [["on its own route", "/settings/"], ["in the pane of Settings", "/settings?section="]]) {
+      test(`every settings page stands in the same frame ${where}`, async ({ page, baseURL }) => {
+        test.setTimeout(180_000);
+        let first: ReturnType<typeof frame> | undefined;
+        for (const key of SETTINGS) {
+          await open(page, address + key, baseURL!);
+          const seen = await page.evaluate(frame);
+          first ??= seen;
+          expect.soft(seen, key).toEqual({ left: first.left, width: first.width, back: ["Settings"], titles: 1,
+            sentences: [true], notOnTheLeftEdge: [], notAsWideAsThePage: [], insideAnotherPanel: [] });
         }
       });
     }
@@ -388,17 +451,21 @@ for (const screen of [
       expect(outline).not.toEqual(plain[0]);
       expect(Number(weight)).toBeGreaterThan(Number(plain[1]));
     });
-    // An offer to install must not compete with the page's own main action. The
-    // browser fires this event when the app can be installed.
+    // An offer to install must not compete with the page's own actions. The
+    // browser fires this event when the app can be installed, and LocalSky
+    // offers it on Weather to somebody who has been here before.
     for (const owed of [false, true]) {
       test(`the install prompt adds no filled button${owed ? "; a restart that is owed adds one" : ""}`, async ({ page, baseURL }, info) => {
         if (owed) await oweRestart(page);
-        await open(page, "/zones", baseURL!);
+        await page.addInitScript(() => localStorage.setItem("install_prompt_first_visit", "1"));
+        await open(page, "/", baseURL!);
         await page.evaluate(() => { window.dispatchEvent(new Event("beforeinstallprompt", { cancelable: true })); });
-        await expect(page.getByRole("region", { name: "Install LocalSky" }).getByRole("button", { name: "Install", exact: true })).toBeVisible();
+        const install = page.getByRole("region", { name: "Install LocalSky" }).getByRole("button", { name: "Install", exact: true });
+        await expect(install).toBeVisible();
+        await install.scrollIntoViewIfNeeded();
         if (owed) await expect(page.locator(".health-banner--sticky")).toBeVisible();
         await page.screenshot({ path: info.outputPath("install-prompt.png") });
-        await expect.poll(() => filledOn(page)).toEqual(owed ? ["Restart now", "Quick Run"] : ["Quick Run"]);
+        await expect.poll(() => filledOn(page)).toEqual(owed ? ["Restart now"] : []);
         for (const width of screen.name === "phone" ? [screen.width, 320] : [screen.width]) {
           await page.setViewportSize({ width, height: screen.height });
           await expect.poll(() => widerThanWindow(page), `page wider than a ${width} px window`).toBeLessThanOrEqual(0);
@@ -427,3 +494,17 @@ for (const screen of [
     });
   });
 }
+
+test("no page is wider than a 390 or a 320 px window", async ({ page, baseURL }) => {
+  test.setTimeout(300_000);
+  for (const path of [...new Set([...PAGES, ...SETTINGS.map((s) => `/settings/${s}`)])]) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, path, baseURL!);
+    expect.soft(await widerThanWindow(page), `${path} at 390 px`).toBeLessThanOrEqual(0);
+    // The help text of a page's title hangs over the page.
+    const help = page.locator(".settings-page__title .help-hint__trigger");
+    if (await help.count()) await help.click();
+    await page.setViewportSize({ width: 320, height: 844 });
+    await expect.soft.poll(() => widerThanWindow(page), `${path} at 320 px`).toBeLessThanOrEqual(0);
+  }
+});

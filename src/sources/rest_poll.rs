@@ -119,7 +119,7 @@ impl WeatherSource for RestPoll {
         let interval_s = self.config.poll_interval_s.max(MIN_INTERVAL_S);
         info!(
             source_id = %self.id,
-            url = %self.config.url,
+            url = %crate::net::address::public(&self.config.url),
             interval_s,
             fields = self.config.fields.len(),
             "RestPoll target"

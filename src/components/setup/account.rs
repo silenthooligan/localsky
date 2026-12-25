@@ -28,6 +28,8 @@ pub fn AccountStep() -> impl IntoView {
     // Whether an account already exists (created earlier this wizard run
     // or this is a re-run). Hydrate-only probe of /api/auth/status.
     let already = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    let conn = crate::components::connection::use_conn_state();
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -98,6 +100,9 @@ pub fn AccountStep() -> impl IntoView {
                 Ok(()) => {
                     ok.set(true);
                     already.set(true);
+                    if let Some(conn) = conn {
+                        conn.signed_out.set(false);
+                    }
                     msg.set("Account created and you are signed in on this browser.".into());
                 }
                 Err(e) => {

@@ -1,8 +1,8 @@
 // GET /api/v1/diagnostics: the bundle the bug template asks for, in one
 // request. Health, info, the last few hundred log lines, the config with
 // its secrets redacted, and the current decision trace. The ntfy topic, the
-// sign-in allow list and a login or key written into an address go too: the
-// settings pages show those, a public issue must not. Everything in it is
+// sign-in allow list and a key written into an address go too: the settings
+// pages show those, a public issue must not. Everything in it is
 // scrubbed against those values, log lines included, so it can be pasted
 // into an issue. Privileged like the config surface.
 // GET .../summary is the short form for a public issue (diagnostics_summary).
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use axum::{extract::State, response::Json, routing::get, Router};
 
 use crate::config::FileConfigStore;
+use crate::net::address::login_end;
 use crate::refresher::IrrigationStore;
 
 #[derive(Clone)]
@@ -53,18 +54,6 @@ fn each_text(v: &mut serde_json::Value, f: &mut impl FnMut(&mut String)) {
         Value::Object(o) => o.values_mut().for_each(|x| each_text(x, f)),
         _ => {}
     }
-}
-
-/// Where the login of an address ends, for the text after its `://`. A
-/// password typed with a bare `/`, `?` or `#` breaks the address, and that
-/// is when a report is written: what follows the colon is then no port, and
-/// the login runs to the last `@`.
-fn login_end(rest: &str) -> Option<usize> {
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.rfind('@').or_else(|| {
-        let (_, port) = authority.rsplit_once(':')?;
-        port.parse::<u16>().is_err().then(|| rest.rfind('@'))?
-    })
 }
 
 /// `text` with the `user:password` of every address in it replaced, or None
@@ -140,8 +129,9 @@ fn without_key_query(text: &str, found: &mut Vec<String>) -> Option<String> {
 /// Remove from a configuration what the settings pages may show and a
 /// public issue may not: the ntfy topic, which is all a reader needs to
 /// follow and send this home's alerts on a public server, the entries of
-/// the sign-in allow list (their number stays), and the login and the key in
-/// any address. Returns what it removed, for the scrub by value.
+/// the sign-in allow list (their number stays), and the key in any address.
+/// The login in an address goes here as well, wherever it stands in a text.
+/// Returns what it removed, for the scrub by value.
 ///
 /// Its own pass, not part of `redact_secrets`: the settings pages read and
 /// save through that one.
@@ -487,7 +477,8 @@ bearer_token = \"broken-SECRET-4321\"
 
     /// The file may be attached to a public issue, so what the settings
     /// pages show and a stranger could use is not in it, in a configuration
-    /// that loads and in one that does not. The settings still get it all.
+    /// that loads and in one that does not. The settings still get all but the
+    /// login.
     #[tokio::test]
     async fn the_bundle_holds_no_topic_allow_list_or_login_in_an_address() {
         use tower::ServiceExt;
@@ -577,7 +568,7 @@ topic = "LEAK-topic"
                 assert_eq!(settings["notifications"]["ntfy"]["topic"], "LEAK-topic");
                 assert_eq!(
                     settings["sources"][0]["config"]["base_url"],
-                    "http://LEAK-user:LEAK-pass@10.0.0.10:8123/ha?units=us&token=LEAK-query#LEAK-end"
+                    "http://***redacted***@10.0.0.10:8123/ha?units=us&token=LEAK-query#LEAK-end"
                 );
                 assert_eq!(
                     settings["llm"]["config"]["probe_order"][2],

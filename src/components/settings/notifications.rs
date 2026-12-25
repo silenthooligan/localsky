@@ -7,11 +7,10 @@ use leptos::prelude::*;
 use super::notification_test::{
     is_web_address, same_address, token_to_send, NotificationTest, SAVED_SECRET,
 };
+use super::page::SettingsPage;
 use super::pwa_notifications::DeviceForm;
 use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsResult};
-use crate::components::ui::{
-    Button, ByHand, FormField, HelpHint, Panel, SaveBar, SecretInput, Toggle,
-};
+use crate::components::ui::{Button, ByHand, FormField, Panel, SaveBar, SecretInput, Toggle};
 use crate::notification_preferences::PushPreferences;
 
 /// A channel's state in one word, read from the form as it stands.
@@ -367,15 +366,11 @@ pub fn SettingsNotifications() -> impl IntoView {
     });
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Notifications"</h1>
-                <p class="settings-page__subtitle">
-                    "Choose what reaches this device and when."
-                </p>
-            </header>
-
+        <SettingsPage
+            title="Notifications"
+            help="notifications"
+            intro="Choose what reaches this device and when."
+        >
             <super::pwa_notifications::PwaNotifications
                 server_revision=server_revision
                 form=device
@@ -384,8 +379,8 @@ pub fn SettingsNotifications() -> impl IntoView {
             />
 
             <header class="notify-shared__head">
-                <h2>"The whole installation"<HelpHint topic="notifications"/></h2>
-                <p class="settings-page__subtitle">"These channels serve everyone who uses this LocalSky. Your choices above apply only to this device."</p>
+                <h2>"The whole installation"</h2>
+                <p class="settings-page__subtitle">"These channels serve everyone who uses this LocalSky."</p>
             </header>
             <fieldset class="notify-shared pwa-preferences__fields" disabled=move || !channels_loaded.get() || saving.get()>
             <legend class="sr-only">"Shared channel settings"</legend>
@@ -393,7 +388,7 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <Toggle
                     checked=web_push_enabled
                     label="Send push alerts".to_string()
-                    helptext="Enable or pause delivery to every connected device. Your server keys and device choices are kept.".to_string()
+                    helptext="Off pauses every connected device; their choices are kept.".to_string()
                 />
             </Panel>
 
@@ -445,7 +440,6 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <div class="grid settings-field-grid">
                     <FormField
                         label="Access token (optional)".to_string()
-                        helptext="Only if your ntfy server asks for one.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <SecretInput
@@ -501,7 +495,7 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <div class="grid settings-field-grid">
                     <FormField
                         label="Incoming webhook URL".to_string()
-                        helptext="Generate from Slack > Apps > Incoming Webhooks. Leave blank to disable.".to_string()
+                        helptext="Slack makes one under Apps, Incoming Webhooks. Blank turns Slack off.".to_string()
                         error=Signal::derive(move || (slack_url_left.get() && slack_url_bad.get())
                             .then(|| "Paste the whole URL, starting with https://.".to_string()))
                     >
@@ -532,7 +526,7 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <div class="grid settings-field-grid">
                     <FormField
                         label="Broker host".to_string()
-                        helptext="Leave blank to disable MQTT entirely.".to_string()
+                        helptext="Blank turns MQTT off.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input
@@ -546,7 +540,7 @@ pub fn SettingsNotifications() -> impl IntoView {
 
                     <FormField
                         label="Port".to_string()
-                        helptext="Default 1883. Brokers usually take encrypted connections on 8883.".to_string()
+                        helptext="Usually 1883, or 8883 for an encrypted connection.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input
@@ -565,7 +559,7 @@ pub fn SettingsNotifications() -> impl IntoView {
 
                     <FormField
                         label="Username".to_string()
-                        helptext="Optional. Required if your broker authenticates.".to_string()
+                        helptext="Only if your broker asks for one.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input
@@ -586,7 +580,6 @@ pub fn SettingsNotifications() -> impl IntoView {
 
                     <FormField
                         label="Password".to_string()
-                        helptext="Optional.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <SecretInput
@@ -600,7 +593,7 @@ pub fn SettingsNotifications() -> impl IntoView {
 
                     <FormField
                         label="Discovery prefix".to_string()
-                        helptext="HA discovery topic prefix. Default 'homeassistant'.".to_string()
+                        helptext="The one set in Home Assistant, usually homeassistant.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input
@@ -615,12 +608,12 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <Toggle
                     checked=mqtt_tls
                     label="Encrypted connection (TLS)".to_string()
-                    helptext="For a broker that accepts TLS, usually on port 8883. Its certificate must come from a public authority or your own, set with LOCALSKY_EXTRA_CA_CERTS.".to_string()
+                    helptext="The broker's certificate must come from a public authority or your own, set with LOCALSKY_EXTRA_CA_CERTS.".to_string()
                 />
                 <Toggle
                     checked=mqtt_publish_enabled
                     label="Publish discovery + state".to_string()
-                    helptext="Off disables sensor publishes without removing the broker config.".to_string()
+                    helptext="Off stops the sensors in Home Assistant and keeps the broker.".to_string()
                 />
             </Panel>
 
@@ -628,12 +621,12 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <Toggle
                     checked=daily_outlook_enabled
                     label="Daily outlook for ntfy and Slack".to_string()
-                    helptext="Optional. One summary per day; forecast changes stay in the app.".to_string()
+                    helptext="One summary a day; forecast changes stay in the app.".to_string()
                 />
                 <div class="grid settings-field-grid">
                     <FormField
                         label="Summary time".to_string()
-                        helptext="Uses the timezone in Settings > Location. Missed summaries are skipped.".to_string()
+                        helptext="In the time zone under Settings, Location.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input type="time" class="ui-input" aria-label="Summary time"
@@ -649,7 +642,7 @@ pub fn SettingsNotifications() -> impl IntoView {
             // A load that failed shows here; what stopped a save, in the bar.
             <SettingsResult result_msg=result_msg result_ok=result_ok/>
             <SaveBar visible=unsaved saving=saving edits=edits problem=problem on_save=on_save on_discard=on_discard/>
-        </div>
+        </SettingsPage>
     }
 }
 

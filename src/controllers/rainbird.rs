@@ -404,7 +404,7 @@ impl IrrigationController for Rainbird {
                     .and_then(|x| x.as_str())
                     .map(|s| s.to_string());
                 let status = ControllerStatus {
-                    observed_epoch: Some(crate::timefmt::now_epoch()),
+                    observed_epoch: Some(chrono::Utc::now().timestamp()),
                     reachable: true,
                     master_enabled: None,
                     water_level_pct: None,

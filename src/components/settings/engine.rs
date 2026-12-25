@@ -8,9 +8,10 @@
 
 use leptos::prelude::*;
 
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
+use super::page::{FormDraft, SettingsPage};
+use crate::components::settings_ui::SettingsLoadError;
 use crate::components::ui::{
-    Button, ConfirmSheet, FormField, HelpHint, Panel, SegmentedControl, SkeletonRows, Toggle,
+    ConfirmSheet, FormField, Panel, SegmentedControl, SkeletonRows, Toggle,
 };
 
 /// The model-flip confirmation body: a plain summary of what changes at
@@ -38,13 +39,6 @@ pub fn SettingsEngine() -> impl IntoView {
     // engine.scheduling_model: "soil" (the shipped default since 0.9.0)
     // | "weekly" (the original allocator, for installs that pin it).
     let scheduling_model = RwSignal::new("soil".to_string());
-    // What the last load showed, for change detection: the field rides a
-    // save ONLY when the operator changed it on this page. An unset
-    // config (absent key = follow the shipped default) must stay unset
-    // across saves of unrelated knobs, or every install would stamp an
-    // explicit model indistinguishable from a deliberate choice (the
-    // 0.7.9 GET-PUT round-trip lesson).
-    let scheduling_model_loaded = RwSignal::new("soil".to_string());
 
     let loaded = RwSignal::new(false);
     // Initial-load state: Some(err) when the config GET failed. The editor body
@@ -52,9 +46,27 @@ pub fn SettingsEngine() -> impl IntoView {
     // the load effect.
     let load_error: RwSignal<Option<String>> = RwSignal::new(None);
     let load_retry = RwSignal::new(0u32);
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+    let form = FormDraft::new(move || EngineDraft {
+        soak_minutes: soak_minutes.get().clamp(5, 120),
+        interleave_cycles: interleave_cycles.get(),
+        seasonal_adjust_pct: seasonal_adjust_pct.get(),
+        scheduling_model: scheduling_model.get(),
+    });
+    // An unset config (absent key = follow the shipped default) must stay
+    // unset across saves of unrelated knobs, or every install would stamp an
+    // explicit model indistinguishable from a deliberate choice (the 0.7.9
+    // GET-PUT round-trip lesson). So the field rides a save ONLY when the
+    // operator changed it on this page.
+    let model_changed = move || {
+        form.stored()
+            .is_some_and(|stored| stored.scheduling_model != scheduling_model.get_untracked())
+    };
+    let fill = move |d: EngineDraft| {
+        soak_minutes.set(d.soak_minutes);
+        interleave_cycles.set(d.interleave_cycles);
+        seasonal_adjust_pct.set(d.seasonal_adjust_pct);
+        scheduling_model.set(d.scheduling_model);
+    };
 
     #[cfg(feature = "hydrate")]
     {
@@ -63,11 +75,8 @@ pub fn SettingsEngine() -> impl IntoView {
             wasm_bindgen_futures::spawn_local(async move {
                 match fetch_engine().await {
                     Ok(d) => {
-                        soak_minutes.set(d.soak_minutes);
-                        interleave_cycles.set(d.interleave_cycles);
-                        seasonal_adjust_pct.set(d.seasonal_adjust_pct);
-                        scheduling_model.set(d.scheduling_model.clone());
-                        scheduling_model_loaded.set(d.scheduling_model);
+                        fill(d);
+                        form.loaded();
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -85,72 +94,26 @@ pub fn SettingsEngine() -> impl IntoView {
     // directly, exactly as before.
     let confirm_open = RwSignal::new(false);
     let do_save = Callback::new(move |()| {
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        let payload = EngineDraft {
-            soak_minutes: soak_minutes.get().clamp(5, 120),
-            interleave_cycles: interleave_cycles.get(),
-            seasonal_adjust_pct: seasonal_adjust_pct.get(),
-            scheduling_model: scheduling_model.get(),
-            // Only a change the operator made on this page writes the
-            // key; saving soak minutes alone must not stamp the model.
-            scheduling_model_changed: scheduling_model.get() != scheduling_model_loaded.get(),
-        };
         #[cfg(feature = "hydrate")]
         {
-            let saved_model = payload.scheduling_model.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                match patch_engine(payload).await {
-                    Ok(()) => {
-                        scheduling_model_loaded.set(saved_model);
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = payload;
+            let model_changed = model_changed();
+            form.save(move |d| patch_engine(d, model_changed));
         }
     });
-    let on_save = move |_| {
-        if saving.get() {
-            return;
-        }
-        if scheduling_model.get() != scheduling_model_loaded.get() {
+    let on_save = Callback::new(move |()| {
+        if model_changed() {
             confirm_open.set(true);
-            return;
+        } else {
+            do_save.run(());
         }
-        do_save.run(());
-    };
+    });
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Engine"<HelpHint topic="irrigation-engine"/></h1>
-                <p class="settings-page__subtitle">
-                    "How the engine sizes and shapes the runs it dispatches: the "
-                    "scheduling model, cycle-and-soak pacing and the seasonal "
-                    "water budget. Skip thresholds live on the "
-                    <a href="/settings/skip-rules" class:u-accent=true>"Skip rules"</a>
-                    " page."
-                </p>
-            </header>
-
+        <SettingsPage
+            title="Engine"
+            help="irrigation-engine"
+            intro="How LocalSky sizes and times the watering it runs."
+        >
             // A failed initial GET replaces the whole editor with a Retry banner
             // rather than a form pre-filled with compile-time defaults (a Save
             // from which would overwrite the live values).
@@ -160,17 +123,9 @@ pub fn SettingsEngine() -> impl IntoView {
             >
 
             <Panel title="Scheduling model".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Which model sizes and schedules smart-morning runs. Weekly "
-                    "splits each zone's weekly target into sessions spaced "
-                    "across the week. Soil waters each zone when its own soil "
-                    "deficit crosses the trigger and refills it, so cadence "
-                    "follows soil texture and roots instead of a session count."
-                </p>
                 <FormField
-                    label="Model".to_string()
-                    helptext="How runs are sized for zones with no pin of their own. Soil follows each zone's own deficit; Weekly splits a fixed target into sessions.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Model"
+                    helptext="Soil waters a zone when it is dry enough. Weekly splits a fixed amount into sessions."
                 >
                     <SegmentedControl
                         value=scheduling_model
@@ -195,21 +150,17 @@ pub fn SettingsEngine() -> impl IntoView {
             </Panel>
 
             <Panel title="Cycle and soak".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "When a zone's sprinklers apply water faster than the soil "
-                    "absorbs it, the run is split into short cycles "
-                    "with soak pauses between them so the water sinks in "
-                    "instead of running off."
+                <p class="settings-note">
+                    "When sprinklers put water down faster than the soil takes it in, the run is split into short cycles with pauses between them."
                 </p>
                 <FormField
-                    label="Soak time (minutes)".to_string()
-                    helptext="Shortest pause between a zone's cycles. LocalSky already sets each from how fast the soil drains; raise it only if your surface needs longer. 5-120 minutes.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Soak time (minutes)"
+                    helptext="LocalSky times each pause from the soil. Raise this only if water still runs off."
                 >
                     <div class="seasonal-dial">
                         <input
                             type="range"
-                            class="slider-clay"
+                            class="ui-slider__input"
                             min="5"
                             max="120"
                             step="5"
@@ -228,28 +179,21 @@ pub fn SettingsEngine() -> impl IntoView {
                 <Toggle
                     checked=interleave_cycles
                     label="Interleave cycles across zones".to_string()
-                    helptext="Water other zones during a soak so the morning finishes sooner. Still one valve at a time, and no soak is shortened. Turn it off on a well.".to_string()
+                    helptext="Water other zones during a soak so the morning finishes sooner. Turn it off on a well.".to_string()
                 />
             </Panel>
 
             // The seasonal trust dial (moved here from Skip rules; it is
             // a run-shaping control, not a skip threshold).
             <Panel title="Water budget".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "The trust dial. Scales every zone's run depth up or down without "
-                    "touching the per-zone math, like the seasonal-adjust on a commercial "
-                    "controller. 100% is the computed amount; dial down in a wet, "
-                    "cool stretch and up in a heat wave."
-                </p>
                 <FormField
-                    label="Seasonal adjustment".to_string()
-                    helptext="Percent of the computed depth, 50-150%. Applied before the per-zone cap.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Seasonal adjustment"
+                    helptext="More or less water for every zone at once, like the seasonal adjust on a controller."
                 >
                     <div class="seasonal-dial">
                         <input
                             type="range"
-                            class="slider-clay"
+                            class="ui-slider__input"
                             min="50"
                             max="150"
                             step="5"
@@ -264,7 +208,7 @@ pub fn SettingsEngine() -> impl IntoView {
                             {move || format!("{}%", seasonal_adjust_pct.get())}
                         </span>
                     </div>
-                    <p class="seasonal-dial__effect">
+                    <p class="form-effect">
                         {move || {
                             let p = seasonal_adjust_pct.get();
                             if p == 100 {
@@ -278,19 +222,6 @@ pub fn SettingsEngine() -> impl IntoView {
                     </p>
                 </FormField>
             </Panel>
-
-            <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    // Gate Save on a successful load: the fields init to
-                    // compile-time defaults, so saving before the GET resolves
-                    // (or after it errored) would overwrite the live values.
-                    disabled=Signal::derive(move || saving.get() || !loaded.get())
-                    on_click=Callback::new(on_save)
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
-            </div>
 
             <ConfirmSheet
                 visible=confirm_open
@@ -309,16 +240,15 @@ pub fn SettingsEngine() -> impl IntoView {
             />
             </Show>
 
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
-
             <Show when=move || !loaded.get() && load_error.get().is_none()>
                 <SkeletonRows count=2/>
             </Show>
-        </div>
+            {form.bar(on_save, fill)}
+        </SettingsPage>
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct EngineDraft {
     /// Lives on `engine` (engine.soak_minutes).
@@ -327,12 +257,10 @@ struct EngineDraft {
     interleave_cycles: bool,
     /// Lives on `engine`, beside the two above.
     seasonal_adjust_pct: u32,
-    /// Lives on `engine`: "weekly" (default) | "soil". Written only when
-    /// `scheduling_model_changed`; an absent key on disk means "follow
-    /// the shipped default" and must survive unrelated saves.
+    /// Lives on `engine`: "weekly" (default) | "soil". Written only when it
+    /// changed; an absent key on disk means "follow the shipped default" and
+    /// must survive unrelated saves.
     scheduling_model: String,
-    /// The operator changed the model on this page this session.
-    scheduling_model_changed: bool,
 }
 
 #[cfg(test)]
@@ -389,8 +317,6 @@ async fn fetch_engine() -> Result<EngineDraft, String> {
             .and_then(|v| v.as_str())
             .unwrap_or("soil")
             .to_string(),
-        // Freshly loaded: nothing changed yet.
-        scheduling_model_changed: false,
     })
 }
 
@@ -399,7 +325,7 @@ async fn fetch_engine() -> Result<EngineDraft, String> {
 /// restart reasons are not surfaced: this page's save toast already says
 /// "applies on the next evaluation".
 #[cfg(feature = "hydrate")]
-async fn patch_engine(d: EngineDraft) -> Result<(), String> {
+async fn patch_engine(d: EngineDraft, model_changed: bool) -> Result<&'static str, String> {
     let mut cfg = crate::components::config_client::get_config().await?;
     let engine = cfg
         .as_object_mut()
@@ -426,7 +352,7 @@ async fn patch_engine(d: EngineDraft) -> Result<(), String> {
     // shipped default) instead of getting the default stamped in as an
     // explicit choice on every unrelated save. A previously explicit
     // value round-trips through the fetched config untouched.
-    if d.scheduling_model_changed {
+    if model_changed {
         engine_obj.insert(
             "scheduling_model".into(),
             serde_json::json!(d.scheduling_model),
@@ -434,5 +360,5 @@ async fn patch_engine(d: EngineDraft) -> Result<(), String> {
     }
     crate::components::config_client::put_config(&cfg)
         .await
-        .map(|_| ())
+        .map(|_| crate::voice::SAVED_LIVE)
 }

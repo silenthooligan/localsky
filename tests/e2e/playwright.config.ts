@@ -20,6 +20,9 @@ export default defineConfig({
     : [["list"]],
   use: {
     baseURL,
+    // pre-merge.sh plays the animated radar's sources itself, under their own
+    // names and a certificate no browser knows (fixtures/radar-source.cjs).
+    ignoreHTTPSErrors: process.env.RADAR_STAND_IN === "1",
     // CI runs on Void Linux where Playwright's downloaded chromium cannot
     // resolve its Ubuntu-flavored deps; point at the distro browser instead.
     // The CI container runs as root with a small /dev/shm, which crashes a
@@ -27,9 +30,11 @@ export default defineConfig({
     // container-standard flags there; local runs stay fully sandboxed.
     launchOptions: {
       executablePath: process.env.PW_CHROMIUM_PATH || undefined,
-      args: process.env.CI
-        ? ["--no-sandbox", "--disable-dev-shm-usage"]
-        : [],
+      // A page a test hands back changed counts as coming from the public
+      // internet, and Chromium then keeps it from asking a private address,
+      // which is where the server under test is.
+      args: ["--disable-features=LocalNetworkAccessChecks",
+        ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : [])],
     },
     // Fixed viewport so screenshot baselines are stable across machines.
     viewport: { width: 1280, height: 900 },

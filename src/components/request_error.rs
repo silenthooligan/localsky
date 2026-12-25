@@ -40,7 +40,7 @@ impl RequestError {
         Self {
             message: format!("{}: {}", failure.code.as_str(), failure.message),
             diagnostic: Some(
-                serde_json::json!({"at_epoch": chrono::Utc::now().timestamp(), "origin": "browser", "failure": failure}),
+                serde_json::json!({"at_epoch": crate::timefmt::now_epoch(), "origin": "browser", "failure": failure}),
             ),
         }
     }

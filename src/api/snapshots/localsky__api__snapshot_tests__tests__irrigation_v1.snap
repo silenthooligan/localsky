@@ -11,6 +11,7 @@ expression: "IrrigationSnapshot::default()"
   },
   "last_refresh_epoch": 0,
   "ha_reachable": false,
+  "refresh_failed": false,
   "restart_required": false,
   "restart_reasons": [],
   "timezone": "",

@@ -631,6 +631,13 @@ pub fn SourceEditorPanel(
     /// can differ from the start: a rain notice opens it with a time filled in.
     #[prop(default = None)]
     saved: Option<serde_json::Value>,
+    /// Why the last save did not happen, shown beside Save. The caller writes
+    /// the server's reason here; the form's own checks use the same line.
+    #[prop(optional)]
+    problem: Option<RwSignal<String>>,
+    /// The caller is storing the entry.
+    #[prop(into, optional)]
+    saving: Signal<bool>,
 ) -> impl IntoView {
     // "edit" = the seed carries a real id (lock the id field). A seed with no
     // id but a kind/config (e.g. "adopt this discovered gateway") is a
@@ -686,7 +693,7 @@ pub fn SourceEditorPanel(
     let priority = RwSignal::new(seed_priority);
     let enabled = RwSignal::new(seed_enabled);
     let config_text = RwSignal::new(seed_config);
-    let error = RwSignal::new(String::new());
+    let error = problem.unwrap_or_else(|| RwSignal::new(String::new()));
     // Zone slugs for the MQTT soil-subscription per-zone dropdown. None = no
     // zone list supplied; default to empty so the dropdown still renders.
     let zone_slugs = zone_slugs.unwrap_or_else(|| Memo::new(|_| Vec::new()));
@@ -794,7 +801,7 @@ pub fn SourceEditorPanel(
         view! {
             <SaveBar
                 visible=unsaved
-                saving=Signal::derive(|| false)
+                saving=saving
                 edits=edits
                 problem=error
                 on_save=on_save
@@ -995,7 +1002,7 @@ pub fn SourceEditorPanel(
             // With the bar, what stopped a save is said beside its Save.
             {move || {
                 let e = error.get();
-                (!has_bar && !e.is_empty()).then(|| view! { <p class="source-editor__error">{e}</p> })
+                (!has_bar && !e.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{e}</p> })
             }}
 
             <div class="settings-form-actions">
@@ -1003,7 +1010,7 @@ pub fn SourceEditorPanel(
                     "Cancel"
                 </Button>
                 {(!has_bar).then(|| view! {
-                    <Button variant="primary" on_click=Callback::new(move |_| on_save.run(()))>
+                    <Button variant="primary" loading=saving on_click=Callback::new(move |_| on_save.run(()))>
                         {if editing { "Save changes" } else { "Add source" }}
                     </Button>
                 })}

@@ -438,21 +438,32 @@ impl SensorHistoryStore {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Reading>> {
             let conn = c.blocking_lock();
-            // Group-max via idx_sh_source_key_epoch (M0013), NOT a correlated
-            // MAX(epoch) subquery per row: every historical soil reading
-            // matches the LIKE, so the correlated form executed the subquery
-            // 362k times on a mature prod install (~15s while holding the
-            // shared connection lock, serializing every sensors/devices
-            // endpoint behind it). The inner GROUP BY walks the covering
-            // index once (~137ms on the same data).
+            // Step from channel to channel through idx_sh_source_key_epoch
+            // (M0013) and read each one's newest row. A GROUP BY walks every
+            // retained reading of every source instead: 118 ms against 0.3 ms
+            // on 480,000 rows, with the shared connection held. The CROSS JOIN
+            // is what keeps SQLite in this order.
             let mut stmt = conn.prepare(
-                "SELECT h.epoch, h.source_id, h.key, h.value
-                 FROM (SELECT source_id, key, MAX(epoch) AS epoch
-                       FROM sensor_history GROUP BY source_id, key) m
-                 JOIN sensor_history h
-                   ON h.source_id = m.source_id AND h.key = m.key
-                  AND h.epoch = m.epoch
-                 WHERE h.key LIKE 'soilmoisture%' OR h.key LIKE '%soil_moisture%'
+                "WITH RECURSIVE
+                 source(id) AS (
+                   SELECT MIN(source_id) FROM sensor_history
+                   UNION ALL
+                   SELECT (SELECT MIN(source_id) FROM sensor_history
+                           WHERE source_id > source.id)
+                   FROM source WHERE source.id IS NOT NULL),
+                 channel(source_id, key) AS (
+                   SELECT id, (SELECT MIN(key) FROM sensor_history WHERE source_id = source.id)
+                   FROM source WHERE id IS NOT NULL
+                   UNION ALL
+                   SELECT source_id, (SELECT MIN(key) FROM sensor_history
+                                      WHERE source_id = channel.source_id AND key > channel.key)
+                   FROM channel WHERE key IS NOT NULL)
+                 SELECT h.epoch, h.source_id, h.key, h.value
+                 FROM channel c CROSS JOIN sensor_history h
+                   ON h.source_id = c.source_id AND h.key = c.key
+                  AND h.epoch = (SELECT MAX(epoch) FROM sensor_history
+                                 WHERE source_id = c.source_id AND key = c.key)
+                 WHERE c.key LIKE 'soilmoisture%' OR c.key LIKE '%soil_moisture%'
                  ORDER BY h.source_id, h.key",
             )?;
             let rows = stmt
@@ -526,16 +537,19 @@ impl SensorHistoryStore {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Reading>> {
             let conn = c.blocking_lock();
-            // Same group-max-over-index shape as soil_channels (see comment
-            // there): the correlated MAX(epoch) form re-ran the subquery for
-            // every historical row of the source, which made the Sensors
-            // page drill-in crawl on a mature install.
+            // The same steps as soil_channels, within one source.
             let mut stmt = conn.prepare(
-                "SELECT h.epoch, h.source_id, h.key, h.value
-                 FROM (SELECT key, MAX(epoch) AS epoch FROM sensor_history
-                       WHERE source_id = ?1 GROUP BY key) m
-                 JOIN sensor_history h
-                   ON h.source_id = ?1 AND h.key = m.key AND h.epoch = m.epoch
+                "WITH RECURSIVE channel(source_id, key) AS (
+                   SELECT ?1, (SELECT MIN(key) FROM sensor_history WHERE source_id = ?1)
+                   UNION ALL
+                   SELECT source_id, (SELECT MIN(key) FROM sensor_history
+                                      WHERE source_id = channel.source_id AND key > channel.key)
+                   FROM channel WHERE key IS NOT NULL)
+                 SELECT h.epoch, h.source_id, h.key, h.value
+                 FROM channel c CROSS JOIN sensor_history h
+                   ON h.source_id = c.source_id AND h.key = c.key
+                  AND h.epoch = (SELECT MAX(epoch) FROM sensor_history
+                                 WHERE source_id = c.source_id AND key = c.key)
                  ORDER BY h.key",
             )?;
             let rows = stmt

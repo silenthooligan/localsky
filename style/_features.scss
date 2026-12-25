@@ -62,7 +62,6 @@
 .setup-scan__title { margin: 0; font-size: var(--text-meta); font-weight: 700; color: var(--text-bright); }
 .setup-scan__row { --control-h: var(--control-h-dense); display: flex; align-items: center; gap: var(--space-2); min-height: 32px; font-size: var(--text-body-sm); color: var(--text); cursor: pointer; }
 .setup-scan__row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
-.setup-scan .setup-footer__btn--primary { align-self: flex-start; margin-top: var(--space-2); }
 
 // BULK BIND table (controller editor, after a Scan zones). Same geometry
 // family as .setup-scan so the two scan surfaces read as one, but a control
@@ -195,7 +194,7 @@
 .wk-row__day { display: flex; flex-direction: column; line-height: 1.2; }
 .wk-row__day-primary { font-weight: 700; color: var(--text-bright); }
 .wk-row__day-date { font-size: var(--text-meta); color: var(--text-dim); }
-.wk-row__weather { display: flex; align-items: center; gap: var(--space-2); color: var(--text-dim); font-size: var(--text-body-sm); }
+.wk-row__weather { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); color: var(--text-dim); font-size: var(--text-body-sm); }
 .wk-row__temp { font-variant-numeric: tabular-nums; }
 .wk-row__rain { font-variant-numeric: tabular-nums; color: var(--text-faint); }
 .wk-row__plan { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -410,7 +409,7 @@
 .hist-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); }
 .hist-insights-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); }
 .daily-log__list { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
-.daily-log__row { flex: 1; min-width: 0; display: grid; grid-template-columns: 7rem 1fr auto; gap: var(--space-3); padding-block: var(--space-1); align-items: baseline; }
+.daily-log__row { flex: 1; min-width: 0; display: grid; grid-template-columns: 11rem 1fr auto; gap: var(--space-3); padding-block: var(--space-1); align-items: baseline; }
 .daily-log__row time, .daily-log__row > span { font-weight: 400; color: var(--text-muted); font-size: var(--text-body-sm); }
 .daily-log__body { display: grid; gap: var(--space-3); }
 .daily-log__body p { margin: 0; }
@@ -523,7 +522,7 @@
   padding: var(--space-2) 0; border-bottom: 1px solid var(--elev-line);
   &:last-child { border-bottom: none; }
 }
-.hist-zone-row__name { font-weight: 600; color: var(--text-bright); min-width: 0; overflow-wrap: anywhere; }
+.hist-zone-row__name { font-weight: 600; color: var(--text-bright); min-width: 0; overflow-wrap: anywhere; text-transform: capitalize; }
 .hist-zone-row__spark { min-width: 0; }
 .hist-zone-row__total { font-family: var(--font-mono); color: var(--text-dim); }
 
@@ -551,13 +550,8 @@
 .settings-page-wrap { display: flex; flex-direction: column; gap: var(--space-6); }
 
 // Master-detail shell: list (left) + slide-in section editor (right).
-// The pane width is governed HERE, by the grid track, not by any inner
-// .settings-page wrapper (that wrapper's max-width is a no-op inside the
-// pane; see .settings-shell__pane-body). The track is driven by two tokens
-// (--settings-list-w / --settings-pane-max) so the media tiers below only
-// need to bump one value. minmax(0, ...) lets the pane shrink gracefully
-// instead of forcing overflow. Columns are top-aligned; the pane sizes to
-// its content.
+// The pane is as wide as a settings page on its own (--settings-pane-max).
+// minmax(0, ...) lets it shrink instead of forcing overflow.
 .settings-shell {
   display: grid;
   grid-template-columns: var(--settings-list-w) minmax(0, var(--settings-pane-max));
@@ -566,16 +560,6 @@
   align-items: start;
 }
 
-// Width tiers: widen the pane on bigger screens so a 4-5 column provider
-// table fits in-app instead of being exiled to the guide. Ultrawide CAPS at
-// 1240px (line length stays <= ~90ch) but stays LEFT-ALIGNED (justify-content
-// stays start, inherited from .settings-shell): the owner wants the columns
-// hugging the left with the same cap, not floating centered on the ultrawide.
-@media (min-width: 1440px) { .settings-shell { --settings-pane-max: 1080px; } }
-@media (min-width: 1920px) { .settings-shell { --settings-pane-max: 1240px; } }
-@media (min-width: 2400px) {
-  .settings-shell { --settings-pane-max: 1240px; } // cap width, stay left-aligned
-}
 .settings-shell__list { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
 .settings-shell__detail {
   min-width: 0;
@@ -626,35 +610,8 @@
 .settings-overview__dot.is-offline { background: var(--verdict-skip); }
 .settings-overview__hint { margin: 0; color: var(--text-faint); font-size: var(--text-meta); line-height: 1.5; }
 
-// The pane is a card sized to its content (no viewport pinning / inner
-// scroll); the page scrolls if a long editor needs it.
-.settings-shell__pane {
-  display: flex;
-  flex-direction: column;
-  background: var(--elev-1);
-  border: 1px solid var(--elev-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-1);
-  padding: var(--space-3) var(--space-5) var(--space-5);
-}
-.settings-shell__pane-body {
-  // The embedded section pages bring their own .settings-page <main>; drop its
-  // standalone padding so it fills the pane. NOTE: the max-width here is NOT
-  // what governs the pane width. The GRID TRACK (.settings-shell
-  // grid-template-columns, driven by --settings-pane-max) is the source of
-  // truth; this inner max-width:none is redundant belt-and-suspenders, kept
-  // only so a standalone /settings/:section deep link does not re-clamp.
-  .settings-page { max-width: none; padding: 0; }
-  // The section's own "← Settings" link is redundant inside the pane (we
-  // provide Back, and on desktop the list is right there). It stays for
-  // standalone /settings/:section deep links.
-  .settings-page__back { display: none; }
-}
-
 // "Choose a section" is for the empty pane; an open section has its own title.
 .settings-shell.has-detail .settings-shell__detail > .settings-group__head { display: none; }
-.settings-shell__back { align-self: flex-start; margin-inline-start: calc(-1 * var(--space-3)); }
-.settings-shell__back-icon { transform: rotate(180deg); }
 
 @media (max-width: 980px) {
   // Single column: show list OR detail, never both.
@@ -662,14 +619,8 @@
   .settings-shell__detail { display: none; border-left: 0; padding-left: 0; }
   .settings-shell.has-detail .settings-shell__list { display: none; }
   .settings-shell.has-detail .settings-shell__detail { display: block; }
-
-}
-
-// Phone guard: tighten pane padding and let a wide table x-scroll INSIDE the
-// card rather than pushing the whole page sideways.
-@include phone {
-  .settings-shell__pane { padding: var(--space-3); }
-  .settings-shell__pane-body { overflow-x: auto; }
+  // The section has the window, with its own title and its way back.
+  .settings-page-wrap:has(.has-detail) > :is(.page-head, .settings-search) { display: none; }
 }
 
 // Irrigation "Today" KPI strip (v2 primitives on the daily home).
@@ -700,8 +651,7 @@
 .app-shell:has(.login-page) .sidebar,
 .app-shell:has(.login-page) .mobile-app-bar,
 .app-shell:has(.login-page) .mobile-tab-bar,
-.app-shell:has(.login-page) .page-header,
-.app-shell:has(.login-page) .install-prompt {
+.app-shell:has(.login-page) .page-header {
   display: none;
 }
 .app-shell:has(.login-page) .page { max-width: none; }
@@ -830,7 +780,7 @@ html[data-kiosk="true"] .beta-fb,
 .ui-disclosure__row > .runlog-row { flex: 1; min-width: 0; padding: 0; }
 .runlog-row:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
 .runlog-row__time { font-family: var(--font-mono); font-size: var(--text-meta); color: var(--text-dim); }
-.runlog-row__zone { color: var(--text); font-weight: 600; min-width: 0; }
+.runlog-row__zone { color: var(--text); font-weight: 600; min-width: 0; text-transform: capitalize; }
 .runlog-row__badge {
   justify-self: start;
   font-size: var(--text-micro); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
@@ -1006,11 +956,7 @@ html[data-kiosk="true"] .beta-fb,
   font-size: var(--text-body-sm); font-weight: 600; color: var(--text-dim);
 }
 .radar-settings__hint + .radar-settings__group-title { margin-top: var(--space-4); }
-// A readable measure: the switch stays near its label on a wide screen.
-.radar-settings__list {
-  list-style: none; margin: 0; padding: 0;
-  max-width: 40rem;
-}
+.radar-settings__list { list-style: none; margin: 0; padding: 0; }
 .radar-settings__list > li + li { border-top: 1px solid var(--elev-line); }
 .radar-settings__list .ui-toggle { padding-block: 0.7rem; }
 // A source the map offers, without a control (Recommended).
@@ -1020,5 +966,8 @@ html[data-kiosk="true"] .beta-fb,
 }
 .radar-settings__source-name { color: var(--text); font-weight: 500; }
 .radar-settings__source-meta { color: var(--text-dim); font-size: 0.85rem; }
+// The credit links sit inside quiet lines: underlined, in the line's color.
+.radar-settings__list a { color: inherit; }
+.radar-settings__kept { margin: var(--space-2) 0 0; font-size: var(--text-body-sm); color: var(--text-dim); }
 
 .settings-hub__sub { margin: 0; color: var(--text-dim); max-width: 60ch; }

@@ -9,6 +9,7 @@ Use snapshots for current state and projections. Use history for recorded outcom
 | Field | Use |
 |---|---|
 | `last_refresh_epoch` | Snapshot assembly time |
+| `refresh_failed` | The most recent refresh did not complete; with `last_refresh_epoch` 0, none ever has |
 | `timezone` | Local calendar used for planning |
 | `current_weather` | Selected inputs with source, observation time, and freshness limit |
 | `zones` | Zone identity, planned runtime, reported state, and available soil data |
@@ -89,7 +90,7 @@ Daily planning evidence and actual run records have different meanings. A generi
 
 | Endpoint | Result |
 |---|---|
-| `GET /export?days=365&format=csv` | Downloadable run/skip export; JSON also supported |
+| `GET /export?days=365&format=csv` | Downloadable run/skip export; JSON also supported. `days` is 1 to 3650, 365 when left out |
 | `GET /accuracy?days=30` | Completed-day forecast/observed comparison |
 | `GET /tuning?days=14` | Zone tuning suggestions and evidence |
 | `GET /explanation` | Optional advisor explanation |

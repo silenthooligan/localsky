@@ -7,11 +7,11 @@
 // rule of the app's other probes, not of real deliveries: the client of
 // net::build_notification_test_client refuses the addresses no notification
 // server has and follows no redirect, and each channel runs one test at a time.
-// A test sends the stored token only to the address stored beside it. That is
-// a rule of this route and of the two forms, not of the stored pair: a config
-// written through the API, the raw editor or the setup draft keeps the token
-// beside whatever address it carries.
+// A test sends a stored token, or a stored login in the address, only to the
+// address stored beside it, as every write of the configuration does
+// (api::secret_address).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +27,7 @@ use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::api::config::SECRET_REDACTED_SENTINEL;
+use crate::api::secret_address;
 use crate::config::schema::{Notifications, NtfyConfig, SlackConfig};
 use crate::config::FileConfigStore;
 use crate::failure::{Failure, FailureCode, FailureRecord};
@@ -284,26 +285,43 @@ fn ntfy_config(
             detail: "Enter a topic to send a test.",
         });
     }
-    if cfg.auth_token.as_deref() == Some(SECRET_REDACTED_SENTINEL) {
-        let saved = stored
-            .ntfy
-            .as_ref()
-            .filter(|saved| saved.auth_token.as_deref().is_some_and(|t| !t.is_empty()))
-            .ok_or(Refused {
-                error: "unmatched_redacted_secret",
-                detail: "There is no saved access token to use. Type the token, then test again.",
-            })?;
-        // A slash at the end is not another address: the sink drops it.
-        let same = |url: &str| url.trim().trim_end_matches('/').to_string();
-        if same(&saved.base_url) != same(&cfg.base_url) {
+    let hidden_token = cfg.auth_token.as_deref() == Some(SECRET_REDACTED_SENTINEL);
+    if let Some(saved) = &stored.ntfy {
+        let mut typed = json!(cfg);
+        let moved = secret_address::restore(
+            "notifications.ntfy",
+            &mut typed,
+            &json!(saved),
+            &HashMap::new(),
+        );
+        if !moved.is_empty() {
             return Err(Refused {
                 error: "transport_field_mismatch",
-                detail: "The saved access token is only sent to the saved base URL. Type the token again to test this address.",
+                detail: if hidden_token {
+                    "The saved access token is only sent to the saved base URL. Type the token again to test this address."
+                } else {
+                    "The saved user name and password are only sent to the saved base URL. Type them again to test this address."
+                },
             });
         }
-        cfg.auth_token = saved.auth_token.clone();
+        cfg = serde_json::from_value(typed).unwrap_or(cfg);
     }
-    let token_sent = cfg.auth_token.as_deref().is_some_and(|t| !t.is_empty());
+    let token_sent = cfg
+        .auth_token
+        .as_deref()
+        .is_some_and(|t| !t.is_empty() && t != SECRET_REDACTED_SENTINEL);
+    if hidden_token && !token_sent {
+        return Err(Refused {
+            error: "unmatched_redacted_secret",
+            detail: "There is no saved access token to use. Type the token, then test again.",
+        });
+    }
+    if secret_address::holds_placeholder(&cfg.base_url) {
+        return Err(Refused {
+            error: "unmatched_redacted_secret",
+            detail: "There is no saved user name and password for this address. Type them, then test again.",
+        });
+    }
     Ok((
         cfg,
         Target {
@@ -429,7 +447,10 @@ fn explain(target: &Target, failure: Failure, extra: &ExtraCa) -> (String, Failu
             Some("hostname_mismatch") => format!(
                 "The server's certificate is for another name than {at}. Use the name in the certificate, or issue one for this name."
             ),
-            _ => "The server's certificate cannot be used. If it is self-signed, replace it with one issued by your own authority.".into(),
+            _ => format!(
+                "The server's certificate cannot be used. If it is self-signed, replace it with one issued by your own authority, and name that authority in {}.",
+                extra_ca::VARIABLE
+            ),
         },
         TlsProtocol => format!(
             "{at} did not complete a secure connection. Check that this port answers https."
@@ -482,9 +503,11 @@ mod tests {
 
     /// A store that holds one saved ntfy entry, or nothing.
     async fn store(tag: &str, ntfy: Option<NtfyConfig>) -> Arc<FileConfigStore> {
-        let dir =
-            std::env::temp_dir().join(format!("localsky-notify-test-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!(
+            "localsky-notify-test-{}-{tag}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Arc::new(FileConfigStore::new(dir.join("localsky.toml")));
         let mut cfg = Config::default();
@@ -581,16 +604,68 @@ mod tests {
             .expect(0)
             .mount(&elsewhere)
             .await;
-        let (status, body) = press(
-            store("changed", saved("https://ntfy.example".into())).await,
+        // With the reference expanded, the second address names the saved
+        // server. The test sends to what is written.
+        std::env::set_var("LOCALSKY_TEST_NTFY_PATH", "/x");
+        let written = "://ntfy.example${LOCALSKY_TEST_NTFY_PATH}@";
+        for address in [elsewhere.uri(), elsewhere.uri().replace("://", written)] {
+            let (status, body) = press(
+                store("changed", saved("http://ntfy.example".into())).await,
+                json!({ "channel": "ntfy", "ntfy": {
+                    "base_url": address, "topic": "lawn",
+                    "auth_token": SECRET_REDACTED_SENTINEL } }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{address}");
+            assert_eq!(body["error"], "transport_field_mismatch", "{address}");
+        }
+        elsewhere.verify().await;
+    }
+
+    /// The login in a base URL is hidden like the token, and goes out only at
+    /// the server it was saved with.
+    #[tokio::test]
+    async fn a_hidden_login_is_the_stored_one_at_its_own_address() {
+        let hidden = |uri: &str| {
             json!({ "channel": "ntfy", "ntfy": {
-                "base_url": elsewhere.uri(), "topic": "lawn",
-                "auth_token": SECRET_REDACTED_SENTINEL } }),
+                "base_url": uri.replace("://", &format!("://{SECRET_REDACTED_SENTINEL}@")),
+                "topic": "lawn" } })
+        };
+        let with_login = |uri: &str| {
+            Some(NtfyConfig {
+                auth_token: None,
+                ..saved(uri.replace("://", "://me:password@")).unwrap()
+            })
+        };
+        let server = MockServer::start().await;
+        Mock::given(header("Authorization", "Basic bWU6cGFzc3dvcmQ="))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (status, body) = press(
+            store("login", with_login(&server.uri())).await,
+            hidden(&server.uri()),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["error"], "transport_field_mismatch");
-        elsewhere.verify().await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        server.verify().await;
+
+        for (stored, error) in [
+            (
+                with_login("https://ntfy.example"),
+                "transport_field_mismatch",
+            ),
+            (None, "unmatched_redacted_secret"),
+        ] {
+            let (status, body) = press(
+                store(error, stored).await,
+                hidden("https://elsewhere.example"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"], error);
+        }
     }
 
     #[tokio::test]

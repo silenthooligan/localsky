@@ -49,6 +49,9 @@
 
 @include phone {
   .app-shell { flex-direction: column; }
+  // Auto margins size a column item to its content, so one wide row would
+  // widen the whole page.
+  .page { width: 100%; }
 
   .mobile-app-bar {
     display: flex;
@@ -101,18 +104,6 @@
     box-shadow: var(--focus-halo);
   }
 }
-.raw-toml-actions {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  margin-top: 0.75rem;
-}
-.raw-toml-status {
-  font-size: 0.85rem;
-  color: var(--text-dim);
-  &.is-ok { color: var(--accent-good); }
-  &.is-err { color: var(--accent-danger); }
-}
 
 a { color: var(--accent); }
 
@@ -142,7 +133,7 @@ a { color: var(--accent); }
 // inside .page; a one-shot entrance keyframe on the route roots makes
 // the swap feel composed instead of abrupt. Progressive enhancement
 // only (animation, no layout), disabled under prefers-reduced-motion.
-.page > :not(.page-header):not(.install-prompt):not(.health-banner) {
+.page > :not(.page-header):not(.health-banner) {
   animation: route-enter var(--motion-base) ease-out both;
 }
 @keyframes route-enter {
@@ -150,7 +141,7 @@ a { color: var(--accent); }
   to { opacity: 1; transform: none; }
 }
 @include reduced-motion {
-  .page > :not(.page-header):not(.install-prompt):not(.health-banner) { animation: none; }
+  .page > :not(.page-header):not(.health-banner) { animation: none; }
 }
 
 // Global page header. Always-visible band above the route content
@@ -172,7 +163,7 @@ a { color: var(--accent); }
 // the status line under it, and the result list.
 .geo-search { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .geo-search .ui-input { flex: 1 1 12rem; min-width: 0; max-width: 100%; }
-.geo-search .btn { flex: 1 1 auto; }
+.geo-search .btn { flex: none; }
 // Always-present live region; it only takes up room when it has a message.
 .geo-status { margin: 0; }
 .geo-status__text { display: block; padding: var(--space-1) 0 0; font-size: var(--text-body-sm); line-height: 1.5; color: var(--text-dim); }
@@ -210,8 +201,9 @@ a { color: var(--accent); }
 .token-reveal__value { font-family: var(--font-mono); font-size: 0.85rem; word-break: break-all; color: var(--text-bright); background: var(--elev-0); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); }
 .token-create { display: flex; gap: var(--space-2); margin-bottom: var(--space-3); }
 .token-create .ui-input { flex: 1; }
-.token-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
-.token-list__row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); background: var(--elev-2); border-radius: var(--radius-sm); }
+.token-list { list-style: none; margin: 0; padding: 0; }
+.token-list__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding-block: var(--space-2); }
+.token-list__row + .token-list__row { border-top: 1px solid var(--elev-line); }
 .token-list__name { font-weight: 600; color: var(--text); margin-right: auto; }
 .token-list__meta { font-size: var(--text-meta); color: var(--text-faint); font-family: var(--font-mono); }
 

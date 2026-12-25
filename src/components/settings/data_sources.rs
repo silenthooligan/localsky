@@ -23,11 +23,16 @@
 // cleared on save so the chain editor is the ONE home for per-field ownership.
 // A whole-chain-stale field falls through to the priority merge, so a chain never
 // blanks a reading.
+//
+// The forecast provider at the top is stored the same way, as soon as it is
+// chosen, and its notice has an Undo.
 
 use leptos::prelude::*;
 
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, ConfirmSheet, Disclosure, Icon, Panel, SkeletonRows};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{
+    use_toast, Button, ConfirmSheet, Disclosure, Icon, Panel, SkeletonRows,
+};
 
 /// One configured source the chain editor can rank for a field.
 #[derive(Clone, Debug, Default)]
@@ -103,6 +108,9 @@ struct FieldSourcesData {
     /// to tag an un-edited field "Automatic (<region> default)".
     region_label: String,
 }
+
+#[cfg(feature = "hydrate")]
+const PROVIDER_UNDONE: &str = "Undone. The previous forecast provider is saved again.";
 
 /// The Reading priority view of the Devices page, which owns the page chrome.
 #[component]
@@ -186,8 +194,15 @@ pub fn SettingsDataSources() -> impl IntoView {
             }
         });
     });
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+    // Every choice here is stored as it is made, and the answer comes as a
+    // toast: the control can be anywhere on this long view.
+    let toast = use_toast();
+    // What the server holds, as far as this view knows. A refused save goes
+    // back to it, and Undo of the provider starts from it.
+    let stored: RwSignal<(std::collections::BTreeMap<String, Vec<String>>, String)> =
+        RwSignal::new(Default::default());
+    // The provider an Undo asks for.
+    let undo_to: RwSignal<Option<String>> = RwSignal::new(None);
     // Persistent, dismissible restart-required banner. Populated only when a
     // save returns restart_required=true (e.g. the spliced config also wired a
     // new source connection); per-field/forecast picks hot-reload and leave it
@@ -216,8 +231,10 @@ pub fn SettingsDataSources() -> impl IntoView {
                                     .or_insert_with(|| vec![id.clone()]);
                             }
                         }
+                        let pick = d.forecast_provider.clone().unwrap_or_default();
+                        stored.set((seed.clone(), pick.clone()));
                         chains.set(seed);
-                        forecast_pick.set(d.forecast_provider.clone().unwrap_or_default());
+                        forecast_pick.set(pick);
                         data.set(d);
                         loaded.set(true);
                         load_error.set(None);
@@ -256,12 +273,11 @@ pub fn SettingsDataSources() -> impl IntoView {
         // A reorder/reset while a save is in flight cannot double-PUT; instead it
         // marks the state dirty and the running save's loop re-PUTs the latest
         // order, so the mutation (already applied to `chains`) is never lost.
-        if saving.get() {
+        if saving.get_untracked() {
             dirty.set(true);
             return;
         }
         saving.set(true);
-        result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
         {
             wasm_bindgen_futures::spawn_local(async move {
@@ -278,6 +294,10 @@ pub fn SettingsDataSources() -> impl IntoView {
                 // in this task is therefore a try_* with a clean bail; writes
                 // (.set/.update) are already dispose-safe no-ops.
                 let mut last: Result<Vec<String>, String>;
+                let Some(before) = stored.try_with_untracked(|s| s.1.clone()) else {
+                    return;
+                };
+                let mut now = before.clone();
                 loop {
                     dirty.set(false);
                     // Snapshot the chains; drop empty vecs so an emptied chain
@@ -293,18 +313,24 @@ pub fn SettingsDataSources() -> impl IntoView {
                     let Some(pick) = forecast_pick.try_get_untracked() else {
                         return;
                     };
-                    let forecast_choice: Option<String> =
-                        if pick.is_empty() { None } else { Some(pick) };
-                    last = patch_field_chains(chosen, forecast_choice).await;
-                    // The view may have been disposed during the PUT round trip;
-                    // the write itself already landed server-side, so just exit.
-                    let Some(still_dirty) = dirty.try_get_untracked() else {
-                        return;
-                    };
+                    let forecast_choice = (!pick.is_empty()).then(|| pick.clone());
+                    last = patch_config(Some(chosen.clone()), forecast_choice).await;
+                    if last.is_ok() {
+                        now.clone_from(&pick);
+                        stored.set((chosen, pick));
+                    }
+                    // The view may have been disposed during the PUT round trip.
+                    // The answer is still told: a choice that was not stored
+                    // must not be lost without a word.
+                    let still_dirty = dirty.try_get_untracked().unwrap_or(false);
                     if last.is_err() || !still_dirty {
                         break;
                     }
                 }
+                // Before the notice and the reads below: a choice made from here
+                // on, Undo included, starts a save of its own.
+                saving.set(false);
+                let undone = undo_to.try_update(Option::take).flatten().is_some();
                 match last {
                     Ok(reasons) => {
                         // Keep the toast consistent with the banner: only claim
@@ -317,7 +343,28 @@ pub fn SettingsDataSources() -> impl IntoView {
                         } else {
                             crate::voice::SAVED_NEEDS_RESTART
                         };
-                        crate::components::settings_ui::toast_saved(result_msg, result_ok, msg);
+                        if undone {
+                            toast.success(PROVIDER_UNDONE);
+                        } else if now == before {
+                            toast.success(msg);
+                        } else {
+                            // The notice outlives this view. It asks the view,
+                            // which writes the provider like any other choice,
+                            // or writes it by itself when the view is gone.
+                            let undo = move || {
+                                if undo_to.try_set(Some(before.clone())).is_none() {
+                                    return;
+                                }
+                                let back = (!before.is_empty()).then(|| before.clone());
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    match patch_config(None, back).await {
+                                        Ok(_) => toast.success(PROVIDER_UNDONE),
+                                        Err(e) => toast.error(e),
+                                    }
+                                });
+                            };
+                            toast.undo(msg, undo);
+                        }
                         // A restart is needed only when the saved config also
                         // touched something a boot must wire (rare here). Raise
                         // the dismissible banner with the server's reasons; an
@@ -334,20 +381,28 @@ pub fn SettingsDataSources() -> impl IntoView {
                         live_tz.set(live.tz);
                     }
                     Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
+                        // What is shown is what is stored.
+                        if let Some((orders, pick)) = stored.try_get_untracked() {
+                            chains.set(orders);
+                            forecast_pick.set(pick);
+                        }
+                        toast.error(e);
                     }
                 }
-                saving.set(false);
             });
         }
         #[cfg(not(feature = "hydrate"))]
         {
             saving.set(false);
-            let _ = (chains, forecast_pick);
+            let _ = (chains, forecast_pick, stored, toast);
         }
     };
-    let on_save = move |_| persist();
+    Effect::new(move |_| {
+        if let Some(provider) = undo_to.get() {
+            forecast_pick.set(provider);
+            persist();
+        }
+    });
 
     // Forecast-source picker: which forecast provider drives the whole
     // forecast (daily/hourly, ET0, rain-tomorrow). Empty when no forecast
@@ -378,6 +433,8 @@ pub fn SettingsDataSources() -> impl IntoView {
             .map(|c| {
                 let id = c.id.clone();
                 let id_for_sel = c.id.clone();
+                // The property, not the attribute: a refused save and Undo
+                // move the choice after the user has made one.
                 let sel = move || forecast_pick.get() == id_for_sel;
                 let label = if c.kind_label.is_empty() {
                     c.label.clone()
@@ -385,7 +442,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                     format!("{} ({})", c.label, c.kind_label)
                 };
                 view! {
-                    <option value=id.clone() selected=sel>{label}</option>
+                    <option value=id.clone() prop:selected=sel>{label}</option>
                 }
             })
             .collect_view()
@@ -601,17 +658,14 @@ pub fn SettingsDataSources() -> impl IntoView {
             .into_any()
     };
 
-    // Empty-state when no sources are configured yet.
-    let no_sources = move || data.with(|d| d.sources.is_empty());
-
     view! {
         <div class="data-sources">
 
             <RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
 
             // A failed initial GET replaces the whole editor with a Retry banner:
-            // an empty form here reads as data loss, and a Save from it would PUT a
-            // hollow config over the real one.
+            // an empty form here reads as data loss, and a choice made in it would PUT
+            // a hollow config over the real one.
             <Show
                 when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
@@ -652,11 +706,12 @@ pub fn SettingsDataSources() -> impl IntoView {
                             class="ui-input data-source-row__picker"
                             on:change=move |ev| {
                                 forecast_pick.set(event_target_value(&ev));
+                                persist();
                             }
                         >
                             <option
                                 value=""
-                                selected=move || forecast_pick.get().is_empty()
+                                prop:selected=move || forecast_pick.get().is_empty()
                             >
                                 "Auto (follow the chain)"
                             </option>
@@ -731,19 +786,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                         </div>
                     </dl>
             </Disclosure>
-
-            <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    disabled=Signal::derive(move || saving.get() || (no_sources() && !has_forecast()))
-                    on_click=Callback::new(on_save)
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
-            </div>
             </Show>
-
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
 
             <Show when=move || !loaded.get() && load_error.get().is_none()>
                 <SkeletonRows count=4/>
@@ -1565,7 +1608,8 @@ async fn fetch_live_owners() -> LiveOwners {
 /// it back. Same round-trip as settings/location.rs so untouched config + secrets
 /// survive. `chosen` is the field -> ORDERED source-id list; an empty map clears
 /// every custom chain (all fields revert to the region default). `forecast_choice`
-/// None = Auto (clears any saved pin).
+/// None = Auto (clears any saved pin). `chosen` None leaves the reading orders
+/// as they are.
 ///
 /// The legacy single-pin map `field_source_overrides` is CLEARED here: the chain
 /// editor now fully owns per-field ownership (a pin is just a one-element chain,
@@ -1579,21 +1623,23 @@ async fn fetch_live_owners() -> LiveOwners {
 /// spliced config also touched something a boot must wire (e.g. a new source
 /// connection), in which case the caller raises the restart-required banner.
 #[cfg(feature = "hydrate")]
-async fn patch_field_chains(
-    chosen: std::collections::BTreeMap<String, Vec<String>>,
+async fn patch_config(
+    chosen: Option<std::collections::BTreeMap<String, Vec<String>>>,
     forecast_choice: Option<String>,
 ) -> Result<Vec<String>, String> {
     use crate::components::config_client::{get_config, put_config};
     let mut cfg = get_config().await?;
     if let Some(obj) = cfg.as_object_mut() {
-        obj.insert(
-            "field_source_chains".into(),
-            serde_json::to_value(&chosen).unwrap_or(serde_json::json!({})),
-        );
-        // The chain editor is the single home for per-field ownership now, so
-        // clear the legacy single-pin map (its saved pins were already folded
-        // into `chosen` as one-element chains on load).
-        obj.insert("field_source_overrides".into(), serde_json::json!({}));
+        if let Some(chosen) = chosen {
+            obj.insert(
+                "field_source_chains".into(),
+                serde_json::to_value(&chosen).unwrap_or(serde_json::json!({})),
+            );
+            // The chain editor is the single home for per-field ownership now, so
+            // clear the legacy single-pin map (its saved pins were already folded
+            // into `chosen` as one-element chains on load).
+            obj.insert("field_source_overrides".into(), serde_json::json!({}));
+        }
         // None -> JSON null so the Option<String> deserializes back to None
         // (Auto by priority); Some(id) pins that provider.
         obj.insert(

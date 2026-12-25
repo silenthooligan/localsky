@@ -65,7 +65,7 @@ mod tests {
                 continue;
             }
             let src = std::fs::read_to_string(&path).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap();
+            let code = crate::engine::clock::without_tests(&src);
             for line in code.lines() {
                 let t = line.trim();
                 if t.starts_with("//") {

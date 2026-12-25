@@ -7,6 +7,8 @@
 // tile fetch returning image/png); do not add providers without the
 // same verification.
 
+pub mod bom;
+
 use serde::Serialize;
 
 /// Frontend machinery a provider needs. `Rainviewer` keeps the animated
@@ -17,6 +19,20 @@ use serde::Serialize;
 pub enum ProviderKind {
     Rainviewer,
     Wms,
+}
+
+/// What the server may ask an animated source for when it keeps the
+/// source's tiles (src/api/radar_tiles.rs).
+#[derive(Debug, Clone, Copy)]
+pub struct TileRules {
+    /// The host names the source's frame list may name for its tiles. A
+    /// list that names any other host is not used.
+    pub hosts: &'static [&'static str],
+    /// The deepest zoom the source draws. Past it RainViewer answers with
+    /// a picture that says so.
+    pub max_zoom: u8,
+    /// Requests per 60 seconds, for all devices of the install together.
+    pub per_minute: usize,
 }
 
 /// One radar tile/animation source. Serialized verbatim (camelCase)
@@ -33,25 +49,49 @@ pub struct RadarProvider {
     pub label: &'static str,
     pub kind: ProviderKind,
     /// Machine coverage token consumed by `covers()`:
-    /// global | conus | us_all | canada | germany | finland.
+    /// global | conus | us_all | canada | germany | finland | bom.
     pub coverage: &'static str,
     /// Human coverage label for the settings UI.
     pub coverage_label: &'static str,
     /// Rainviewer: the weather-maps.json catalog URL. Wms: the GetMap
-    /// endpoint to hand to L.tileLayer.wms.
+    /// endpoint to hand to L.tileLayer.wms. A path of our own (`/api/...`)
+    /// marks a source this server draws itself, see `is_ours`.
     pub url: &'static str,
     /// WMS LAYERS value; absent (and omitted from the JSON) for
     /// non-WMS providers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wms_layer: Option<&'static str>,
-    /// Attribution line shown in the map controls and settings.
+    /// Credit shown on the map and in settings, in the words the source
+    /// asks for.
     pub attribution: &'static str,
+    /// Where the credit links to, for a source that asks for a link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution_url: Option<&'static str>,
+    /// Set for the animated sources; server business, never in the page.
+    #[serde(skip)]
+    pub tiles: Option<TileRules>,
     /// True for CONUS reflectivity sources that zoom-crossfade against
     /// the RainViewer layer (RainViewer dominant when zoomed out, the
     /// high-res US source dominant when zoomed in). radar.js applies
     /// the crossfade only between rainviewer and a visible provider
     /// with this flag set.
     pub crossfade: bool,
+}
+
+impl RadarProvider {
+    /// Whether this server draws the source's map pictures itself, from
+    /// pictures it keeps. No browser can ask anyone else for them.
+    pub fn is_ours(&self) -> bool {
+        self.url.starts_with('/')
+    }
+
+    /// Whether the source can be offered for this home at all. Any public
+    /// source can, wherever it draws: comparing one from elsewhere is the
+    /// owner's choice. A source of ours needs a server that keeps radar
+    /// pictures (`kept`) and exists only where it covers the home.
+    pub fn possible(&self, lat: f64, lon: f64, kept: bool) -> bool {
+        !self.is_ours() || (kept && covers(self.coverage, lat, lon))
+    }
 }
 
 /// One non-tile overlay (vector/timeline features). Serialized
@@ -334,7 +374,16 @@ pub fn providers() -> &'static [RadarProvider] {
             coverage_label: "US, Canada, Europe, Japan, Taiwan, SE Asia",
             url: "https://api.librewxr.net/public/weather-maps.json",
             wms_layer: None,
-            attribution: "LibreWXR",
+            // https://librewxr.net/terms.html (read 2026-12-24): CC BY 4.0
+            // with this credit; no stated request limit, "reasonable
+            // request rates"; caching in front of it is encouraged.
+            attribution: "Weather data via LibreWXR (librewxr.net)",
+            attribution_url: Some("https://librewxr.net/"),
+            tiles: Some(TileRules {
+                hosts: &["api.librewxr.net"],
+                max_zoom: 7,
+                per_minute: 240,
+            }),
             crossfade: false,
         },
         RadarProvider {
@@ -350,7 +399,41 @@ pub fn providers() -> &'static [RadarProvider] {
             coverage_label: "Global",
             url: "https://api.rainviewer.com/public/weather-maps.json",
             wms_layer: None,
-            attribution: "RainViewer.com",
+            // https://www.rainviewer.com/api.html (read 2026-12-24): this
+            // credit with a link, caching recommended, 100 requests per
+            // address per minute, zoom 7 at most.
+            attribution: "Weather data by RainViewer",
+            attribution_url: Some("https://www.rainviewer.com/"),
+            tiles: Some(TileRules {
+                hosts: &["tilecache.rainviewer.com"],
+                max_zoom: 7,
+                per_minute: 90,
+            }),
+            crossfade: false,
+        },
+        RadarProvider {
+            // The Bureau's own radar pictures, one per radar, fetched and
+            // drawn as map tiles by this server (src/api/radar_tiles/bom.rs).
+            // Behind RainViewer, so the map turns to it when that one does
+            // not answer.
+            id: "bom",
+            label: "Bureau of Meteorology (Australia)",
+            kind: ProviderKind::Rainviewer,
+            coverage: "bom",
+            coverage_label: "Radars around your home, for your own use",
+            url: "/api/v1/radar/frames/bom",
+            wms_layer: None,
+            // The Bureau's public files are for one's own use, with this
+            // credit, and not to be passed on. So: this install's readers
+            // only, never the public demo, and no logo.
+            attribution: "Bureau of Meteorology",
+            attribution_url: Some("https://www.bom.gov.au/"),
+            tiles: Some(TileRules {
+                hosts: &["ftp.bom.gov.au"],
+                max_zoom: 7,
+                // Pictures of single radars: a whole loop takes some 55.
+                per_minute: 120,
+            }),
             crossfade: false,
         },
         RadarProvider {
@@ -364,6 +447,8 @@ pub fn providers() -> &'static [RadarProvider] {
             url: "https://mesonet.agron.iastate.edu/cgi-bin/wms/nexrad/n0r-t.cgi",
             wms_layer: Some("nexrad-n0r-wmst"),
             attribution: "Iowa Environmental Mesonet / NWS NEXRAD",
+            attribution_url: None,
+            tiles: None,
             crossfade: true,
         },
         RadarProvider {
@@ -378,6 +463,8 @@ pub fn providers() -> &'static [RadarProvider] {
             url: "https://nowcoast.noaa.gov/geoserver/observations/weather_radar/wms",
             wms_layer: Some("base_reflectivity_mosaic"),
             attribution: "NOAA/NWS nowCOAST (MRMS)",
+            attribution_url: None,
+            tiles: None,
             crossfade: true,
         },
         RadarProvider {
@@ -390,6 +477,8 @@ pub fn providers() -> &'static [RadarProvider] {
             url: "https://geo.weather.gc.ca/geomet",
             wms_layer: Some("RADAR_1KM_RRAI"),
             attribution: "Environment and Climate Change Canada (MSC GeoMet)",
+            attribution_url: None,
+            tiles: None,
             crossfade: false,
         },
         RadarProvider {
@@ -402,6 +491,8 @@ pub fn providers() -> &'static [RadarProvider] {
             url: "https://maps.dwd.de/geoserver/dwd/wms",
             wms_layer: Some("dwd:Niederschlagsradar"),
             attribution: "Deutscher Wetterdienst (DWD)",
+            attribution_url: None,
+            tiles: None,
             crossfade: false,
         },
         RadarProvider {
@@ -415,6 +506,8 @@ pub fn providers() -> &'static [RadarProvider] {
             url: "https://openwms.fmi.fi/geoserver/wms",
             wms_layer: Some("Radar:suomi_dbz_eureffin"),
             attribution: "Finnish Meteorological Institute (CC BY 4.0)",
+            attribution_url: None,
+            tiles: None,
             crossfade: false,
         },
     ]
@@ -576,6 +669,9 @@ pub fn covers(coverage: &str, lat: f64, lon: f64) -> bool {
         "germany" => in_box(lat, lon, 45.5, 56.0, 3.5, 19.0),
         // Finland only, per the FMI national composite extent.
         "finland" => in_box(lat, lon, 59.0, 71.0, 19.0, 32.0),
+        // Not a box: the circles of the Bureau's radars leave much of the
+        // continent out.
+        "bom" => bom::reaches(lat, lon),
         _ => false,
     }
 }
@@ -583,10 +679,11 @@ pub fn covers(coverage: &str, lat: f64, lon: f64) -> bool {
 /// Region-smart provider set for a station: global providers always,
 /// regional providers when the station sits inside their coverage box.
 /// Catalog order is preserved so the menu reads global, then regional.
-pub fn recommended(lat: f64, lon: f64) -> Vec<&'static RadarProvider> {
+/// `kept` says whether this server keeps radar pictures.
+pub fn recommended(lat: f64, lon: f64, kept: bool) -> Vec<&'static RadarProvider> {
     providers()
         .iter()
-        .filter(|p| covers(p.coverage, lat, lon))
+        .filter(|p| covers(p.coverage, lat, lon) && p.possible(lat, lon, kept))
         .collect()
 }
 
@@ -594,19 +691,21 @@ pub fn recommended(lat: f64, lon: f64) -> Vec<&'static RadarProvider> {
 /// Empty means Auto: the recommended set for the station. Non-empty
 /// means exactly this menu, in the configured order, with ANY catalog
 /// provider allowed anywhere (comparing an out-of-region source is
-/// deliberate freedom, not an error). Unknown ids are skipped (validate
-/// warns about them) and duplicates collapse to the first occurrence.
+/// deliberate freedom, not an error) except one of ours that cannot work
+/// here. Unknown ids are skipped (validate warns about them) and
+/// duplicates collapse to the first occurrence.
 pub fn effective_providers(
     configured: &[String],
     lat: f64,
     lon: f64,
+    kept: bool,
 ) -> Vec<&'static RadarProvider> {
     if configured.is_empty() {
-        return recommended(lat, lon);
+        return recommended(lat, lon, kept);
     }
     let mut out: Vec<&'static RadarProvider> = Vec::new();
     for id in configured {
-        if let Some(p) = provider_by_id(id) {
+        if let Some(p) = provider_by_id(id).filter(|p| p.possible(lat, lon, kept)) {
             if !out.iter().any(|q| q.id == p.id) {
                 out.push(p);
             }
@@ -640,7 +739,13 @@ pub fn canonical_layer_id(id: &str) -> Option<&'static str> {
 /// panel's non-ssr fallback uses it directly, so the two can never
 /// drift apart.
 pub fn default_layer_ids() -> &'static [&'static str] {
-    &["librewxr", "rainviewer", "nexrad_iem", "lightning_tempest"]
+    &[
+        "librewxr",
+        "rainviewer",
+        "bom",
+        "nexrad_iem",
+        "lightning_tempest",
+    ]
 }
 
 /// Serialize a provider set for the `data-radar-providers` attribute.
@@ -712,7 +817,7 @@ mod tests {
         // LibreWXR leads (regional default) ahead of the global
         // RainViewer fallback and the two US WMS sources.
         assert_eq!(
-            ids(&recommended(28.5, -81.4)),
+            ids(&recommended(28.5, -81.4, true)),
             ["librewxr", "rainviewer", "nexrad_iem", "nowcoast"]
         );
     }
@@ -721,22 +826,59 @@ mod tests {
     fn lisbon_recommends_librewxr_then_global() {
         // Inside LibreWXR's Europe box: LibreWXR is the default radar,
         // RainViewer stays as the global fallback.
-        assert_eq!(ids(&recommended(38.7, -9.1)), ["librewxr", "rainviewer"]);
+        assert_eq!(
+            ids(&recommended(38.7, -9.1, true)),
+            ["librewxr", "rainviewer"]
+        );
     }
 
     #[test]
-    fn sydney_outside_librewxr_leads_with_rainviewer() {
+    fn sydney_leads_with_rainviewer_and_has_the_bureau_behind_it() {
         // No LibreWXR region covers Australia, so the global RainViewer
-        // is the default radar there (region-aware fallback).
-        let got = ids(&recommended(-33.9, 151.2));
-        assert!(!got.contains(&"librewxr"), "librewxr should be absent");
-        assert_eq!(got.first(), Some(&"rainviewer"));
+        // is the default radar there (region-aware fallback). The map turns
+        // to the next animated source when it does not answer.
+        assert_eq!(ids(&recommended(-33.9, 151.2, true)), ["rainviewer", "bom"]);
+        // Drawn from pictures this server keeps: without them, as on the
+        // demo, there is nothing to offer.
+        assert_eq!(ids(&recommended(-33.9, 151.2, false)), ["rainviewer"]);
+    }
+
+    #[test]
+    fn the_bureau_is_offered_only_where_one_of_its_radars_sees() {
+        let custom: Vec<String> = ["bom", "nowcoast"].map(String::from).to_vec();
+        for (home, near) in [
+            ((-33.9, 151.2), true),   // Sydney
+            ((-23.7, 133.9), true),   // Alice Springs, one radar
+            ((-25.9, 139.35), false), // Birdsville, 500 km from any
+            ((28.5, -81.4), false),   // Orlando
+        ] {
+            let offered = |kept| ids(&effective_providers(&custom, home.0, home.1, kept));
+            assert_eq!(covers("bom", home.0, home.1), near, "{home:?}");
+            assert_eq!(offered(true).contains(&"bom"), near, "{home:?}");
+            // Never on a server that keeps no pictures, listed or not.
+            assert_eq!(offered(false), ["nowcoast"], "{home:?}");
+        }
+    }
+
+    #[test]
+    fn every_radar_of_the_bureau_stands_once_and_on_its_own_ground() {
+        let mut numbers: Vec<u16> = bom::RADARS.iter().map(|r| r.number).collect();
+        numbers.dedup();
+        assert_eq!(numbers.len(), 68);
+        assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
+        for radar in bom::RADARS {
+            assert!(in_box(radar.lat, radar.lon, -44.0, -9.0, 112.0, 169.0));
+        }
+        // Sydney's radar to Wollongong's, by their published positions.
+        let wollongong = bom::RADARS.iter().find(|r| r.number == 3).unwrap();
+        let far = bom::distance_km(-33.7008, 151.2095, wollongong);
+        assert!((69.0..71.0).contains(&far), "{far}");
     }
 
     #[test]
     fn toronto_includes_geomet_and_keeps_border_nexrad() {
         // Border users get both national composites on purpose.
-        let got = ids(&recommended(43.7, -79.4));
+        let got = ids(&recommended(43.7, -79.4, true));
         assert!(got.contains(&"geomet_ca"));
         assert!(got.contains(&"nexrad_iem"));
     }
@@ -744,7 +886,7 @@ mod tests {
     #[test]
     fn berlin_recommends_global_plus_dwd() {
         assert_eq!(
-            ids(&recommended(52.5, 13.4)),
+            ids(&recommended(52.5, 13.4, true)),
             ["librewxr", "rainviewer", "dwd_de"]
         );
     }
@@ -752,7 +894,7 @@ mod tests {
     #[test]
     fn helsinki_recommends_global_plus_fmi() {
         assert_eq!(
-            ids(&recommended(60.2, 24.9)),
+            ids(&recommended(60.2, 24.9, true)),
             ["librewxr", "rainviewer", "fmi_fi"]
         );
     }
@@ -762,7 +904,7 @@ mod tests {
         // Honolulu and Anchorage have WSR-88D sites in the nowCOAST
         // mosaics but are outside IEM's CONUS-only composite.
         for (lat, lon) in [(21.3, -157.9), (61.2, -149.9)] {
-            let got = ids(&recommended(lat, lon));
+            let got = ids(&recommended(lat, lon, true));
             assert!(got.contains(&"nowcoast"), "({lat},{lon}) missing nowcoast");
             assert!(!got.contains(&"nexrad_iem"), "({lat},{lon}) has nexrad_iem");
         }
@@ -771,8 +913,8 @@ mod tests {
     #[test]
     fn effective_empty_means_auto() {
         assert_eq!(
-            ids(&effective_providers(&[], 28.5, -81.4)),
-            ids(&recommended(28.5, -81.4))
+            ids(&effective_providers(&[], 28.5, -81.4, true)),
+            ids(&recommended(28.5, -81.4, true))
         );
     }
 
@@ -785,7 +927,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            ids(&effective_providers(&configured, 38.7, -9.1)),
+            ids(&effective_providers(&configured, 38.7, -9.1, true)),
             ["nowcoast", "rainviewer"]
         );
     }
@@ -806,6 +948,41 @@ mod tests {
         for id in default_layer_ids() {
             assert_eq!(canonical_layer_id(id), Some(*id));
         }
+    }
+
+    #[test]
+    fn animated_sources_carry_tile_rules_and_a_linked_credit() {
+        for p in providers() {
+            assert_eq!(
+                p.tiles.is_some(),
+                p.kind == ProviderKind::Rainviewer,
+                "{}",
+                p.id
+            );
+            assert_eq!(p.tiles.is_some(), p.attribution_url.is_some(), "{}", p.id);
+        }
+        let credit = |id| {
+            let p = provider_by_id(id).unwrap();
+            (p.attribution, p.attribution_url.unwrap())
+        };
+        assert_eq!(
+            credit("rainviewer"),
+            ("Weather data by RainViewer", "https://www.rainviewer.com/")
+        );
+        assert_eq!(
+            credit("librewxr"),
+            (
+                "Weather data via LibreWXR (librewxr.net)",
+                "https://librewxr.net/"
+            )
+        );
+        assert_eq!(
+            credit("bom"),
+            ("Bureau of Meteorology", "https://www.bom.gov.au/")
+        );
+        // The rules are the server's business: the page never carries them.
+        let json = providers_json(&[provider_by_id("rainviewer").unwrap()]);
+        assert!(!json.contains("tilecache"), "{json}");
     }
 
     #[test]

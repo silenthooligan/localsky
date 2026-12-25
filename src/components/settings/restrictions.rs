@@ -19,11 +19,14 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
+use super::page::SettingsPage;
+use crate::components::config_rows::{sanitize_name, ConfigRows};
 use crate::components::settings_ui::{
     BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsResult,
 };
 use crate::components::ui::{
-    Button, FormField, HelpHint, Panel, SegmentedControl, Sheet, SheetVariant, Toggle,
+    row_style, Button, FormField, Icon, Panel, SegmentedControl, Sheet, SheetVariant, SkeletonRows,
+    Toggle,
 };
 
 /// The rule fields the engine learned in 0.9.0, as one bundle of signals
@@ -207,15 +210,8 @@ fn scope_summary(r: &serde_json::Value) -> String {
     }
 }
 
-/// Replace em-dashes, en-dashes, and the Latin-1-decoded UTF-8 mojibake
-/// of either with a plain hyphen so old toml entries written before the
-/// `feedback_no_em_dashes` rule still render legibly. Idempotent; safe
-/// to call on already-clean strings.
-fn sanitize_name(raw: &str) -> String {
-    raw.replace(['\u{2014}', '\u{2013}'], "-") // U+2013 EN DASH
-        .replace("\u{00e2}\u{0080}\u{0094}", "-") // Latin-1-decoded UTF-8 of em-dash
-        .replace("\u{00e2}\u{0080}\u{0093}", "-") // Latin-1-decoded UTF-8 of en-dash
-}
+/// Where the restrictions are in the configuration.
+const LIST: &str = "/engine/watering_restrictions";
 
 /// Format a JSON weekday array (0=Sun, 6=Sat) as a comma-separated
 /// short-name list. Returns "(any)" for None, "(none)" for an empty
@@ -273,10 +269,6 @@ pub fn resolve_effective_window(
 
 #[component]
 pub fn SettingsRestrictions() -> impl IntoView {
-    // Whole-config JSON. Loaded from /api/config on mount, mutated by
-    // every Edit/Delete/Save action, persisted back on "Save all".
-    let config_json = RwSignal::new(serde_json::Value::Null);
-
     // -- Form state, shared by Add and Edit --
     let add_open = RwSignal::new(false);
     let editing_id: RwSignal<Option<String>> = RwSignal::new(None);
@@ -306,105 +298,48 @@ pub fn SettingsRestrictions() -> impl IntoView {
 
     let parity = RwSignal::new("not_applicable".to_string());
 
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
-
-    // Commit-immediately: every add / edit / delete persists on its own (no more
-    // "Add to list -> Save all changes" two-step). Also pushes the parity radio
-    // into deployment.address_parity and heals any em-dash mojibake on save.
-    let persist = Callback::new(move |()| {
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        let mut cfg = config_json.get();
+    // The answer to the parity question goes out with every save, and names
+    // written before the encoding fix are healed on the way.
+    let finish = Callback::new(move |mut cfg: serde_json::Value| {
         if let Some(dep) = cfg.get_mut("deployment").and_then(|d| d.as_object_mut()) {
-            dep.insert("address_parity".into(), serde_json::json!(parity.get()));
+            dep.insert(
+                "address_parity".into(),
+                serde_json::json!(parity.get_untracked()),
+            );
         }
-        if let Some(arr) = cfg
-            .get_mut("engine")
-            .and_then(|e| e.get_mut("watering_restrictions"))
+        for r in cfg
+            .pointer_mut(LIST)
             .and_then(|v| v.as_array_mut())
+            .into_iter()
+            .flatten()
         {
-            for r in arr.iter_mut() {
-                if let Some(name_val) = r.get("name").cloned() {
-                    if let Some(raw) = name_val.as_str() {
-                        let cleaned = sanitize_name(raw);
-                        if cleaned != raw {
-                            r.as_object_mut()
-                                .unwrap()
-                                .insert("name".into(), serde_json::json!(cleaned));
-                        }
-                    }
-                }
+            if let Some(serde_json::Value::String(name)) = r.get_mut("name") {
+                *name = sanitize_name(name);
             }
         }
-        #[cfg(feature = "hydrate")]
+        cfg
+    });
+    let rows = ConfigRows::new(Some(finish));
+    let config_json = rows.config;
+    rows.load(move |cfg| {
+        if let Some(p) = cfg
+            .pointer("/deployment/address_parity")
+            .and_then(|v| v.as_str())
         {
-            wasm_bindgen_futures::spawn_local(async move {
-                // Restart reasons are not surfaced on this page: a
-                // restriction change hot-reloads on the engine's next tick.
-                match crate::components::config_client::put_config(&cfg).await {
-                    Ok(_) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = cfg;
+            parity.set(p.to_string());
         }
     });
 
-    #[cfg(feature = "hydrate")]
-    {
-        Effect::new(move |_| {
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(cfg) = crate::components::config_client::get_config().await {
-                    if let Some(p) = cfg
-                        .get("deployment")
-                        .and_then(|d| d.get("address_parity"))
-                        .and_then(|v| v.as_str())
-                    {
-                        parity.set(p.to_string());
-                    }
-                    config_json.set(cfg);
-                }
-            });
-        });
-
-        Effect::new(move |_| {
-            let open = add_open.get();
-            let _ = editing_id.get();
-            if !open {
-                return;
-            }
-            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                if let Some(elt) = doc.get_element_by_id("restriction-form-panel") {
-                    let opts = web_sys::ScrollIntoViewOptions::new();
-                    opts.set_behavior(web_sys::ScrollBehavior::Smooth);
-                    opts.set_block(web_sys::ScrollLogicalPosition::Start);
-                    elt.scroll_into_view_with_scroll_into_view_options(&opts);
-                }
-            }
-        });
-    }
-
     let restrictions_view = move || {
         let cfg = config_json.get();
+        if cfg.is_null() {
+            // Not here yet, or refused: the line under the list says why.
+            return rows
+                .result_msg
+                .with(String::is_empty)
+                .then(|| view! { <li><SkeletonRows count=2/></li> })
+                .into_any();
+        }
         let arr = cfg
             .get("engine")
             .and_then(|e| e.get("watering_restrictions"))
@@ -418,7 +353,7 @@ pub fn SettingsRestrictions() -> impl IntoView {
                     <span class="settings-list__text">
                         <span class="settings-list__label">"No restrictions configured"</span>
                         <span class="settings-list__helptext">
-                            "Pick a starter template above, or +Add restriction below to enter your area\u{2019}s allowed days and hours."
+                            "Add your area\u{2019}s allowed days and hours, or start from a template below."
                         </span>
                     </span>
                 </li>
@@ -433,7 +368,6 @@ pub fn SettingsRestrictions() -> impl IntoView {
                     <RestrictionCard
                         id=id
                         restriction=r
-                        config_json=config_json
                         new_id=new_id
                         new_name=new_name
                         new_enabled=new_enabled
@@ -451,7 +385,7 @@ pub fn SettingsRestrictions() -> impl IntoView {
                         extras=extras
                         editing_id=editing_id
                         add_open=add_open
-                        persist=persist
+                        rows=rows
                     />
                 })
             })
@@ -484,7 +418,7 @@ pub fn SettingsRestrictions() -> impl IntoView {
             }
         });
         // Commit the starter immediately; the user edits it in place from the list.
-        persist.run(());
+        rows.save();
     });
 
     // True when an enabled restriction genuinely depends on the address
@@ -509,93 +443,20 @@ pub fn SettingsRestrictions() -> impl IntoView {
     };
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Watering restrictions"<HelpHint topic="restrictions"/></h1>
-                <p class="settings-page__subtitle">
-                    "Honor watering rules from your local water authority, council, water management district, or HOA. "
-                    "Restrictions can gate the live verdict (skip when not allowed), "
-                    "cap the per-zone dispatch length, and follow odd/even address weekday rotation. "
-                    "Stacks with all your skip-rule thresholds; the tightest rule wins."
-                </p>
-            </header>
-
+        <SettingsPage
+            title="Watering restrictions"
+            help="restrictions"
+            intro="The days and hours your area allows watering, which every run keeps to."
+        >
             <Show when=needs_parity>
-                <div class="setup-result setup-result--err" role="alert" class:u-mb4-only=true>
-                    <strong>"Address parity is N/A "</strong>
-                    "but at least one enabled restriction has odd/even weekday rules. "
-                    "N/A parity means no weekday gate and silently ignores those rules, "
-                    "so the dashboard will keep saying 'water tomorrow' even when the regulation forbids it. "
-                    "Pick Odd or Even below to save and apply the schedule."
+                <div class="setup-result setup-result--err" role="alert">
+                    <strong>"Choose Odd or Even below. "</strong>
+                    "A restriction here has different days for odd and even house numbers, and neither set of days is kept to while Address parity is N/A."
                 </div>
             </Show>
 
-            <Panel title="Address parity".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Many jurisdictions split the watering schedule by house number. "
-                    "Set yours here once; each restriction's odd/even weekday list is matched against it."
-                </p>
-                <SegmentedControl
-                    value=parity
-                    options=vec![
-                        ("not_applicable".into(), "N/A".into()),
-                        ("odd".into(), "Odd".into()),
-                        ("even".into(), "Even".into()),
-                    ]
-                    aria_label="Address parity".to_string()
-                    on_change=Callback::new(move |_| persist.run(()))
-                />
-            </Panel>
-
-            <Panel title="Starter templates".to_string()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Many areas limit watering to certain days and hours. Start from a "
-                    "common pattern, then edit the days, hours, and dates to match your "
-                    "local rules, or build your own with +Add restriction below. "
-                    "Check your water utility or municipality for the exact rules where you live."
-                </p>
-                <div class:u-wrap-row=true>
-                    <crate::components::ui::Button
-    variant="secondary"
-    size="md"
-    title="No watering during the hottest part of the day (any day)"
-    on_click=Callback::new(move |_| add_starter.run(serde_json::json!({
-                            "id": "starter_no_midday", "name": "No midday watering", "enabled": true,
-                            "effective": { "kind": "all_year" },
-                            "forbidden_hour_start": 10, "forbidden_hour_end": 16,
-                        })))
-    class="setup-footer__btn">"No midday watering"</crate::components::ui::Button>
-                    <crate::components::ui::Button
-    variant="secondary"
-    size="md"
-    title="Water only two days a week (Wed & Sat), no midday"
-    on_click=Callback::new(move |_| add_starter.run(serde_json::json!({
-                            "id": "starter_two_days", "name": "Two days a week", "enabled": true,
-                            "effective": { "kind": "all_year" },
-                            "allowed_weekdays": [3, 6],
-                            "forbidden_hour_start": 10, "forbidden_hour_end": 16,
-                        })))
-    class="setup-footer__btn">"Two days a week"</crate::components::ui::Button>
-                    <crate::components::ui::Button
-    variant="secondary"
-    size="md"
-    title="Odd house numbers water Wed/Sat, even Thu/Sun (common parity rule)"
-    on_click=Callback::new(move |_| add_starter.run(serde_json::json!({
-                            "id": "starter_odd_even", "name": "Odd/even address days", "enabled": true,
-                            "effective": { "kind": "all_year" },
-                            "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [4, 0],
-                        })))
-    class="setup-footer__btn">"Odd/even address days"</crate::components::ui::Button>
-                </div>
-            </Panel>
-
-            <Panel title="Configured restrictions".to_string() help_topic="restrictions">
-                <ul class="settings-card-list">{restrictions_view}</ul>
-                <crate::components::ui::Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
-
-                    class="setup-footer__btn setup-footer__btn--primary u-mt4"
-
+            <Panel title="Configured restrictions" badge=view! {
+                <Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
                     on_click=Callback::new(move |_| {
                         let now_open = add_open.get();
                         add_open.set(!now_open);
@@ -616,15 +477,57 @@ pub fn SettingsRestrictions() -> impl IntoView {
                     {move || {
                         if add_open.get() {
                             if editing_id.get().is_some() {
-                                "× Cancel edit"
+                                "Cancel edit"
                             } else {
-                                "× Cancel add"
+                                "Cancel add"
                             }
                         } else {
                             "+ Add restriction"
                         }
                     }}
-                </crate::components::ui::Button>
+                </Button>
+            }.into_any()>
+                <ul class="settings-card-list">{restrictions_view}</ul>
+            </Panel>
+
+            <Panel title="Address parity">
+                <p class="settings-note">
+                    "Whether your house number is odd or even, for the rules that split the days by it."
+                </p>
+                <SegmentedControl
+                    value=parity
+                    options=vec![
+                        ("not_applicable".into(), "N/A".into()),
+                        ("odd".into(), "Odd".into()),
+                        ("even".into(), "Even".into()),
+                    ]
+                    aria_label="Address parity".to_string()
+                    on_change=Callback::new(move |_| rows.save())
+                />
+            </Panel>
+
+            <Panel title="Starter templates">
+                <p class="settings-note">
+                    "Adds a common rule to the list above, to edit until it matches yours. Your water utility has the exact rules."
+                </p>
+                <ul class="device-choices">
+                    {starter("No midday watering", "Any day, but not from 10:00 to 16:00.", move || add_starter.run(serde_json::json!({
+                        "id": "starter_no_midday", "name": "No midday watering", "enabled": true,
+                        "effective": { "kind": "all_year" },
+                        "forbidden_hour_start": 10, "forbidden_hour_end": 16,
+                    })))}
+                    {starter("Two days a week", "Wednesday and Saturday, not from 10:00 to 16:00.", move || add_starter.run(serde_json::json!({
+                        "id": "starter_two_days", "name": "Two days a week", "enabled": true,
+                        "effective": { "kind": "all_year" },
+                        "allowed_weekdays": [3, 6],
+                        "forbidden_hour_start": 10, "forbidden_hour_end": 16,
+                    })))}
+                    {starter("Odd/even address days", "Odd house numbers on Wednesday and Saturday, even ones on Thursday and Sunday.", move || add_starter.run(serde_json::json!({
+                        "id": "starter_odd_even", "name": "Odd/even address days", "enabled": true,
+                        "effective": { "kind": "all_year" },
+                        "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [4, 0],
+                    })))}
+                </ul>
             </Panel>
 
             <Sheet
@@ -654,14 +557,30 @@ pub fn SettingsRestrictions() -> impl IntoView {
                     extras=extras
                     editing_id=editing_id
                     add_open=add_open
-                    result_msg=result_msg
-                    result_ok=result_ok
-                    persist=persist
+                    rows=rows
                 />
             </Sheet>
 
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
-        </div>
+            <SettingsResult result_msg=rows.result_msg result_ok=rows.result_ok/>
+        </SettingsPage>
+    }
+}
+
+/// One starter rule: what it is called, and the days and hours it allows.
+fn starter(
+    name: &'static str,
+    allows: &'static str,
+    add: impl Fn() + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <li>
+            <button type="button" class="device-choice" on:click=move |_| add()>
+                <span class="device-choice__name">{name}</span>
+                " "
+                <span class="device-choice__for">{allows}</span>
+                <Icon name="plus" size=18u32/>
+            </button>
+        </li>
     }
 }
 
@@ -693,10 +612,9 @@ fn RestrictionForm(
     extras: RestrictionExtras,
     editing_id: RwSignal<Option<String>>,
     add_open: RwSignal<bool>,
-    result_msg: RwSignal<String>,
-    result_ok: RwSignal<bool>,
-    persist: Callback<()>,
+    rows: ConfigRows,
 ) -> impl IntoView {
+    let (result_msg, result_ok) = (rows.result_msg, rows.result_ok);
     let on_add = move |_| {
         let id = crate::text::slugify(&new_id.get());
         if id.is_empty() {
@@ -792,7 +710,7 @@ fn RestrictionForm(
         loaded_effective.set(None);
         add_open.set(false);
         // Commit immediately instead of staging for a separate "Save".
-        persist.run(());
+        rows.save();
     };
 
     let on_cancel = move |_| {
@@ -811,19 +729,10 @@ fn RestrictionForm(
     };
 
     view! {
-        <div id="restriction-form-panel"><Panel title="Restriction form".to_string()>
-            <Show when=move || editing_id.get().is_some()>
-                <p class="settings-page__subtitle" class:u-mb3=true>
-                    "Editing "
-                    <code>{move || editing_id.get().unwrap_or_default()}</code>
-                    ". Save below applies to this id; the id field is read-only."
-                </p>
-            </Show>
-
+        <div id="restriction-form-panel">
             <FormField
-                label="ID".to_string()
-                helptext="snake_case identifier (e.g. two_days, no_midday, hoa_summer). Read-only while editing.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="ID"
+                helptext="Lower case, with underscores. It stays the same once added."
             >
                 <input
                     type="text"
@@ -836,9 +745,8 @@ fn RestrictionForm(
             </FormField>
 
             <FormField
-                label="Display name".to_string()
-                helptext="Human label for the dashboard's verdict reason.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Display name"
+                helptext="Named as the reason when it stops a run."
             >
                 <input
                     type="text"
@@ -849,22 +757,15 @@ fn RestrictionForm(
                 />
             </FormField>
 
-            <FormField
-                label="Enabled".to_string()
-                helptext="Disable to keep the entry but skip evaluation. Useful for season-bound rules you don't want to delete.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <Toggle
-                    checked=new_enabled
-                    label="Honor this restriction".to_string()
-                    helptext="".to_string()
-                />
-            </FormField>
+            <Toggle
+                checked=new_enabled
+                label="Honor this restriction"
+                helptext="Off keeps it in the list without applying it."
+            />
 
             <FormField
-                label="Effective window".to_string()
-                helptext="When this restriction applies. Summer and winter follow the US daylight-saving calendar; elsewhere use Custom range.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Effective window"
+                helptext="Summer and winter follow US daylight saving; elsewhere use a custom range."
             >
                 <SegmentedControl
                     value=new_effective_kind
@@ -881,30 +782,22 @@ fn RestrictionForm(
             <Show when=move || new_effective_kind.get() == "date_range">
                 <div class:u-grid-two=true>
                     <FormField
-                        label="Start month".to_string()
-                        helptext="1=Jan..12=Dec".to_string()
-                        error=Signal::derive(|| None::<String>)
+                        label="Start month"
                     >
                         {month_input(new_date_start_month)}
                     </FormField>
                     <FormField
-                        label="Start day".to_string()
-                        helptext="1..31".to_string()
-                        error=Signal::derive(|| None::<String>)
+                        label="Start day"
                     >
                         {day_input(new_date_start_day)}
                     </FormField>
                     <FormField
-                        label="End month".to_string()
-                        helptext="1=Jan..12=Dec".to_string()
-                        error=Signal::derive(|| None::<String>)
+                        label="End month"
                     >
                         {month_input(new_date_end_month)}
                     </FormField>
                     <FormField
-                        label="End day".to_string()
-                        helptext="1..31".to_string()
-                        error=Signal::derive(|| None::<String>)
+                        label="End day"
                     >
                         {day_input(new_date_end_day)}
                     </FormField>
@@ -912,34 +805,30 @@ fn RestrictionForm(
             </Show>
 
             <FormField
-                label="Allowed weekdays, odd-numbered addresses".to_string()
-                helptext="Check the days odd addresses are allowed to water. Empty = no days.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Allowed weekdays, odd-numbered addresses"
+                helptext="With none checked, odd addresses have no day."
             >
                 {weekday_checkboxes(new_weekdays_odd)}
             </FormField>
 
             <FormField
-                label="Allowed weekdays, even-numbered addresses".to_string()
-                helptext="Same scheme. The row matching your address parity applies above.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Allowed weekdays, even-numbered addresses"
+                helptext="With none checked, even addresses have no day."
             >
                 {weekday_checkboxes(new_weekdays_even)}
             </FormField>
 
             <FormField
-                label="Allowed weekdays, every address".to_string()
-                helptext="For a rule that ignores your house number. Empty means no such gate.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Allowed weekdays, every address"
+                helptext="For a rule that ignores the house number. With none checked, there is no such rule."
             >
                 {weekday_checkboxes(extras.allowed_weekdays)}
             </FormField>
 
             <div class:u-grid-two=true>
                 <FormField
-                    label="Date rotation".to_string()
-                    helptext="Some districts rotate by calendar date rather than weekday.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Date rotation"
+                    helptext="For districts that go by the date instead of the weekday."
                 >
                     <select
                         class="ui-input"
@@ -953,9 +842,8 @@ fn RestrictionForm(
                     </select>
                 </FormField>
                 <FormField
-                    label="Days per week (optional)".to_string()
-                    helptext="At most this many days with a run, Sunday to Saturday. Blank = no limit.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Days per week (optional)"
+                    helptext="At most this many days with a run, Sunday to Saturday."
                 >
                     <input
                         type="number"
@@ -970,9 +858,8 @@ fn RestrictionForm(
             </div>
 
             <FormField
-                label="The 31st".to_string()
-                helptext="Rotations usually skip the 31st, so the odd side does not get two days running.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="The 31st"
+                helptext="Rotations usually skip the 31st, so the odd side does not get two days running."
             >
                 <label class="ui-check">
                     <input
@@ -985,9 +872,8 @@ fn RestrictionForm(
             </FormField>
 
             <FormField
-                label="Exempt sprinkler types".to_string()
-                helptext="Heads this rule spares. Many districts exempt drip. The zone's card says it is exempt, but a pause for the whole yard still stops it.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Exempt sprinkler types"
+                helptext="Heads this rule spares; many districts exempt drip. A pause for the whole yard still stops them."
             >
                 {string_chips(extras.exempt_sprinklers, [
                     ("rotor", "Rotor"),
@@ -1000,9 +886,8 @@ fn RestrictionForm(
             </FormField>
 
             <FormField
-                label="Only these zones (optional)".to_string()
-                helptext="Leave every chip off to apply the rule to the whole yard.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Only these zones (optional)"
+                helptext="With none chosen, the rule is for the whole yard."
             >
                 {move || {
                     let slugs: Vec<(String, String)> = config_json
@@ -1032,9 +917,8 @@ fn RestrictionForm(
 
             <div class:u-grid-two=true>
                 <FormField
-                    label="Forbidden hour, start".to_string()
-                    helptext="0..23. Blank = no time gate. Example: 10 (forbids 10:00 onward).".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Forbidden hour, start"
+                    helptext="No watering from this hour on, 0 to 23. Blank for no such hours."
                 >
                     <input
                         type="number"
@@ -1048,9 +932,8 @@ fn RestrictionForm(
                 </FormField>
 
                 <FormField
-                    label="Forbidden hour, end".to_string()
-                    helptext="0..24. Blank = no time gate. Example: 16 (re-allows watering at 16:00).".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Forbidden hour, end"
+                    helptext="Watering is allowed again from this hour, up to 24."
                 >
                     <input
                         type="number"
@@ -1065,9 +948,8 @@ fn RestrictionForm(
             </div>
 
             <FormField
-                label="Max minutes per zone (optional)".to_string()
-                helptext="Caps a single run. The tightest active cap wins, and the zone's own ceiling still applies.".to_string()
-                error=Signal::derive(|| None::<String>)
+                label="Max minutes per zone (optional)"
+                helptext="For one run. The zone's own limit still applies."
             >
                 <input
                     type="number"
@@ -1091,7 +973,7 @@ fn RestrictionForm(
                     }}
                 </Button>
             </div>
-        </Panel></div>
+        </div>
     }
 }
 
@@ -1262,7 +1144,6 @@ fn day_input(sig: RwSignal<u32>) -> impl IntoView {
 fn RestrictionCard(
     id: String,
     restriction: serde_json::Value,
-    config_json: RwSignal<serde_json::Value>,
     new_id: RwSignal<String>,
     new_name: RwSignal<String>,
     new_enabled: RwSignal<bool>,
@@ -1282,8 +1163,9 @@ fn RestrictionCard(
     extras: RestrictionExtras,
     editing_id: RwSignal<Option<String>>,
     add_open: RwSignal<bool>,
-    persist: Callback<()>,
+    rows: ConfigRows,
 ) -> impl IntoView {
+    let row = row_style("restriction", &id);
     let raw_name = restriction
         .get("name")
         .and_then(|v| v.as_str())
@@ -1422,22 +1304,10 @@ fn RestrictionCard(
         editing_id.set(Some(id_for_edit.clone()));
         add_open.set(true);
     };
-    let on_delete = move |_| {
-        let target = id_for_delete.clone();
-        config_json.update(|cfg| {
-            if let Some(arr) = cfg
-                .get_mut("engine")
-                .and_then(|e| e.get_mut("watering_restrictions"))
-                .and_then(|v| v.as_array_mut())
-            {
-                arr.retain(|r| r.get("id").and_then(|v| v.as_str()) != Some(&target));
-            }
-        });
-        persist.run(());
-    };
+    let on_delete = move |_| rows.delete(LIST, &id_for_delete);
 
     view! {
-        <li class="settings-card-list__item">
+        <li class="settings-card-list__item" style=row>
             <SettingsCard
                 icon="ban".into()
                 title=name
@@ -1467,8 +1337,9 @@ fn RestrictionCard(
                         "Edit"
                     </Button>
                     <Button
-                        variant="danger"
+                        variant="ghost"
                         aria_label=format!("Delete restriction {id_for_delete_label}")
+                        disabled=rows.busy
                         on_click=Callback::new(on_delete)
                     >
                         "Delete"

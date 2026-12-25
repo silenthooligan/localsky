@@ -10,8 +10,8 @@ use leptos_router::hooks::{use_location, use_navigate};
 use crate::components::sources_form::SourceEditorPanel;
 use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint};
 use crate::components::units_fmt::{
-    fmt_distance_mi, fmt_pressure, fmt_rain_amount, fmt_rain_rate, fmt_temp_short, fmt_wind,
-    temp_unit, temp_value, use_unit_prefs, UnitPrefs,
+    fmt_distance_mi, fmt_pressure, fmt_rain_amount, fmt_rain_rate, fmt_reading, fmt_temp_short,
+    fmt_wind, temp_unit, temp_value, use_unit_prefs, UnitPrefs, UNKNOWN,
 };
 use crate::model::{IrrigationSnapshot, SoilForecast};
 use crate::tempest::state::Snapshot;
@@ -135,6 +135,15 @@ fn dir_card(deg: f64) -> &'static str {
         "NW", "NNW",
     ];
     P[((deg.rem_euclid(360.0) + 11.25) / 22.5) as usize % 16]
+}
+
+/// "SW (225°)", or a dash when nobody reports it.
+fn wind_direction(deg: f64) -> String {
+    if deg.is_finite() {
+        format!("{} ({deg:.0}°)", dir_card(deg))
+    } else {
+        UNKNOWN.into()
+    }
 }
 
 /// Parse the /api/v1/health `sources` array into rows.
@@ -279,7 +288,11 @@ pub fn SensorsPage(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        config.update(|cfg| {
+        // The page's own copy changes once the server took it: a refused save
+        // must not ride along with the next one.
+        let mut candidate = config.get_untracked();
+        {
+            let cfg = &mut candidate;
             if !cfg.is_object() {
                 *cfg = serde_json::json!({});
             }
@@ -298,8 +311,7 @@ pub fn SensorsPage(
                     arr.push(entry.clone());
                 }
             }
-        });
-        let candidate = config.get_untracked();
+        }
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
             match crate::components::config_client::put_config(&candidate)
@@ -307,6 +319,7 @@ pub fn SensorsPage(
                 .map(|_| ())
             {
                 Ok(()) => {
+                    config.try_set(candidate);
                     toast.success(format!("{id}: {}", crate::voice::SAVED_LIVE));
                     // try_run, NOT run: this continuation outlives the page if
                     // the user navigates away while the save is in flight, and
@@ -373,7 +386,9 @@ pub fn SensorsPage(
 
     // Toggle a source's enabled flag (read-modify-write).
     let toggle_enabled = Callback::new(move |(id, want): (String, bool)| {
-        config.update(|cfg| {
+        let mut candidate = config.get_untracked();
+        {
+            let cfg = &mut candidate;
             if let Some(arr) = cfg.get_mut("sources").and_then(|v| v.as_array_mut()) {
                 if let Some(slot) = arr
                     .iter_mut()
@@ -384,8 +399,7 @@ pub fn SensorsPage(
                     }
                 }
             }
-        });
-        let candidate = config.get_untracked();
+        }
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
             match crate::components::config_client::put_config(&candidate)
@@ -393,6 +407,7 @@ pub fn SensorsPage(
                 .map(|_| ())
             {
                 Ok(()) => {
+                    config.try_set(candidate);
                     toast.success(if want { "Enabled." } else { "Disabled." });
                     load_health(sources, conditions).await;
                 }
@@ -500,7 +515,7 @@ pub fn SensorsPage(
                         sub=Signal::derive(move || {
                             let p = prefs.get();
                             let w = weather.get();
-                            format!("{} · {:.0}% · {}", fmt_temp_short(w.air_temp_f, p), w.rh_pct, fmt_wind(w.wind_avg_mph, p))
+                            format!("{} · {} · {}", fmt_temp_short(w.air_temp_f, p), fmt_reading(w.rh_pct, 0, "%"), fmt_wind(w.wind_avg_mph, p))
                         })
                         status=Signal::derive(move || if weather.get().last_packet_epoch > 0 {
                             ("status-chip--online", "live")
@@ -840,14 +855,14 @@ fn TempestDetail(
                         <F k="Feels like" v=format!("{} {}", temp_value(d.feels_like_f, p), temp_unit(p))/>
                         <F k="Dew point" v=format!("{} {}", temp_value(d.dew_point_f, p), temp_unit(p))/>
                         <F k="Wet bulb" v=format!("{} {}", temp_value(d.wet_bulb_f, p), temp_unit(p))/>
-                        <F k="Humidity" v=format!("{:.0} %", d.rh_pct)/>
+                        <F k="Humidity" v=fmt_reading(d.rh_pct, 0, " %")/>
                         <F k="Pressure" v=fmt_pressure(d.pressure_inhg, p)/>
                     </FieldGroup>
                     <FieldGroup title="Wind">
                         <F k="Average" v=fmt_wind(d.wind_avg_mph, p)/>
                         <F k="Gust" v=fmt_wind(d.wind_gust_mph, p)/>
                         {tempest.then(|| view! { <F k="Lull" v=fmt_wind(d.wind_lull_mph, p)/> })}
-                        <F k="Direction" v=format!("{} ({:.0}°)", dir_card(d.wind_dir_deg), d.wind_dir_deg)/>
+                        <F k="Direction" v=wind_direction(d.wind_dir_deg)/>
                         {tempest.then(|| view! { <F k="Rapid" v=fmt_wind(d.rapid_wind_mph, p)/> })}
                     </FieldGroup>
                     <FieldGroup title="Rain">
@@ -857,9 +872,9 @@ fn TempestDetail(
                         {tempest.then(|| view! { <F k="Type" v=precip.to_string()/> })}
                     </FieldGroup>
                     <FieldGroup title="Light">
-                        <F k="Solar" v=format!("{:.0} W/m²", d.solar_w_m2)/>
-                        <F k="Illuminance" v=format!("{:.0} lux", d.illuminance_lx)/>
-                        <F k="UV index" v=format!("{:.1}", d.uv_index)/>
+                        <F k="Solar" v=fmt_reading(d.solar_w_m2, 0, " W/m²")/>
+                        <F k="Illuminance" v=fmt_reading(d.illuminance_lx, 0, " lux")/>
+                        <F k="UV index" v=fmt_reading(d.uv_index, 1, "")/>
                     </FieldGroup>
                     {lightning.then(|| view! {
                     <FieldGroup title="Lightning">
@@ -871,7 +886,11 @@ fn TempestDetail(
                     })}
                     {tempest.then(|| view! {
                     <FieldGroup title="Station">
-                        <F k="Battery" v=format!("{:.2} V ({:.0}%)", d.battery_v, d.battery_pct)/>
+                        <F k="Battery" v=if d.battery_v.is_finite() {
+                            format!("{:.2} V ({:.0}%)", d.battery_v, d.battery_pct)
+                        } else {
+                            UNKNOWN.into()
+                        }/>
                         <F k="Station" v=if d.station_serial.is_empty() { "-".into() } else { d.station_serial.clone() }/>
                         <F k="Hub" v=if d.hub_serial.is_empty() { "-".into() } else { d.hub_serial.clone() }/>
                     </FieldGroup>

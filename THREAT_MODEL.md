@@ -88,29 +88,73 @@ untrusted peer's spoofed XFF header is ignored. Misconfiguring `trusted_proxies`
 to include untrusted networks would let a client spoof its source IP, so keep it
 to the actual reverse-proxy addresses.
 
-## 6. Outbound requests: the deliberate LAN-SSRF stance (`net::safe_fetch`)
+## 6. Outbound requests: which client goes where (`net`)
 
-The clients for operator-named devices and data sources (Tuya/YoLink region,
-InfluxDB/Prometheus/REST poller, HA passthrough, Davis WLL, WeatherKit, Ecowitt
-gateway, Synoptic, a self-hosted Open-Meteo, local irrigation controllers) are
-built through `safe_fetch::build_safe_client`. It parses the target, accepts only
-http and https, resolves the host once, **pins the connection to the resolved IP**
-and follows no redirect. Loopback, link-local (with the cloud metadata address
-169.254.169.254), unspecified, multicast and broadcast targets are refused
-before any bytes are sent (`is_forbidden_target`).
+Three HTTP clients check the address they are given. Each takes only http and
+https, looks the name up once, **pins the connection to the address it checked**
+and follows no redirect. All three allow private LAN ranges (RFC1918 and ULA) on
+purpose: that is where the gateways and controllers are. They differ in what they
+refuse before any byte is sent:
 
-Private LAN ranges (RFC1918 and ULA) are **deliberately allowed**: that is where
-the gateways and controllers are. A caller who may write the config or use the
-wizard's probes can therefore make LocalSky send a request to a LAN host.
+- `safe_fetch::build_safe_client` refuses loopback, link-local (169.254.0.0/16
+  with the metadata address 169.254.169.254, and fe80::/10), unspecified,
+  multicast and broadcast addresses (`is_forbidden_target`). It refuses no other
+  metadata address.
+- `net::build_llm_probe_client` refuses the same, except that loopback is
+  allowed: a language model often runs on the same host.
+- `net::build_notification_test_client` allows loopback too, and also refuses the
+  metadata addresses that Alibaba Cloud, AWS and Google Cloud keep outside the
+  link-local ranges.
 
-Two clients follow the same rule with loopback allowed, because the service often
-runs on the same host:
+The ordinary client (`net::client`, `client_with`, `client_opts`) checks no
+address, pins nothing and follows redirects.
 
-- The probe for a local language model (`net::build_llm_probe_client`).
-- The notification test, `POST /api*/notifications/test`
-  (`net::build_notification_test_client`), which also refuses the metadata
-  addresses that Alibaba Cloud, AWS and Google Cloud keep outside the link-local
-  ranges.
+| What connects | Address comes from | Address checked | Pinned | Redirects |
+|---|---|---|---|---|
+| Sources: Davis WLL, Ecowitt gateway (readings and soil channel removal), Home Assistant states, InfluxDB, Prometheus, REST poll, Tuya, YoLink | configuration | yes | yes | not followed |
+| Sources: Synoptic, WeatherKit | the vendor's, in the code | yes | yes | not followed |
+| Open-Meteo, self-hosted `endpoint` | configuration | yes | yes | not followed |
+| Radar pictures and frame lists | the catalog, in the code | yes | yes | not followed |
+| Controllers: OpenSprinkler, Home Assistant service calls, HTTP boards, Rain Bird | configuration | yes | yes | not followed |
+| Rachio with a `base_url` | configuration | yes, loopback allowed | yes | not followed |
+| Language model test in setup, with its search for a local server | the request | yes, loopback allowed | yes | not followed |
+| Notification test (ntfy, Slack) | the request | yes, loopback allowed, more metadata addresses refused | yes | not followed |
+| Ecowitt soil probe in setup | the request, or the answer to the LAN search | yes | yes | not followed |
+| **ntfy and Slack deliveries** | configuration | **no** | no | followed |
+| **Language model advisor** | the `[llm]` block, or `LLM_BASE_URL` | **no** | no | followed |
+| **Home Assistant REST client** | `HA_URL` in the environment | **no** | no | followed |
+| **Web Push** | the browser that subscribed | **no** | no | not followed |
+| **MQTT**: sources, controllers, Home Assistant discovery, Blitzortung | configuration | **no** | no | none in the protocol |
+| **WebSocket**: Home Assistant, Blitzortung | `HA_URL`, configuration | **no** | no | not followed |
+| Vendor clouds: Ambient Weather, B-hyve, Hydrawise, LaCrosse View, Netatmo, OpenWeather, Pirate Weather, Rachio, Tempest | the vendor's, in the code | no | no | followed |
+| Public services: MET Norway, NOAA, NWS, Open-Meteo, geocoding, elevation, tropical and wind maps, the release check | in the code | no | no | followed |
+| Restart through the Home Assistant Supervisor | in the code | no | no | followed |
+| OpenSprinkler search in setup | the /24 of each private address of the host, ports 80 and 8080 | not needed | no | followed |
+
+The rows in bold go to an address that an operator or a subscribing browser
+chose, whatever it is. So a caller who may write the configuration or register a
+browser for push can point them at loopback or a metadata address.
+
+### Routes that send a request to an address the caller names
+
+- `POST /api*/wizard/test_controller` and `POST /api*/wizard/scan_zones`: the
+  controller in the body (OpenSprinkler, HTTP board, Rain Bird, Rachio with a
+  `base_url`). MQTT, ESPHome and Home Assistant controllers cannot be probed.
+- `POST /api*/wizard/test_llm`: the language model address in the body, or each
+  address of its probe order.
+- `POST /api*/wizard/probe_soil`: the gateway host in the body.
+- `POST /api*/notifications/test`: the ntfy or Slack address in the body.
+- Later, not at once: `POST /api*/push/subscribe` names the push service that
+  notifications go to, and every write of the configuration names the addresses
+  LocalSky uses from then on (`PUT /api*/config`, `PUT /api*/config/raw`, the
+  setup draft with `POST /api*/wizard/apply`, a restored backup).
+
+The wizard routes need a credential, a trusted network or a private address
+(`ProbeGuard`); the others are privileged (§3). `GET /api*/wizard/discover` picks
+its addresses itself. The answers hold what the device reported in known fields,
+or a diagnostic code with the HTTP status, never a raw body. So a permitted caller
+can see which LAN addresses answer, and with the language model, Rachio and
+notification tests also which loopback ports do.
 
 A caller who passes the privileged gate can use the notification test to make
 the LocalSky host send one POST with a fixed body to any permitted address,
@@ -118,34 +162,25 @@ loopback and the LAN included. For Slack they choose the whole URL, with path an
 query; for ntfy they choose the path and a bearer header. The answer tells them
 whether the address answered, the HTTP status and kind of content, or the TLS or
 network error, and after a redirect the address it points to, never a response
-body. So they can see which LAN and loopback ports answer, and trigger an endpoint
-that acts on a bare POST. An answer about an untrusted certificate also repeats
-the file path held in `LOCALSKY_EXTRA_CA_CERTS`. One test per channel runs at a
-time; there is no other limit.
+body. So they can trigger an endpoint that acts on a bare POST. An answer about an
+untrusted certificate also repeats the file path held in `LOCALSKY_EXTRA_CA_CERTS`.
+One test per channel runs at a time; there is no other limit.
 
-The test adds the saved access token only when the address is the saved one, and
-the Settings form and the setup step drop the token when its address changes. A
-configuration written through the API (`PUT /api*/config`), the Advanced raw
-editor (`PUT /api*/config/raw`) or the setup draft (`PUT /api*/wizard/draft`) is
-not held to that: the redacted placeholder is replaced by the saved token
-whatever address stands beside it, and the next notification sends the token
-there. These are privileged writes (§3).
+### A saved secret stays with its address
 
-The ordinary client (`net::client`, `client_with`, `client_opts`) has no address
-filter and follows redirects. Four of its users go to an address the operator
-sets, whatever it is:
+A read shows `***redacted***` in place of a secret, and a write that brings it back
+keeps the saved value (`api::secret_address`). It does so only while the scheme,
+host and port the secret is sent to are the saved ones. Otherwise the write answers
+`400 secret_address_changed`, names the field and saves nothing. This holds for
+`PUT /api*/config`, `PUT /api*/config/raw` and `PUT /api*/wizard/draft`. The
+controller, language model and notification tests refuse the same way, so a
+placeholder left in place never sends a saved secret to a server the caller chose.
+A vendor key without an address field stays with the kind of its entry. A user name
+and password inside an address follow the same rule.
 
-- Real ntfy and Slack deliveries: `[notifications]` in the config.
-- The language model advisor: the base URL and API key of the `[llm]` block, or
-  `LLM_BASE_URL` and `LLM_API_KEY`.
-- The Rachio controller, when its `base_url` replaces the vendor's address.
-- The Home Assistant REST client: `HA_URL` and its token, from the environment.
-
-Its other users take no address from an operator or a caller. They read public
-weather, geocoding and radar services, the vendor clouds (Ambient Weather, B-hyve,
-Hydrawise, LaCrosse View, Netatmo, Tempest) and the release check, ask the Home
-Assistant Supervisor for a restart, or, for the wizard's OpenSprinkler scan, try
-ports 80 and 8080 on the /24 of each private address of the host.
+What remains: whoever may write the configuration can change what LocalSky does
+with a server that already has the secret, and can download it whole, with its
+secrets, in a backup (§3).
 
 A certificate in the file that `LOCALSKY_EXTRA_CA_CERTS` names is trusted for
 every host, on every encrypted connection LocalSky opens:
@@ -155,7 +190,7 @@ every host, on every encrypted connection LocalSky opens:
   API with its key, and the release check;
 - MQTT brokers with `tls = true`, with their login;
 - WebSocket connections: Home Assistant with its token, and Blitzortung;
-- browser push.
+- Web Push.
 
 Whoever holds that authority's key and sits on the path can stand in for any of
 them. The file is named only in the environment, no request can set it, and
@@ -196,8 +231,12 @@ topology detail for anonymous callers on an auth-required instance.
 ## 9. Secrets
 
 Controller passwords, HA long-lived tokens, and the VAPID private key live in the
-operator's config / mounted `/keys` (read-only). They are redacted from the
-`/api/config/raw` response body and never logged. The public source mirror is
+operator's config / mounted `/keys` (read-only). `GET /api*/config`,
+`GET /api*/config/raw` and `GET /api*/wizard/draft` show `***redacted***` in their
+place, and of an address with a user name and password only those are hidden. The
+raw read shows the secrets on `?reveal=1` to a caller the privileged gate let
+through. A log line names an address without its login and query. A backup holds
+the real secrets. The public source mirror is
 secret-scanned and sanitized before publication (see the release process); the
 internal canonical repo intentionally tracks deployment secrets in git and is not
 public.

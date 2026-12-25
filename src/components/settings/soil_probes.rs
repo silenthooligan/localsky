@@ -20,7 +20,7 @@ pub fn SoilProbeEditor(
     };
     view! {
         <div class="soil-probe-editor">
-            <p class="settings-help">"Combine fresh, included probes. If none are usable, watering is held. Remove every binding only if you want to use the water balance without probes."</p>
+            <p class="settings-note">"With no usable reading from these probes, watering is held. Remove them all to water by the water balance instead."</p>
             <label>"Combine readings"
                 <select class="ui-input" aria-label="Combine soil readings"
                     prop:value=move || match aggregation.get() { SoilAggregation::Median => "median", SoilAggregation::Average => "average", SoilAggregation::Minimum => "minimum" }
@@ -32,7 +32,7 @@ pub fn SoilProbeEditor(
                     <option value="minimum">"Lowest"</option>
                 </select>
             </label>
-            <p class="settings-help">"Median uses the middle reading. Average includes every reading. Lowest lets the driest probe drive the zone."</p>
+            <p class="settings-note">"Median uses the middle reading. Lowest lets the driest probe drive the zone."</p>
             <For each=move || { probes.get().into_iter().map(|p| p.sensor_id).collect::<Vec<_>>() } key=|id| id.clone()
                 children=move |id| {
                     let excluded_id = id.clone();

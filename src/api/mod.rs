@@ -14,6 +14,7 @@
 //   POST /irrigation/action          run/stop/pause/skip a zone
 //   GET  /forecast/snapshot          current Open-Meteo forecast snapshot
 //   GET  /forecast/stream            SSE feed of forecast snapshots
+//   GET  /live/stream                all three on one connection (live.rs)
 //   GET  /weather/history            observed-weather series (24h sparklines)
 //   GET  /llm/explanation            LLM advisor verdict-explanation
 //   GET  /llm/anomalies              LLM advisor anomaly summary
@@ -35,6 +36,9 @@
 //                                    (NHC/CPHC + JMA + JTWC normalized
 //                                    server-side; wired in boot::api with
 //                                    its own 10-minute cache)
+//   GET  /radar/frames/{provider}    the animated radar's frame list and
+//   GET  /radar/tiles/{provider}/..  tiles, kept on this server
+//   GET  /radar/tiles                how much is kept (wired in boot::api)
 
 pub mod auth;
 pub mod backup;
@@ -48,6 +52,7 @@ pub mod health;
 pub mod info;
 pub mod ingest;
 pub mod irrigation;
+pub mod live;
 pub mod location;
 pub mod manifest;
 pub mod notification_stop;
@@ -55,6 +60,8 @@ pub mod notifications;
 pub mod photos;
 pub mod precip;
 pub mod quick_run;
+pub mod radar_tiles;
+pub mod secret_address;
 pub mod sensors;
 pub mod sources;
 pub mod system;
@@ -71,7 +78,7 @@ use crate::llm::AdvisorState;
 use crate::refresher::{IrrigationStore, SnapshotSource};
 use crate::tempest::state::TempestStore;
 use axum::{
-    extract::State,
+    extract::{OriginalUri, State},
     response::{
         sse::{Event, KeepAlive, Sse},
         Json,
@@ -193,30 +200,56 @@ struct LiveState {
     forecast: Arc<ForecastStore>,
 }
 
-impl LiveState {
-    fn served(&self, snap: &crate::tempest::state::Snapshot) -> crate::tempest::state::Snapshot {
-        crate::weather::sky::with_sky(
-            &self.store,
-            snap,
-            Some(&self.forecast.snapshot()),
-            chrono::Utc::now().timestamp(),
-        )
+/// How an unknown reading is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Unknowns {
+    /// The contract since API 2.8.0.
+    Null,
+    /// The unversioned alias. Pages opened before 2.8.0 listen there and drop
+    /// an update that has a null where they expect a number, so a wall tablet
+    /// left open across the update would go on showing its last values.
+    Zero,
+}
+
+impl Unknowns {
+    fn at(uri: &axum::http::Uri) -> Self {
+        if uri.path().starts_with("/api/v1/") {
+            Self::Null
+        } else {
+            Self::Zero
+        }
     }
 }
 
-async fn snapshot(State(live): State<LiveState>) -> Json<crate::tempest::state::Snapshot> {
-    Json(live.served(&live.store.snapshot()))
+impl LiveState {
+    fn served(&self, unknowns: Unknowns) -> crate::tempest::state::Snapshot {
+        let now = chrono::Utc::now().timestamp();
+        let mut served = crate::weather::sky::served(&self.store, &self.forecast, now);
+        if unknowns == Unknowns::Zero {
+            served.zero_unknowns();
+        }
+        served
+    }
+}
+
+async fn snapshot(
+    State(live): State<LiveState>,
+    OriginalUri(uri): OriginalUri,
+) -> Json<crate::tempest::state::Snapshot> {
+    Json(live.served(Unknowns::at(&uri)))
 }
 
 async fn stream(
     State(live): State<LiveState>,
+    OriginalUri(uri): OriginalUri,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let s = live_sky_stream(live, Duration::from_secs(30));
+    let s = live_sky_stream(live, Unknowns::at(&uri), Duration::from_secs(30));
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 fn live_sky_stream(
     live: LiveState,
+    unknowns: Unknowns,
     refresh: Duration,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let mut weather = live.store.subscribe();
@@ -227,7 +260,7 @@ fn live_sky_stream(
         loop {
             // The sun and freshness change even if every sensor has stopped.
             // No lock/watch guard survives a yield or network backpressure.
-            let payload = serde_json::to_string(&live.served(&live.store.snapshot())).unwrap_or_else(|_| "{}".into());
+            let payload = serde_json::to_string(&live.served(unknowns)).unwrap_or_else(|_| "{}".into());
             yield Ok(Event::default().event("snapshot").data(payload));
             tokio::select! {
                 changed = weather.changed() => { if changed.is_err() { break; } }
@@ -243,6 +276,50 @@ mod live_sky_tests {
     use super::*;
     use futures::{pin_mut, StreamExt};
 
+    /// Both addresses are one router mounted twice, so the address a request
+    /// came in on is what tells an older page from everybody else.
+    #[tokio::test]
+    async fn an_unknown_reading_is_null_except_at_the_address_older_pages_use() {
+        use tower::ServiceExt;
+        let live = LiveState {
+            store: Arc::new(TempestStore::new()),
+            forecast: Arc::new(ForecastStore::new()),
+        };
+        let routes = Router::new()
+            .route("/snapshot", get(snapshot))
+            .route("/stream", get(stream))
+            .with_state(live);
+        let app = Router::new()
+            .nest("/api", routes.clone())
+            .nest("/api/v1", routes);
+        for (base, unknown) in [
+            ("/api/v1", serde_json::Value::Null),
+            ("/api", serde_json::json!(0.0)),
+        ] {
+            let get = |path: &str| {
+                axum::http::Request::builder()
+                    .uri(format!("{base}{path}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap()
+            };
+            let resp = app.clone().oneshot(get("/snapshot")).await.unwrap();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(sent["air_temp_f"], unknown, "{base}/snapshot");
+
+            let resp = app.clone().oneshot(get("/stream")).await.unwrap();
+            let events = resp.into_body().into_data_stream();
+            pin_mut!(events);
+            let first = events.next().await.unwrap().unwrap();
+            let text = std::str::from_utf8(&first).unwrap();
+            let data = text.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+            let sent: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert_eq!(sent["air_temp_f"], unknown, "{base}/stream");
+        }
+    }
+
     #[tokio::test]
     async fn quiet_sensors_still_refresh_sky_and_forecast_updates_are_immediate() {
         let forecast = Arc::new(ForecastStore::new());
@@ -250,14 +327,14 @@ mod live_sky_tests {
             store: Arc::new(TempestStore::new()),
             forecast: forecast.clone(),
         };
-        let stream = live_sky_stream(live.clone(), Duration::from_millis(20));
+        let stream = live_sky_stream(live.clone(), Unknowns::Null, Duration::from_millis(20));
         pin_mut!(stream);
         assert!(stream.next().await.is_some());
         assert!(tokio::time::timeout(Duration::from_secs(1), stream.next())
             .await
             .unwrap()
             .is_some());
-        let stream = live_sky_stream(live, Duration::from_secs(3600));
+        let stream = live_sky_stream(live, Unknowns::Null, Duration::from_secs(3600));
         pin_mut!(stream);
         assert!(stream.next().await.is_some());
         forecast.store(crate::forecast::snapshot::ForecastSnapshot {

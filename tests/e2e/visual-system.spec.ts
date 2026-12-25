@@ -3,6 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import visualDemo from "./fixtures/visual-demo.json";
 import { installClock } from "./fixtures/fake-clock";
 import type { Page } from "@playwright/test";
+import { liveFrom, startEmpty } from "./fixtures/live";
 
 test.use({ serviceWorkers: "block" });
 
@@ -30,20 +31,22 @@ for (const width of [390, 1440]) {
     expect((await sensor.boundingBox())!.height).toBeGreaterThanOrEqual(40);
     expect((await watering.boundingBox())!.width).toBeGreaterThan(200);
     await watering.fill('365');
-    await page.getByRole('button',{name:'Save retention',exact:true}).click();
+    await page.getByRole('button',{name:'Save changes',exact:true}).click();
     await expect(page.getByRole('dialog')).toContainText('permanently deleted');
     expect(writes).toHaveLength(0);
     await page.getByRole('button',{name:'Cancel',exact:true}).click();
     expect(writes).toHaveLength(0);
-    await page.getByRole('button',{name:'Save retention',exact:true}).click();
+    await page.getByRole('button',{name:'Save changes',exact:true}).click();
     await page.getByRole('button',{name:'Save shorter limits',exact:true}).click();
     await expect(page.getByRole('status').filter({hasText:'Saved.'})).toBeVisible();
     expect(writes).toHaveLength(1);
     expect(saved).toEqual({persistence:{retention_days:90,runs_retention_days:365},untouched:'preserve'});
     await watering.fill('0');
-    await page.getByRole('button',{name:'Save retention',exact:true}).click();
+    await page.getByRole('button',{name:'Save changes',exact:true}).click();
     await expect.poll(()=>writes.length).toBe(2);
     await expect(page.getByRole('dialog')).not.toBeVisible();
+    // On a phone the page has the window to itself, and its way back leads to the search.
+    if (width === 390) await page.locator('.settings-page__back').click();
     await page.getByRole('searchbox',{name:'Find a setting'}).fill('offline');
     await page.getByRole('link',{name:/Source freshness/}).click();
     await expect(page.locator('#source-freshness')).toBeVisible();
@@ -99,7 +102,7 @@ for (const theme of ['light','dark']) {
         await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');
         await expect(page.locator('html')).toHaveAttribute('data-style','slate');
         await page.evaluate(()=>document.fonts.ready);
-        if (path === '/settings?section=history') await expect(page.getByRole('button',{name:'Save retention',exact:true})).toBeVisible();
+        if (path === '/settings?section=history') await expect(page.getByLabel('Sensor readings (days)',{exact:true})).toBeVisible();
         expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
         const colors=await page.evaluate(()=>{const s=getComputedStyle(document.documentElement);return ['--chart-rain','--accent-warn','--accent-good','--chart-et'].map(v=>s.getPropertyValue(v).trim());});
         expect(new Set(colors).size).toBe(4);
@@ -215,6 +218,7 @@ for (const width of [320, 1440]) {
 async function fixedReadings(page: Page, change: (responses: Record<string, any>) => void) {
   const responses = structuredClone(visualDemo.responses) as Record<string, any>;
   change(responses);
+  await startEmpty(page);
   await page.clock.setFixedTime(new Date(visualDemo.now));
   await page.addInitScript(() => localStorage.setItem("nerd_mode", "true"));
   // The map asks third parties for tiles and radar frames. One that never
@@ -224,20 +228,14 @@ async function fixedReadings(page: Page, change: (responses: Record<string, any>
     url => /(^|\.)(openstreetmap\.org|iastate\.edu|librewxr\.net|rainviewer\.com)$/.test(url.hostname),
     route => route.request().resourceType() === "image" ? route.abort() : route.continue(),
   );
-  const streams: Record<string, string> = {
-    "/api/stream": "/api/snapshot", "/api/irrigation/stream": "/api/irrigation/snapshot",
-    "/api/forecast/stream": "/api/forecast/snapshot",
-  };
   await page.route("**/api/**", async route => {
     const request = route.request();
     if (request.method() !== "GET") return route.abort();
     const url = new URL(request.url());
     const key = url.pathname.replace("/api/v1/", "/api/") + url.search;
-    const response = responses[streams[key] ?? key];
-    if (response === undefined) return route.continue();
-    return streams[key]
-      ? route.fulfill({ contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(response)}\n\n` })
-      : route.fulfill({ json: response });
+    if (key === "/api/live/stream") return route.fulfill(liveFrom(responses));
+    const response = responses[key];
+    return response === undefined ? route.continue() : route.fulfill({ json: response });
   });
 }
 

@@ -12,7 +12,6 @@
 
 pub mod conditions;
 
-use chrono::{Local, TimeZone};
 use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
@@ -23,37 +22,27 @@ use crate::components::verdict::{verdict_label, verdict_token};
 use crate::history::types::DecisionRecord;
 use crate::model::{DecisionTrace, IrrigationSnapshot, RuleEval};
 use crate::reason_render::{plain_watering_reason, render_rule_detail, render_trace_reason};
+use crate::timefmt::{day_key_in_tz, format_md, format_wday_short};
 
-fn fmt_day(epoch: i64) -> String {
-    Local
-        .timestamp_opt(epoch, 0)
-        .single()
-        .map(|dt| dt.format("%a %b %-d").to_string())
-        .unwrap_or_else(|| "-".into())
-}
-
-fn day_key(epoch: i64) -> String {
-    Local
-        .timestamp_opt(epoch, 0)
-        .single()
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_default()
+/// The home's day, whatever zone the reader is in.
+fn fmt_day(epoch: i64, tz: &str) -> String {
+    format!("{} {}", format_wday_short(epoch, tz), format_md(epoch, tz))
 }
 
 /// Collapse the raw decision log (the engine re-evaluates many times a day,
 /// so a single day can hold dozens of identical entries) to one row per
-/// calendar day: the latest decision that day, plus how many evaluations it
-/// represents. Input is newest-first; output preserves that order.
-fn group_by_day(decisions: Vec<DecisionRecord>) -> Vec<(DecisionRecord, usize)> {
+/// calendar day of the home: the latest decision that day, plus how many
+/// evaluations it represents. Input is newest-first; output preserves that order.
+fn group_by_day(decisions: Vec<DecisionRecord>, tz: &str) -> Vec<(DecisionRecord, usize)> {
     use std::collections::HashMap;
     let mut counts: HashMap<String, usize> = HashMap::new();
     for d in &decisions {
-        *counts.entry(day_key(d.epoch)).or_insert(0) += 1;
+        *counts.entry(day_key_in_tz(d.epoch, tz)).or_insert(0) += 1;
     }
     let mut seen: HashMap<String, ()> = HashMap::new();
     let mut out = Vec::new();
     for d in decisions {
-        let k = day_key(d.epoch);
+        let k = day_key_in_tz(d.epoch, tz);
         if seen.insert(k.clone(), ()).is_none() {
             let n = *counts.get(&k).unwrap_or(&1);
             out.push((d, n));
@@ -70,6 +59,7 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let history_error = RwSignal::new(false);
     let history_loading = RwSignal::new(true);
     let history_retry = RwSignal::new(0_u32);
+    let timezone = Memo::new(move |_| snap.with(|s| s.timezone.clone()));
     // Per-device unit preference; the ladder's per-rule detail + margin re-render
     // unit-aware from the structured RuleEval (P2 units architecture).
     let prefs = use_unit_prefs();
@@ -168,11 +158,12 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                 <p>"No recorded decisions in the last 30 days."</p>
                             </Show>
                             {move || {
-                                group_by_day(decisions.get()).into_iter().map(|(d, n)| {
+                                let tz = timezone.get();
+                                group_by_day(decisions.get(), &tz).into_iter().map(|(d, n)| {
                                     let ep = d.epoch;
                                     let tok = verdict_token(&d.verdict);
                                     let lab = verdict_label(&d.verdict);
-                                    let day = fmt_day(d.epoch);
+                                    let day = fmt_day(d.epoch, &tz);
                                     let reason = if d.reason.is_empty() { "No reason recorded".to_string() } else { plain_watering_reason(&d.reason) };
                                     view! {
                                         <button
@@ -206,7 +197,7 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                     Some(ep) => {
                                         let rec = decisions.get().into_iter().find(|d| d.epoch == ep);
                                         match rec.and_then(|d| d.trace) {
-                                            Some(trace) => view! { <TraceView trace prefs heading=format!("Recorded decision · {}", fmt_day(ep))/> }.into_any(),
+                                            Some(trace) => view! { <TraceView trace prefs heading=format!("Recorded decision · {}", fmt_day(ep, &timezone.get()))/> }.into_any(),
                                             None => view! { <div class="rulelab-empty">"Rule details were not recorded for this decision."</div> }.into_any(),
                                         }
                                     }
@@ -633,5 +624,34 @@ fn BuiltinGateManager() -> impl IntoView {
                 on_confirm=do_disable
             />
         </div>
+    }
+}
+
+#[cfg(all(test, feature = "ssr", not(feature = "hydrate")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn past_decisions_are_listed_by_the_homes_days() {
+        let record = |epoch: i64| -> DecisionRecord {
+            serde_json::from_value(serde_json::json!({
+                "epoch": epoch, "verdict": "skip", "reason": "",
+            }))
+            .unwrap()
+        };
+        // 28 June 2026 at 14:05 and 22:05 in New York; the later one is
+        // already 29 June in London.
+        let (noon, night) = (1_782_669_900, 1_782_669_900 + 8 * 3600);
+        let days = |tz| {
+            group_by_day(vec![record(night), record(noon)], tz)
+                .into_iter()
+                .map(|(d, n)| (fmt_day(d.epoch, tz), n))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(days("America/New_York"), [("Sun Jun 28".to_string(), 2)]);
+        assert_eq!(
+            days("Europe/London"),
+            [("Mon Jun 29".to_string(), 1), ("Sun Jun 28".to_string(), 1)]
+        );
     }
 }

@@ -32,9 +32,11 @@ pub mod diagnostics;
 pub mod docs;
 pub mod explain;
 pub mod failure;
+pub mod first_frame;
 pub mod forecast;
 pub mod gates_catalog;
 pub mod history;
+pub mod install_facts;
 pub mod model;
 pub mod notification_preferences;
 pub mod radar_catalog;
@@ -137,8 +139,11 @@ pub mod zones;
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
     use crate::app::App;
-    console_error_panic_hook::set_once();
+    #[cfg(not(feature = "ssr"))]
+    first_frame::guard_start();
     leptos::mount::hydrate_body(App);
+    #[cfg(not(feature = "ssr"))]
+    timefmt::page_started();
     register_service_worker();
 }
 

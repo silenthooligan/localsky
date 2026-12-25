@@ -312,6 +312,15 @@ pub fn ControllerEditorPanel(
     /// Absent means the table renders no Apply and is not offered.
     #[prop(optional)]
     on_bind_zones: Option<Callback<Vec<ZoneBind>>>,
+    /// Why the last save did not happen, and why the last bind did not. The
+    /// caller writes the server's reasons here; the form's own checks use the
+    /// same two lines (parity with SourceEditorPanel).
+    #[prop(optional)]
+    problem: Option<RwSignal<String>>,
+    #[prop(optional)] bind_problem: Option<RwSignal<String>>,
+    /// The caller is storing the entry.
+    #[prop(into, optional)]
+    saving: Signal<bool>,
 ) -> impl IntoView {
     let editing = existing.is_some();
     let seed_id = existing
@@ -364,14 +373,14 @@ pub fn ControllerEditorPanel(
     let default_flag = RwSignal::new(seed_default);
     let enabled = RwSignal::new(seed_enabled);
     let config_text = RwSignal::new(seed_config);
-    let error = RwSignal::new(String::new());
+    let error = problem.unwrap_or_else(|| RwSignal::new(String::new()));
     let scan_msg = RwSignal::new(String::new());
     // The last scan's zones, and the LocalSky zone chosen for each. This is
     // what issue #8's reporter had no way to express: he scanned seven zones
     // and the editor gave him nowhere to say which was which.
     // (station_id, vendor name, chosen slug; empty slug = leave unbound).
     let scanned: RwSignal<Vec<(String, String, String)>> = RwSignal::new(Vec::new());
-    let bind_msg = RwSignal::new(String::new());
+    let bind_msg = bind_problem.unwrap_or_else(|| RwSignal::new(String::new()));
     // Whether this mount can write bindings at all (a saved controller in a
     // page that threaded the callback), vs. whether there is anything to
     // bind TO. The two reasons the table cannot act read differently, so
@@ -707,9 +716,9 @@ pub fn ControllerEditorPanel(
                                             }));
                                             return;
                                         }
+                                        bind_msg.set(String::new());
                                         if let Some(cb) = on_bind_zones {
                                             cb.run(binds);
-                                            bind_msg.set(String::new());
                                         }
                                     })
                                 >
@@ -719,7 +728,7 @@ pub fn ControllerEditorPanel(
                         })}
                         {move || {
                             let m = bind_msg.get();
-                            (!m.is_empty()).then(|| view! { <p class="sensors-section__hint">{m}</p> })
+                            (!m.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{m}</p> })
                         }}
                     </Panel>
                 })
@@ -751,7 +760,7 @@ pub fn ControllerEditorPanel(
             }}
             {move || {
                 let e = error.get();
-                (!e.is_empty()).then(|| view! { <p class="source-editor__error">{e}</p> })
+                (!e.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{e}</p> })
             }}
 
             <div class="settings-form-actions">
@@ -765,7 +774,7 @@ pub fn ControllerEditorPanel(
                 >
                     "Scan zones"
                 </Button>
-                <Button variant="primary" on_click=Callback::new(on_save)>
+                <Button variant="primary" loading=saving on_click=Callback::new(on_save)>
                     {if editing { "Save controller changes" } else { "Add controller" }}
                 </Button>
             </div>

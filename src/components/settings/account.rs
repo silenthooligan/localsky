@@ -9,6 +9,7 @@
 
 use leptos::prelude::*;
 
+use super::page::SettingsPage;
 use crate::components::settings_ui::SettingsResult;
 use crate::components::ui::{
     Button, ConfirmSheet, FormField, Icon, Panel, SecretInput, SkeletonRows,
@@ -241,49 +242,34 @@ pub fn SettingsAccount() -> impl IntoView {
     });
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Account & API tokens"</h1>
-                <p class="settings-page__subtitle">
-                    "The owner account protects the UI and API. Integrations (the Home "
-                    "Assistant add-on, scripts) authenticate with API tokens sent as "
-                    <code>"Authorization: Bearer"</code>"."
-                </p>
-            </header>
-
+        <SettingsPage title="Account & API tokens" intro="Who can sign in, and the keys other programs use.">
             {move || match status.get() {
                 None => view! { <SkeletonRows count=3/> }.into_any(),
                 Some(st) => {
                     let setup_complete = st.get("setup_complete").and_then(|b| b.as_bool()) == Some(true);
                     if !setup_complete {
                         view! {
-                            <Panel title="Protect this LocalSky".to_string()>
-                                <p class="sensors-section__hint">
-                                    "No account exists yet, so the instance is open to anyone who can "
-                                    "reach it. Create the owner account to require sign-in. (Skip this "
-                                    "if a reverse proxy already guards access.)"
+                            <Panel title="Protect this LocalSky">
+                                <p class="settings-note">
+                                    "Anyone who can reach LocalSky can use it until there is an owner account. Skip this if a reverse proxy already asks for a login."
                                 </p>
                                 <FormField
-                                    label="Username".to_string()
-                                    helptext="".to_string()
-                                    error=Signal::derive(|| None::<String>)
+                                    label="Username"
                                 >
                                     <input type="text" class="ui-input" autocomplete="username"
                                         prop:value=move || username.get()
                                         on:input=move |ev| username.set(event_target_value(&ev))/>
                                 </FormField>
                                 <FormField
-                                    label="Password".to_string()
-                                    helptext="8+ characters.".to_string()
-                                    error=Signal::derive(|| None::<String>)
+                                    label="Password"
+                                    helptext="At least 8 characters."
                                 >
                                     <SecretInput
                                         value=password
                                         autocomplete="new-password"
                                         on_input=Callback::new(move |v: String| password.set(v))/>
                                 </FormField>
-                                <div class="settings-form-actions" class:u-justify-start=true>
+                                <div class="settings-actions">
                                     <Button
                                         variant="primary"
                                         loading=Signal::derive(move || busy.get())
@@ -301,7 +287,7 @@ pub fn SettingsAccount() -> impl IntoView {
                             .map(|u| format!("Signed in as {u}"))
                             .unwrap_or_else(|| "Login required on this instance".to_string());
                         view! {
-                            <Panel title="Owner".to_string()>
+                            <Panel title="Owner">
                                 <div class="account-row">
                                     <span class="account-row__who">
                                         <Icon name="check" size=16/>
@@ -315,7 +301,10 @@ pub fn SettingsAccount() -> impl IntoView {
                 }
             }}
 
-            <Panel title="API tokens".to_string()>
+            <Panel title="API tokens">
+                <p class="settings-note">
+                    "Home Assistant and scripts send a token as " <code>"Authorization: Bearer"</code> "."
+                </p>
                 {move || revealed.get().map(|tok| view! {
                     <div class="token-reveal" role="status">
                         <p class="token-reveal__note">
@@ -342,7 +331,7 @@ pub fn SettingsAccount() -> impl IntoView {
                         let list = tokens.get();
                         if list.is_empty() {
                             return view! {
-                                <li class="sensors-section__hint">"No tokens yet. Home Assistant needs one to connect when login is required."</li>
+                                <li class="settings-note">"No tokens yet. Home Assistant needs one once there is an owner account."</li>
                             }.into_any();
                         }
                         list.into_iter().map(|t| {
@@ -350,14 +339,11 @@ pub fn SettingsAccount() -> impl IntoView {
                             let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("?").to_string();
                             let last = t.get("last_used_at").and_then(|v| v.as_i64());
                             let last_label = match last {
-                                Some(epoch) if epoch > 0 => {
-                                    use chrono::TimeZone;
-                                    chrono::Local
-                                        .timestamp_opt(epoch, 0)
-                                        .single()
-                                        .map(|d| format!("last used {}", d.format("%b %-d, %-I:%M %p")))
-                                        .unwrap_or_else(|| "used".into())
-                                }
+                                Some(epoch) if epoch > 0 => format!(
+                                    "last used {}, {}",
+                                    crate::timefmt::format_md(epoch, ""),
+                                    crate::timefmt::format_hm(epoch, "")
+                                ),
                                 _ => "never used".into(),
                             };
                             view! {
@@ -392,6 +378,6 @@ pub fn SettingsAccount() -> impl IntoView {
                 danger=true
                 on_confirm=do_revoke
             />
-        </div>
+        </SettingsPage>
     }
 }

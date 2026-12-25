@@ -17,7 +17,7 @@ use crate::components::ui::{Button, LineChart, Series, Sparkline, StatTile};
 use crate::components::units_fmt::{fmt_rain_amount, use_unit_prefs};
 mod daily;
 mod pages;
-use crate::history::types::{HistoryWindow, RunRecord};
+use crate::history::types::{HistoryWindow, RunRecord, EXPORT_MAX_DAYS};
 #[cfg(feature = "hydrate")]
 use crate::model::IrrigationSnapshot;
 use crate::reason_render::plain_watering_reason;
@@ -247,6 +247,25 @@ fn month_bounds(y: i32, m: u32, tz: &str) -> (i64, i64) {
     (month_start_in_tz(y, m, tz), month_start_in_tz(ny, nm, tz))
 }
 
+/// How many days back the run log's choice reaches, seen at `now`: a month
+/// from its first day, else the range. 0 is everything.
+fn runlog_reach(log: i64, month: Option<(i32, u32)>, tz: &str, now: i64) -> i64 {
+    match month {
+        Some((y, m)) => {
+            let (start, _) = month_bounds(y, m, tz);
+            ((now - start) / 86_400 + 2).max(1)
+        }
+        None => log,
+    }
+}
+
+/// The CSV of the range the run log shows.
+fn export_path(reach: i64) -> String {
+    let most = i64::from(EXPORT_MAX_DAYS);
+    let days = if reach == 0 { most } else { reach.min(most) };
+    format!("/api/v1/irrigation/export?format=csv&days={days}")
+}
+
 /// Local midnight on the first of a month in `tz`. Probes from noon UTC on
 /// the first, which lands inside the local first everywhere from UTC-11
 /// to UTC+11, and corrects by a day for the zones past that.
@@ -277,8 +296,7 @@ fn month_start_in_tz(y: i32, m: u32, tz: &str) -> i64 {
 #[cfg(feature = "hydrate")]
 fn month_options(tz: &str) -> Vec<(i32, u32, String)> {
     use chrono::Datelike;
-    let today = crate::timefmt::day_in_tz(crate::timefmt::now_epoch(), tz)
-        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let today = crate::timefmt::today_in_tz(tz);
     let (mut y, mut m) = (today.year(), today.month());
     let mut out = Vec::with_capacity(24);
     for _ in 0..24 {
@@ -425,8 +443,7 @@ fn cal_weeks(b: &[f64], max: f64, tz: &str) -> impl IntoView {
     let now_epoch = crate::timefmt::now_epoch();
     // Today in the DEPLOYMENT timezone, so the grid's geometry and the
     // cells' hover titles agree with the buckets on which day is which.
-    let today =
-        crate::timefmt::day_in_tz(now_epoch, tz).unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let today = crate::timefmt::today_in_tz(tz);
     // The first rendered bucket (index 0) is the oldest day in the window.
     let first = today.checked_sub_days(chrono::Days::new((n.saturating_sub(1)) as u64));
 
@@ -711,6 +728,13 @@ pub fn HistoryPage() -> impl IntoView {
     // timefmt treats as browser-local (hydrate) / UTC (ssr) -- the prior
     // behavior, so no SSR/first-paint mismatch.
     let tz = RwSignal::new(String::new());
+    // The run log and Download CSV cover the same range. Only a month's first
+    // day depends on the time zone.
+    let reach = move || {
+        let month = runlog_month.get();
+        let zone = month.map(|_| tz.get()).unwrap_or_default();
+        runlog_reach(runlog_days.get(), month, &zone, crate::timefmt::now_epoch())
+    };
 
     #[cfg(feature = "hydrate")]
     {
@@ -781,15 +805,7 @@ pub fn HistoryPage() -> impl IntoView {
             });
         });
         Effect::new(move |_| {
-            let sel = runlog_days.get();
-            let fetch_days: i64 = match runlog_month.get() {
-                Some((y, m)) => {
-                    let (start, _) = month_bounds(y, m, &tz.get());
-                    ((chrono::Utc::now().timestamp() - start) / 86_400 + 2).max(1)
-                }
-                None if sel == 0 => 0,
-                None => sel,
-            };
+            let fetch_days = reach();
             let request = runlog_generation.get_untracked() + 1;
             runlog_generation.set(request);
             runlog_loaded.set(false);
@@ -830,15 +846,17 @@ pub fn HistoryPage() -> impl IntoView {
                 </div>
                 <div class="hist-page__tools">
                     <Button variant="ghost" icon="print" on_click=Callback::new(move |_| print_page(printing))>"Print"</Button>
-                    // Portable export. The attachment header makes it a
-                    // download; the endpoint defaults to the full year.
-                    <Button
-                        variant="ghost"
-                        icon="download"
-                        href=crate::base::url("/api/v1/irrigation/export?format=csv")
-                    >
-                        "Download CSV"
-                    </Button>
+                    // Portable export of the range chosen below. The
+                    // attachment header makes it a download.
+                    {move || view! {
+                        <Button
+                            variant="ghost"
+                            icon="download"
+                            href=crate::base::url(&export_path(reach()))
+                        >
+                            "Download CSV"
+                        </Button>
+                    }}
                 </div>
             </header>
 
@@ -928,7 +946,7 @@ pub fn HistoryPage() -> impl IntoView {
                             if sel == 0 {
                                 runlog_window.get().runs
                             } else {
-                                let cutoff = chrono::Utc::now().timestamp() - sel * 86_400;
+                                let cutoff = crate::timefmt::now_epoch() - sel * 86_400;
                                 runlog_window.get().runs.into_iter()
                                     .filter(|r| r.start_epoch >= cutoff)
                                     .collect()
@@ -1336,6 +1354,21 @@ mod tz_bucket_tests {
             );
             assert_eq!(run_log_days(&runs, tz).len(), 1);
         }
+    }
+
+    #[test]
+    fn the_csv_covers_the_range_the_run_log_shows() {
+        let now = 1_781_524_800; // 15 June 2026, 12:00 UTC
+        let path = |log, month| export_path(runlog_reach(log, month, "Australia/Sydney", now));
+        let days = |n: u32| format!("/api/v1/irrigation/export?format=csv&days={n}");
+        for log in [7, 30, 90] {
+            assert_eq!(path(i64::from(log), None), days(log));
+        }
+        // All, and a month from before the route's reach, ask for the most.
+        assert_eq!(path(0, None), days(EXPORT_MAX_DAYS));
+        assert_eq!(path(0, Some((2012, 1))), days(EXPORT_MAX_DAYS));
+        // May began 45 days ago: the file starts on or before its first day.
+        assert_eq!(path(0, Some((2026, 5))), days(47));
     }
 
     #[test]

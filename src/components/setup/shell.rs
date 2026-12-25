@@ -446,7 +446,7 @@ mod vocabulary_tests {
             let src = std::fs::read_to_string(&path).unwrap();
             // Strings a person reads: comments, tests and request URLs
             // ("/api/wizard/draft" is code, not copy) may say what they like.
-            let prose = src.split("#[cfg(test)]").next().unwrap_or("");
+            let prose = crate::engine::clock::without_tests(&src);
             for (n, line) in prose.lines().enumerate() {
                 let t = line.trim_start();
                 if t.starts_with("//") || line.contains("\"/api/") {

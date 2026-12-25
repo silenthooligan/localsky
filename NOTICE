@@ -31,6 +31,8 @@ This product uses (but does not redistribute the source of):
 
   * Open-Meteo (https://open-meteo.com/) for forecast data.
   * RainViewer (https://www.rainviewer.com/api.html) for radar tiles.
+  * The Bureau of Meteorology (https://www.bom.gov.au/) for radar pictures
+    around homes in Australia, for the installation's own use.
   * CARTO basemap tiles (https://carto.com/basemaps/) under the radar map.
 
 This product redistributes (vendored, license header retained):

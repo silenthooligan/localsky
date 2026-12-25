@@ -17,8 +17,9 @@
 
 use leptos::prelude::*;
 
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, FormField, HelpHint, Panel, SegmentedControl, SkeletonRows};
+use super::page::{FormDraft, SettingsPage};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{FormField, Panel, SegmentedControl, SkeletonRows};
 
 #[component]
 pub fn SettingsUnits() -> impl IntoView {
@@ -47,9 +48,7 @@ pub fn SettingsUnits() -> impl IntoView {
     // re-run the household fetch.
     let load_error: RwSignal<Option<String>> = RwSignal::new(None);
     let load_retry = RwSignal::new(0u32);
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+    let form = FormDraft::new(move || household.get());
 
     // Transient "Saved on this device" confirmation. The per-device units have
     // no Save button (they persist to localStorage on every change), so this
@@ -105,6 +104,7 @@ pub fn SettingsUnits() -> impl IntoView {
                 match fetch_household().await {
                     Ok(h) => {
                         household.set(h);
+                        form.loaded();
                         household_loaded.set(true);
                         load_error.set(None);
                     }
@@ -136,6 +136,7 @@ pub fn SettingsUnits() -> impl IntoView {
                 if let Some(win) = web_sys::window() {
                     if let Ok(Some(storage)) = win.local_storage() {
                         let _ = storage.set_item("time_clock", &val);
+                        crate::components::units_fmt::remember_units();
                     }
                 }
                 crate::timefmt::set_clock_12h(val == "12h");
@@ -148,6 +149,7 @@ pub fn SettingsUnits() -> impl IntoView {
                 if let Some(win) = web_sys::window() {
                     if let Ok(Some(storage)) = win.local_storage() {
                         let _ = storage.set_item(key, &val);
+                        crate::components::units_fmt::remember_units();
                     }
                 }
                 // Flash the "Saved on this device" line on real edits only:
@@ -195,6 +197,7 @@ pub fn SettingsUnits() -> impl IntoView {
                         // Effects re-write the six keys.
                         let _ = storage.set_item("units_system", &system.get_untracked());
                     }
+                    crate::components::units_fmt::remember_units();
                 }
             }
         });
@@ -211,6 +214,7 @@ pub fn SettingsUnits() -> impl IntoView {
             if let Some(win) = web_sys::window() {
                 if let Ok(Some(storage)) = win.local_storage() {
                     let _ = storage.set_item("units_system", &sys);
+                    crate::components::units_fmt::remember_units();
                 }
             }
         });
@@ -237,38 +241,10 @@ pub fn SettingsUnits() -> impl IntoView {
     });
 
     // Save the household default to /api/config.
-    let on_save_household = move |_| {
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        let units = household.get();
+    let on_save_household = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                match patch_household(units).await {
-                    Ok(()) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = units;
-        }
-    };
+        form.save(patch_household);
+    });
 
     let show_device = move || scope.get() == "device";
     let show_custom = move || scope.get() == "device" && system.get() == "custom";
@@ -280,21 +256,12 @@ pub fn SettingsUnits() -> impl IntoView {
     };
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Units"<HelpHint topic="units"/></h1>
-                <p class="settings-page__subtitle">
-                    "Display only; engine math runs in metric internally and "
-                    "converts at the boundary. Two independent save models on this "
-                    "screen: the household default is shared across the deployment "
-                    "and needs an explicit Save (it travels on the snapshot); "
-                    "per-device units live in this browser only and persist the "
-                    "moment you pick them, with no Save button."
-                </p>
-            </header>
-
-            <Panel title="Applies to".to_string()>
+        <SettingsPage
+            title="Units"
+            help="units"
+            intro="The units and the clock LocalSky shows you."
+        >
+            <Panel title="Applies to">
                 <SegmentedControl
                     value=scope
                     options=vec![
@@ -303,23 +270,19 @@ pub fn SettingsUnits() -> impl IntoView {
                     ]
                     aria_label="Units scope".to_string()
                 />
-                <p class="sensors-section__hint">
+                <p class="form-effect">
                     {move || if scope.get() == "household" {
                         format!("This device follows the household default: {}.", household_label())
                     } else {
-                        format!("The units below apply to this browser/device only; every other device keeps following the household default ({}).", household_label())
+                        "This device shows its own units; the others keep the household default.".to_string()
                     }}
                 </p>
             </Panel>
 
-            <Panel title="Clock".to_string()>
-                <p class="sensors-section__hint">
-                    "How times read on this device. Applies to this browser only and takes effect on the next refresh of each page."
-                </p>
+            <Panel title="Clock">
                 <FormField
-                    label="Clock".to_string()
-                    helptext="24-hour (05:30) or 12-hour (5:30 AM).".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Times on this device"
+                    helptext="A page that is open changes when it is next loaded."
                 >
                     <SegmentedControl
                         value=clock
@@ -332,12 +295,7 @@ pub fn SettingsUnits() -> impl IntoView {
                 </FormField>
             </Panel>
 
-            <Panel title="Household default".to_string() help_topic="units">
-                <p class="sensors-section__hint">
-                    "Per-deployment. Stored in /data/localsky.toml; carried on "
-                    "the irrigation snapshot so every device that follows the "
-                    "household updates on the next tick."
-                </p>
+            <Panel title="Household default">
                 // A failed household GET replaces the household form with a Retry
                 // banner rather than the "imperial" default a Save would write over
                 // the real deployment default.
@@ -345,11 +303,7 @@ pub fn SettingsUnits() -> impl IntoView {
                     when=move || load_error.get().is_none()
                     fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
                 >
-                <FormField
-                    label="System".to_string()
-                    helptext="".to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
+                <FormField label="Units" helptext="A device that shows its own units keeps them.">
                     <SegmentedControl
                         value=household
                         options=vec![
@@ -359,16 +313,6 @@ pub fn SettingsUnits() -> impl IntoView {
                         aria_label="Household unit system".to_string()
                     />
                 </FormField>
-                <div class="settings-actions">
-                    <Button
-                        variant="primary"
-                        disabled=Signal::derive(move || saving.get())
-                        on_click=Callback::new(on_save_household)
-                    >
-                        {move || if saving.get() { "Saving…" } else { "Save household default" }}
-                    </Button>
-                </div>
-                <SettingsResult result_msg=result_msg result_ok=result_ok/>
                 <Show when=move || !household_loaded.get()>
                     <SkeletonRows count=2/>
                 </Show>
@@ -376,24 +320,14 @@ pub fn SettingsUnits() -> impl IntoView {
             </Panel>
 
             <Show when=show_device>
-                <Panel title="This device only".to_string()>
-                    <p class="sensors-section__hint">
-                        "Saved in this browser only, the instant you pick (no Save "
-                        "button). Pick a system, or \"Custom\" to set each measurement "
-                        "individually. The household default and your other devices are "
-                        "not affected."
-                    </p>
-                    <FormField
-                        label="System".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                <Panel title="This device only">
+                    <FormField label="Units on this device" helptext="Kept as soon as you pick.">
                         <SegmentedControl
                             value=system
                             options=vec![
                                 ("imperial".into(), "Imperial".into()),
                                 ("metric".into(), "Metric".into()),
-                                ("custom".into(), "Custom (per field, this device)".into()),
+                                ("custom".into(), "Custom".into()),
                             ]
                             aria_label="Device unit system".to_string()
                         />
@@ -411,15 +345,8 @@ pub fn SettingsUnits() -> impl IntoView {
             </Show>
 
             <Show when=show_custom>
-                <Panel title="Per-field overrides".to_string()>
-                    <p class="sensors-section__hint">
-                        "Each measurement individually, on this device only."
-                    </p>
-                    <FormField
-                        label="Temperature".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                <Panel title="Each measurement on this device">
+                    <FormField label="Temperature">
                         <SegmentedControl
                             value=temp_unit
                             options=vec![
@@ -430,11 +357,7 @@ pub fn SettingsUnits() -> impl IntoView {
                         />
                     </FormField>
 
-                    <FormField
-                        label="Rainfall".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                    <FormField label="Rainfall">
                         <SegmentedControl
                             value=rain_unit
                             options=vec![
@@ -445,11 +368,7 @@ pub fn SettingsUnits() -> impl IntoView {
                         />
                     </FormField>
 
-                    <FormField
-                        label="Wind speed".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                    <FormField label="Wind speed">
                         <SegmentedControl
                             value=wind_unit
                             options=vec![
@@ -460,11 +379,7 @@ pub fn SettingsUnits() -> impl IntoView {
                         />
                     </FormField>
 
-                    <FormField
-                        label="Pressure".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                    <FormField label="Pressure">
                         <SegmentedControl
                             value=pressure_unit
                             options=vec![
@@ -475,11 +390,7 @@ pub fn SettingsUnits() -> impl IntoView {
                         />
                     </FormField>
 
-                    <FormField
-                        label="Distance".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                    <FormField label="Distance">
                         <SegmentedControl
                             value=distance_unit
                             options=vec![
@@ -490,11 +401,7 @@ pub fn SettingsUnits() -> impl IntoView {
                         />
                     </FormField>
 
-                    <FormField
-                        label="Zone area".to_string()
-                        helptext="".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
+                    <FormField label="Zone area">
                         <SegmentedControl
                             value=area_unit
                             options=vec![
@@ -506,7 +413,8 @@ pub fn SettingsUnits() -> impl IntoView {
                     </FormField>
                 </Panel>
             </Show>
-        </div>
+            {form.bar(on_save_household, move |units| household.set(units))}
+        </SettingsPage>
     }
 }
 
@@ -543,7 +451,7 @@ async fn fetch_household() -> Result<String, String> {
 /// came back. Units hot-reload (they travel on the snapshot), so the PUT's
 /// restart reasons are not surfaced.
 #[cfg(feature = "hydrate")]
-async fn patch_household(units: String) -> Result<(), String> {
+async fn patch_household(units: String) -> Result<&'static str, String> {
     use crate::components::config_client::{get_config, put_config};
     let mut cfg = get_config().await?;
     if let Some(dep) = cfg.get_mut("deployment") {
@@ -552,7 +460,7 @@ async fn patch_household(units: String) -> Result<(), String> {
             obj.insert("units".into(), serde_json::json!(units));
         }
     }
-    put_config(&cfg).await.map(|_| ())
+    put_config(&cfg).await.map(|_| crate::voice::SAVED_LIVE)
 }
 
 #[cfg(test)]

@@ -1,11 +1,14 @@
-// "Send test notification" for one shared channel (ntfy or Slack): the
-// button, the reason beside it while it cannot be used, and the result on a
-// line of its own directly below. The words of a failure come from the server
-// (api::notifications); this file decides only where they go.
+// "Send test notification" for one shared channel (ntfy or Slack) or for this
+// device: the button, the reason beside it while it cannot be used, and the
+// result on a line of its own directly below. The words of a failure come from
+// the server (api::notifications, push::api); this file decides only where they
+// go.
 
 use leptos::prelude::*;
 
 use crate::components::ui::{Button, Icon};
+#[cfg(feature = "hydrate")]
+use crate::push_client::{bounded, this_device};
 
 /// How the browser holds a stored secret: GET /api/config shows this in its
 /// place, and the server puts the stored value back.
@@ -64,6 +67,17 @@ struct FailedTest {
     certificate_guide: bool,
 }
 
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+impl FailedTest {
+    fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            code: None,
+            certificate_guide: false,
+        }
+    }
+}
+
 /// Read an answer that is not a success.
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 fn unsent(status: u16, body: &str) -> Answer {
@@ -76,7 +90,7 @@ fn unsent(status: u16, body: &str) -> Answer {
     }
 }
 
-/// Read a failure. The test route words its own failures in
+/// Read a failure. The test routes word their own failures in
 /// `detail`; anything else (signed out, the read-only demo, a proxy's page)
 /// reads the way it does on every settings page.
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
@@ -84,11 +98,7 @@ fn failed_test(status: u16, body: &str) -> FailedTest {
     let answer = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
     let failure = &answer["diagnostic"]["failure"];
     match (status, answer["detail"].as_str()) {
-        (400, Some(detail)) => FailedTest {
-            text: detail.to_string(),
-            code: None,
-            certificate_guide: false,
-        },
+        (400 | 404 | 503, Some(detail)) => FailedTest::plain(detail),
         (502, Some(detail)) if answer["error"] == "notification_test_failed" => {
             let code = failure["code"].as_str();
             let reason = failure["tls_reason"].as_str();
@@ -102,18 +112,16 @@ fn failed_test(status: u16, body: &str) -> FailedTest {
                     || reason == Some("unknown_issuer"),
             }
         }
-        _ => FailedTest {
-            text: crate::components::settings_ui::load_error_message(status, body),
-            code: None,
-            certificate_guide: false,
-        },
+        _ => FailedTest::plain(crate::components::settings_ui::load_error_message(
+            status, body,
+        )),
     }
 }
 
 #[cfg(feature = "hydrate")]
-async fn send_test(body: &serde_json::Value) -> Answer {
+async fn send_test(route: &str, body: &serde_json::Value) -> Answer {
     use gloo_net::http::Request;
-    let response = match Request::post("/api/v1/notifications/test").json(body) {
+    let response = match Request::post(route).json(body) {
         Ok(request) => request.send().await.ok(),
         Err(_) => None,
     };
@@ -161,9 +169,9 @@ async fn return_focus(id: &str) {
 
 #[component]
 pub fn NotificationTest(
-    /// The channel as the API names it: "ntfy" or "slack".
+    /// The channel as the API names it, "ntfy" or "slack", or "device".
     channel: &'static str,
-    /// The app the user looks in: "ntfy" or "Slack".
+    /// Where the user looks: "ntfy", "Slack" or this device's notifications.
     app: &'static str,
     /// Why the test cannot run yet; None enables the button.
     #[prop(into)]
@@ -171,8 +179,10 @@ pub fn NotificationTest(
     /// Bumped with every edit of this channel's fields: a result describes
     /// the values it was sent with, so an edit clears it.
     edits: RwSignal<u32>,
-    /// The request body, from the fields as they are now.
-    payload: Callback<(), serde_json::Value>,
+    /// The request body, from the fields as they are now. Without it the test
+    /// goes to this device, and the browser names the subscription.
+    #[prop(optional)]
+    payload: Option<Callback<(), serde_json::Value>>,
 ) -> impl IntoView {
     let sending = RwSignal::new(false);
     let result = RwSignal::new(None::<Answer>);
@@ -193,11 +203,21 @@ pub fn NotificationTest(
         result.set(None);
         #[cfg(feature = "hydrate")]
         {
-            let body = payload.run(());
+            let body = payload.map(|payload| payload.run(()));
             let sent_with = edits.get_untracked();
             let button_id = button_id.clone();
             leptos::task::spawn_local(async move {
-                let answer = send_test(&body).await;
+                let answer = match body {
+                    Some(body) => send_test("/api/v1/notifications/test", &body).await,
+                    None => match bounded(this_device()).await {
+                        Ok(Some(device)) => send_test("/api/v1/push/test", &device).await,
+                        Ok(None) => Answer::Failed(FailedTest::plain(
+                            "This browser is not connected any more, so nothing was sent. \
+                             Press Disconnect, then connect this device again.",
+                        )),
+                        Err(problem) => Answer::Failed(FailedTest::plain(problem)),
+                    },
+                };
                 let _ = sending.try_set(false);
                 if edits.try_get_untracked() == Some(sent_with) {
                     let _ = result.try_set(Some(answer));
@@ -371,6 +391,11 @@ mod tests {
         assert!(!refused.certificate_guide);
         let demo = failed_test(403, r#"{"error":"demo_read_only"}"#);
         assert!(demo.text.contains("read-only"), "{}", demo.text);
+        let unknown = failed_test(
+            404,
+            r#"{"error":"device_not_connected","detail":"Connect."}"#,
+        );
+        assert_eq!(unknown, FailedTest::plain("Connect."));
         assert!(failed_test(502, "<html>").text.contains("502"));
     }
 }

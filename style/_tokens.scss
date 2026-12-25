@@ -4,8 +4,6 @@
 @font-face { font-family: "DM Sans"; src: url("../fonts/dm-sans-bold.ttf") format("truetype"); font-weight: 600 900; font-style: normal; font-display: swap; }
 @font-face { font-family: "Instrument Serif"; src: url("../fonts/instrument-serif-regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
 
-
-
 // brand ramps, the semantic token layer, the z-index ladder
 //
 // Split out of main.scss, which had grown to 11,330 lines.
@@ -288,13 +286,6 @@
   // Subtle white wash used on focused list items + chip tints.
   --surface-soft: rgba(255, 255, 255, 0.04);
   --surface-softer: rgba(255, 255, 255, 0.02);
-
-  --clay-surface: var(--elev-2);
-  --clay-surface-raised: var(--elev-2);
-  --clay-shadow-light: var(--elev-line);
-  --clay-shadow-dark: rgba(0, 0, 0, 0.35);
-  --clay-shadow: var(--shadow-1);
-  --clay-shadow-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.3);
 
   // ─────────────────────────────────────────────────────────────────
   // Brand gradients (reusable across hero, panels, badges)

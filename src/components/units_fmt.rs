@@ -6,19 +6,19 @@
 // temperature, precipitation, wind, pressure, distance, and area
 // surfaces (weather hero, stat tiles, forecast hourly/daily, etc.).
 //
-// SSR and the first hydrate frame always render the imperial default so
-// the DOM trees match; the Effect inside use_unit_prefs then reads
-// localStorage and updates the signal, re-rendering consumers
-// client-side only.
+// The first frame is drawn in the viewer's units: the household's from the
+// snapshot, or this device's own, which a cookie tells the server. The Effect
+// inside use_unit_prefs then reads localStorage, the place the choice is
+// kept, and brings the cookie up to date.
 
 pub use crate::units::{
     c_to_f, f_to_c, in_to_mm, inhg_to_hpa, kph_to_mph, mi_to_km, mm_to_in, mph_to_kph,
 };
 use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
 
 /// Imperial baseline. All-false maps every helper to its imperial branch.
-/// Also the `UnitPrefs::default()`, the SSR / first-hydrate-frame value, and
-/// what `Units::Imperial` expands to.
+/// Also the `UnitPrefs::default()` and what `Units::Imperial` expands to.
 pub const IMPERIAL: UnitPrefs = UnitPrefs {
     temp_c: false,
     rain_mm: false,
@@ -50,7 +50,7 @@ pub fn prefs_from_units(units: crate::model::Units) -> UnitPrefs {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct UnitPrefs {
     /// Show temperatures in Celsius (source values are Fahrenheit).
     pub temp_c: bool,
@@ -70,30 +70,144 @@ pub struct UnitPrefs {
     pub clock_12h: bool,
 }
 
+/// What this device chose for itself in Settings, Units.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct DeviceUnits {
+    /// Its own units; `None` follows the household.
+    pub own: Option<UnitPrefs>,
+    /// The 12-hour clock, a choice of its own.
+    pub twelve_hour: bool,
+}
+
+/// Carries `DeviceUnits` to the server, for the first frame only: `d` and
+/// seven digits for a device with its own units, `h` and the clock otherwise.
+pub const UNITS_COOKIE: &str = "localsky_units";
+
+impl DeviceUnits {
+    pub fn resolve(self, household: crate::model::Units) -> UnitPrefs {
+        UnitPrefs {
+            clock_12h: self.twelve_hour,
+            ..self.own.unwrap_or_else(|| prefs_from_units(household))
+        }
+    }
+
+    pub fn to_cookie(self) -> String {
+        let digit = |on: bool| if on { '1' } else { '0' };
+        let Some(own) = self.own else {
+            return format!("h{}", digit(self.twelve_hour));
+        };
+        [
+            'd',
+            digit(own.temp_c),
+            digit(own.rain_mm),
+            digit(own.wind_metric),
+            digit(own.pressure_metric),
+            digit(own.distance_metric),
+            digit(own.area_metric),
+            digit(self.twelve_hour),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// `None` for anything `to_cookie` does not write.
+    pub fn from_cookie(text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        let kind = chars.next()?;
+        let digits: Vec<bool> = chars
+            .map(|c| match c {
+                '1' => Some(true),
+                '0' => Some(false),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        match (kind, digits.as_slice()) {
+            ('h', &[twelve_hour]) => Some(Self {
+                own: None,
+                twelve_hour,
+            }),
+            (
+                'd',
+                &[temp_c, rain_mm, wind_metric, pressure_metric, distance_metric, area_metric, twelve_hour],
+            ) => Some(Self {
+                own: Some(UnitPrefs {
+                    temp_c,
+                    rain_mm,
+                    wind_metric,
+                    pressure_metric,
+                    distance_metric,
+                    area_metric,
+                    clock_12h: false,
+                }),
+                twelve_hour,
+            }),
+            _ => None,
+        }
+    }
+
+    /// What localStorage holds.
+    #[cfg(feature = "hydrate")]
+    fn stored() -> Option<Self> {
+        let storage = web_sys::window()?.local_storage().ok()??;
+        let read = |k: &str| storage.get_item(k).ok().flatten();
+        let is = |k: &str, v: &str| read(k).as_deref() == Some(v);
+        // Opt-in sentinel: a device that picked imperial / metric / custom in
+        // Settings has its own override. "household" (or an absent/empty key)
+        // means "follow the household default".
+        let opted_in = matches!(
+            read("units_system").as_deref(),
+            Some("imperial") | Some("metric") | Some("custom")
+        );
+        Some(Self {
+            own: opted_in.then(|| UnitPrefs {
+                temp_c: is("units_temp", "c"),
+                rain_mm: is("units_rain", "mm"),
+                wind_metric: is("units_wind", "kph"),
+                pressure_metric: is("units_pressure", "hpa"),
+                distance_metric: is("units_distance", "km"),
+                area_metric: is("units_area", "sqm"),
+                clock_12h: false,
+            }),
+            twelve_hour: is("time_clock", "12h"),
+        })
+    }
+
+    #[cfg(feature = "hydrate")]
+    fn keep_cookie(self) {
+        crate::first_frame::write_cookie(UNITS_COOKIE, &self.to_cookie(), 31_536_000);
+    }
+}
+
+/// Tell the server what this device just chose, for the next page it draws.
+#[cfg(feature = "hydrate")]
+pub fn remember_units() {
+    if let Some(chosen) = DeviceUnits::stored() {
+        chosen.keep_cookie();
+    }
+}
+
+/// The device's choice as last read, from the app root: what a component
+/// starts with, so nothing is drawn in units the viewer did not pick.
+#[derive(Clone, Copy)]
+pub struct ThisDevice(pub StoredValue<DeviceUnits>);
+
 /// Reactive per-device unit preferences. Call once at component scope;
 /// read the returned signal inside render closures so a preference
-/// change (or the post-hydration localStorage load) re-renders.
+/// change re-renders.
 ///
-/// Resolution (in the hydrate Effect ONLY, never at SSR):
-///   1. The device opted into its own override (`units_system` is
-///      `imperial`/`metric`/`custom`) -> read the six per-field keys.
-///   2. Else -> expand the household `Units` from `HouseholdUnits` context
-///      (`Metric -> METRIC`, `Imperial -> IMPERIAL`).
-///   3. Else (no context) -> imperial.
-///
-/// SSR + the first hydrate frame always render the imperial default, so the DOM
-/// trees match (the Effect runs only after hydration). A device on the household
-/// default with the household = Imperial is therefore byte-identical to the
-/// pre-household behavior: no `units_system` key, household reads Imperial,
-/// resolution lands on `IMPERIAL`.
+/// Resolution: the device's own units when it opted into them, else the
+/// household's from `HouseholdUnits`, else (no context) imperial. The first
+/// frame takes both from the page, the same on the server and in the browser;
+/// the Effect then goes by localStorage.
 pub fn use_unit_prefs() -> Signal<UnitPrefs> {
-    let prefs = RwSignal::new(UnitPrefs::default());
-    // Household baseline from app-root context. Provided unconditionally by
-    // `App`, but tolerate its absence (e.g. isolated component tests) by
-    // defaulting to Imperial. Read inside the Effect so SSE-pushed household
-    // changes re-resolve.
-    #[cfg(feature = "hydrate")]
     let household = use_context::<crate::app::HouseholdUnits>();
+    let device = use_context::<ThisDevice>();
+    let start = device.map(|d| d.0.get_value()).unwrap_or_default().resolve(
+        household
+            .map(|h| h.0.get_untracked())
+            .unwrap_or(crate::model::Units::Imperial),
+    );
+    let prefs = RwSignal::new(start);
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         // Track the household signal so a later SSE snapshot (which carries the
@@ -101,39 +215,17 @@ pub fn use_unit_prefs() -> Signal<UnitPrefs> {
         let household_units = household
             .map(|h| h.0.get())
             .unwrap_or(crate::model::Units::Imperial);
-
-        let Some(win) = web_sys::window() else {
+        let Some(stored) = DeviceUnits::stored() else {
             return;
         };
-        let Ok(Some(storage)) = win.local_storage() else {
-            return;
-        };
-        let read = |k: &str| storage.get_item(k).ok().flatten();
-
-        // Opt-in sentinel: a device that picked imperial / metric / custom in
-        // Settings has its own override. "household" (or an absent/empty key)
-        // means "follow the household default" -> expand the household Units.
-        let opted_in = matches!(
-            read("units_system").as_deref(),
-            Some("imperial") | Some("metric") | Some("custom")
-        );
-        // The clock is a per-device choice independent of the unit scope.
-        let clock_12h = read("time_clock").as_deref() == Some("12h");
-        let mut next = if opted_in {
-            UnitPrefs {
-                temp_c: read("units_temp").as_deref() == Some("c"),
-                rain_mm: read("units_rain").as_deref() == Some("mm"),
-                wind_metric: read("units_wind").as_deref() == Some("kph"),
-                pressure_metric: read("units_pressure").as_deref() == Some("hpa"),
-                distance_metric: read("units_distance").as_deref() == Some("km"),
-                area_metric: read("units_area").as_deref() == Some("sqm"),
-                clock_12h,
+        if let Some(device) = device {
+            if device.0.get_value() != stored {
+                device.0.set_value(stored);
+                stored.keep_cookie();
             }
-        } else {
-            prefs_from_units(household_units)
-        };
-        next.clock_12h = clock_12h;
-        crate::timefmt::set_clock_12h(clock_12h);
+        }
+        crate::timefmt::set_clock_12h(stored.twelve_hour);
+        let next = stored.resolve(household_units);
         if next != prefs.get_untracked() {
             prefs.set(next);
         }
@@ -183,6 +275,17 @@ impl Dimension {
             Dimension::Wind => wind_unit(p),
         }
     }
+    /// A stored value as the viewer reads it, with its unit. An inch or a
+    /// degree sign stands at the number, a word after a space.
+    pub fn shown(self, stored: f64, p: UnitPrefs) -> String {
+        let (value, unit) = (self.to_display(stored, p), self.unit(p));
+        let gap = if unit.starts_with(char::is_alphabetic) {
+            " "
+        } else {
+            ""
+        };
+        format!("{value:.*}{gap}{unit}", self.precision(p))
+    }
     /// Digits past the point that keep the stored precision visible.
     pub fn precision(self, p: UnitPrefs) -> usize {
         match self {
@@ -193,13 +296,43 @@ impl Dimension {
     }
 }
 
+/// What a page shows for a reading nobody has reported.
+pub const UNKNOWN: &str = "—";
+
+/// `format` of a value that is there, [`UNKNOWN`] for one that is not. A live
+/// reading nobody reported is NaN, never 0 (`Snapshot::unreported`).
+fn known(value: f64, format: impl FnOnce() -> String) -> String {
+    if value.is_finite() {
+        format()
+    } else {
+        UNKNOWN.into()
+    }
+}
+
+/// A reading without a unit preference: "61%", "412 W/m²", "5.2".
+pub fn fmt_reading(value: f64, digits: usize, unit: &str) -> String {
+    known(value, || format!("{value:.digits$}{unit}"))
+}
+
+/// How far a meter with `full` at its end is filled, percent. Empty for a
+/// reading nobody reported.
+pub fn meter_pct(value: f64, full: f64) -> f64 {
+    if value.is_finite() {
+        (value / full * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
 /// Degree-glyph form without the scale letter: "72°" or "22°".
 pub fn fmt_temp_short(temp_f: f64, p: UnitPrefs) -> String {
-    if p.temp_c {
-        format!("{:.0}°", f_to_c(temp_f))
-    } else {
-        format!("{temp_f:.0}°")
-    }
+    known(temp_f, || {
+        if p.temp_c {
+            format!("{:.0}°", f_to_c(temp_f))
+        } else {
+            format!("{temp_f:.0}°")
+        }
+    })
 }
 
 /// Daily providers may publish only one extreme. A real zero is a reading;
@@ -218,11 +351,13 @@ pub fn optional_temp_value(temp_f: Option<f64>, p: UnitPrefs) -> String {
 
 /// Bare numeric value for StatTile-style value/unit splits.
 pub fn temp_value(temp_f: f64, p: UnitPrefs) -> String {
-    if p.temp_c {
-        format!("{:.0}", f_to_c(temp_f))
-    } else {
-        format!("{temp_f:.0}")
-    }
+    known(temp_f, || {
+        if p.temp_c {
+            format!("{:.0}", f_to_c(temp_f))
+        } else {
+            format!("{temp_f:.0}")
+        }
+    })
 }
 
 pub fn temp_unit(p: UnitPrefs) -> &'static str {
@@ -235,20 +370,24 @@ pub fn temp_unit(p: UnitPrefs) -> &'static str {
 
 /// Rain rate: "0.02in/h" or "0.5mm/h".
 pub fn fmt_rain_rate(in_per_hr: f64, p: UnitPrefs) -> String {
-    if p.rain_mm {
-        format!("{:.1}mm/h", in_to_mm(in_per_hr))
-    } else {
-        format!("{in_per_hr:.2}in/h")
-    }
+    known(in_per_hr, || {
+        if p.rain_mm {
+            format!("{:.1}mm/h", in_to_mm(in_per_hr))
+        } else {
+            format!("{in_per_hr:.2}in/h")
+        }
+    })
 }
 
 /// Rain amount: "0.25\"" or "6.4mm".
 pub fn fmt_rain_amount(inches: f64, p: UnitPrefs) -> String {
-    if p.rain_mm {
-        format!("{:.1}mm", in_to_mm(inches))
-    } else {
-        format!("{inches:.2}\"")
-    }
+    known(inches, || {
+        if p.rain_mm {
+            format!("{:.1}mm", in_to_mm(inches))
+        } else {
+            format!("{inches:.2}\"")
+        }
+    })
 }
 
 /// An absent forecast amount is unknown; a reported dry period remains zero.
@@ -365,11 +504,13 @@ pub fn fmt_rain_rate_mm(mm_per_hr: f64, p: UnitPrefs) -> String {
 
 /// Wind speed (source mph), whole numbers: "8 mph" or "13 km/h".
 pub fn fmt_wind(mph: f64, p: UnitPrefs) -> String {
-    if p.wind_metric {
-        format!("{:.0} km/h", mph_to_kph(mph))
-    } else {
-        format!("{mph:.0} mph")
-    }
+    known(mph, || {
+        if p.wind_metric {
+            format!("{:.0} km/h", mph_to_kph(mph))
+        } else {
+            format!("{mph:.0} mph")
+        }
+    })
 }
 
 /// Missing forecast wind is unknown, while a reported zero is real calm wind.
@@ -397,20 +538,24 @@ pub fn wind_unit(p: UnitPrefs) -> &'static str {
 
 /// Pressure (source inHg): "29.92 inHg" or "1013 hPa".
 pub fn fmt_pressure(inhg: f64, p: UnitPrefs) -> String {
-    if p.pressure_metric {
-        format!("{:.0} hPa", inhg_to_hpa(inhg))
-    } else {
-        format!("{inhg:.2} inHg")
-    }
+    known(inhg, || {
+        if p.pressure_metric {
+            format!("{:.0} hPa", inhg_to_hpa(inhg))
+        } else {
+            format!("{inhg:.2} inHg")
+        }
+    })
 }
 
 /// Bare pressure value for value/unit splits.
 pub fn pressure_value(inhg: f64, p: UnitPrefs) -> String {
-    if p.pressure_metric {
-        format!("{:.0}", inhg_to_hpa(inhg))
-    } else {
-        format!("{inhg:.2}")
-    }
+    known(inhg, || {
+        if p.pressure_metric {
+            format!("{:.0}", inhg_to_hpa(inhg))
+        } else {
+            format!("{inhg:.2}")
+        }
+    })
 }
 
 pub fn pressure_unit(p: UnitPrefs) -> &'static str {
@@ -483,6 +628,42 @@ mod tests {
     use crate::model::Units;
 
     #[test]
+    fn a_device_choice_survives_the_cookie() {
+        let mut some = METRIC;
+        some.wind_metric = false;
+        for own in [None, Some(IMPERIAL), Some(METRIC), Some(some)] {
+            for twelve_hour in [false, true] {
+                let chosen = DeviceUnits {
+                    own: own.map(|own| UnitPrefs {
+                        clock_12h: false,
+                        ..own
+                    }),
+                    twelve_hour,
+                };
+                assert_eq!(DeviceUnits::from_cookie(&chosen.to_cookie()), Some(chosen));
+            }
+        }
+        for junk in ["", "h", "h2", "d1", "d11111111", "x1", "h1 "] {
+            assert_eq!(DeviceUnits::from_cookie(junk), None, "{junk}");
+        }
+    }
+
+    #[test]
+    fn a_device_without_a_choice_follows_the_household() {
+        let clock = DeviceUnits {
+            own: None,
+            twelve_hour: true,
+        };
+        let shown = clock.resolve(Units::Metric);
+        assert!(shown.temp_c && shown.clock_12h);
+        let own = DeviceUnits {
+            own: Some(IMPERIAL),
+            twelve_hour: false,
+        };
+        assert_eq!(own.resolve(Units::Metric), IMPERIAL);
+    }
+
+    #[test]
     fn household_units_expand() {
         // Household resolution baseline: the enum -> UnitPrefs expansion that
         // use_unit_prefs applies when a device has no per-device override.
@@ -550,6 +731,30 @@ mod tests {
     }
 
     #[test]
+    fn a_live_reading_nobody_reported_is_a_dash_and_zero_is_zero() {
+        for prefs in [IMPERIAL, METRIC] {
+            for shown in [
+                fmt_temp_short(f64::NAN, prefs),
+                temp_value(f64::NAN, prefs),
+                fmt_rain_rate(f64::NAN, prefs),
+                fmt_rain_amount(f64::NAN, prefs),
+                fmt_wind(f64::NAN, prefs),
+                fmt_pressure(f64::NAN, prefs),
+                pressure_value(f64::NAN, prefs),
+                fmt_reading(f64::NAN, 0, "%"),
+            ] {
+                assert_eq!(shown, UNKNOWN);
+            }
+        }
+        assert_eq!(fmt_reading(0.0, 0, "%"), "0%");
+        assert_eq!(fmt_reading(5.25, 1, ""), "5.2");
+        assert_eq!(fmt_wind(0.0, IMPERIAL), "0 mph");
+        assert_eq!(meter_pct(f64::NAN, 11.0), 0.0);
+        assert_eq!(meter_pct(5.5, 11.0), 50.0);
+        assert_eq!(meter_pct(22.0, 11.0), 100.0);
+    }
+
+    #[test]
     fn missing_temperature_is_unknown_in_visual_and_spoken_output() {
         assert_eq!(fmt_optional_temp_short(None, IMPERIAL), "—");
         assert_eq!(optional_temp_value(None, METRIC), "unknown");
@@ -592,6 +797,8 @@ mod tests {
 
         // Bare unit label.
         assert_eq!(depth_unit(IMPERIAL), "\"");
+        assert_eq!(Dimension::Depth.shown(0.25, IMPERIAL), "0.25\"");
+        assert_eq!(Dimension::Wind.shown(15.0, IMPERIAL), "15 mph");
         assert_eq!(depth_unit(METRIC), "mm");
 
         // Bare value from an inches source.

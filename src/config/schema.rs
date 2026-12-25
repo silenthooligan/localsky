@@ -144,6 +144,14 @@ pub struct Config {
     pub ui: UiConfig,
 }
 
+impl Config {
+    /// Whether anything here can water: at least one controller or zone. The
+    /// one definition the menu, `/api/v1/info` and the summaries share.
+    pub fn has_irrigation(&self) -> bool {
+        !self.controllers.is_empty() || !self.zones.is_empty()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -288,6 +296,11 @@ pub struct RadarUiConfig {
     /// localStorage and wins over this list.
     #[serde(default = "default_radar_layers")]
     pub default_layers: Vec<String>,
+    /// Keep the pictures of the animated radar on this server: each one is
+    /// fetched from its source once and served to every device. Off, every
+    /// browser fetches them from the source itself.
+    #[serde(default = "default_true")]
+    pub keep_tiles: bool,
 }
 
 impl Default for RadarUiConfig {
@@ -295,6 +308,7 @@ impl Default for RadarUiConfig {
         Self {
             providers: Vec::new(),
             default_layers: default_radar_layers(),
+            keep_tiles: true,
         }
     }
 }
@@ -3052,7 +3066,13 @@ mod tests {
         // catalog successors of the old precip + NEXRAD + strikes trio.
         assert_eq!(
             RadarUiConfig::default().default_layers,
-            ["librewxr", "rainviewer", "nexrad_iem", "lightning_tempest"]
+            [
+                "librewxr",
+                "rainviewer",
+                "bom",
+                "nexrad_iem",
+                "lightning_tempest"
+            ]
         );
     }
 
@@ -3063,7 +3083,13 @@ mod tests {
         let ui: UiConfig = toml::from_str("").unwrap();
         assert_eq!(
             ui.radar.default_layers,
-            ["librewxr", "rainviewer", "nexrad_iem", "lightning_tempest"]
+            [
+                "librewxr",
+                "rainviewer",
+                "bom",
+                "nexrad_iem",
+                "lightning_tempest"
+            ]
         );
         // Absent providers list means Auto (region-recommended set).
         assert!(ui.radar.providers.is_empty());
@@ -3082,7 +3108,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             cfg.ui.radar.default_layers,
-            ["librewxr", "rainviewer", "nexrad_iem", "lightning_tempest"]
+            [
+                "librewxr",
+                "rainviewer",
+                "bom",
+                "nexrad_iem",
+                "lightning_tempest"
+            ]
         );
         assert!(cfg.ui.radar.providers.is_empty());
     }

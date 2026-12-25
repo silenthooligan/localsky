@@ -473,12 +473,14 @@ hidden_soil_probes = []                      # soil probes removed from the sens
 [ui.radar]
 providers      = []                          # default: [] (Auto, region-smart set)
 default_layers = ["precip", "nexrad", "..."] # overlays on for a browser with no saved preference
+keep_tiles     = true                        # keep the animated radar's pictures on this server
 ```
 
 - `ui.hidden_soil_probes`: soil probes you removed that their origin still offers (a Home Assistant sensor, or a channel a source keeps reporting), as probe ids (`ha:<entity>` or `source:<id>:<key>`). The sensor lists and the zone picker leave them out. **Remove probe** adds to this list and **Show again** under Settings, Sensors takes a probe off it. A probe bound to a zone is always listed.
 
 - `ui.radar.providers`: the radar tile providers offered in the layer menu, by catalog id (see `radar_catalog::providers()`). Empty (the default) means Auto: the region-smart recommended set for your station location. Non-empty means exactly this menu, in this order; any catalog provider is allowed anywhere, so you can deliberately switch on an out-of-region source to compare.
 - `ui.radar.default_layers`: which overlays are enabled by default for a browser that has no stored preference yet. Accepts provider ids and feature ids from the radar catalog. Once a user toggles layers, their per-browser choice persists in localStorage and wins over this list.
+- `ui.radar.keep_tiles`: `true` (the default) fetches each picture of the animated radar once and serves it to every device, from the `radar-tiles` folder in the data folder (200 MB at most). `false` empties the folder, and every browser asks the sources itself.
 
 ## Env var interpolation
 
@@ -491,6 +493,14 @@ vapid_private_path = "${VAPID_PRIVATE_PATH}"
 ```
 
 Escape with `$${literal}` if you need a literal `${...}` in the value.
+
+## Saved secrets
+
+Settings, the raw editor and the API do not show a saved password, token or key. They show `***redacted***` in its place, and saving that back keeps the saved value. A user name and password written into an address are hidden the same way, and the rest of the address stays readable: `https://***redacted***@host:8123`.
+
+A saved secret goes only to the server it was saved with. If you change the scheme, host or port of an address and leave `***redacted***` beside it, LocalSky refuses the save, says which field to enter again and changes nothing. Enter the secret together with the new address. Changing only the path keeps the secret. A key for a service without an address of its own, such as `openweather`, is kept as long as the entry's `kind` stays the same. An address written as `${NAME}` counts as changed, so enter the secret with it, or name both in the file.
+
+Sources and controllers are matched by their `id`. Renaming one under Settings > Devices keeps its secrets. In the raw editor a new `id` is a new entry, so enter its secrets again.
 
 ## Trusted certificates
 

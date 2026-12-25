@@ -337,7 +337,7 @@ fn source_identity(kind: &SourceKind) -> Option<String> {
         SourceKind::TempestUdp(c) => c.hub_serial.clone(),
         // The gateway host is a stable-enough identity until discovery (E2)
         // resolves the MAC.
-        SourceKind::EcowittGwPoll(c) => Some(c.host.clone()),
+        SourceKind::EcowittGwPoll(c) => Some(crate::net::address::public(&c.host)),
         _ => None,
     }
 }

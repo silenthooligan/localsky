@@ -100,9 +100,9 @@ mod copy_guards {
         let mut topics_seen = 0usize;
         for path in crate::engine::clock::rust_sources(&components_root()) {
             let src = std::fs::read_to_string(&path).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap();
+            let code = crate::engine::clock::without_tests(&src);
             // `help_topic="x"` on a Panel ends in the same marker.
-            for topic in literals_after(code, "topic=\"") {
+            for topic in literals_after(&code, "topic=\"") {
                 if topic.is_empty() || topic.contains(' ') {
                     continue;
                 }
@@ -179,8 +179,8 @@ mod copy_guards {
         let mut worst = Vec::new();
         for path in crate::engine::clock::rust_sources(&components_root()) {
             let src = std::fs::read_to_string(&path).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap();
-            for lit in literals_after(code, "helptext=\"") {
+            let code = crate::engine::clock::without_tests(&src);
+            for lit in literals_after(&code, "helptext=\"") {
                 let n = lit.split_whitespace().count();
                 counts.push(n);
                 if n > LONGEST {
@@ -237,8 +237,8 @@ mod copy_guards {
                 .map(|(_, n)| *n)
                 .unwrap_or(usize::MAX);
             let src = std::fs::read_to_string(&path).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap();
-            for lit in literals_after(code, "\"") {
+            let code = crate::engine::clock::without_tests(&src);
+            for lit in literals_after(&code, "\"") {
                 if !reads_as_prose(&lit) {
                     continue;
                 }
@@ -283,8 +283,8 @@ mod copy_guards {
         let mut hits = Vec::new();
         for path in crate::engine::clock::rust_sources(&components_root()) {
             let src = std::fs::read_to_string(&path).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap();
-            for lit in literals_after(code, "\"") {
+            let code = crate::engine::clock::without_tests(&src);
+            for lit in literals_after(&code, "\"") {
                 if !reads_as_prose(&lit) {
                     continue;
                 }
@@ -327,9 +327,9 @@ mod copy_guards {
         let mut found = Vec::new();
         for path in crate::engine::clock::rust_sources(&components_root()) {
             let src = std::fs::read_to_string(&path).unwrap();
-            // Skip test modules, or this guard's own banned list is the
+            // Skip test-only items, or this guard's own banned list is the
             // first thing it finds.
-            let code = src.split("#[cfg(test)]").next().unwrap();
+            let code = crate::engine::clock::without_tests(&src);
             for (n, line) in code.lines().enumerate() {
                 let t = line.trim();
                 if t.starts_with("//") {
@@ -414,7 +414,7 @@ mod copy_guards {
                     continue;
                 }
                 let body = std::fs::read_to_string(&path).unwrap();
-                let code = body.split("#[cfg(test)]").next().unwrap();
+                let code = crate::engine::clock::without_tests(&body);
                 // Three shapes: a component in a view, a function call,
                 // and an enum reached by path (SheetVariant::Drawer).
                 if code.contains(&format!("<{name}"))
@@ -496,7 +496,7 @@ mod copy_guards {
         let mut hits = Vec::new();
         for path in crate::engine::clock::rust_sources(&components_root()) {
             let src = std::fs::read_to_string(&path).unwrap();
-            let prose = src.split("#[cfg(test)]").next().unwrap_or("");
+            let prose = crate::engine::clock::without_tests(&src);
             for (n, line) in prose.lines().enumerate() {
                 if line.trim_start().starts_with("//") {
                     continue;

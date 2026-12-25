@@ -742,7 +742,7 @@ mod tests {
             "src/scheduler/smart_morning.rs",
         ] {
             let src = std::fs::read_to_string(root.join(f)).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap();
+            let code = crate::engine::clock::without_tests(&src);
             for needle in [
                 ".run_zone(",
                 ".insert_completed(",

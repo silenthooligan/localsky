@@ -2,6 +2,175 @@
 
 All notable changes to LocalSky are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-25
+
+### Added
+
+- Settings, Notifications: **Send test notification** for this device. It sends
+  one message to the phone or browser in your hand and to no other, and says
+  below the button what became of it. `POST /api/v1/push/test`.
+- Pages arrive with their values in them. Weather, Irrigation, Zones and the
+  other pages show the current readings at once, also on a phone that is still
+  downloading the app. They used to show dashes and placeholders until it had
+  started and heard from the server.
+- `GET /api/v1/live/stream`: the weather, irrigation and forecast snapshots on
+  one connection.
+- Radar: your server keeps the pictures of the animated radar. Each one is
+  fetched from LibreWXR or RainViewer once and shared by every device that
+  opens the map, so opening, panning and reloading the map no longer uses up the
+  source's request limit. **Keep radar pictures on this server** in Settings,
+  Radar turns it off. The folder holds at most 200 MB. While a source does not
+  answer, the loop goes on with the last frames it listed. When the server cannot
+  deliver, for example because the disk is full, the map asks the source directly
+  and tries the server again after about ten minutes. With sign-in off, only
+  devices on your own network get pictures from the server.
+- Radar in Australia: a second animated source, the Bureau of Meteorology's own
+  radars around your home. The map turns to it when RainViewer does not answer or
+  keeps refusing, and Custom in Settings, Radar can make it the only one. Your
+  server draws it from the pictures it keeps, for your own use, so it is not
+  offered with kept pictures switched off or on the public demo.
+- `GET /api/v1/radar/frames/{provider}` and `/api/v1/radar/tiles/...`, the
+  setting `ui.radar.keep_tiles`, and two metrics: `localsky_radar_tiles_total`
+  and `localsky_radar_tile_cache_bytes`, which is left out where no pictures are
+  kept. With authentication disabled the routes answer only a credential or a
+  caller on your own network.
+
+### Changed
+
+- An open page keeps one connection to the server, not three, and gives it back
+  while its tab is in the background. Over plain HTTP a third open tab used to
+  wait for good, because a browser opens six connections to an address.
+- The app is about half as large to download: the server sends it compressed as far as
+  it goes.
+- Pages that list sensors open faster on installations with a long history. The
+  two queries behind them no longer read every stored reading.
+- Times such as 2:05 PM look the same in every browser.
+- Deleting a watering rule, a restriction or a manual schedule happens at once,
+  with an Undo that puts it back whole and in its place, also from another page.
+  A rule used to ask first; a restriction and a schedule were gone for good.
+- Sliders have one look with a line you can see, and Delete on a row is a quiet
+  button.
+- Switches, tabs, the Layers menu and a theme change move from where they were
+  pressed. Nothing moves for people who ask their device for less motion.
+- Both logs in History write a day the same way, and zones with capitals. The
+  daily log's search finds a day as it is written, such as "Oct 20".
+- Every page in Settings has the same frame: the way back, the title, one sentence
+  and one width, on its own address and beside the list. The longer explanations
+  are behind the "?" and in the guide, and boxes inside boxes are plain rows.
+- Location, Radar, Skip rules, Engine, LLM advisor, Units, History retention and
+  the raw TOML editor save like Notifications: **Save changes** and **Discard** stay in the
+  window while something is unsaved, and are gone the rest of the time.
+- Watering restrictions shows your own restrictions first. The three templates are a
+  short list under them, each with what it does.
+- On a phone, an open settings page has the window to itself.
+- Radar: RainViewer and LibreWXR are credited in the words their terms ask for,
+  with links, on the map and in Settings, Radar.
+- Settings, Devices, Reading priority: the forecast provider is saved as soon as
+  you choose it, like the reading orders below it, and the notice has an
+  **Undo**. The choice used to wait for a button at the foot of the page and was
+  lost when you opened another view. A choice the server refuses goes back to
+  what is stored, and the notice says why.
+- Radar: when the animated source keeps refusing its pictures, the map plays the
+  next animated source it offers for half an hour. It used to change only when a
+  source gave no list of frames at all.
+- API 2.8.0: a weather reading no source has ever reported is `null` in the
+  weather snapshot and stream. It was `0`, and still is at the unversioned
+  `/api/snapshot` and `/api/stream`. The irrigation snapshot adds
+  `refresh_failed`.
+- A saved password, token or key goes only to the server it was saved with. A
+  save that changes an address and leaves the hidden secret beside it is refused
+  and says what to enter again, and nothing is saved. This holds for sources,
+  controllers, notifications and the language model, in Settings, in setup, in the
+  Advanced raw editor and through the API (`400 secret_address_changed`).
+
+### Fixed
+
+- The sign-in page shows the sign-in form and nothing above it. The question
+  about the theme and the offer to install LocalSky now stand below the readings
+  on the Weather page, one of them in a visit, and a first visit is not asked to
+  install. The sign-in page also has LocalSky's own typefaces now.
+- A page starts in the colors and typefaces it keeps. In a browser where no theme
+  had been picked, a demo opened blue and turned green once the program ran, and
+  an installation from before the theme picker did the opposite on the first
+  visit. The display mode in the header also reads right from the start.
+- A theme or display mode is kept from the moment you pick it. A page reloaded
+  within the same instant could come back in the old one.
+- A restriction or a schedule the server refuses to delete is back in its list,
+  with the reason under it. It used to disappear from the page and stay in force.
+- Settings, Advanced: when the configuration file cannot be read, the page says
+  why in words instead of showing the server's raw answer.
+- Settings, Notifications: a browser that blocks notifications says so and lists
+  the steps to allow them, and the page notices by itself once they are allowed.
+  When the browser's question was closed without an answer, the page says that
+  and lets you ask again. It used to say only that permission was not granted.
+- Connecting a device again after its push service had given up the old
+  connection now makes a new one.
+- Where a sign-in is required, a page nobody is signed in to no longer asks for
+  readings every few seconds, and the log no longer fills with warnings about
+  it. A page whose session ends while it is open stops asking, says **You are
+  signed out** and leads to the sign-in page.
+- Radar: the newest picture is called "now" for 20 minutes only. After that the
+  line under the map gives its age, such as "45 min ago", also on a page that
+  stays open, and it says when the radar source is not answering. The pictures
+  stay on the map with their age when an update of the loop fails; they used to
+  give way to "Radar unavailable".
+- Radar: the map offers the sources and layers you chose also when you open it
+  from another page, and right after you save them. It showed the recommended
+  ones until the page was loaded again.
+- The radar map and the location map no longer show thin lines where two map
+  tiles meet.
+- Rule Lab, Decisions: past decisions are listed by the days of your home. On a
+  device in another time zone they were listed by that zone's days.
+- Home Assistant and the Weather page no longer show 0 for a reading nobody
+  reports. A temperature, pressure or UV index without a source is unknown in
+  Home Assistant and a dash in LocalSky, so a new installation no longer writes
+  0 °F into long-term statistics.
+- Irrigation no longer says "No zones yet" for the first seconds of a page load,
+  Zones no longer counts 0 of everything, and the watering line on the home page
+  no longer says "OFFLINE". Each waits for the first update and says so.
+- Irrigation and Zones say that Home Assistant is not answering when LocalSky
+  has never reached it. They said there were no zones.
+- A long error message can be scrolled with the keyboard, and a notice no longer
+  leaves while the pointer or the keyboard is on it.
+- Sensors: a change the server refused no longer goes along with the next save.
+- Settings, Advanced lists the earlier versions of your configuration, each with
+  **Go back**. LocalSky always kept them; the page said there were none.
+- An LLM advisor set to None stays on None. The page showed Auto after a reload.
+- No page is wider than a phone's window. Settings, a zone's page and Week could be
+  pushed sideways, by up to 350 px on Settings, Advanced.
+- Setup, Zones: **Next** steps back while the zone form is open, so **Add zone** is
+  the one button that stands out, as in the other steps.
+- A page left open across an update offers to reload when it can no longer read
+  what the server sends. Its values used to stop moving without a word.
+- A rain gauge that reports only when its total changes keeps the same rain today
+  after a restart. Rain seen in the first minutes after yesterday's reset could
+  move to today, so LocalSky showed too much rain.
+- Settings, Devices: when a gauge's total goes down 10 to 14 minutes after its
+  reset time, the button offers the minute it went down. It offered the time
+  that was already set.
+- Settings, Devices: when the server refuses a save from the form of a source or
+  a controller, the form says why beside its Save and keeps what was typed. It
+  said nothing, and a source's form went back to the stored values.
+- Setup, Notifications: another MQTT broker host keeps the saved port,
+  encryption, discovery prefix and what is published. They went back to the
+  defaults. The saved login does not follow to another host, and the step says so.
+- History: **Download CSV** covers the range chosen for the log. The file always
+  held 365 days: more than the page with **30d**, and less with **All** on an
+  installation older than a year.
+- The menu of a weather-only installation and the demo and dry-run bars are right
+  from the first frame. They used to change after the page had loaded.
+- A user name and password written into an address, such as
+  `https://user:password@host` as the base URL of ntfy, are hidden in Settings, in
+  setup and in the API like every other secret. The host and port stay readable.
+- The log no longer repeats a login or a key written into an address, and neither
+  does the name of a language model server found by itself.
+- Setup tests a language model with its saved key. It sent the placeholder.
+- A password with two dollar signs in a row still works after a restart. One of
+  them was dropped when the settings were read again.
+- The controller test in setup refuses a metadata address and does not follow a
+  redirect for a Rachio `base_url` either.
+- `LS_NET_TARGET_BLOCKED` names every kind of address LocalSky refuses.
+
 ## [1.2.2] - 2026-12-24
 
 1.2.0 and 1.2.1 were tagged but not published. This release carries everything

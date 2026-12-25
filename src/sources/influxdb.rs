@@ -238,7 +238,7 @@ impl WeatherSource for InfluxDb {
         // cadence and the query count an operator needs when it goes quiet.
         info!(
             source_id = %self.id,
-            url = %self.config.url,
+            url = %crate::net::address::public(&self.config.url),
             interval_s,
             queries = self.config.queries.len(),
             "InfluxDb polling InfluxQL endpoint"

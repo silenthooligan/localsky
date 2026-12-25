@@ -604,64 +604,43 @@
   padding: 0.6rem 1.2rem 0.9rem;
   font-family: var(--font-mono);
   font-size: 0.8rem;
+  // A number, so the lines are as tall before the web font arrives as after.
+  line-height: 1.3;
   color: var(--text-dim);
   border-top: 1px solid var(--border);
 }
 
-// ------------------------------------------------------------------
-// Claymorphism utilities. Used by the irrigation control surface,
-// available globally for any tactile button or pill. Soft pastel
-// surface, double-shadow (one inset light from top-left, one outset
-// dark from bottom-right). Press inverts the inner/outer shadows so
-// the button feels recessed under the finger.
-// ------------------------------------------------------------------
+// Every range input: a line in the color of the input borders, which stands out
+// from the panel, and a handle in the accent color. The box is taller than the
+// line, so a finger finds it.
+@mixin range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-deep);
+  cursor: grab;
 
-.slider-clay {
+  &:active { cursor: grabbing; }
+}
+.ui-slider__input {
   -webkit-appearance: none;
   appearance: none;
+  flex: 1;
   width: 100%;
-  height: 8px;
-  background: var(--clay-surface);
-  border-radius: 999px;
-  box-shadow: var(--clay-shadow-pressed);
-  // outline:none strips the UA focus ring; these sliders set real watering
-  // behavior (soil threshold + seasonal adjust), so keyboard focus MUST stay
-  // visible (WCAG 2.4.7). :focus-visible restores it: the ring + halo match the
-  // global :focus-visible / .btn pattern, and we KEEP the pressed clay track
-  // shadow alongside the halo so the track does not flatten while focused.
-  outline: none;
-
-  &:focus-visible {
-    @include focus-ring;
-    box-shadow: var(--clay-shadow-pressed), var(--focus-halo);
-  }
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  background: linear-gradient(var(--input-border) 0 0) center / 100% 3px no-repeat;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
 
   &::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--clay-surface-raised);
-    box-shadow:
-      2px 2px 6px var(--clay-shadow-dark),
-      -2px -2px 4px var(--clay-shadow-light);
-    cursor: grab;
-    border: 1px solid rgba(255, 255, 255, 0.05);
+    @include range-thumb;
   }
-  &::-webkit-slider-thumb:active { cursor: grabbing; }
-
-  &::-moz-range-thumb {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--clay-surface-raised);
-    box-shadow:
-      2px 2px 6px var(--clay-shadow-dark),
-      -2px -2px 4px var(--clay-shadow-light);
-    cursor: grab;
-    border: 1px solid rgba(255, 255, 255, 0.05);
-  }
+  &::-moz-range-thumb { @include range-thumb; box-sizing: border-box; }
 }
 
 // ------------------------------------------------------------------

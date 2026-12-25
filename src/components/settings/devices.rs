@@ -26,6 +26,7 @@ use crate::components::controllers_form::{
     apply_zone_binds, bind_message, BindOutcome, ControllerEditorPanel, ZoneBind,
 };
 use crate::components::settings::cloud_weather::CloudCatalog;
+use crate::components::settings::SettingsPage;
 #[cfg(feature = "hydrate")]
 use crate::components::sources_form::rain_reset::focus_reset_field;
 use crate::components::sources_form::rain_reset::{
@@ -33,7 +34,7 @@ use crate::components::sources_form::rain_reset::{
 };
 use crate::components::sources_form::SourceEditorPanel;
 use crate::components::ui::{
-    Button, ConfirmSheet, EmptyState, HelpHint, SegmentedControl, Sheet, Toggle,
+    Button, ConfirmSheet, EmptyState, Icon, SegmentedControl, Sheet, Toggle,
 };
 
 /// Frontend mirror of `crate::devices::Device`. `kind` and `origin` arrive as
@@ -229,6 +230,15 @@ fn ids_except(config: &serde_json::Value, array: &str, exclude_id: &str) -> Vec<
         .unwrap_or_default()
 }
 
+/// What the server answers to a save, for the editor it came from. The two
+/// signals end with the editor.
+#[derive(Clone, Copy)]
+struct SaveAnswer {
+    /// Why the entry was not stored. Shown beside the editor's Save.
+    problem: RwSignal<String>,
+    saving: RwSignal<bool>,
+}
+
 #[component]
 pub fn SettingsDevices() -> impl IntoView {
     let devices: RwSignal<Vec<Device>> = RwSignal::new(Vec::new());
@@ -399,7 +409,9 @@ pub fn SettingsDevices() -> impl IntoView {
 
     // Persist a committed source/controller entry: merge into the right config
     // array (controllers get default-exclusivity), PUT, then refresh devices.
-    let persist_entry = Callback::new(move |mut entry: serde_json::Value| {
+    // A refused save leaves the form as it was typed and says why beside its
+    // Save. If the editor was closed meanwhile, the list says it.
+    let persist_entry = Callback::new(move |(mut entry, form): (serde_json::Value, SaveAnswer)| {
         let is_controller = entry.get("default").is_some();
         let array = if is_controller {
             "controllers"
@@ -420,7 +432,8 @@ pub fn SettingsDevices() -> impl IntoView {
             .filter(|s| !s.is_empty() && *s != id);
         // The slot to overwrite: the OLD id on a rename, otherwise the current id.
         let match_id = old_id.clone().unwrap_or_else(|| id.clone());
-        let mut cfg = config.get();
+        let before = config.get_untracked();
+        let mut cfg = before.clone();
         if !cfg.is_object() {
             cfg = serde_json::json!({});
         }
@@ -476,9 +489,22 @@ pub fn SettingsDevices() -> impl IntoView {
             renames.insert(id.clone(), serde_json::Value::String(old.clone()));
             put_body["__renames"] = serde_json::Value::Object(renames);
         }
+        form.saving.set(true);
         #[cfg(feature = "hydrate")]
         wasm_bindgen_futures::spawn_local(async move {
-            match put_config(&put_body).await {
+            let answer = put_config(&put_body).await;
+            if answer.is_err() {
+                // The optimistic config.set above may hold a rename's mutated
+                // state (new id + migrated refs) that the server rejected.
+                // Take the authoritative config, or at least the one before
+                // this save, so the local signal is not left dirty for the
+                // next save attempt (which would otherwise miss the old slot
+                // and pile on more entries).
+                config.set(get_config().await.unwrap_or(before));
+            }
+            // A signal that hands its value back is gone, and the editor with it.
+            let closed = form.saving.try_set(false).is_some();
+            match answer {
                 Ok(outcome) => {
                     crate::components::settings_ui::toast_saved(
                         result_msg,
@@ -490,7 +516,9 @@ pub fn SettingsDevices() -> impl IntoView {
                     // reasons; an empty list (the hot-reload path) clears it.
                     restart_dismissed.set(false);
                     restart_reasons.set(outcome.restart_reasons);
-                    sel.set(Sel::List);
+                    if !closed {
+                        sel.set(Sel::List);
+                    }
                     // give the registry a beat to reload, then refresh the list
                     match fetch_devices().await {
                         Ok(list) => devices.set(list),
@@ -499,24 +527,15 @@ pub fn SettingsDevices() -> impl IntoView {
                     rain_fall.refresh().await;
                 }
                 Err(e) => {
-                    result_ok.set(false);
-                    result_msg.set(e);
-                    // The optimistic config.set above may hold a rename's mutated
-                    // state (new id + migrated refs) that the server rejected;
-                    // re-fetch the authoritative config + device list so the local
-                    // signal is not left dirty for the next save attempt (which
-                    // would otherwise miss the old slot and pile on more entries).
-                    if let Ok(cfg) = get_config().await {
-                        config.set(cfg);
-                    }
-                    if let Ok(list) = fetch_devices().await {
-                        devices.set(list);
+                    if let Some(e) = form.problem.try_set(e) {
+                        result_ok.set(false);
+                        result_msg.set(e);
                     }
                 }
             }
         });
         #[cfg(not(feature = "hydrate"))]
-        let _ = put_body;
+        let _ = (put_body, before, form.problem);
     });
 
     // Apply the controller editor's bulk-bind table. This writes the ZONES
@@ -524,13 +543,13 @@ pub fn SettingsDevices() -> impl IntoView {
     // in explicitly rather than routed through persist_entry (which owns
     // controller/source entries and would misread a zone write as one).
     // Commit-immediately, matching this page's idiom for every other edit.
-    let bind_zones_for = move |controller_id: String| {
+    // `problem` is the table's own line: what stopped a bind is said there.
+    let bind_zones_for = move |controller_id: String, problem: RwSignal<String>| {
         Callback::new(move |binds: Vec<ZoneBind>| {
             let mut cfg = config.get_untracked();
             let outcome = apply_zone_binds(&mut cfg, &controller_id, &binds);
-            result_ok.set(matches!(outcome, BindOutcome::Applied { .. }));
-            result_msg.set(bind_message(&outcome));
             if !matches!(outcome, BindOutcome::Applied { bound: 1.., .. }) {
+                problem.set(bind_message(&outcome));
                 return;
             }
             config.set(cfg.clone());
@@ -549,8 +568,10 @@ pub fn SettingsDevices() -> impl IntoView {
                         restart_reasons.set(saved.restart_reasons);
                     }
                     Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
+                        if let Some(e) = problem.try_set(e) {
+                            result_ok.set(false);
+                            result_msg.set(e);
+                        }
                         // Re-pull the authoritative config so a rejected bind
                         // does not leave the local signal dirty.
                         if let Ok(fresh) = get_config().await {
@@ -1056,9 +1077,13 @@ pub fn SettingsDevices() -> impl IntoView {
 
     // The editor pane (shown when sel != List), else the browse list.
     let detail = move || {
+        let (problem, saving) = (RwSignal::new(String::new()), RwSignal::new(false));
+        let on_commit = Callback::new(move |entry: serde_json::Value| {
+            persist_entry.run((entry, SaveAnswer { problem, saving }));
+        });
         match sel.get() {
         Sel::AddSource => view! {
-            <SourceEditorPanel zone_slugs=zone_slugs on_commit=persist_entry on_cancel=on_cancel/>
+            <SourceEditorPanel zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
         }
         .into_any(),
         Sel::EditSource(entry) => {
@@ -1067,22 +1092,25 @@ pub fn SettingsDevices() -> impl IntoView {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let siblings = ids_except(&config.get(), "sources", &cur_id);
-            let saved = find_entry(&config.get(), "sources", &cur_id);
+            // Read UNTRACKED: a save writes the config, and a tracked read here
+            // would build the form again and drop what was typed when the
+            // server refuses it.
+            let siblings = ids_except(&config.get_untracked(), "sources", &cur_id);
+            let saved = find_entry(&config.get_untracked(), "sources", &cur_id);
             view! {
-                <SourceEditorPanel existing=Some(entry) saved=saved sibling_ids=siblings zone_slugs=zone_slugs on_commit=persist_entry on_cancel=on_cancel/>
+                <SourceEditorPanel existing=Some(entry) saved=saved sibling_ids=siblings zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
             }
             .into_any()
         }
         Sel::AdoptGateway(prefill) => view! {
-            <SourceEditorPanel existing=Some(prefill) zone_slugs=zone_slugs on_commit=persist_entry on_cancel=on_cancel/>
+            <SourceEditorPanel existing=Some(prefill) zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
         }
         .into_any(),
         Sel::AddController => view! {
             // No bulk-bind table while ADDING: the controller has no id in
             // the config yet, so there is nothing for a zone to point at.
             // Save it, then reopen it to bind.
-            <ControllerEditorPanel on_commit=persist_entry on_cancel=on_cancel/>
+            <ControllerEditorPanel problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
         }
         .into_any(),
         Sel::EditController(entry) => {
@@ -1098,28 +1126,23 @@ pub fn SettingsDevices() -> impl IntoView {
             // moment they were used.
             let siblings = ids_except(&config.get_untracked(), "controllers", &cur_id);
             let zone_opts = zone_options(&config.get_untracked());
+            let bind_problem = RwSignal::new(String::new());
             view! {
                 <ControllerEditorPanel
                     existing=Some(entry)
                     sibling_ids=siblings
-                    on_commit=persist_entry
+                    problem=problem
+                    saving=saving
+                    on_commit=on_commit
                     on_cancel=on_cancel
                     zone_options=zone_opts
-                    on_bind_zones=bind_zones_for(cur_id)
+                    bind_problem=bind_problem
+                    on_bind_zones=bind_zones_for(cur_id, bind_problem)
                 />
             }
             .into_any()
         }
         Sel::List => view! {
-            <header class="settings-page__header">
-                <h1 class="settings-page__title">"Devices"<HelpHint topic="devices"/></h1>
-                <p class="settings-page__subtitle">
-                    "The stations, controllers and weather services LocalSky works with. "
-                    <a class="device-guide" href=crate::docs::doc_url("devices") target="_blank" rel="noopener noreferrer">
-                        "Guide \u{2192}"
-                    </a>
-                </p>
-            </header>
             <div class="devices-bar">
                 <SegmentedControl
                     value=picked
@@ -1183,11 +1206,15 @@ pub fn SettingsDevices() -> impl IntoView {
     }
     };
 
-    // Constrain to the settings content width so the card list stays
-    // mouse/eye-friendly on ultrawide displays (matches the other settings
-    // sections, which wrap in .settings-page).
+    // An editor brings its own title, so the page's steps back for it.
+    let editing = Signal::derive(move || sel.with(|s| !matches!(s, Sel::List)));
     view! {
-        <div class="settings-page">
+        <SettingsPage
+            title="Devices"
+            help="devices"
+            intro="The stations, controllers and weather services LocalSky works with."
+            editing=editing
+        >
             <crate::components::settings::RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
             {detail}
             <Sheet open=add_open title="Add a device">
@@ -1240,7 +1267,7 @@ pub fn SettingsDevices() -> impl IntoView {
                 danger=true
                 on_confirm=do_remove_soil
             />
-        </div>
+        </SettingsPage>
     }
 }
 
@@ -1536,6 +1563,7 @@ fn add_choice(name: &'static str, what_for: &'static str, choose: Callback<()>) 
                 <span class="device-choice__name">{name}</span>
                 " "
                 <span class="device-choice__for">{what_for}</span>
+                <Icon name="chevron-right" size=18u32/>
             </button>
         </li>
     }

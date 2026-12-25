@@ -68,6 +68,18 @@ mod tests {
         assert_json_snapshot!("tempest_v1", TempestSnapshot::default());
     }
 
+    /// Before anyone reports, every reading in it is null and none is 0. A
+    /// new plain reading fails here until `Snapshot::readings_mut` lists it.
+    #[test]
+    fn no_reading_is_served_as_zero_by_default() {
+        let wire = serde_json::to_value(TempestSnapshot::unreported()).unwrap();
+        for (name, value) in wire.as_object().unwrap() {
+            assert!(!value.is_f64(), "{name} is served as {value}");
+        }
+        let read: TempestSnapshot = serde_json::from_value(wire).unwrap();
+        assert!(read.air_temp_f.is_nan() && read.battery_pct.is_nan());
+    }
+
     /// `/api/v1/irrigation/snapshot`.
     #[test]
     fn irrigation_v1_shape() {

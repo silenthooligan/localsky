@@ -208,14 +208,14 @@ test("the radar loop stays within the provider's request limit", async ({ page }
 // refuses the tiles whose address matches, `refuseFirstTiles` refuses that
 // many tile positions (the first ones asked for) in every frame, `hang`
 // leaves those positions without any answer, `delayMs` holds each answer
-// back.
+// back. `open` counts the requests being answered right now.
 type RadarTileHost = {
-  served: number; refused: number; refuseAll: boolean; refuseOnly: RegExp | null;
+  served: number; refused: number; open: number; refuseAll: boolean; refuseOnly: RegExp | null;
   refuseFirstTiles: number; deadTiles: string[]; hang: boolean; delayMs: number;
 };
 async function radarTileHost(page: Page): Promise<RadarTileHost> {
   const host: RadarTileHost = {
-    served: 0, refused: 0, refuseAll: false, refuseOnly: null, refuseFirstTiles: 0, deadTiles: [], hang: false, delayMs: 0,
+    served: 0, refused: 0, open: 0, refuseAll: false, refuseOnly: null, refuseFirstTiles: 0, deadTiles: [], hang: false, delayMs: 0,
   };
   const now = Math.floor(Date.now() / 1000);
   const past = Array.from({ length: 13 }, (_, i) => ({ time: now - (12 - i) * 600, path: `/v2/radar/frame-${i}` }));
@@ -235,6 +235,7 @@ async function radarTileHost(page: Page): Promise<RadarTileHost> {
     if (host.deadTiles.length < host.refuseFirstTiles && !host.deadTiles.includes(position)) host.deadTiles.push(position);
     const refuse = host.refuseAll || (host.refuseOnly?.test(url) ?? false) || host.deadTiles.includes(position)
       || inWindow > 500 || inBurst > 300;
+    host.open += 1;
     if (host.delayMs) await new Promise(resolve => setTimeout(resolve, host.delayMs));
     // No answer at all: the request stays open until the page gives it up.
     if (host.hang && host.deadTiles.includes(position)) return;
@@ -251,9 +252,19 @@ async function radarTileHost(page: Page): Promise<RadarTileHost> {
       }
     } catch {
       // The page cancelled this tile (a zoom, or the frame left the map).
+    } finally {
+      host.open -= 1;
     }
   });
   return host;
+}
+
+// Moves the page's clock past the shortest pause of the loop, and waits until
+// everything the loop then asked for is answered.
+async function stepClock(page: Page, host: RadarTileHost) {
+  await page.clock.fastForward(13_000);
+  await page.waitForTimeout(150);
+  await expect.poll(() => host.open, { intervals: [50] }).toBe(0);
 }
 
 async function openRadar(page: Page) {
@@ -324,6 +335,28 @@ for (const width of [1440, 390]) {
     expect(await heights()).toEqual(before);
   });
 }
+
+test("a late answer about the install leaves the map as it was set up", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await radarTileHost(page);
+  // The map is usually there first. Its page must not be drawn again when the
+  // answer only confirms the place: the map would lose what Leaflet set up on
+  // it, lie over the controls below, and not move under a finger.
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/info", async route => { await held; await route.continue(); });
+  await openRadar(page);
+  const map = page.locator("#radar-map");
+  await expect(map).toHaveClass(/leaflet-container/);
+  const answered = page.waitForResponse("**/api/v1/info");
+  release();
+  await (await answered).finished();
+  await page.waitForTimeout(500);
+  await expect(map).toHaveClass(/leaflet-container/);
+  await expect(map).toHaveCSS("touch-action", "none");
+  await page.locator("#radar-play").click({ timeout: 5_000 });
+  await expect(page.locator("#radar-play")).toHaveText("\u25b6 play");
+});
 
 test("zooming out and straight back keeps the radar loop", async ({ page }) => {
   test.setTimeout(90_000);
@@ -470,6 +503,71 @@ test("a frame the source no longer has keeps to its own retry time", async ({ pa
   }
   expect(frame3, "frame 3 is not tried again before its own retry time").toBe(tries);
   await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(12);
+});
+
+test("frames that play with a gap show that the source answers, so a dead frame beside them fails alone", async ({ page }) => {
+  test.setTimeout(120_000);
+  await installClock(page);
+  // A phone-size map: few tiles, so the stand-in's own limits, which count
+  // in real time, stay out of it.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const host = await radarTileHost(page);
+  // One tile position fails in every frame, so no frame ever draws whole, and
+  // of frame 3 nothing comes at all.
+  host.refuseFirstTiles = 1;
+  host.refuseOnly = /\/frame-3\//;
+  let position = "";
+  let draws = 0;
+  page.on("request", request => {
+    const at = request.url().match(/\/frame-3(\/512\/.*)$/)?.[1];
+    if (!at) return;
+    position ||= at;
+    if (at === position) draws += 1;
+  });
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  for (let step = 0; step < 20 && (await ready.count()) < 12; step += 1) await stepClock(page, host);
+  await expect(ready).toHaveCount(12);
+  // The next quarter of an hour. Failing alone, frame 3 is tried after 30
+  // seconds, then 60, 120, 240 and 300, wherever it stood when the count
+  // began. Taken for a source that is down, it would stop the whole loop for
+  // a minute at most each time and be tried three times as often.
+  const before = draws;
+  for (let step = 0; step < 70; step += 1) await stepClock(page, host);
+  expect(draws, "frame 3 is tried").toBeGreaterThan(before);
+  expect(draws - before, "how often frame 3 was tried").toBeLessThanOrEqual(8);
+});
+
+test("a loop that came in with a gap waits out the shortest pause when the source refuses it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await installClock(page);
+  // A phone-size map: a zoom fits the request budget, so every frame stays on
+  // the map and asks for its new tiles itself.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const host = await radarTileHost(page);
+  host.refuseFirstTiles = 1;
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  for (let step = 0; step < 20 && (await ready.count()) < 13; step += 1) await stepClock(page, host);
+  await expect(ready).toHaveCount(13);
+  // The frames are drawn again to see whether their gap has filled. They play
+  // on with it, and with that the pauses of the first minute are forgotten.
+  for (let step = 0; step < 3; step += 1) await stepClock(page, host);
+  host.refuseAll = true;
+  await page.locator("#radar-map .leaflet-control-zoom-out").click();
+  await expect(ready).toHaveCount(0);
+  // Every frame has had its refusal once nothing more is asked for.
+  const total = () => host.served + host.refused;
+  let asked = -1;
+  await expect.poll(() => {
+    const quiet = host.open === 0 && total() === asked;
+    asked = total();
+    return quiet;
+  }, { intervals: [700] }).toBe(true);
+  // The page's clock also runs by itself, so this looks only a moment: the
+  // second pause in a row would end after 24 seconds.
+  await page.clock.fastForward(13_000);
+  await expect.poll(total, { message: "the loop is asked for again after 12 seconds", timeout: 4_000 }).toBeGreaterThan(asked);
 });
 
 test("a refusal of everything after a zoom is one shared pause, not thirteen frames failing alone", async ({ page }) => {
@@ -801,3 +899,479 @@ test("wind points without a value are a gap with a notice", async ({ page }) => 
   await expect(time).not.toContainText(WIND_GAP);
   expect(errors).toEqual([]);
 });
+
+// ---- Tiles kept on the server ---------------------------------------------
+//
+// The browser suite runs against the demo, which keeps no tiles. These tests
+// hand the page the attribute an ordinary install renders (and the tag in the
+// head from which a map built after a navigation takes it) and answer the two
+// local routes themselves.
+const LOCAL = "/api/v1/radar";
+type LocalRadar = { lists: string[]; tiles: string[]; provider: string[] };
+async function localRadar(page: Page, answer: {
+  // The ages of the observed and the forecast frames in minutes, oldest first.
+  past?: () => number[];
+  nowcast?: () => number[];
+  list?: (id: string) => { status: number; host?: string; headers?: Record<string, string> };
+  tile?: (url: string, nth: number) => { status: number; headers?: Record<string, string> };
+  prefix?: string;
+} = {}): Promise<LocalRadar> {
+  const prefix = answer.prefix ?? LOCAL;
+  const seen: LocalRadar = { lists: [], tiles: [], provider: [] };
+  const png = (base64: string) => ({ contentType: "image/png", body: Buffer.from(base64, "base64") });
+  const magenta = png("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAY0lEQVR42u3QAQEAMAgDoN3+nfceChF4TZvDJscJECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgIANPlO4A33qz6MrAAAAAElFTkSuQmCC");
+  const gray = png("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAZElEQVR42u3QAQEAMAgDIH3yNdceFyLQSaYOe3WcAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAj4wQKzVAL/SdKFhgAAAABJRU5ErkJggg==");
+  const clear = png("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII=");
+  const frames = (ages: number[], name: string) => ages.map((age, i) => ({ time: Math.floor(Date.now() / 1000) - age * 60, path: `/v2/radar/${name}-${i}` }));
+  const radar = () => ({
+    past: frames(answer.past?.() ?? Array.from({ length: 13 }, (_, i) => (12 - i) * 10), "frame"),
+    nowcast: frames(answer.nowcast?.() ?? [], "forecast"),
+  });
+  // LibreWXR is down everywhere: the loop is RainViewer's.
+  await page.route("https://api.librewxr.net/**", route => { seen.provider.push(route.request().url()); return route.fulfill({ status: 403, body: "Denied" }); });
+  await page.route("https://api.rainviewer.com/**", route => { seen.provider.push(route.request().url()); return route.fulfill({ json: { host: "https://tilecache.rainviewer.com", radar: radar() } }); });
+  await page.route("https://tilecache.rainviewer.com/**", route => { seen.provider.push(route.request().url()); return route.fulfill(magenta); });
+  await page.route("https://tile.openstreetmap.org/**", route => route.fulfill(gray));
+  await page.route("https://mesonet.agron.iastate.edu/**", route => route.fulfill(clear));
+  await page.route("https://nowcoast.noaa.gov/**", route => route.fulfill(clear));
+  await page.route(`**${prefix}/frames/*`, route => {
+    const id = route.request().url().split("/").pop()!;
+    seen.lists.push(id);
+    const { status, host, headers } = answer.list?.(id) ?? { status: id === "rainviewer" ? 200 : 502 };
+    if (status !== 200) return route.fulfill({ status, headers, json: { error: "unavailable" } });
+    return route.fulfill({ headers, json: { host: host ?? `${prefix}/tiles/${id}`, radar: radar() } });
+  });
+  await page.route(`**${prefix}/tiles/**`, async route => {
+    const url = route.request().url();
+    seen.tiles.push(url);
+    const { status, headers } = answer.tile?.(url, seen.tiles.length) ?? { status: 200 };
+    try {
+      if (status === 200) await route.fulfill({ ...magenta, headers: { "x-localsky-tile": "hit", ...headers } });
+      else await route.fulfill({ status, headers, json: { error: "no tile" } });
+    } catch { /* The page gave this tile up. */ }
+  });
+  // As the page is parsed, before any script of the app runs. Later the app
+  // builds the map itself, from the tag alone.
+  await page.addInitScript(prefix => {
+    new MutationObserver(() => {
+      if (document.readyState !== "loading") return;
+      if (document.head && !document.querySelector("meta[name='localsky-radar-tiles']")) {
+        const meta = document.createElement("meta");
+        meta.name = "localsky-radar-tiles";
+        meta.content = prefix;
+        document.head.prepend(meta);
+      }
+      const map = document.getElementById("radar-map");
+      if (map && !map.dataset.radarTiles) map.dataset.radarTiles = prefix;
+    }).observe(document, { childList: true, subtree: true });
+  }, prefix);
+  return seen;
+}
+
+// The rain covers the map: the picture, not the page structure.
+async function expectRain(page: Page) {
+  const map = page.locator("#radar-map");
+  await expect.poll(async () => rainShare(page, await map.screenshot()), {
+    message: "the radar color shows across the map", timeout: 20_000,
+  }).toBeGreaterThan(0.8);
+}
+
+test("with tiles kept on the server the loop comes from it and no source is asked", async ({ page }) => {
+  test.setTimeout(60_000);
+  // LibreWXR answers here too, so nothing at all goes to a source.
+  const seen = await localRadar(page, { list: () => ({ status: 200 }), prefix: "/api/hassio_ingress/abc/api/v1/radar" });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+  await expect(page.locator("#radar-time")).toHaveAttribute("data-provider", "librewxr");
+  await expectRain(page);
+  // The whole loop arrives, and a zoom asks here again.
+  await expect(page.locator(".radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 20_000 });
+  const before = seen.tiles.length;
+  await page.locator("#radar-map .leaflet-control-zoom-out").click();
+  await expect.poll(() => seen.tiles.length).toBeGreaterThan(before);
+  await expect(page.locator(".radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 20_000 });
+  await expectRain(page);
+  expect(seen.provider, "no request goes to a source").toEqual([]);
+  expect(seen.lists).toEqual(["librewxr"]);
+  expect(seen.tiles.every(url => /\/api\/hassio_ingress\/abc\/api\/v1\/radar\/tiles\/librewxr\/v2\/radar\/frame-\d+\/512\/\d\/\d+\/\d+\/2\/1_1\.png$/.test(url))).toBe(true);
+});
+
+test("without the server's frame list the loop comes from the source, and nothing says so", async ({ page }) => {
+  test.setTimeout(60_000);
+  const seen = await localRadar(page, { list: () => ({ status: 500 }) });
+  await openRadar(page);
+  await expectRain(page);
+  expect(seen.tiles).toEqual([]);
+  expect(seen.provider.some(url => url.startsWith("https://tilecache.rainviewer.com/"))).toBe(true);
+  await expect(page.locator("#radar-time")).not.toContainText("did not load");
+});
+
+for (const status of [401, 403]) {
+  test(`a browser the server refuses with ${status} gets the loop from the source, and nothing says so`, async ({ page }) => {
+    test.setTimeout(60_000);
+    const seen = await localRadar(page, { list: () => ({ status }) });
+    await openRadar(page);
+    await expectRain(page);
+    expect(seen.lists).toContain("rainviewer");
+    expect(seen.tiles).toEqual([]);
+    await expect(page.locator("#radar-time")).not.toContainText("did not load");
+    await expect(page.locator("#radar-time")).not.toContainText("unavailable");
+  });
+}
+
+test("the loop comes back to the server some minutes after its frame list failed", async ({ page }) => {
+  test.setTimeout(60_000);
+  await installClock(page);
+  let broken = true;
+  const seen = await localRadar(page, { list: id => ({ status: broken || id !== "rainviewer" ? 502 : 200 }) });
+  await openRadar(page);
+  await expect.poll(() => seen.provider.some(url => url.startsWith("https://tilecache.rainviewer.com/"))).toBe(true);
+  const asked = () => seen.lists.filter(id => id === "rainviewer").length;
+  expect(asked()).toBe(1);
+  broken = false;
+  // The map asks for a new list every five minutes. Until ten have passed it
+  // leaves the server alone.
+  await page.clock.fastForward("06:00");
+  await expect.poll(() => seen.provider.filter(url => url.includes("api.rainviewer.com")).length).toBe(2);
+  expect(asked()).toBe(1);
+  expect(seen.tiles).toEqual([]);
+  await page.clock.fastForward("05:00");
+  await expect.poll(asked, { message: "the server is asked again" }).toBe(2);
+  await expect.poll(() => seen.tiles.length, { message: "and the tiles come from it" }).toBeGreaterThan(0);
+  const direct = seen.provider.filter(url => url.includes("tilecache")).length;
+  await page.clock.runFor(5_000);
+  await expect.poll(() => page.locator("#radar-map img.leaflet-tile[src^='blob:']").count()).toBeGreaterThan(0);
+  expect(seen.provider.filter(url => url.includes("tilecache")).length, "no tile comes from the source any more").toBe(direct);
+  await expect(page.locator("#radar-time")).not.toContainText("did not load");
+});
+
+test("a server that keeps no pictures any more sends an open map to the source at once", async ({ page }) => {
+  test.setTimeout(60_000);
+  // Its folder stops taking pictures after the third one.
+  let off = false;
+  const gone = { status: 404, headers: { "x-localsky-tile": "off" } };
+  const seen = await localRadar(page, {
+    list: id => (id !== "rainviewer" ? { status: 502 } : off ? gone : { status: 200 }),
+    tile: (_url, nth) => { off = nth > 3; return off ? gone : { status: 200 }; },
+  });
+  await openRadar(page);
+  await expect.poll(() => seen.provider.some(url => url.startsWith("https://tilecache.rainviewer.com/"))).toBe(true);
+  await expectRain(page);
+  await expect(page.locator("#radar-time")).not.toContainText("did not load");
+  const local = seen.tiles.length;
+  await expect(page.locator(".radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 20_000 });
+  expect(seen.tiles.length, "the server is left alone").toBe(local);
+});
+
+// ---- How old the loop is ---------------------------------------------------
+
+test("the newest frame is called now for twenty minutes and by its age after that", async ({ page }) => {
+  await installClock(page);
+  await localRadar(page, { past: () => [18] });
+  await openRadar(page);
+  const line = page.locator("#radar-time");
+  await expect(line).toContainText("(now)");
+  // The page stays open. No list is due in these three minutes.
+  await page.clock.fastForward("03:00");
+  await expect(line).toContainText("(21 min ago)");
+  await page.clock.fastForward("40:00");
+  await expect(line).toContainText("(1 h ago)");
+  // The source answers. It has nothing newer, and nothing says it is down.
+  await expect(line).toHaveText(/via RainViewer\.com$/);
+});
+
+for (const width of [1440, 390]) {
+  test(`a source that stopped answering is named beside the age of its last picture, and nothing moves for it, at ${width}px`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await installClock(page);
+    await page.setViewportSize({ width, height: 900 });
+    let silent = true;
+    // A piece of the picture is missing as well: that notice has its reason
+    // too, and there is room for one.
+    let dead = "";
+    await localRadar(page, {
+      past: () => [silent ? 150 : 5],
+      list: id => (id === "rainviewer" ? { status: 200, headers: silent ? { "x-localsky-source": "silent" } : {} } : { status: 502 }),
+      tile: url => { dead ||= url; return { status: url === dead ? 404 : 200 }; },
+    });
+    let send = () => {};
+    const held = new Promise<void>(resolve => { send = resolve; });
+    await page.route(`**${LOCAL}/frames/*`, async route => { await held; await route.fallback(); });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+    await expect(page.locator("#radar-map")).toHaveClass(/leaflet-container/);
+    await page.evaluate(() => document.fonts.ready);
+    const line = page.locator("#radar-time");
+    const height = () => page.locator(".radar-controls").evaluate((el: HTMLElement) => el.offsetHeight);
+    await expect(line).toBeEmpty();
+    const first = await height();
+    send();
+    await expect(line).toHaveText(/ \(2 h ago\) · via RainViewer\.com · the radar source is not answering$/);
+    expect(await height(), "the line has its longest text").toBe(first);
+    await page.locator(".radar-panel").screenshot({ path: test.info().outputPath(`radar-silent-${width}.png`) });
+    // It answers again: the age goes, and the other notice has its place back.
+    silent = false;
+    await page.clock.fastForward("05:00");
+    await expect(line).toHaveText(/ \(now\) · via RainViewer\.com · some radar tiles did not load, trying again$/);
+    expect(await height()).toBe(first);
+  });
+}
+
+test("a source that goes silent under an open map leaves the loop on it, with its age", async ({ page }) => {
+  await installClock(page);
+  await radarTileHost(page);
+  let down = false;
+  let asked = 0;
+  await page.route("https://api.rainviewer.com/public/weather-maps.json", route => {
+    asked += 1;
+    if (down) return route.fulfill({ status: 503, body: "" });
+    return route.fulfill({ json: { host: "https://tilecache.rainviewer.com", radar: {
+      past: [{ time: Math.floor(Date.now() / 1000) - 600, path: "/v2/radar/frame-0" }], nowcast: [],
+    } } });
+  });
+  await openRadar(page);
+  const line = page.locator("#radar-time");
+  await expect(line).toHaveText(/ \(now\) · via RainViewer\.com$/);
+  down = true;
+  // The next list does not come. The picture is a quarter of an hour old.
+  await page.clock.fastForward("05:00");
+  await expect.poll(() => asked).toBe(2);
+  await page.waitForTimeout(500);
+  await expect(line).toHaveText(/ \(now\) · via RainViewer\.com$/);
+  await page.clock.fastForward("06:00");
+  await expect(line).toHaveText(/ \(21 min ago\) · via RainViewer\.com · the radar source is not answering$/);
+});
+
+test("a forecast frame whose time is past is not called minutes ahead", async ({ page }) => {
+  await localRadar(page, { past: () => [150], nowcast: () => [140] });
+  await openRadar(page);
+  await toggleLayer(page, "Forecast");
+  await expect(page.locator("#radar-time")).toContainText("(forecast)");
+});
+
+test("a frame list that points elsewhere is not followed", async ({ page }) => {
+  const seen = await localRadar(page, { list: () => ({ status: 200, host: "//evil.example/tiles" }) });
+  await openRadar(page);
+  await expect.poll(() => seen.provider.some(url => url.startsWith("https://tilecache.rainviewer.com/"))).toBe(true);
+  expect(seen.tiles).toEqual([]);
+});
+
+test("three broken tiles in a row send the loop to the source, also after leaving the page", async ({ page }) => {
+  test.setTimeout(60_000);
+  const seen = await localRadar(page, { tile: () => ({ status: 502 }) });
+  await openRadar(page);
+  await expectRain(page);
+  const local = seen.tiles.length;
+  expect(local).toBeGreaterThanOrEqual(3);
+  // The map is built again on the way back to the page: still the source.
+  await page.locator(".sidebar a[href='/irrigation']").first().click();
+  await expect(page.locator("#radar-map")).toHaveCount(0);
+  await page.locator(".sidebar a[href='/']:not(.sidebar-brand)").first().click();
+  await expect(page.locator("#radar-map")).toBeVisible();
+  await expect.poll(() => page.locator("#radar-map img.leaflet-tile[src^='https://tilecache.rainviewer.com/']").count()).toBeGreaterThan(0);
+  expect(seen.tiles.length).toBe(local);
+});
+
+test("a busy server pauses the loop for as long as it says and keeps it local", async ({ page }) => {
+  test.setTimeout(60_000);
+  await installClock(page);
+  // Ten tiles, then the budget is spent for 30 seconds.
+  let open = false;
+  const seen = await localRadar(page, {
+    tile: (_url, nth) => nth <= 10 || open
+      ? { status: 200, headers: { "x-localsky-tile": "miss" } }
+      : { status: 429, headers: { "retry-after": "30" } },
+  });
+  await openRadar(page);
+  const line = page.locator("#radar-time");
+  await expect(line).toContainText("some radar tiles did not load");
+  const paused = seen.tiles.length;
+  await page.clock.runFor(20_000);
+  expect(seen.tiles.length, "nothing is asked during the pause").toBe(paused);
+  open = true;
+  await page.clock.runFor(12_000);
+  await expect.poll(() => seen.tiles.length).toBeGreaterThan(paused);
+  expect(seen.provider.filter(url => url.includes("tilecache"))).toEqual([]);
+});
+
+// A home near Sydney: RainViewer leads, and behind it stands the source this
+// server draws from the Bureau's pictures.
+async function australianHome(page: Page) {
+  const animated = (id: string, label: string, url: string, attribution: string, attributionUrl: string) =>
+    ({ id, label, kind: "rainviewer", coverage: id, coverageLabel: "", url, attribution, attributionUrl, crossfade: false });
+  await page.addInitScript(providers => {
+    new MutationObserver(() => {
+      const map = document.getElementById("radar-map");
+      if (document.readyState === "loading" && map) map.dataset.radarProviders = providers;
+    }).observe(document, { childList: true, subtree: true });
+  }, JSON.stringify([
+    animated("rainviewer", "RainViewer (global composite)", "https://api.rainviewer.com/public/weather-maps.json",
+      "Weather data by RainViewer", "https://www.rainviewer.com/"),
+    animated("bom", "Bureau of Meteorology (Australia)", `${LOCAL}/frames/bom`, "Bureau of Meteorology", "https://www.bom.gov.au/"),
+  ]));
+}
+
+async function expectBureau(page: Page) {
+  const line = page.locator("#radar-time");
+  await expect(line).toHaveAttribute("data-provider", "bom");
+  await expect(line).toHaveText(/ \u00b7 via Bureau of Meteorology$/);
+  await expectRain(page);
+  await expect(page.locator("#radar-map .leaflet-control-attribution").getByRole("link", { name: "Bureau of Meteorology", exact: true }))
+    .toHaveAttribute("href", "https://www.bom.gov.au/");
+  await expect(page.locator(".radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 20_000 });
+}
+
+test("in Australia the Bureau's radar takes over while RainViewer keeps refusing its tiles, and hands back later", async ({ page }) => {
+  test.setTimeout(90_000);
+  await installClock(page);
+  let refusing = true;
+  const seen = await localRadar(page, {
+    list: () => ({ status: 200 }),
+    tile: url => (refusing && url.includes("/rainviewer/") ? { status: 429, headers: { "retry-after": "10" } } : { status: 200 }),
+  });
+  await australianHome(page);
+  await openRadar(page);
+  const line = page.locator("#radar-time");
+  await expect(line).toContainText("some radar tiles did not load");
+  // One refusal is a pause. The next one hands the map over.
+  expect(seen.lists).toEqual(["rainviewer"]);
+  await page.clock.runFor(11_000);
+  await expectBureau(page);
+  expect(seen.lists).toEqual(["rainviewer", "bom"]);
+  // It stays there, and no source is asked by the browser itself.
+  await page.clock.fastForward("05:00");
+  await expect.poll(() => seen.lists.length).toBe(3);
+  expect(seen.lists[2]).toBe("bom");
+  // Half an hour on, RainViewer is tried first again.
+  refusing = false;
+  await page.clock.fastForward("30:00");
+  await expect(line).toHaveAttribute("data-provider", "rainviewer");
+  await expectRain(page);
+  expect(seen.provider).toEqual([]);
+});
+
+test("in Australia the Bureau's radar plays when RainViewer does not answer, and when its last loop has grown old", async ({ page }) => {
+  test.setTimeout(90_000);
+  let silent = false;
+  const seen = await localRadar(page, {
+    list: id => (id === "bom" ? { status: 200 }
+      : silent ? { status: 200, headers: { "x-localsky-source": "silent" } } : { status: 502 }),
+  });
+  await page.route("https://api.rainviewer.com/**", route => route.fulfill({ status: 503, body: "" }));
+  // The kept list of a source that is down: two and a half hours old.
+  await page.route(`**${LOCAL}/frames/rainviewer`, route => (silent ? route.fulfill({
+    headers: { "x-localsky-source": "silent" },
+    json: { host: `${LOCAL}/tiles/rainviewer`, radar: { past: [{ time: Math.floor(Date.now() / 1000) - 9000, path: "/v2/radar/old" }], nowcast: [] } },
+  }) : route.fallback()));
+  await australianHome(page);
+  for (silent of [false, true]) {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+    await expectBureau(page);
+  }
+  expect(seen.tiles.every(url => url.includes("/tiles/bom/"))).toBe(true);
+});
+
+test("without kept pictures the Bureau's radar is not asked for", async ({ page }) => {
+  const asked: string[] = [];
+  page.on("request", request => { if (request.url().includes("/radar/frames/")) asked.push(request.url()); });
+  await page.route("https://api.rainviewer.com/**", route => route.fulfill({ status: 503, body: "" }));
+  await australianHome(page);
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#radar-time")).toHaveText("Radar unavailable");
+  expect(asked).toEqual([]);
+});
+
+test("the demo keeps no radar tiles", async ({ page }) => {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#radar-map")).toBeAttached();
+  await expect(page.locator("[data-radar-tiles], meta[name='localsky-radar-tiles']")).toHaveCount(0);
+  for (const path of ["frames/librewxr", "frames/bom", "tiles", "tiles/librewxr/v2/radar/1/512/1/0/0/2/1_1.png"]) {
+    expect((await page.request.get(`/api/v1/radar/${path}`)).status(), path).toBe(404);
+  }
+  // Nothing is kept, so there is no size to report, not a size of 0.
+  const metrics = await (await page.request.get("/metrics")).text();
+  expect(metrics).toContain("localsky_radar_tiles_total");
+  expect(metrics).not.toContain("localsky_radar_tile_cache_bytes");
+});
+
+test("the credits read as the sources ask and link to them", async ({ page }) => {
+  await localRadar(page);
+  await openRadar(page);
+  for (const place of ["#radar-map .leaflet-control-attribution", "#radar-attributions"]) {
+    const credit = page.locator(place).getByRole("link", { name: "Weather data by RainViewer", exact: true });
+    await expect(credit).toHaveAttribute("href", "https://www.rainviewer.com/");
+  }
+  await expect(page.locator("#radar-attributions").getByRole("link", { name: "Weather data via LibreWXR (librewxr.net)", exact: true }))
+    .toHaveAttribute("href", "https://librewxr.net/");
+  await page.goto("/settings/radar");
+  const sources = page.locator(".radar-settings__list");
+  await expect(sources.getByRole("link", { name: "Weather data by RainViewer", exact: true })).toHaveAttribute("href", "https://www.rainviewer.com/");
+  await expect(sources.getByRole("link", { name: "Weather data via LibreWXR (librewxr.net)", exact: true })).toHaveAttribute("href", "https://librewxr.net/");
+});
+
+for (const width of [1440, 390]) {
+  test(`the block under the map keeps its height from first paint on, at ${width}px`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 900 });
+    await localRadar(page, { list: () => ({ status: 500 }) });
+    // The frame list waits, and every tile after it is refused.
+    let send = () => {};
+    const held = new Promise<void>(resolve => { send = resolve; });
+    await page.route("https://api.rainviewer.com/**", async route => { await held; await route.fallback(); });
+    await page.route("https://tilecache.rainviewer.com/**", route => route.fulfill({ status: 429, body: "" }));
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const block = page.locator(".radar-controls");
+    const credits = page.locator("#radar-attributions");
+    const time = page.locator("#radar-time");
+    // In whole pixels: the box of an element that has moved carries rounding
+    // noise far behind the decimal point.
+    const height = () => block.evaluate((el: HTMLElement) => el.offsetHeight);
+    await page.evaluate(() => document.fonts.ready);
+    const first = { height: await height(), credits: await credits.innerHTML() };
+    await expect(time).toBeEmpty();
+
+    await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+    await expect(page.locator("#radar-map")).toHaveClass(/leaflet-container/);
+    expect(await credits.innerHTML(), "the browser keeps the server's credits").toBe(first.credits);
+    expect(await height(), "the map is built").toBe(first.height);
+    send();
+    await expect(time).toContainText("via RainViewer.com");
+    expect(await height(), "the time line has its first text").toBe(first.height);
+    await expect(time).toContainText("some radar tiles did not load, trying again");
+    expect(await height(), "a notice joined the time line").toBe(first.height);
+    expect(await credits.innerHTML()).toBe(first.credits);
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`Settings, Radar shows the switch for kept pictures where the server can keep them, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const name = "Keep radar pictures on this server";
+    // The demo cannot, so it has no switch.
+    await page.goto("/settings/radar");
+    await expect(page.getByRole("switch", { name: /^Wind flow/ })).toBeVisible();
+    await expect(page.getByText(name)).toHaveCount(0);
+
+    let kept = 38 * 1024 * 1024;
+    let saved: unknown = null;
+    await page.route("**/api/v1/radar/tiles", route => route.fulfill({ json: { keep: true, kept_bytes: kept } }));
+    await page.route(/\/api(\/v1)?\/config$/, async route => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      saved = route.request().postDataJSON().ui.radar.keep_tiles;
+      kept = 0;
+      await route.fulfill({ json: { version: 1 } });
+    });
+    await page.reload();
+    const toggle = page.getByRole("switch", { name });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByText("38 MB kept", { exact: true })).toBeVisible();
+    const wider = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(wider, "the page does not scroll sideways").toBe(false);
+    await page.locator("main").first().screenshot({ path: test.info().outputPath(`settings-radar-${width}.png`) });
+    await toggle.click();
+    await expect(page.getByText("38 MB kept", { exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect.poll(() => saved).toBe(false);
+  });
+}

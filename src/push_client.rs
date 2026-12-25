@@ -117,8 +117,8 @@ pub async fn is_subscribed() -> bool {
     matches!(current_subscription().await, Ok(Some(_)))
 }
 
-/// Subscribe the browser, persist server-side. Idempotent: if a
-/// subscription already exists, returns it without reprompting.
+/// Subscribe the browser anew and tell the server. Asks for the permission
+/// only when it has not been given yet.
 pub async fn subscribe() -> Result<(), String> {
     let perm = match permission_state() {
         Ok(p) => p,
@@ -142,6 +142,17 @@ pub async fn subscribe() -> Result<(), String> {
         .dyn_into()
         .map_err(|_| "ready did not return registration")?;
     let pm = reg.push_manager().map_err(|e| err_to_string(&e))?;
+
+    // The browser hands out the subscription it has. One that LocalSky has
+    // forgotten was given up by the push service or made with another key, and
+    // would never deliver again.
+    if let (Ok(Some(old)), Ok(Some(device))) = (current_subscription().await, this_device().await) {
+        if forgotten(&device).await {
+            if let Ok(ended) = old.unsubscribe() {
+                let _ = JsFuture::from(ended).await;
+            }
+        }
+    }
 
     let key = fetch_vapid_key().await?;
     let key_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -264,17 +275,33 @@ pub async fn status() -> Result<PushStatus, String> {
     .await
 }
 
+/// This browser's subscription as the server's routes take it, with the keys
+/// that prove it is this device. `None` when the browser has none.
+pub async fn this_device() -> Result<Option<serde_json::Value>, String> {
+    let Some(sub) = current_subscription().await? else {
+        return Ok(None);
+    };
+    Ok(Some(json!({ "endpoint": sub.endpoint(), "keys": {
+        "p256dh": b64u(extract_key(&sub, web_sys::PushEncryptionKeyName::P256dh)?)?,
+        "auth": b64u(extract_key(&sub, web_sys::PushEncryptionKeyName::Auth)?)?,
+    }})))
+}
+
+/// The server holds no such subscription. A server that cannot say keeps it.
+async fn forgotten(device: &serde_json::Value) -> bool {
+    match Request::post("/api/push/preferences/read").json(device) {
+        Ok(request) => request.send().await.is_ok_and(|r| r.status() == 404),
+        Err(_) => false,
+    }
+}
+
 pub async fn preferences(
     update: Option<&crate::notification_preferences::PushPreferences>,
 ) -> Result<Option<crate::notification_preferences::PushPreferences>, String> {
     bounded(async {
-        let Some(sub) = current_subscription().await? else {
+        let Some(mut body) = this_device().await? else {
             return Ok(None);
         };
-        let mut body = json!({ "endpoint": sub.endpoint(), "keys": {
-            "p256dh": b64u(extract_key(&sub, web_sys::PushEncryptionKeyName::P256dh)?)?,
-            "auth": b64u(extract_key(&sub, web_sys::PushEncryptionKeyName::Auth)?)?,
-        }});
         let path = if let Some(prefs) = update {
             body["preferences"] = serde_json::to_value(prefs).map_err(|e| e.to_string())?;
             "/api/push/preferences"

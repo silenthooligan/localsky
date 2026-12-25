@@ -385,7 +385,14 @@ use serde::{Deserialize, Serialize};
 /// short settings summary for an issue; the weather snapshot adds
 /// `rain_today_suspect_epoch`, when the rain total of
 /// `rain_today_suspect_source` first fell within the day.
-pub const API_VERSION: &str = "2.7.0";
+/// 2.8.0: a weather reading no source has ever reported is null in the
+/// weather snapshot and stream; it was 0. Minor, on the 1.17.0 and 1.18.0
+/// precedent: every field is still present and null is the documented
+/// unknown, as it already was for feels-like, dew point and wet bulb. The
+/// radar frame list and tiles are served from here (/radar/frames,
+/// /radar/tiles), and /live/stream sends the three snapshots on one
+/// connection.
+pub const API_VERSION: &str = "2.8.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {
@@ -452,30 +459,13 @@ pub fn router() -> Router {
     Router::new().route("/info", get(info))
 }
 
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).ok().as_deref() == Some("1")
-}
-
-/// Read `has_irrigation` + `nerd_mode_default` from the live config file.
-/// Self-contained (no router state) so the info router stays stateless and
-/// merge-mounted as-is: it loads localsky.toml from the same CONFIG_PATH the
-/// boot path uses. A missing/unparseable config (fresh install) yields the
-/// safe defaults (no irrigation, Simple mode), exactly what a weather-only or
-/// pre-wizard install should report.
-async fn config_signals() -> (bool, bool, bool) {
+/// The live configuration, or None on a fresh install. Self-contained (no
+/// router state) so the info router stays stateless: it loads localsky.toml
+/// from the same CONFIG_PATH the boot path uses.
+async fn config() -> Option<crate::config::Config> {
     use crate::ports::config_store::ConfigStore;
     let path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "/data/localsky.toml".to_string());
-    match crate::config::FileConfigStore::new(&path).load().await {
-        Ok(cfg) => {
-            let has_irrigation = !cfg.controllers.is_empty() || !cfg.zones.is_empty();
-            (
-                has_irrigation,
-                cfg.features.nerd_mode_default,
-                cfg.deployment.location.is_set(),
-            )
-        }
-        Err(_) => (false, false, false),
-    }
+    crate::config::FileConfigStore::new(&path).load().await.ok()
 }
 
 async fn info(req: axum::http::Request<axum::body::Body>) -> Json<Info> {
@@ -489,7 +479,8 @@ async fn info(req: axum::http::Request<axum::body::Body>) -> Json<Info> {
 
 /// The info answer, shared by the handler and the diagnostics bundle.
 pub async fn build_info(auth_required: bool) -> Info {
-    let (has_irrigation, nerd_mode_default, location_configured) = config_signals().await;
+    let cfg = config().await;
+    let facts = crate::install_facts::InstallFacts::read(cfg.as_ref());
     Info {
         service: "localsky",
         service_version: env!("CARGO_PKG_VERSION"),
@@ -498,13 +489,13 @@ pub async fn build_info(auth_required: bool) -> Info {
         api_prefix: "/api/v1",
         license: "Apache-2.0",
         repository: "https://github.com/silenthooligan/localsky",
-        dry_run: env_flag("LOCALSKY_SMART_DRY_RUN"),
-        demo: env_flag("LOCALSKY_DEMO"),
+        dry_run: facts.dry_run,
+        demo: facts.demo,
         auth_required,
         uuid: crate::instance::get().map(str::to_string),
-        has_irrigation,
-        nerd_mode_default,
-        location_configured,
+        has_irrigation: facts.has_irrigation,
+        nerd_mode_default: cfg.as_ref().is_some_and(|c| c.features.nerd_mode_default),
+        location_configured: cfg.is_some_and(|c| c.deployment.location.is_set()),
     }
 }
 

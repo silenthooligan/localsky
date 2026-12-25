@@ -39,7 +39,7 @@ This comparison measures forecast outcomes, not water saved.
 
 ## Export and recovery
 
-**Download CSV** exports stored records. **Print** creates a report. History lives in LocalSky's database and is included in a LocalSky backup.
+**Download CSV** saves the stored runs and skips of the range you chose above the log: the last 7, 30 or 90 days, or with **All** up to ten years. With a month chosen, the file starts at that month and ends today. A search does not shorten the file. **Print** creates a report. History lives in LocalSky's database and is included in a LocalSky backup.
 
 A failed history request is shown as unavailable. It is not converted into an empty successful report.
 

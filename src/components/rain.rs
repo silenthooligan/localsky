@@ -1,6 +1,6 @@
 // Rain panel: instantaneous rate, today accumulation, precip-type tag.
 
-use crate::components::units_fmt::{fmt_rain_amount, fmt_rain_rate, use_unit_prefs};
+use crate::components::units_fmt::{fmt_rain_amount, fmt_rain_rate, meter_pct, use_unit_prefs};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 
@@ -21,7 +21,7 @@ pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     };
     // Cap the visual gauge at 1 in/hr, heavier than that pegs the meter.
     // Threshold math stays in inches (the stored/internal unit).
-    let pct = move || (snap.get().rain_intensity_in_hr / 1.0 * 100.0).clamp(0.0, 100.0);
+    let pct = move || meter_pct(snap.get().rain_intensity_in_hr, 1.0);
 
     view! {
         <section class="panel rain">

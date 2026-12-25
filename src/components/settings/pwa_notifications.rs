@@ -1,3 +1,5 @@
+use super::notification_permission::AllowSteps;
+use super::notification_test::NotificationTest;
 use crate::components::settings_ui::{BadgeTone, SettingsBadge};
 use crate::components::ui::{Button, Panel, Toggle};
 use crate::notification_preferences::{EventKind, PushPreferences};
@@ -93,6 +95,20 @@ pub fn PwaNotifications(
     let busy = Signal::derive(move || connecting.get() || saving.get());
     let error = RwSignal::new(String::new());
     let retry = RwSignal::new(0u32);
+    // The browser refuses notifications from this address and does not ask.
+    let blocked = RwSignal::new(false);
+    // It asked, or was meant to, and nobody answered: it may ask again.
+    let unanswered = RwSignal::new(false);
+
+    // Somebody has followed the steps, or has blocked LocalSky elsewhere. An
+    // answer to Connect is Connect's to read, and a choice that is not saved
+    // yet stays; "Check again" waits for it as well.
+    #[cfg(feature = "hydrate")]
+    super::notification_permission::watch(move || {
+        if !connecting.get_untracked() && !untrack(move || form.unsaved()) {
+            retry.update(|n| *n += 1);
+        }
+    });
 
     // Refresh delivery status after a shared-channel save without discarding
     // this device's unsaved choices.
@@ -112,12 +128,20 @@ pub fn PwaNotifications(
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
-        let _ = retry.get();
+        let run = retry.get();
+        // Asked again meanwhile, or the page has been left: this answer is old.
+        let old = move || retry.try_get_untracked() != Some(run);
         form.saved.set(None);
         available.set(false);
+        blocked.set(false);
+        unanswered.set(false);
         error.set(String::new());
         leptos::task::spawn_local(async move {
-            match crate::push_client::status().await {
+            let status = crate::push_client::status().await;
+            if old() {
+                return;
+            }
+            match status {
                 Ok(s) => {
                     server_ready.set(s.ready);
                     server_enabled.set(s.enabled);
@@ -131,16 +155,22 @@ pub fn PwaNotifications(
             }
             match crate::push_client::permission_state() {
                 Err(_) => {
-                    state.set("Use the installed PWA or an HTTPS browser".into());
+                    state.set(super::notification_permission::unavailable().into());
                     return;
                 }
                 Ok(p) if p == "denied" => {
-                    state.set("Notifications blocked in this browser".into());
+                    subscribed.set(false);
+                    blocked.set(true);
+                    state.set("This browser is blocking notifications from LocalSky.".into());
                     return;
                 }
                 _ => available.set(true),
             }
-            match crate::push_client::preferences(None).await {
+            let choices = crate::push_client::preferences(None).await;
+            if old() {
+                return;
+            }
+            match choices {
                 Ok(Some(p)) => {
                     subscribed.set(true);
                     form.stored(p);
@@ -160,12 +190,30 @@ pub fn PwaNotifications(
 
     let connect = move |_| {
         connecting.set(true);
+        unanswered.set(false);
         error.set(String::new());
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            match crate::push_client::subscribe().await {
-                Ok(()) => retry.update(|n| *n += 1),
-                Err(e) => error.set(e),
+            use crate::push_client::{permission_state, subscribe};
+            let permission = || permission_state().unwrap_or_default();
+            if permission() == "default" {
+                state.set(
+                    "Choose Allow in the question your browser shows now. If you see none, look for an icon beside the address."
+                        .into(),
+                );
+            }
+            let outcome = subscribe().await;
+            match (outcome, permission().as_str()) {
+                // Read the state anew: connected, or blocked by the answer.
+                (Ok(()), _) | (Err(_), "denied") => retry.update(|n| *n += 1),
+                (Err(_), "default") => {
+                    state.set("This device is not connected".into());
+                    unanswered.set(true);
+                }
+                (Err(e), _) => {
+                    state.set("This device is not connected".into());
+                    error.set(e);
+                }
             }
             connecting.set(false);
         });
@@ -192,7 +240,9 @@ pub fn PwaNotifications(
     };
     // One word, once it is known. The sentence in the panel says the rest.
     let badge = (move || {
-        let (word, tone) = if !loaded.get() {
+        let (word, tone) = if blocked.get() {
+            ("Blocked", BadgeTone::Warm)
+        } else if !loaded.get() {
             if !available.get() {
                 return None;
             }
@@ -214,7 +264,20 @@ pub fn PwaNotifications(
         <section class="pwa-preferences" aria-label="This device's notifications">
             <Panel title="This device".to_string() badge=badge>
                 <p class="pwa-preferences__state">{move || if loaded.get() { "Your choices apply to this device, even with LocalSky closed.".to_string() } else { state.get() }}</p>
-                <Show when=move || available.get() && !loaded.get()>
+                <Show when=move || blocked.get()>
+                    <p class="pwa-preferences__note">"Only the browser can allow them:"</p>
+                    <AllowSteps/>
+                    <p class="pwa-preferences__note">"This page notices the change by itself."</p>
+                </Show>
+                // Always in the page, so a screen reader announces what appears in it.
+                <div role="status">
+                    <Show when=move || unanswered.get()>
+                        <p class="pwa-preferences__note">"The browser's question was closed without an answer. Press Connect this device and choose Allow this time."</p>
+                        <p class="pwa-preferences__note">"If no question appears, the browser is holding it back. You can allow notifications there:"</p>
+                        <AllowSteps/>
+                    </Show>
+                </div>
+                <Show when=move || available.get() && !loaded.get() && !unanswered.get()>
                     <p class="settings-page__subtitle">"Connect this phone or browser to choose its alerts."</p>
                 </Show>
                 <div class="pwa-preferences__connection">
@@ -226,6 +289,14 @@ pub fn PwaNotifications(
                     </Show>
                     <Button variant="ghost" disabled=Signal::derive(move || busy.get() || form.unsaved()) on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Check again"</Button>
                 </div>
+                <Show when=move || loaded.get() && server_ready.get() && server_enabled.get()>
+                    <NotificationTest
+                        channel="device"
+                        app="this device's notifications"
+                        blocked=Signal::derive(|| None)
+                        edits=retry
+                    />
+                </Show>
                 <Show when=move || !server_ready.get() && !timezone.get().is_empty()>
                     <p class="pwa-preferences__note">"Web Push needs a server key. Enable Web Push in "<a href=crate::base::url("/setup")>"Setup"</a>" to create it."</p>
                 </Show>

@@ -65,7 +65,18 @@ pub fn sky_now(
     })
 }
 
-/// A copy of `snap` with its sky filled in, for serving.
+/// The weather as every client gets it: the store's snapshot with the sky
+/// judged at `now`.
+pub fn served(
+    store: &LiveWeatherStore,
+    forecast: &crate::forecast::store::ForecastStore,
+    now: i64,
+) -> Snapshot {
+    with_sky(store, &store.snapshot(), Some(&forecast.snapshot()), now)
+}
+
+/// A copy of `snap` for serving: its sky filled in, and every reading nobody
+/// has reported unknown.
 pub fn with_sky(
     store: &LiveWeatherStore,
     snap: &Snapshot,
@@ -73,6 +84,7 @@ pub fn with_sky(
     now: i64,
 ) -> Snapshot {
     let mut served = snap.clone();
+    store.mask_unreported(&mut served);
     served.sky = Some(sky_now(store, snap, forecast, now));
     // Derived values need actual, current inputs. Snapshot's legacy numeric
     // defaults cannot stand in for an unreported humidity or a calm wind.
@@ -139,6 +151,51 @@ mod tests {
         let decoded: Snapshot =
             serde_json::from_value(serde_json::to_value(stale).unwrap()).unwrap();
         assert!(decoded.dew_point_f.is_nan());
+    }
+
+    #[test]
+    fn a_reading_nobody_reported_is_null_and_a_reported_zero_is_zero() {
+        use crate::ports::weather_source::WeatherField as F;
+        let store = LiveWeatherStore::new();
+        let now = 1_800_000_000;
+        let served =
+            |at| serde_json::to_value(with_sky(&store, &store.snapshot(), None, at)).unwrap();
+        assert!(served(now)["air_temp_f"].is_null());
+        // A cloud that reports two readings makes two readings known.
+        store.apply_source_fields(
+            &[(F::UvIndex, 0.0), (F::RainTodayIn, 0.42)],
+            now,
+            false,
+            "cloud",
+        );
+        for at in [now, now + 86_400] {
+            let wire = served(at);
+            assert_eq!(wire["uv_index"], 0.0);
+            assert_eq!(wire["rain_in_today"], 0.42);
+            for unknown in [
+                "air_temp_f",
+                "rh_pct",
+                "pressure_inhg",
+                "wind_avg_mph",
+                "rain_in_last_min",
+                "battery_pct",
+            ] {
+                assert!(wire[unknown].is_null(), "{unknown}: {}", wire[unknown]);
+            }
+        }
+        // The merge itself still starts from numbers.
+        assert_eq!(store.snapshot().air_temp_f, 0.0);
+    }
+
+    #[test]
+    fn a_snapshot_stored_whole_is_reported_whole() {
+        let store = LiveWeatherStore::new();
+        store.store(Snapshot {
+            air_temp_f: 71.0,
+            ..Default::default()
+        });
+        let served = with_sky(&store, &store.snapshot(), None, 1_800_000_000);
+        assert_eq!((served.air_temp_f, served.wind_lull_mph), (71.0, 0.0));
     }
 
     #[test]

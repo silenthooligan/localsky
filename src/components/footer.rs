@@ -32,12 +32,8 @@ pub fn Footer(snap: ReadSignal<Snapshot>) -> impl IntoView {
     // Only a real physical station has a battery to report. A cloud-only
     // (Open-Meteo) deployment has battery_v == 0 and no serial, so showing
     // "battery 0%, 0.000 V" (red, low-battery class) would be alarming and
-    // wrong. Gate the battery span on an actual station being present: a
-    // station serial OR a positive battery voltage.
-    let has_station_battery = move || {
-        let s = snap.get();
-        s.battery_v > 0.0 || !s.station_serial.is_empty()
-    };
+    // wrong. Gate the battery span on a voltage somebody measured.
+    let has_station_battery = move || snap.get().battery_v > 0.0;
     view! {
         <footer class="site-footer">
             <span class="footer-station">{serial}</span>

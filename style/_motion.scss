@@ -1,0 +1,84 @@
+// Motion with a purpose. Each rule here answers one question for the person
+// using the page: did my press land, which one is chosen now, where did this
+// come from, is it saved. Nothing moves by itself, and the guard in
+// _affordance.scss turns all of it off for a reader who asked for less motion.
+@use "mixins" as *;
+
+// ── A switch gives under the finger ────────────────────────────────────
+// The thumb stretches toward the other side while pressed and settles when
+// it is let go, so a press is felt before the answer from the server.
+.ui-toggle__thumb {
+  transition:
+    transform var(--motion-base) var(--ease-out),
+    width var(--motion-fast) var(--ease-out),
+    background var(--motion-base) var(--ease-out);
+}
+.ui-toggle__switch:active:not(:disabled) .ui-toggle__thumb { width: 27px; }
+.ui-toggle__switch--on:active:not(:disabled) .ui-toggle__thumb { transform: translateX(15px); }
+
+// ── The chosen option glides ───────────────────────────────────────────
+// One marker sits under the chosen option and moves to the next one. It is
+// placed by the option itself (CSS anchors), so it needs no script and stays
+// right when the row wraps or the words change length. A browser without
+// scoped anchors keeps the marked option as it is drawn in _radar.scss.
+@supports (anchor-scope: --chosen) {
+  .ui-segmented {
+    position: relative;
+    isolation: isolate;
+    anchor-scope: --chosen;
+    &::before {
+      @include selected;
+      content: "";
+      position: absolute;
+      position-anchor: --chosen;
+      inset: anchor(top) anchor(right) anchor(bottom) anchor(left);
+      z-index: -1;
+      border-radius: 7px;
+      pointer-events: none;
+      transition: inset var(--motion-base) var(--ease-out);
+    }
+    &:not(:has(.ui-segmented__option--active))::before { display: none; }
+  }
+  .ui-segmented__option--active {
+    anchor-name: --chosen;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+// ── A saved change draws its check once ────────────────────────────────
+.ui-toast--success .ui-toast__icon polyline {
+  stroke-dasharray: 24;
+  animation: check-draw var(--motion-slow) var(--ease-out) 80ms backwards;
+}
+@keyframes check-draw { from { stroke-dashoffset: 24; } }
+
+// ── Loading rows wait a moment ─────────────────────────────────────────
+// An answer that comes at once shows no ghost rows at all. The room is kept
+// from the start, so nothing jumps either way.
+.ui-skel-rows { animation: rows-in var(--motion-base) var(--ease-out) 150ms backwards; }
+@keyframes rows-in { from { opacity: 0; } }
+
+// ── A change of the whole page ─────────────────────────────────────────
+// ui/transition.rs names the change on the root element. The page is drawn
+// before and after, and the browser moves between the two pictures.
+//
+// A theme opens as a circle from the card that was picked.
+html[data-transition="theme"] {
+  &::view-transition-old(root) { animation: none; }
+  &::view-transition-new(root) {
+    animation: theme-wipe 420ms var(--ease-out);
+    mix-blend-mode: normal;
+  }
+}
+@keyframes theme-wipe {
+  from { clip-path: circle(0 at var(--from-x, 50%) var(--from-y, 50%)); }
+  to { clip-path: circle(150vmax at var(--from-x, 50%) var(--from-y, 50%)); }
+}
+// A row leaves and the rows under it close the gap.
+// `row_style` gives each row its name, so the browser knows which is which.
+html[data-transition="rows"] :is(.cond-row, .device-row, .settings-card-list__item) { view-transition-name: var(--row); }
+html[data-transition="rows"] {
+  &::view-transition-group(*) { animation-duration: var(--motion-base); animation-timing-function: var(--ease-out); }
+  &::view-transition-old(root), &::view-transition-new(root) { animation-duration: var(--motion-base); }
+}

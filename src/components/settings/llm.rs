@@ -2,8 +2,9 @@
 
 use leptos::prelude::*;
 
-use crate::components::settings_ui::{SettingsResult, StatusHero};
-use crate::components::ui::{Button, FormField, Panel, SecretInput, SegmentedControl};
+use super::page::{FormDraft, SettingsPage};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{FormField, Panel, SecretInput, SegmentedControl};
 
 #[component]
 pub fn SettingsLlm() -> impl IntoView {
@@ -13,20 +14,35 @@ pub fn SettingsLlm() -> impl IntoView {
     let api_key = RwSignal::new(String::new());
     let timeout_s = RwSignal::new(20u32);
 
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+    let load_error = RwSignal::new(None::<String>);
+    let load_retry = RwSignal::new(0u32);
+    let form = FormDraft::new(move || LlmDraft {
+        provider: provider.get(),
+        base_url: base_url.get(),
+        model: model.get(),
+        api_key: api_key.get(),
+        timeout_s: timeout_s.get(),
+    });
+    let fill = move |d: LlmDraft| {
+        provider.set(d.provider);
+        base_url.set(d.base_url);
+        model.set(d.model);
+        api_key.set(d.api_key);
+        timeout_s.set(d.timeout_s);
+    };
 
     #[cfg(feature = "hydrate")]
     {
         Effect::new(move |_| {
+            let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Ok(d) = fetch_llm().await {
-                    provider.set(d.provider);
-                    base_url.set(d.base_url);
-                    model.set(d.model);
-                    api_key.set(d.api_key);
-                    timeout_s.set(d.timeout_s);
+                match fetch_llm().await {
+                    Ok(d) => {
+                        fill(d);
+                        form.loaded();
+                        load_error.set(None);
+                    }
+                    Err(e) => load_error.set(Some(e)),
                 }
             });
         });
@@ -46,86 +62,35 @@ pub fn SettingsLlm() -> impl IntoView {
     };
     let show_key = move || provider.get() == "openai_compat";
 
-    // Status hero state, derived from the configured provider. Reuses the Home
-    // Assistant page's hero pattern so the integration pages share one look.
-    let advisor_off = move || provider.get() == "none";
-    let hero_chip = move || match provider.get().as_str() {
-        "none" => "Off".to_string(),
-        "auto" => "Auto".to_string(),
-        _ => "Active".to_string(),
-    };
-    let hero_meaning = move || {
-        match provider.get().as_str() {
-        "none" => "The advisor is off. Verdicts still show, just without the plain-English explanation.".to_string(),
-        "auto" => "Auto-detects a local LLM (Ollama or llama.cpp) on this machine. No setup needed; leave it here if you run one.".to_string(),
-        "ollama" => "Explaining verdicts through your Ollama server.".to_string(),
-        "llamacpp" => "Explaining verdicts through your llama.cpp server.".to_string(),
-        "openai_compat" => "Explaining verdicts through an OpenAI-compatible endpoint.".to_string(),
+    // What the choice means as it stands.
+    let meaning = move || match provider.get().as_str() {
+        "none" => "Verdicts still show, without the explanation in plain words.".to_string(),
+        "auto" => "Finds Ollama or llama.cpp on this machine by itself; nothing else to set up."
+            .to_string(),
+        "ollama" => "Explains verdicts through your Ollama server.".to_string(),
+        "llamacpp" => "Explains verdicts through your llama.cpp server.".to_string(),
+        "openai_compat" => "Explains verdicts through an OpenAI-compatible endpoint.".to_string(),
         _ => "Configured.".to_string(),
-    }
     };
 
-    let on_save = move |_| {
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        let payload = LlmDraft {
-            provider: provider.get(),
-            base_url: base_url.get(),
-            model: model.get(),
-            api_key: api_key.get(),
-            timeout_s: timeout_s.get(),
-        };
+    let on_save = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                match save_llm(payload).await {
-                    Ok(()) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = payload;
-        }
-    };
+        form.save(save_llm);
+    });
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"LLM advisor"</h1>
-                <p class="settings-page__subtitle">
-                    "The advisor produces plain-English explanations of "
-                    "today's verdict. The deterministic skip-rule engine "
-                    "owns every irrigation decision; the LLM is surface "
-                    "content only and never gates safety."
-                </p>
-            </header>
-
-            <StatusHero
-                icon="llm"
-                title="AI advisor"
-                ok=Signal::derive(move || !advisor_off())
-                chip=Signal::derive(hero_chip)
-                meaning=Signal::derive(hero_meaning)
-            />
-
-            <Panel title="Provider".to_string() help_topic="llm">
+        <SettingsPage
+            title="LLM advisor"
+            help="llm"
+            intro="An optional assistant that explains each watering decision in plain words, and never makes one."
+        >
+            // With the saved choice unknown, a form that shows "Auto" would
+            // offer to save that over it.
+            <Show
+                when=move || load_error.get().is_none()
+                fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
+            >
+            <Panel title="Provider">
                 <SegmentedControl
                     value=provider
                     options=vec![
@@ -137,15 +102,15 @@ pub fn SettingsLlm() -> impl IntoView {
                     ]
                     aria_label="LLM provider".to_string()
                 />
+                <p class="form-effect">{meaning}</p>
             </Panel>
 
             <Show when=show_url>
-                <Panel title="Endpoint".to_string() help_topic="llm">
+                <Panel title="Endpoint">
                     <div class="grid settings-field-grid">
                         <FormField
-                            label="Base URL".to_string()
-                            helptext="e.g. http://localhost:11434 (Ollama), http://localhost:8080 (llama.cpp), https://api.openai.com".to_string()
-                            error=Signal::derive(|| None::<String>)
+                            label="Base URL"
+                            helptext="For example http://localhost:11434 (Ollama), http://localhost:8080 (llama.cpp) or https://api.openai.com."
                         >
                             <input
                                 type="url"
@@ -157,9 +122,8 @@ pub fn SettingsLlm() -> impl IntoView {
 
                         <Show when=show_model>
                             <FormField
-                                label="Model".to_string()
-                                helptext="e.g. llama3.2:3b-instruct, gpt-4o-mini".to_string()
-                                error=Signal::derive(|| None::<String>)
+                                label="Model"
+                                helptext="For example llama3.2:3b-instruct or gpt-4o-mini."
                             >
                                 <input
                                     type="text"
@@ -172,9 +136,8 @@ pub fn SettingsLlm() -> impl IntoView {
 
                         <Show when=show_key>
                             <FormField
-                                label="API key".to_string()
-                                helptext="Required by OpenAI; leave blank for local providers.".to_string()
-                                error=Signal::derive(|| None::<String>)
+                                label="API key"
+                                helptext="OpenAI needs one; leave it blank for a local provider."
                             >
                                 <SecretInput
                                     value=api_key
@@ -186,22 +149,13 @@ pub fn SettingsLlm() -> impl IntoView {
                 </Panel>
             </Show>
 
-            <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    on_click=Callback::new(on_save)
-                    disabled=Signal::derive(move || saving.get())
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
-            </div>
-
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
-        </div>
+            </Show>
+            {form.bar(on_save, fill)}
+        </SettingsPage>
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, PartialEq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct LlmDraft {
     provider: String,
@@ -215,17 +169,24 @@ struct LlmDraft {
 async fn fetch_llm() -> Result<LlmDraft, String> {
     use crate::components::config_client::get_config;
     let val = get_config().await?;
-    let llm = val.get("llm").cloned().unwrap_or(serde_json::Value::Null);
+    Ok(draft_from(&val))
+}
+
+/// The form for a stored configuration. "None" is stored as no advisor at
+/// all, and that is also what a new installation has.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn draft_from(cfg: &serde_json::Value) -> LlmDraft {
+    let llm = cfg.get("llm").cloned().unwrap_or(serde_json::Value::Null);
     let provider = llm
         .get("provider")
         .and_then(|v| v.as_str())
-        .unwrap_or("auto")
+        .unwrap_or("none")
         .to_string();
     let config = llm
         .get("config")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
-    Ok(LlmDraft {
+    LlmDraft {
         provider,
         base_url: config
             .get("base_url")
@@ -243,11 +204,11 @@ async fn fetch_llm() -> Result<LlmDraft, String> {
             .unwrap_or("")
             .to_string(),
         timeout_s: llm.get("timeout_s").and_then(|v| v.as_u64()).unwrap_or(20) as u32,
-    })
+    }
 }
 
 #[cfg(feature = "hydrate")]
-async fn save_llm(d: LlmDraft) -> Result<(), String> {
+async fn save_llm(d: LlmDraft) -> Result<&'static str, String> {
     use crate::components::config_client::{get_config, put_config};
     let mut cfg = get_config().await?;
     let config_block = match d.provider.as_str() {
@@ -278,5 +239,22 @@ async fn save_llm(d: LlmDraft) -> Result<(), String> {
             "anomaly_ttl_s": 3600,
         });
     }
-    put_config(&cfg).await.map(|_| ())
+    put_config(&cfg).await.map(|_| crate::voice::SAVED_LIVE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "None" is stored as no advisor, and the page read that back as "Auto".
+    #[test]
+    fn no_advisor_reads_as_none_and_a_stored_one_as_itself() {
+        let provider = |cfg| draft_from(&cfg).provider;
+        assert_eq!(provider(serde_json::json!({ "llm": null })), "none");
+        assert_eq!(provider(serde_json::json!({})), "none");
+        assert_eq!(
+            provider(serde_json::json!({ "llm": { "provider": "auto", "config": {} } })),
+            "auto"
+        );
+    }
 }

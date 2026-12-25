@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-test.use({ serviceWorkers: 'block', reducedMotion: 'reduce' });
+test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } });
 
 /** Opens the sheet on a page, and records what it asks and where it leads. */
 async function sheet(page: Page, width = 1440) {

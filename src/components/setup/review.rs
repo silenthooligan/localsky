@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn the_step_reads_the_outcome_and_mounts_the_shared_banner() {
         let src = include_str!("review.rs");
-        let code = crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap());
+        let code = crate::engine::clock::code_only(&crate::engine::clock::without_tests(src));
         assert!(
             code.contains("match after_apply(&body)"),
             "the apply response must be read, not discarded"
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn only_the_clean_apply_navigates_and_the_hold_keeps_its_own_record() {
         let src = include_str!("review.rs");
-        let code = crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap());
+        let code = crate::engine::clock::code_only(&crate::engine::clock::without_tests(src));
         assert_eq!(
             code.matches("location().replace").count(),
             1,

@@ -11,7 +11,7 @@ use leptos::prelude::*;
 
 use crate::components::ui::{Button, FormField};
 use crate::timefmt::{hhmm_minute, local_minute_of_day, minute_hhmm, minute_label};
-use crate::weather::rain_reset::is_rain_today;
+use crate::weather::rain_reset::{is_rain_today, CLOCK_TOLERANCE_S};
 
 const HELP: &str = "LocalSky counts rain by calendar day. It rebuilds that total from this gauge, \
                     so a reset at another time is fine.";
@@ -183,6 +183,19 @@ pub fn reset_time_problem(entry: &serde_json::Value) -> Option<String> {
 /// than the gauge's own reset can count rain twice.
 fn quarter_before(minute: u32) -> u32 {
     minute / 15 * 15
+}
+
+/// The reset time the notice offers for a fall at `minute`: the quarter hour
+/// before it, or the fall's own minute when that quarter is the time already
+/// stored and the fall was too late to count as its reset. (A fall in minute 10
+/// is too late by seconds, or there would be no notice.)
+fn proposed_reset(minute: u32, stored: Option<u32>) -> u32 {
+    let quarter = quarter_before(minute);
+    if stored == Some(quarter) && i64::from(minute - quarter) * 60 >= CLOCK_TOLERANCE_S {
+        minute
+    } else {
+        quarter
+    }
 }
 
 /// The "Resets at" choice and, for any time but midnight, the time itself.
@@ -378,7 +391,7 @@ pub fn RainFallNotice(
         }
         let minute = local_minute_of_day(epoch, &fall.timezone.get())?;
         let stored = config.with(|cfg| reset_of(cfg, &id))?;
-        let proposed = quarter_before(minute);
+        let proposed = proposed_reset(minute, stored);
         Some(view! {
             <div class="rain-fall-notice" role="status">
                 <p>{fall_text(minute, stored)}</p>
@@ -499,6 +512,22 @@ mod tests {
         );
         assert!(fall_text(902, Some(540))
             .contains("went down at 15:02, not at its reset time of 09:00"));
+    }
+
+    /// The time is set on a quarter hour and the total falls 10 to 14 minutes
+    /// after it: the quarter hour would be the time that is already set.
+    #[test]
+    fn the_notice_never_proposes_the_time_already_set() {
+        let nine = 9 * 60;
+        for late in 10..=14 {
+            assert_eq!(proposed_reset(nine + late, Some(nine)), nine + late);
+            // Any other stored time leaves the quarter hour as the proposal.
+            assert_eq!(proposed_reset(nine + late, None), nine);
+            assert_eq!(proposed_reset(nine + late, Some(8 * 60)), nine);
+        }
+        // Within 10 minutes it is the reset itself, and brings no notice.
+        assert_eq!(proposed_reset(nine + 5, Some(nine)), nine);
+        assert_eq!(proposed_reset(nine + 15, Some(nine)), nine + 15);
     }
 
     #[test]

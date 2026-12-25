@@ -4,6 +4,7 @@
 // allows private LAN ranges, DNS-rebinding-proof IP pinning, no redirect
 // following, and an http/https scheme restriction.
 
+pub mod address;
 pub mod extra_ca;
 pub mod safe_fetch;
 pub mod source_failure;
@@ -327,7 +328,7 @@ mod tests {
         if path.to_string_lossy().ends_with("_tests.rs") {
             return String::new();
         }
-        crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap())
+        crate::engine::clock::code_only(&crate::engine::clock::without_tests(&src))
     }
 
     /// Every outbound HTTP client is built by `net::client` or `client_with`

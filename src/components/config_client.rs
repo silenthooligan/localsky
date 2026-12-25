@@ -88,7 +88,29 @@ pub async fn put_config(cfg: &serde_json::Value) -> Result<SaveOutcome, String> 
     let req = Request::put("/api/config").json(cfg).map_err(|_| {
         crate::components::request_error::RequestError::network("configuration request").to_string()
     })?;
-    finish_save(req).await
+    let outcome = finish_save(req).await?;
+    #[cfg(not(feature = "ssr"))]
+    crate::components::radar::config_saved(cfg);
+    Ok(outcome)
+}
+
+/// Make a kept version the configuration again. The server puts the present
+/// one away first and applies the other like any save.
+#[cfg(feature = "hydrate")]
+pub async fn go_back_to(ts: u32) -> Result<SaveOutcome, String> {
+    use gloo_net::http::Request;
+    let req = Request::post("/api/v1/config/rollback")
+        .json(&serde_json::json!({ "ts": ts }))
+        .map_err(|_| {
+            crate::components::request_error::RequestError::network("configuration request")
+                .to_string()
+        })?;
+    let outcome = finish_save(req).await?;
+    #[cfg(not(feature = "ssr"))]
+    if let Ok(cfg) = get_config().await {
+        crate::components::radar::config_saved(&cfg);
+    }
+    Ok(outcome)
 }
 
 #[cfg(feature = "hydrate")]
@@ -141,7 +163,8 @@ mod tests {
                 continue;
             }
             let src = std::fs::read_to_string(&f).unwrap();
-            let code = crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap());
+            let src = crate::engine::clock::without_tests(&src);
+            let code = crate::engine::clock::code_only(&src);
             for needle in [
                 "fn fetch_config(",
                 "fn save_config(",
@@ -149,12 +172,19 @@ mod tests {
                 "fn fetch_draft(",
                 "fn save_draft(",
                 "fn fetch_draft_value(",
+            ] {
+                if code.contains(needle) {
+                    offenders.push(format!("{name}: {needle}"));
+                }
+            }
+            // These name their endpoint in a string, which code_only blanks.
+            for needle in [
                 "Request::get(\"/api/config\")",
                 "Request::put(\"/api/config\")",
                 "Request::get(\"/api/wizard/draft\")",
                 "Request::put(\"/api/wizard/draft\")",
             ] {
-                if code.contains(needle) {
+                if src.contains(needle) {
                     offenders.push(format!("{name}: {needle}"));
                 }
             }

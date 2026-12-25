@@ -52,6 +52,13 @@ the second runs axe-core (WCAG 2.x A/AA) on the five pages of the install the
 wizard just configured and fails on any violation. `fresh-install.spec.ts` is
 skipped unless `FRESH_INSTALL=1`, so the daily demo canary never runs it.
 
+The sources of the animated radar (LibreWXR and RainViewer) are played by
+`fixtures/radar-source.cjs`, in a container that carries their host names inside
+the test network, so a run costs them nothing. The app under test and the
+browser ask the addresses they always ask; the app trusts the stand-in through
+`LOCALSKY_EXTRA_CA_CERTS`. The base map and the regional layers still come from
+their own servers.
+
 To run them by hand against a local build:
 
 ```sh

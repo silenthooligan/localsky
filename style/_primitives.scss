@@ -375,8 +375,6 @@ html:has(.ui-save-bar__text--problem) {
   scroll-padding-bottom: 9rem;
   @include phone { scroll-padding-bottom: calc(17rem + env(safe-area-inset-bottom)); }
 }
-// A pane that scrolls sideways would hold the bar at the end of the form.
-.settings-shell__pane-body:has(.ui-save-bar) { overflow-x: visible; }
 
 // ── ListItem ───────────────────────────────────────────────────────────
 // ── Toast ──────────────────────────────────────────────────────────────
@@ -423,6 +421,21 @@ html:has(.ui-save-bar__text--problem) {
 // Whole words of any length wrap; a long answer from a server scrolls inside
 // the notice instead of growing over the page.
 .ui-toast__msg { font-size: var(--text-body-sm); flex: 1; min-width: 0; line-height: 1.4; max-height: 7em; overflow-y: auto; overflow-wrap: anywhere; }
+.ui-toast__msg:focus-visible { @include focus-ring(2px); border-radius: var(--radius-sm); }
+.ui-toast__undo {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--elev-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-body-sm);
+  font-weight: 600;
+  cursor: pointer;
+  &:hover { background: color-mix(in oklab, var(--accent) 10%, transparent); }
+}
 .ui-toast__close {
   border: none;
   background: transparent;

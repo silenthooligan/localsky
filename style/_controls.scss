@@ -129,6 +129,7 @@
   color: var(--text-faint);
   text-decoration: none;
   &:hover { color: var(--text-dim); }
+  a { color: inherit; }
 
   // A line of its own below the time on a wide screen, for the same
   // reason: beside the time it was squeezed and released as that line
@@ -439,102 +440,20 @@
   }
 }
 
-// (Removed the orphaned .duration-slider block: it had zero references in any
-// .rs/.html/.js source - every range input uses .slider-clay or
-// .ui-slider__input - so it was dead CSS with the same invisible-focus defect.)
-
-// ─────────────────────────────────────────────────────────────────────────
-// Install-PWA banner. Renders at the top of the page when the browser is
-// installable (Chrome beforeinstallprompt fired, or iOS Safari without
-// standalone display-mode). Two variants share the same shell; iOS skips
-// the CTA button because Apple gates the install behind the Share menu.
-// ─────────────────────────────────────────────────────────────────────────
-
+// The offer to install the app, after the content of the Weather page. Where
+// the words need the width, the buttons go below them.
 .install-prompt {
+  @include surface;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.85rem;
-  padding: 0.65rem 0.9rem;
-  margin: 0 0 1rem 0;
-  border-radius: var(--radius);
-  border: 1px solid rgba(74, 200, 255, 0.35);
-  background:
-    linear-gradient(180deg, rgba(74, 200, 255, 0.16), rgba(74, 200, 255, 0.04)),
-    var(--glass-bg);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--specular);
-  position: relative;
-}
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5);
 
-.install-prompt-icon {
-  font-size: 1.45rem;
-  flex: 0 0 auto;
-  filter: drop-shadow(0 0 6px rgba(74, 200, 255, 0.45));
-}
-
-.install-prompt-text {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.install-prompt-title {
-  font-family: var(--font-display);
-  font-size: 0.85rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-bright);
-}
-
-.install-prompt-body {
-  font-size: 0.78rem;
-  color: var(--text-dim);
-  line-height: 1.4;
-  margin-top: 0.1rem;
-}
-
-.install-prompt-cta {
-  // Placement only; the <Button> primitive owns padding / font / touch target.
-  flex: 0 0 auto;
-}
-
-.install-prompt-close {
-  appearance: none;
-  background: transparent;
-  border: none;
-  color: var(--text-dim);
-  font-size: 1.05rem;
-  line-height: 1;
-  padding: 0.35rem 0.45rem;
-  cursor: pointer;
-  border-radius: 6px;
-  transition: background 0.12s ease, color 0.12s ease;
-  flex: 0 0 auto;
-}
-
-.install-prompt-close:hover,
-.install-prompt-close:active {
-  color: var(--text-bright);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.install-prompt-share {
-  display: inline-block;
-  padding: 0 0.2em;
-  color: #4ac8ff;
-  font-weight: 600;
-}
-
-@media (max-width: 540px) {
-  .install-prompt {
-    flex-wrap: wrap;
-    padding: 0.7rem 0.85rem;
-  }
-  .install-prompt-icon {
-    align-self: flex-start;
-  }
-  .install-prompt-cta {
-    flex-basis: 100%;
-    margin-top: 0.25rem;
-  }
+  > svg { flex: none; color: var(--text-dim); }
+  h2 { margin: 0; font-size: var(--text-h3); color: var(--text-bright); }
+  p { margin: var(--space-1) 0 0; color: var(--text-dim); line-height: 1.5; }
+  p svg { vertical-align: -0.15em; }
+  &__text { flex: 1 1 12rem; min-width: 0; }
+  &__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
 }

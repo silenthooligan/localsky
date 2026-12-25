@@ -4,7 +4,7 @@ LocalSky combines enabled forecast providers into the forecast used by the app a
 
 ## Choose the main forecast
 
-Open **Settings > Devices > Reading priority** and choose the **Forecast provider**. Automatic selection keeps available fallback providers in play. Choosing a preferred provider makes it the first choice; another eligible source can supply data when it is unavailable.
+Open **Settings > Devices > Reading priority** and choose the **Forecast provider**. The choice is saved at once, and the notice that confirms it has an **Undo**. Automatic selection keeps available fallback providers in play. Choosing a preferred provider makes it the first choice; another eligible source can supply data when it is unavailable.
 
 Fallback requires usable data. If every source is stale or missing, LocalSky cannot manufacture a current forecast. Automatic watering holds when required forecast evidence is incomplete.
 

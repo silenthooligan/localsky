@@ -381,6 +381,7 @@ pub fn ZonesStep() -> impl IntoView {
             <SetupFooter
                 prev=prev_step_href("zones")
                 next=next_step_href("zones")
+                editing=add_open
             />
         </div>
     }

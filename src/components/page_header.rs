@@ -44,7 +44,8 @@ pub fn PageHeader() -> impl IntoView {
                 <select aria-label="Display mode" prop:value=move || theme.0.get()
                     on:change=move |ev| theme.pick(event_target_value(&ev))>
                     <option value="light">"Light"</option>
-                    <option value="dark">"Dark"</option>
+                    // What a page wears until its browser says otherwise.
+                    <option value="dark" selected>"Dark"</option>
                     <option value="auto">"Auto"</option>
                     <option value="hc">"High contrast"</option>
                 </select>

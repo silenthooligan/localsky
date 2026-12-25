@@ -18,7 +18,9 @@
 // is used by data. Brand gradient accent stripe at the top.
 
 use crate::components::ui::{Icon, TemperatureValue};
-use crate::components::units_fmt::{fmt_pressure, fmt_rain_rate, fmt_wind, use_unit_prefs};
+use crate::components::units_fmt::{
+    fmt_pressure, fmt_rain_rate, fmt_reading, fmt_wind, use_unit_prefs,
+};
 use crate::engine::sky::{SkyBasis, SkyCondition, SkyNow, SunPhase};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
@@ -98,9 +100,9 @@ pub fn Hero(snap: ReadSignal<Snapshot>) -> impl IntoView {
         <section class="hero panel is-tier-1" aria-label="Current weather">
             {move || {
                 // Boot/empty window: before ANY source has written a reading
-                // the snapshot is all Snapshot::default() zeros, and
-                // rendering them presented a confident 0-degree "Calm night"
-                // dashboard for the whole restart window. Show the standard
+                // the snapshot holds nothing, and rendering its zeros once
+                // presented a confident 0-degree "Calm night" dashboard for
+                // the whole restart window. Show the standard
                 // skeleton treatment instead. SSR and hydrate's first frame
                 // both take this branch (signals start at default), so
                 // hydration stays sound; the SSE push swaps in the real
@@ -153,8 +155,11 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
     // page where the full per-field breakdown lives. Empty => render no chip.
     let provenance = move || -> String { snap.get().source_label };
 
-    // Wind direction in 16-point cardinal form.
+    // Wind direction in 16-point cardinal form, empty when not reported.
     fn dir_card(deg: f64) -> &'static str {
+        if !deg.is_finite() {
+            return "";
+        }
         const POINTS: [&str; 16] = [
             "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW",
             "NW", "NNW",
@@ -240,7 +245,7 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     <span class="hero-callout">
                         <span class="hero-callout__k">"UV"</span>
                         <span class="hero-callout__v">
-                            {move || format!("{:.0}", snap.get().uv_index)}
+                            {move || fmt_reading(snap.get().uv_index, 0, "")}
                         </span>
                     </span>
                 </div>
@@ -251,7 +256,7 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
             // line on wide screens, wraps to 2-3 rows on phones.
             <div class="hero-strip" role="list" aria-label="Current readings">
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="HUM"
-                    value=Signal::derive(move || format!("{:.0}%", snap.get().rh_pct))/>
+                    value=Signal::derive(move || fmt_reading(snap.get().rh_pct, 0, "%"))/>
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="Dew point"
                     temperature_f=Signal::derive(move || snap.get().dew_point_f)/>
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="Wet bulb"
@@ -259,7 +264,8 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="WIND"
                     value=Signal::derive(move || {
                         let s = snap.get();
-                        format!("{} {}", fmt_wind(s.wind_avg_mph, prefs.get()), dir_card(s.wind_dir_deg))
+                        let speed = fmt_wind(s.wind_avg_mph, prefs.get());
+                        format!("{speed} {}", dir_card(s.wind_dir_deg)).trim_end().to_string()
                     })/>
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="RAIN"
                     value=Signal::derive(move || fmt_rain_rate(snap.get().rain_intensity_in_hr, prefs.get()))/>

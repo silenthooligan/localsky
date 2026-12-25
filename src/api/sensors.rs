@@ -793,7 +793,7 @@ async fn build_inventory(
                 .map(|s| {
                     crate::controllers::flow::current_flow(
                         s,
-                        crate::timefmt::now_epoch(),
+                        chrono::Utc::now().timestamp(),
                         c.status_poll_interval_s(),
                     )
                 })
@@ -820,7 +820,7 @@ async fn build_inventory(
                 // cache, and null when there is no value to age.
                 age_s: gpm.map(|_| {
                     observed_epoch
-                        .map(|e| (crate::timefmt::now_epoch() - e).max(0))
+                        .map(|e| (chrono::Utc::now().timestamp() - e).max(0))
                         .unwrap_or(0)
                 }),
             });

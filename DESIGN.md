@@ -42,8 +42,7 @@ its own Save opens in the page, the page's button steps back to `secondary` unti
 the form closes. Actions repeated on every row are never filled. There is one
 exception: while a restart is owed after a save, the restart notice shows its own
 filled button on whatever page is open. An offer, such as the install prompt, is
-never filled. Not yet built: Setup's Zones step does not step Next back while its
-zone drawer is open (issue 213).
+never filled.
 
 | variant | use for | examples |
 |---|---|---|
@@ -73,16 +72,27 @@ its actions outside the part that closes. The small "?" beside a title
 ### `<SaveBar>` (`components/ui/save_bar.rs`)
 Props: `visible` (the form has unsaved changes), `saving`, `edits` (a count that
 goes up with every change), `problem` (what the last save did not store, and why;
-clear it when the form changes), `on_save`, `on_discard`. For a form longer than the window:
-Discard and Save changes stay at the bottom of the window, above the phone's tab
+clear it when the form changes), `on_save`, `on_discard`. For every settings form that
+saves: Discard and Save changes stay at the bottom of the window, above the phone's tab
 bar, while something is unsaved, and leave the page the rest of the time. Its Save
 is the one filled button, so any other steps back to `secondary` while it shows.
 Put it last in `.settings-page`, outside a fieldset that is disabled while saving.
 It is sticky, so it never covers the end of the form. When it appears it brings
 the field being edited above it; when it leaves, the keyboard focus goes to the
 control edited last, or to the page's heading. One page has one bar, also when it
-saves in more than one request: `problem` then names the part. Settings, Notifications uses
-it; a form that fits the window keeps its Save at its end.
+saves in more than one request: `problem` then names the part. `FormDraft`
+(`components/settings/page.rs`) holds the form beside what is stored and drives the
+bar; a save says how it went in a toast. Radar still has its own Save at the end.
+
+### `<SettingsPage>` (`components/settings/page.rs`)
+Props: `title`, `help` (the topic of the "?" beside the title), `intro` (one
+sentence), `editing` (an editor with its own title fills the page), children. The
+frame of every page under Settings, on its own route and in the pane: one width
+(`--settings-pane-max`), one left edge, one gap between panels. A panel stands on the
+page, never in another panel; what repeats inside it is a row with a hairline
+(`.settings-rows`, `.device-list__rows`). A field has a hint only when it says
+something the label does not. The page's one filled button sits at the top right of
+its first panel, or in the SaveBar.
 
 ### The card surface (`@include surface`, `style/_mixins.scss`)
 The grouped-content surface: `elev-1` fill, hairline border, `radius-lg`, one

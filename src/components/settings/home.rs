@@ -1,12 +1,11 @@
 // SettingsShell, master-detail settings. The section list lives on the
 // left; picking a section slides its editor into the detail pane on the
 // right (filling the dead space on wide screens) with NO page navigation.
-// On narrow screens it collapses to list -> detail -> back. Rebuilt on the
-// v2 design (themeable Icon, elevation surfaces); emoji glyphs retired.
+// On narrow screens it collapses to list -> detail -> back.
 //
-// The 12 section editors are the existing standalone components, reused
-// verbatim inside the pane. Deep links to /settings/:section still render
-// them standalone via their own routes.
+// The section editors are the standalone pages, reused verbatim inside the
+// pane: each brings its frame (page.rs) with its title and its way back.
+// Deep links to /settings/:section render them standalone.
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
@@ -239,10 +238,6 @@ pub fn SettingsHome() -> impl IntoView {
     let go: Callback<&'static str> = Callback::new(move |key: &'static str| {
         nav_go(&format!("/settings?section={key}"), Default::default());
     });
-    let nav_back = use_navigate();
-    let go_home: Callback<()> = Callback::new(move |_| {
-        nav_back("/settings", Default::default());
-    });
 
     // Selecting a section swaps the detail pane in place (URL state, no full
     // navigation), so move focus into the pane so SR/keyboard users follow.
@@ -321,8 +316,8 @@ pub fn SettingsHome() -> impl IntoView {
                 tabindex="-1"
                 aria-live="polite"
             >
-                // Header mirrors the left column's group heads so the pane
-                // card drops down and top-aligns with the left section cards.
+                // Mirrors the left column's group heads, so the overview
+                // top-aligns with the section cards.
                 <div class="settings-group__head">
                     <h2 class="settings-group__title">"Configuration"</h2>
                     <p class="settings-group__sub">
@@ -332,22 +327,7 @@ pub fn SettingsHome() -> impl IntoView {
 
                 {move || match pane.get().0 {
                     None => view! { <SettingsOverview go=go/> }.into_any(),
-                    Some(key) => view! {
-                        <div class="settings-shell__pane">
-                            <crate::components::ui::Button
-    variant="ghost"
-    size="sm"
-    on_click=Callback::new(move |_| go_home.run(()))
-    class="settings-shell__back">
-                                <Icon name="chevron-right" size=16 class="settings-shell__back-icon".to_string()/>
-                                "Back"
-                            </crate::components::ui::Button>
-                            <div class="settings-shell__pane-body">
-                                {section_view(key)}
-                            </div>
-                        </div>
-                    }
-                    .into_any(),
+                    Some(key) => section_view(key),
                 }}
                 </div>
             </div>

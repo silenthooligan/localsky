@@ -13,6 +13,7 @@
 // VAPID_* env trio is the fallback for v0.1 continuity deployments. Missing
 // both = browser delivery is unavailable; shared channels still work.
 
+use crate::failure::{Failure, FailureCode};
 use crate::notification_preferences::EventKind;
 use crate::push::store::{self, StoredSubscription};
 use anyhow::Result;
@@ -311,9 +312,9 @@ pub fn spawn_dispatcher(conn: Option<Arc<Mutex<Connection>>>) -> PushDispatcher 
                                 );
                                 let _ = store::delete_endpoint(conn.clone(), sub.endpoint).await;
                             }
-                            Err(SendErr::Other(e)) => {
+                            Err(SendErr::Failed { why, .. }) => {
                                 tracing::warn!(
-                                    "push: send to {} failed: {e}",
+                                    "push: send to {} failed: {why}",
                                     mask_endpoint(&sub.endpoint)
                                 );
                             }
@@ -546,11 +547,45 @@ fn render_payload(ev: &PushEvent) -> PushPayload {
     }
 }
 
+/// What a push names in a failure, as the ntfy and Slack channels do.
+pub(crate) const OPERATION: &str = "Web Push delivery";
+
 #[derive(Debug)]
-enum SendErr {
+pub(crate) enum SendErr {
     Gone,
     NotFound,
-    Other(String),
+    Failed {
+        /// What happened, for whoever is waiting for the result.
+        failure: Box<Failure>,
+        /// The same in the client's own words, for the log.
+        why: String,
+    },
+}
+
+impl SendErr {
+    /// The message could not be made, so nothing left this server.
+    fn unsent(why: String) -> Self {
+        let failure = Box::new(Failure::new(FailureCode::Request, OPERATION));
+        Self::Failed { failure, why }
+    }
+
+    fn bundled(error: WebPushError) -> Self {
+        let failure = match &error {
+            WebPushError::EndpointNotValid(_) => return Self::Gone,
+            WebPushError::EndpointNotFound(_) => return Self::NotFound,
+            WebPushError::Unauthorized(info)
+            | WebPushError::BadRequest(info)
+            | WebPushError::NotImplemented(info)
+            | WebPushError::ServerError { info, .. }
+            | WebPushError::Other(info) => Failure::http(info.code, None, OPERATION),
+            // What the client makes of every failed connection.
+            WebPushError::Unspecified => Failure::new(FailureCode::Connection, OPERATION),
+            _ => Failure::new(FailureCode::Request, OPERATION),
+        };
+        let failure = Box::new(failure);
+        let why = format!("{error:?}");
+        Self::Failed { failure, why }
+    }
 }
 
 /// What carries a message to the browser's push service.
@@ -578,12 +613,7 @@ impl PushClient {
     async fn send(&self, message: WebPushMessage) -> Result<(), SendErr> {
         let client = match self {
             Self::Bundled(client) => {
-                return match client.send(message).await {
-                    Ok(()) => Ok(()),
-                    Err(WebPushError::EndpointNotValid(_)) => Err(SendErr::Gone),
-                    Err(WebPushError::EndpointNotFound(_)) => Err(SendErr::NotFound),
-                    Err(e) => Err(SendErr::Other(format!("{e:?}"))),
-                };
+                return client.send(message).await.map_err(SendErr::bundled);
             }
             Self::ExtraCa(client) => client,
         };
@@ -593,15 +623,19 @@ impl PushClient {
         for (name, value) in &parts.headers {
             request = request.header(name.as_str(), value.as_bytes());
         }
+        let failed = |failure: Failure| SendErr::Failed {
+            why: failure.to_string(),
+            failure: Box::new(failure),
+        };
         let response = request
             .send()
             .await
-            .map_err(|e| SendErr::Other(crate::net::reqwest_error_category(&e).to_string()))?;
+            .map_err(|e| failed(crate::net::source_failure::from_reqwest(&e, OPERATION)))?;
         match response.status().as_u16() {
             200..=299 => Ok(()),
             404 => Err(SendErr::NotFound),
             410 => Err(SendErr::Gone),
-            status => Err(SendErr::Other(format!("push service answered {status}"))),
+            status => Err(failed(Failure::http(status, None, OPERATION))),
         }
     }
 }
@@ -624,12 +658,12 @@ async fn send_one(
     // bound to this subscription. add_claim mutates in place and returns ().
     let mut sig_builder = match VapidSignatureBuilder::from_pem(cfg.private_pem.as_bytes(), &info) {
         Ok(b) => b,
-        Err(e) => return Err(SendErr::Other(format!("vapid pem: {e}"))),
+        Err(e) => return Err(SendErr::unsent(format!("vapid pem: {e}"))),
     };
     sig_builder.add_claim("sub", cfg.subject.clone());
     let sig = match sig_builder.build() {
         Ok(s) => s,
-        Err(e) => return Err(SendErr::Other(format!("vapid sign: {e}"))),
+        Err(e) => return Err(SendErr::unsent(format!("vapid sign: {e}"))),
     };
 
     let mut msg = WebPushMessageBuilder::new(&info);
@@ -641,10 +675,39 @@ async fn send_one(
 
     let built = match msg.build() {
         Ok(m) => m,
-        Err(e) => return Err(SendErr::Other(format!("build: {e}"))),
+        Err(e) => return Err(SendErr::unsent(format!("build: {e}"))),
     };
 
     client.send(built).await
+}
+
+/// Send one device a message now, the way every notification travels, for the
+/// person who asked for it in Settings. Neither quiet hours nor the device's
+/// choices hold it back.
+pub(crate) async fn send_test(
+    sub: &StoredSubscription,
+    timeout: std::time::Duration,
+) -> Result<(), SendErr> {
+    let cfg = VapidConfig::from_config_or_env()
+        .ok_or_else(|| SendErr::unsent("no server key".to_string()))?;
+    let client = PushClient::new(crate::net::extra_ca::current()).map_err(SendErr::bundled)?;
+    let body = serde_json::to_string(&PushPayload {
+        title: "LocalSky test".into(),
+        body: "This is a test from LocalSky. Notifications for this device will arrive here."
+            .into(),
+        tag: "test".into(),
+        url: "/settings/notifications".into(),
+    })
+    .expect("serializable push payload");
+    // The bundled client never gives up by itself.
+    tokio::time::timeout(timeout, send_one(&client, &cfg, sub, body.as_bytes()))
+        .await
+        .unwrap_or_else(|_| {
+            Err(SendErr::Failed {
+                failure: Box::new(Failure::new(FailureCode::Timeout, OPERATION)),
+                why: "no answer in time".to_string(),
+            })
+        })
 }
 
 #[derive(Clone)]
@@ -808,7 +871,7 @@ pub fn vapid_public_key() -> Option<String> {
     VapidConfig::from_config_or_env().map(|c| c.public_key_b64u.clone())
 }
 
-fn mask_endpoint(endpoint: &str) -> String {
+pub(crate) fn mask_endpoint(endpoint: &str) -> String {
     // Endpoints contain a unique device-bound id; logging the full URL
     // is a privacy footgun. Show only the host for debug.
     if let Some(rest) = endpoint.strip_prefix("https://") {
@@ -869,15 +932,16 @@ mod tests {
         ));
         let moved = trusting.send(message_to("/moved")).await;
         assert!(
-            matches!(&moved, Err(SendErr::Other(why)) if why.contains("302")),
+            matches!(&moved, Err(SendErr::Failed { failure, .. }) if failure.http_status == Some(302)),
             "{moved:?}"
         );
 
         let bundled = PushClient::new(&ExtraCa::default()).unwrap();
         assert!(matches!(bundled, PushClient::Bundled(_)));
+        // Its connection fails on the certificate.
         assert!(matches!(
             bundled.send(message()).await,
-            Err(SendErr::Other(_))
+            Err(SendErr::Failed { failure, .. }) if failure.code == FailureCode::Connection
         ));
     }
 

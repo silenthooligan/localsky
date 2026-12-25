@@ -1,9 +1,7 @@
-// Top-level Leptos shell. The SSR pass reads the current Tempest +
-// Irrigation snapshots out of context (the axum side `provide_context`s
-// both Arc<TempestStore> and Arc<IrrigationStore>) so the first render
-// is fully hydrated with live values, no spinner, no flash. After
-// hydration, the browser subscribes to the matching SSE streams and
-// replaces each signal on every server-pushed snapshot.
+// Top-level Leptos shell. The server draws a page from the live stores and
+// writes the same values into it (`first_frame`), so the first frame already
+// shows the yard. Once it runs, the browser follows one live stream and
+// replaces each signal on every snapshot the server sends.
 
 use crate::components::{
     footer::Footer,
@@ -33,34 +31,6 @@ use leptos_router::{
     path,
 };
 
-// (forecast/irrigation/tempest store imports removed, the SSR initial
-// snapshot helpers don't read from the stores anymore; see comment on
-// initial_*_ssr below for the rationale.)
-
-// Why every initial_*_ssr returns a default value (even on the SSR
-// build): the WASM hydrate-side signals init to ::default(), and any
-// view tree whose CHILD COUNT depends on Vec length (the 7-day
-// forecast row, the 48-hour hourly chart, the 7-day verdict strip,
-// etc.) will produce different numbers of DOM children on SSR vs on
-// hydrate's first render, which crashes tachys's hydration walker
-// at `tachys-0.2.15/src/hydration.rs:227` with `internal error:
-// entered unreachable code`. The fix is to make the *initial* render
-// identical between SSR and hydrate; the SSE streams (/api/stream,
-// /api/irrigation/stream, /api/forecast/stream) push the real values
-// within ~10 s of hydration, so the only cost is a brief
-// "Loading forecast…" placeholder on first paint.
-fn initial_tempest_ssr() -> Snapshot {
-    Snapshot::default()
-}
-
-fn initial_irrigation_ssr() -> IrrigationSnapshot {
-    IrrigationSnapshot::default()
-}
-
-fn initial_forecast_ssr() -> ForecastSnapshot {
-    ForecastSnapshot::default()
-}
-
 /// Global "show raw engine math everywhere" toggle. Provided as context
 /// so the Advanced settings toggle and every consumer (skip breakdown,
 /// forecast intelligence sub-blocks, zone math, etc.) share one signal.
@@ -74,47 +44,36 @@ pub struct NerdMode(pub RwSignal<bool>);
 /// `cfg.deployment.units`). Provided as context so `use_unit_prefs` can
 /// resolve a device's display units against the household baseline WITHOUT a
 /// per-component `/api/config` fetch. Newtype'd so the `use_context` lookup is
-/// unambiguous.
-///
-/// SSR-safety: the irrigation signal starts at `IrrigationSnapshot::default()`
-/// on both SSR and hydrate's first frame, whose `units` is `Units::Imperial`.
-/// So this signal reads Imperial on the SSR-matching first frame and only
-/// changes once the SSE pushes the real snapshot (client-side), which keeps the
-/// SSR/hydrate DOM trees identical. `use_unit_prefs` reads this only inside its
-/// hydrate Effect, never at SSR.
+/// unambiguous. The irrigation signal starts from the page's own snapshot, so
+/// the first frame is in the household's units on both sides.
 #[derive(Clone, Copy)]
 pub struct HouseholdUnits(pub Signal<crate::model::Units>);
 
 /// Whether this deployment has any irrigation hardware configured (at least one
-/// controller OR zone), read once at app root from `GET /api/v1/info`'s
-/// `has_irrigation`. Provided as context so any component can branch the
-/// information architecture on it. The shell uses it to gate the irrigation
-/// routes and to set `data-no-irrigation` on `<html>` (the stylesheet hides the
-/// irrigation-only nav items from there, matching the `data-nerd`/`data-dry-run`
-/// mechanism). Newtype'd so the `use_context` lookup is unambiguous.
+/// controller OR zone). Provided as context so any component can branch the
+/// information architecture on it; the stylesheet hides the irrigation-only nav
+/// items from the matching `data-no-irrigation` on `<html>`. Newtype'd so the
+/// `use_context` lookup is unambiguous.
 ///
-/// SSR-safety: starts at `true` on both SSR and hydrate's first frame, then the
-/// deferred `/api/v1/info` fetch flips it to the real value client-side. Routes
-/// and nav entries that depend on it therefore render identically on the
-/// SSR-matching first frame (everything present), and only the no-irrigation
-/// install collapses them after hydration. Starting at `true` (not `false`)
-/// keeps a full-irrigation install from flashing a stripped nav before the
-/// fetch resolves.
+/// SSR-safety: both the server's frame and hydrate's first frame start from the
+/// same `InstallFacts`, which the server writes on `<html>`, so they agree and
+/// nothing has to appear or vanish afterwards. The deferred `/api/v1/info`
+/// fetch corrects a page the service worker had kept from before a change.
 #[derive(Clone, Copy)]
 pub struct HasIrrigation(pub RwSignal<bool>);
 
-/// Whether a real place is configured, from `/api/v1/info`'s
-/// `location_configured`. `None` until the deferred fetch lands, so SSR
-/// and hydrate's first frame both render the normal page; `Some(false)`
-/// turns the home page into its setup empty state and tells the forecast
-/// panels to stop waiting on a provider that was never asked.
+/// Whether a real place is configured: from the page's first frame, then from
+/// `/api/v1/info`'s `location_configured`. `None` while nobody has said, which
+/// draws the normal page; `Some(false)` turns the home page into its setup
+/// empty state and tells the forecast panels to stop waiting on a provider
+/// that was never asked.
 #[derive(Clone, Copy)]
 pub struct Located(pub RwSignal<Option<bool>>);
 
-/// The configured site's (lat, lon) from `/api/v1/location`, so sky glyphs
-/// can ask whether the sun is up there instead of guessing from brightness
-/// or the clock. `None` until the deferred fetch lands (SSR and hydrate's
-/// first frame agree) and on an install with no location.
+/// The configured site's (lat, lon), from the page's first frame and then
+/// `/api/v1/location`, so sky glyphs can ask whether the sun is up there
+/// instead of guessing from brightness or the clock. `None` while nobody has
+/// said, and on an install with no location.
 #[derive(Clone, Copy)]
 pub struct SiteCoordinates(pub RwSignal<Option<(f64, f64)>>);
 
@@ -154,35 +113,57 @@ fn setup_redirect() -> String {
 pub fn App() -> impl IntoView {
     provide_meta_context();
 
+    // What the page is drawn from. First, because the clock and the units of
+    // everything below come from it.
+    let first = crate::first_frame::FirstFrame::take();
+    provide_context(crate::components::units_fmt::ThisDevice(StoredValue::new(
+        first.units,
+    )));
+    let start_located = first.live.as_ref().map(|live| live.site.is_some());
+
+    // Shared connection state: the live stream reports into it, the
+    // PageHeader pill renders it, and whatever asks the server on its own
+    // checks it first: a page nobody is signed in to asks for no reading.
+    let starts_signed_out = first.signed_out;
+    let conn = crate::components::connection::ConnState::new(starts_signed_out);
+    provide_context(conn);
+    let (start_weather, start_irrigation, start_forecast, start_site) = match first.live {
+        Some(live) => (live.weather, live.irrigation, live.forecast, live.site),
+        // Nobody has reported anything yet: every reading is a dash, not a zero.
+        None => (
+            Snapshot::unreported(),
+            IrrigationSnapshot::default(),
+            ForecastSnapshot::default(),
+            None,
+        ),
+    };
+
     // `set_*` is only invoked inside the hydrate-feature SSE effect; SSR
     // builds never write the signals, so suppress the unused warnings.
     #[allow(unused_variables)]
-    let (tempest, set_tempest) = signal(initial_tempest_ssr());
+    let (tempest, set_tempest) = signal(start_weather);
     #[allow(unused_variables)]
-    let (irrigation, set_irrigation) = signal(initial_irrigation_ssr());
+    let (irrigation, set_irrigation) = signal(start_irrigation);
     provide_context(
         crate::components::settings::data_sources::RuntimeRestartPending(Signal::derive(
             move || irrigation.get().restart_required,
         )),
     );
     #[allow(unused_variables)]
-    let (forecast, set_forecast) = signal(initial_forecast_ssr());
+    let (forecast, set_forecast) = signal(start_forecast);
 
     // Household display-unit default, derived from the irrigation snapshot and
     // shared via context so `use_unit_prefs` resolves household-vs-device units
-    // without its own fetch. Reads Imperial on SSR + hydrate's first frame
-    // (default snapshot), then tracks the SSE-pushed value client-side. See the
-    // `HouseholdUnits` doc comment for the SSR-match rationale.
+    // without its own fetch.
     provide_context(HouseholdUnits(Signal::derive(move || {
         irrigation.get().units
     })));
 
-    // Viewport flag for layout decisions. SSR + hydrate's first frame both
-    // see `false` (desktop), so the initial DOM tree matches and tachys
-    // hydrates cleanly. Post-hydrate we read window.matchMedia and flip the
-    // signal, descendants reading via use_context::<RwSignal<bool>> get a
-    // signal-driven update, no remount.
-    let is_mobile: RwSignal<bool> = RwSignal::new(false);
+    // Viewport flag for layout decisions. The first frame goes by what the
+    // request said about the device, the same on both sides. Post-hydrate we
+    // read window.matchMedia and correct the signal; descendants reading via
+    // use_context::<RwSignal<bool>> get a signal-driven update, no remount.
+    let is_mobile: RwSignal<bool> = RwSignal::new(first.phone);
     provide_context(is_mobile);
 
     // Toast hub, provided once here so any component can call
@@ -190,9 +171,10 @@ pub fn App() -> impl IntoView {
     // the live stack. Empty on SSR + hydrate's first frame (toasts only
     // ever arrive from client event handlers), so no hydration mismatch.
     provide_context(crate::components::ui::ToastHub::new());
+    provide_context(crate::components::config_rows::CameBack::new());
 
-    // Nerd mode. Same SSR-safe pattern as is_mobile: start at false on
-    // both SSR and hydrate's first frame, then a deferred spawn_local
+    // Nerd mode: starts at false on both SSR and hydrate's first frame,
+    // then a deferred spawn_local
     // reads localStorage("nerd_mode") and flips the signal. A second
     // effect persists changes back to localStorage and toggles the
     // `data-nerd="true"` attribute on <html>, which the stylesheet uses
@@ -212,21 +194,21 @@ pub fn App() -> impl IntoView {
     let upgrade_theme = expect_context::<crate::components::settings::theme::ThemeUpgrade>();
     #[cfg(feature = "hydrate")]
     let style_preference = expect_context::<crate::components::settings::theme::StylePreference>();
+    #[allow(unused_variables)]
+    let install_offer = crate::components::install_prompt::provide_install_offer();
 
-    // Irrigation-presence flag. Starts `true` so a full install never flashes a
-    // stripped nav before /api/v1/info resolves; the deferred info fetch below
-    // flips it to the server's `has_irrigation`. SSR + hydrate's first frame both
-    // see `true`, so the route list and nav render identically until the
-    // client-only fetch lands. See `HasIrrigation` for the SSR-match rationale.
-    let has_irrigation: RwSignal<bool> = RwSignal::new(true);
+    // Irrigation-presence flag, right from the first frame. See `HasIrrigation`
+    // for the SSR-match rationale.
+    let has_irrigation: RwSignal<bool> =
+        RwSignal::new(crate::install_facts::InstallFacts::current().has_irrigation);
     provide_context(HasIrrigation(has_irrigation));
     crate::components::irrigation::quick_run_client::provide_quick_run_client(has_irrigation);
-    let located: RwSignal<Option<bool>> = RwSignal::new(None);
+    let located: RwSignal<Option<bool>> = RwSignal::new(start_located);
     provide_context(Located(located));
-    let site: RwSignal<Option<(f64, f64)>> = RwSignal::new(None);
+    let site: RwSignal<Option<(f64, f64)>> = RwSignal::new(start_site);
     provide_context(SiteCoordinates(site));
     #[cfg(feature = "hydrate")]
-    {
+    conn.when_signed_in(move || {
         leptos::task::spawn_local(async move {
             gloo_timers::future::TimeoutFuture::new(0).await;
             let Ok(resp) = gloo_net::http::Request::get(&crate::base::url("/api/v1/location"))
@@ -245,7 +227,7 @@ pub fn App() -> impl IntoView {
                 }
             }
         });
-    }
+    });
     #[cfg(feature = "hydrate")]
     {
         leptos::task::spawn_local(async move {
@@ -342,13 +324,11 @@ pub fn App() -> impl IntoView {
         });
     }
 
-    // One-shot fetch of /api/v1/info on hydrate. Four things ride on it:
-    //   - dry_run / demo  -> data-dry-run / data-demo on <html> for the fixed
-    //     warning bars (without them "nothing happened at 6 AM" reads as a
-    //     regression instead of an intentional override / a demo instance).
-    //   - has_irrigation  -> the HasIrrigation signal (gates the irrigation
-    //     routes) + data-no-irrigation on <html> so the stylesheet hides the
-    //     irrigation-only nav items on a weather-only install (design #2).
+    // One-shot fetch of /api/v1/info on hydrate. Three things ride on it:
+    //   - dry_run / demo / has_irrigation -> the same `InstallFacts` the page
+    //     was served with, read again: the page itself may be a copy the
+    //     service worker kept.
+    //   - location_configured -> the Located signal.
     //   - nerd_mode_default -> seeds Simple-vs-Nerd for a NEW device that has no
     //     explicit prior choice, instead of hard-coding new users into Nerd mode
     //     (design #3). An explicit localStorage choice always wins.
@@ -386,35 +366,30 @@ pub fn App() -> impl IntoView {
                 .unwrap_or(true);
 
             has_irrigation.set(irrigation);
+            if let Some(html) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.document_element())
+            {
+                crate::install_facts::InstallFacts {
+                    has_irrigation: irrigation,
+                    dry_run,
+                    demo,
+                }
+                .write_to(&html);
+            }
             located.set(Some(location_configured));
-            upgrade_theme.resolve(style_preference, location_configured, demo);
+            // One question per visit: the theme first, the installation once
+            // that is settled. A page nobody is signed in to asks neither.
+            let asks = upgrade_theme.resolve(style_preference, location_configured, demo);
+            if !asks && !starts_signed_out {
+                install_offer.start();
+            }
             // Seed nerd mode from the server default ONLY for a device with no
             // explicit prior choice. The localStorage read above has already run
             // (both are spawn_local'd after the same 0ms defer, and this one then
             // awaits a network round-trip), so `nerd_choice_explicit` is settled.
             if !nerd_choice_explicit.get_untracked() {
                 nerd_mode.set(nerd_default);
-            }
-
-            if let Some(win) = web_sys::window() {
-                if let Some(doc) = win.document() {
-                    if let Some(html) = doc.document_element() {
-                        if dry_run {
-                            let _ = html.set_attribute("data-dry-run", "true");
-                        }
-                        if demo {
-                            let _ = html.set_attribute("data-demo", "true");
-                        }
-                        // Weather-only install: the stylesheet hides the
-                        // irrigation-only nav links from this attribute (same
-                        // mechanism as data-nerd / data-dry-run).
-                        if irrigation {
-                            let _ = html.remove_attribute("data-no-irrigation");
-                        } else {
-                            let _ = html.set_attribute("data-no-irrigation", "true");
-                        }
-                    }
-                }
             }
         });
     }
@@ -428,22 +403,14 @@ pub fn App() -> impl IntoView {
     // report, so no badge renders until the client fetch resolves.
     crate::components::zones::tuning::provide_tuning_summary();
 
-    // Shared connection state: every SSE subscription reports into it, the
-    // PageHeader pill renders it. Provided unconditionally so use_context
-    // resolves on both SSR and hydrate (status only mutates client-side).
-    let conn = crate::components::connection::ConnState::new();
-    provide_context(conn);
-
-    // On the client, open one auto-reconnecting EventSource per stream and
-    // overwrite the matching signal on every event. Runs only after
-    // hydration. subscribe_sse owns retry/backoff + health reporting.
+    // On the client, follow the page's one live stream and overwrite the
+    // matching signal on every event. Runs only after hydration, and only for
+    // somebody who may read. follow_live owns retry/backoff + health reporting.
     #[cfg(feature = "hydrate")]
     {
-        use crate::components::connection::{spawn_conn_watchdog, subscribe_sse};
-        Effect::new(move |_| {
-            subscribe_sse::<Snapshot>("/api/stream", set_tempest, conn);
-            subscribe_sse::<IrrigationSnapshot>("/api/irrigation/stream", set_irrigation, conn);
-            subscribe_sse::<ForecastSnapshot>("/api/forecast/stream", set_forecast, conn);
+        use crate::components::connection::{follow_live, spawn_conn_watchdog};
+        conn.when_signed_in(move || {
+            follow_live(set_tempest, set_irrigation, set_forecast, conn);
             spawn_conn_watchdog(conn);
         });
     }
@@ -476,9 +443,12 @@ pub fn App() -> impl IntoView {
                 // tabindex="-1" makes the landmark programmatically
                 // focusable: the skip link and RouteFocus both target it.
                 <main class="page" id="main-content" tabindex="-1">
-                    <InstallPrompt/>
                     <PageHeader/>
-                    <crate::components::settings::theme::ThemeUpgradeChoice/>
+                    // Both sides start from the same frame, so they agree.
+                    {(!starts_signed_out).then(|| view! {
+                        <crate::components::connection::SignedOutBanner/>
+                    })}
+                    <crate::components::connection::UpdatedBanner/>
                     <crate::components::health_banner::HealthBanner/>
                     <crate::components::settings::data_sources::RuntimeRestartBanner snap=irrigation/>
                     <crate::components::irrigation::running_banner::RunningBanner snap=irrigation/>
@@ -752,9 +722,13 @@ fn WeatherHome(
     // skeletons for nowhere. SSR never lands here (the setup gate sends
     // an unconfigured install to /setup); this is the client's answer
     // once /api/v1/info says the config has no place in it.
+    // A memo, so the page is drawn again only when this answer changes and not
+    // when /info confirms it: a second drawing takes the classes off the radar
+    // map that Leaflet put there.
     let located = use_context::<Located>().map(|l| l.0);
+    let unplaced = Memo::new(move |_| located.is_some_and(|l| l.get() == Some(false)));
     move || {
-        if located.is_some_and(|l| l.get() == Some(false)) {
+        if unplaced.get() {
             return view! {
                 <crate::components::ui::EmptyState
                     icon="map-pin"
@@ -794,6 +768,11 @@ fn WeatherHome(
                 {view! { <DailyForecast snap=forecast/> }.into_any()}
             </div>
         </div>
+        // The two offers LocalSky makes, after what the page is for and never
+        // both in one visit (see `InstallOffer`). Above the page they filled a
+        // phone's first screen, on every page and in front of the sign-in form.
+        {view! { <crate::components::settings::theme::ThemeUpgradeChoice/> }.into_any()}
+        {view! { <InstallPrompt/> }.into_any()}
         {render_footer(snap).into_any()}
         }
         .into_any()
@@ -824,10 +803,7 @@ fn render_footer(snap: ReadSignal<Snapshot>) -> impl IntoView {
 /// hero. Deliberately small: it surfaces the product's "aha" on the front door
 /// without duplicating the irrigation hero's stat grid.
 ///
-/// Only renders on irrigation deployments. `HasIrrigation` starts `true` so the
-/// strip is present on SSR + hydrate's first frame (matching DOM), then the
-/// /api/v1/info fetch may collapse it to nothing on a weather-only install. The
-/// inner structure is fixed (no Vec-length-dependent children), so the snapshot
+/// Only renders on irrigation deployments. The inner structure is fixed (no Vec-length-dependent children), so the snapshot
 /// SSE swap only changes text, never the child count, keeping hydration sound.
 #[component]
 fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
@@ -851,6 +827,11 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         // The hero's phase ladder, so the home strip and the hero can never
         // disagree about what the yard is doing.
         use crate::components::irrigation::hero::{resolve_phase, HeroPhase};
+        // An empty snapshot says "unreachable". Before the first update that
+        // is not an answer, only that nobody has asked yet.
+        if !s.has_arrived() {
+            return "loading";
+        }
         match resolve_phase(&s) {
             HeroPhase::Offline => "off",
             HeroPhase::Running => "run-now",
@@ -866,6 +847,7 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     // Short verdict word, colored by the shared verdict token.
     let word = move || match state() {
+        "loading" => "CHECKING".to_string(),
         "off" => "OFFLINE".to_string(),
         "run-now" => "WATERING NOW".to_string(),
         "paused" => "PAUSED".to_string(),
@@ -879,7 +861,7 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         _ => verdict_label("run").to_string(),
     };
     let word_color = move || match state() {
-        "off" => "var(--text-faint)".to_string(),
+        "loading" | "off" => "var(--text-faint)".to_string(),
         "paused" => "var(--verdict-wind)".to_string(),
         "run-now" | "run" => verdict_token("run").to_string(),
         // Hold color follows the same slot as the word, not the morning verdict.
@@ -894,6 +876,7 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let reason = move || {
         let s = snap.get();
         match state() {
+            "loading" => "Waiting for the first update".to_string(),
             "off" => "Irrigation backend unreachable".to_string(),
             "run-now" => {
                 if let Some(z) = s.zones.iter().find(|z| z.is_running()) {
@@ -968,10 +951,8 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             c = word_color()
         )
     };
-    // Gate on irrigation presence. `true` on SSR + hydrate's first frame keeps
-    // the DOM identical; a weather-only install collapses the strip after the
-    // info fetch resolves (client-only reactive update). When the context is
-    // somehow absent (it is always provided at app root), default to showing it.
+    // Gate on irrigation presence. When the context is somehow absent (it is
+    // always provided at app root), default to showing it.
     // The strip is rebuilt inside this reactive closure each run; `word`,
     // `reason`, and the style closures are all Copy (they capture only Copy
     // signals), so they re-copy into the inner view on every re-render.
@@ -1052,6 +1033,9 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     // inside an embedded ingress panel is not a meaningful flow, and the
     // service worker is likewise skipped under a prefix (see lib.rs).
     let base = crate::base::base_path();
+    // What the stylesheet and the app's first frame go by, read back in the
+    // browser by `InstallFacts::current`.
+    let facts = crate::install_facts::InstallFacts::current();
     let manifest_link = base
         .is_empty()
         .then(|| view! { <link rel="manifest" href="/manifest.webmanifest"/> });
@@ -1122,11 +1106,18 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     };
     view! {
         <!DOCTYPE html>
-        <html lang="en">
+        <html
+            lang="en"
+            data-style=crate::components::settings::theme::page_style()
+            data-no-irrigation=(!facts.has_irrigation).then_some("true")
+            data-dry-run=facts.dry_run.then_some("true")
+            data-demo=facts.demo.then_some("true")
+        >
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
                 <meta name="localsky-base" content=base.clone()/>
+                {crate::components::radar::head_notes()}
                 <script>{shim}</script>
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() root=base.clone()/>
@@ -1197,16 +1188,18 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <script>{r#"
                     try {
                         var t = localStorage.getItem('theme');
+                        // Without a choice of this browser the server's stands.
                         var style = localStorage.getItem('style');
                         if (['slate','field','classic'].indexOf(style) >= 0) {
                             document.documentElement.setAttribute('data-style', style);
-                        } else if (t || localStorage.getItem('nerd_mode') !== null) {
-                            // Returning browsers retain blue before hydration decides
-                            // whether this installation needs the upgrade choice.
-                            document.documentElement.setAttribute('data-style', 'classic');
                         }
-                        if (t && ['light','hc','auto','dark'].indexOf(t) >= 0) {
-                            if (t !== 'dark') document.documentElement.setAttribute('data-theme', t);
+                        if (['light','hc','auto'].indexOf(t) >= 0) {
+                            document.documentElement.setAttribute('data-theme', t);
+                            // The menu in the header names the mode the page wears.
+                            document.addEventListener('DOMContentLoaded', function () {
+                                var menu = document.querySelector('.appearance-control select');
+                                if (menu) menu.value = t;
+                            });
                         }
                         var ro = localStorage.getItem('readonly');
                         if (ro === '1' || ro === 'true') {

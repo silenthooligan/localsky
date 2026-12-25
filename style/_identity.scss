@@ -1,6 +1,6 @@
 @use "mixins" as *;
 
-.panel, .hist-panel, .zone-detail__panel, .forecast-panel, .settings-card {
+.panel, .hist-panel, .zone-detail__panel, .forecast-panel {
   border-color: var(--elev-border);
 }
 // One title for every panel, the measurement tiles on Weather among them:

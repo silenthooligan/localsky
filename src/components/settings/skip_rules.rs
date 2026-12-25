@@ -4,13 +4,13 @@
 // previous config is recorded for one-PUT rollback before the write.
 //
 // This page is what answers the "can the user override the smart logic?"
-// question yes - every threshold the ladder evaluates is editable here
-// with the defaults inline as helptext.
+// question yes - every threshold the ladder evaluates is editable here.
 
 use leptos::prelude::*;
 
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, FormField, HelpHint, Panel, SkeletonRows, Slider};
+use super::page::{FormDraft, SettingsPage};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{Button, FormField, Panel, SkeletonRows, Slider};
 use crate::components::units_fmt::use_unit_prefs;
 
 #[component]
@@ -40,92 +40,21 @@ pub fn SettingsSkipRules() -> impl IntoView {
     // load effect.
     let load_error: RwSignal<Option<String>> = RwSignal::new(None);
     let load_retry = RwSignal::new(0u32);
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
-
-    #[cfg(feature = "hydrate")]
-    {
-        Effect::new(move |_| {
-            let _ = load_retry.get();
-            wasm_bindgen_futures::spawn_local(async move {
-                match fetch_skip_rules().await {
-                    Ok(d) => {
-                        already_wet_in.set(d.already_wet_in);
-                        rain_now_in_hr.set(d.rain_now_in_hr);
-                        rain_next_4h_skip_in.set(d.rain_next_4h_skip_in);
-                        rain_3day_factor.set(d.rain_3day_factor);
-                        heat_advisory_temp_f.set(d.heat_advisory_temp_f);
-                        heat_advisory_humidity_pct.set(d.heat_advisory_humidity_pct);
-                        heat_advisory_dry_days.set(d.heat_advisory_dry_days);
-                        wind_forecast_slack_mph.set(d.wind_forecast_slack_mph);
-                        max_wind_mph.set(d.max_wind_mph);
-                        min_temp_f.set(d.min_temp_f);
-                        rain_skip_in.set(d.rain_skip_in);
-                        frost_skip_soil_f.set(d.frost_skip_soil_f);
-                        loaded.set(true);
-                        load_error.set(None);
-                    }
-                    Err(e) => load_error.set(Some(e)),
-                }
-            });
-        });
-    }
-
-    let on_save = move |_| {
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        let payload = SkipRulesDraft {
-            already_wet_in: already_wet_in.get(),
-            rain_now_in_hr: rain_now_in_hr.get(),
-            rain_next_4h_skip_in: rain_next_4h_skip_in.get(),
-            rain_3day_factor: rain_3day_factor.get(),
-            heat_advisory_temp_f: heat_advisory_temp_f.get(),
-            heat_advisory_humidity_pct: heat_advisory_humidity_pct.get(),
-            heat_advisory_dry_days: heat_advisory_dry_days.get(),
-            wind_forecast_slack_mph: wind_forecast_slack_mph.get(),
-            max_wind_mph: max_wind_mph.get(),
-            min_temp_f: min_temp_f.get(),
-            rain_skip_in: rain_skip_in.get(),
-            frost_skip_soil_f: frost_skip_soil_f.get(),
-        };
-        #[cfg(feature = "hydrate")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                match patch_skip_rules(payload).await {
-                    Ok(()) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = payload;
-        }
-    };
-
-    // Reset writes the ENGINE's defaults, taken from the schema's own
-    // Default impl rather than retyped here. Three of the numbers this
-    // used to set (wind 15 against the engine's 10, min temp 40 against
-    // 38, soil frost 38 against 35) were values the engine never chooses,
-    // so Reset silently moved a yard onto thresholds no default install
-    // has ever run.
-    let on_reset = move |_| {
-        let d = crate::config::schema::SkipRuleParams::default();
+    let form = FormDraft::new(move || SkipRulesDraft {
+        already_wet_in: already_wet_in.get(),
+        rain_now_in_hr: rain_now_in_hr.get(),
+        rain_next_4h_skip_in: rain_next_4h_skip_in.get(),
+        rain_3day_factor: rain_3day_factor.get(),
+        heat_advisory_temp_f: heat_advisory_temp_f.get(),
+        heat_advisory_humidity_pct: heat_advisory_humidity_pct.get(),
+        heat_advisory_dry_days: heat_advisory_dry_days.get(),
+        wind_forecast_slack_mph: wind_forecast_slack_mph.get(),
+        max_wind_mph: max_wind_mph.get(),
+        min_temp_f: min_temp_f.get(),
+        rain_skip_in: rain_skip_in.get(),
+        frost_skip_soil_f: frost_skip_soil_f.get(),
+    });
+    let fill = move |d: SkipRulesDraft| {
         already_wet_in.set(d.already_wet_in);
         rain_now_in_hr.set(d.rain_now_in_hr);
         rain_next_4h_skip_in.set(d.rain_next_4h_skip_in);
@@ -140,25 +69,59 @@ pub fn SettingsSkipRules() -> impl IntoView {
         frost_skip_soil_f.set(d.frost_skip_soil_f);
     };
 
-    view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Skip rules"<HelpHint topic="skip-rules"/></h1>
-                <p class="settings-page__subtitle">
-                    {format!("Override the {}-rule skip ladder's thresholds. They are ", crate::gates_catalog::builtin_rule_catalog().len())}
-                    "checked every pass to decide run / skip / extended "
-                    "for the next run and the 6 days after it. Defaults shown match the "
-                    "values used when nothing is overridden. See these rules "
-                    "decide a real day, and layer your own on top, in "
-                    <a href="/rules" class:u-accent=true>"Rule Lab"</a>
-                    ". Cycle-and-soak pacing and the seasonal water budget "
-                    "moved to the "
-                    <a href="/settings/engine" class:u-accent=true>"Engine"</a>
-                    " page."
-                </p>
-            </header>
+    #[cfg(feature = "hydrate")]
+    {
+        Effect::new(move |_| {
+            let _ = load_retry.get();
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_skip_rules().await {
+                    Ok(d) => {
+                        fill(d);
+                        form.loaded();
+                        loaded.set(true);
+                        load_error.set(None);
+                    }
+                    Err(e) => load_error.set(Some(e)),
+                }
+            });
+        });
+    }
 
+    let on_save = Callback::new(move |()| {
+        #[cfg(feature = "hydrate")]
+        form.save(patch_skip_rules);
+    });
+
+    // Reset writes the ENGINE's defaults, taken from the schema's own
+    // Default impl rather than retyped here. Three of the numbers this
+    // used to set (wind 15 against the engine's 10, min temp 40 against
+    // 38, soil frost 38 against 35) were values the engine never chooses,
+    // so Reset silently moved a yard onto thresholds no default install
+    // has ever run.
+    let on_reset = move |_| {
+        let d = crate::config::schema::SkipRuleParams::default();
+        fill(SkipRulesDraft {
+            already_wet_in: d.already_wet_in,
+            rain_now_in_hr: d.rain_now_in_hr,
+            rain_next_4h_skip_in: d.rain_next_4h_skip_in,
+            rain_3day_factor: d.rain_3day_factor,
+            heat_advisory_temp_f: d.heat_advisory_temp_f,
+            heat_advisory_humidity_pct: d.heat_advisory_humidity_pct,
+            heat_advisory_dry_days: d.heat_advisory_dry_days,
+            wind_forecast_slack_mph: d.wind_forecast_slack_mph,
+            max_wind_mph: d.max_wind_mph,
+            min_temp_f: d.min_temp_f,
+            rain_skip_in: d.rain_skip_in,
+            frost_skip_soil_f: d.frost_skip_soil_f,
+        });
+    };
+
+    view! {
+        <SettingsPage
+            title="Skip rules"
+            help="skip-rules"
+            intro="The limits at which LocalSky skips a day's watering, or adds to it in a heat wave."
+        >
             // A failed initial GET replaces the whole editor with a Retry banner
             // rather than a form pre-filled with compile-time defaults (a Save from
             // which would overwrite every live threshold).
@@ -173,16 +136,15 @@ pub fn SettingsSkipRules() -> impl IntoView {
                     {unit_field(FieldCopy::rain_now(), rain_now_in_hr, prefs)}
                     {unit_field(FieldCopy::rain_next_4h(), rain_next_4h_skip_in, prefs)}
                     <FormField
-                        label="3-day rollup factor".to_string()
-                        helptext=format!("Multiplier applied to your rain skip threshold for the probability-weighted 3-day total. Default: {}", seed.rain_3day_factor)
-                        error=Signal::derive(|| None::<String>)
+                        label="3-day rollup factor"
+                        helptext="Skips too when 3 days of rain, weighted by its chance, reach this many times your rain skip threshold."
                     >
                         {numeric_input("rain_3day_factor", rain_3day_factor, 0.1)}
                     </FormField>
                     {unit_field(FieldCopy::rain_skip(), rain_skip_in, prefs)}
                 </div>
             </Panel>
-            <Panel title="Wind + temperature".to_string() help_topic="skip-breakdown">
+            <Panel title="Wind and temperature".to_string() help_topic="skip-breakdown">
                 <div class="grid settings-field-grid">
                     {unit_field(FieldCopy::max_wind(), max_wind_mph, prefs)}
                     {unit_field(FieldCopy::wind_slack(), wind_forecast_slack_mph, prefs)}
@@ -190,25 +152,21 @@ pub fn SettingsSkipRules() -> impl IntoView {
                     {unit_field(FieldCopy::frost(), frost_skip_soil_f, prefs)}
                 </div>
             </Panel>
-            <Panel title="Heat advisory (run-extended trigger)".to_string() help_topic="skip-breakdown">
-                <p class="settings-page__subtitle" style="margin: 0 0 0.6rem">
-                    "When ALL three conditions are met, the verdict flips to "
-                    "run-extended, and the Steadman heat "
-                    "multiplier to the watering duration."
+            <Panel title="Heat advisory".to_string() help_topic="skip-breakdown">
+                <p class="settings-note">
+                    "When all three are met, the next run waters longer."
                 </p>
                 <div class="grid settings-field-grid">
                     {unit_field(FieldCopy::heat_temp(), heat_advisory_temp_f, prefs)}
                     <FormField
-                        label="Heat advisory humidity (%)".to_string()
-                        helptext=format!("Afternoon RH at or above this. Default: {:.0}", seed.heat_advisory_humidity_pct)
-                        error=Signal::derive(|| None::<String>)
+                        label="Heat advisory humidity (%)"
+                        helptext="Afternoon humidity at or above this."
                     >
                         <Slider value=heat_advisory_humidity_pct min=0.0 max=100.0 step=5.0 suffix="%".to_string() aria_label="Heat advisory humidity (%)"/>
                     </FormField>
                     <FormField
-                        label="Heat advisory dry days".to_string()
-                        helptext=format!("Consecutive dry days required before heat advisory triggers. Default: {}", seed.heat_advisory_dry_days)
-                        error=Signal::derive(|| None::<String>)
+                        label="Heat advisory dry days"
+                        helptext="This many dry days in a row."
                     >
                         <input
                             type="number"
@@ -227,43 +185,29 @@ pub fn SettingsSkipRules() -> impl IntoView {
             </Panel>
 
             <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    // Gate Save on a successful load: the form fields init to
-                    // compile-time defaults, so saving before the GET resolves
-                    // (or after it errored) would silently overwrite every live
-                    // watering threshold with defaults.
-                    disabled=Signal::derive(move || saving.get() || !loaded.get())
-                    on_click=Callback::new(on_save)
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
                 <Button variant="ghost" on_click=Callback::new(on_reset)>
                     "Reset to defaults"
                 </Button>
             </div>
             </Show>
 
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
-
             <Show when=move || !loaded.get() && load_error.get().is_none()>
                 <SkeletonRows count=4/>
             </Show>
-        </div>
+            {form.bar(on_save, fill)}
+        </SettingsPage>
     }
 }
 
-/// One unit-bearing threshold: its label, its sentence, its dimension,
-/// the engine's default for it and the range the form allows, all in the
-/// engine's own (imperial) units. The view converts at its edge.
+/// One unit-bearing threshold: its label, its sentence, its dimension
+/// and the range the form allows, all in the engine's own (imperial)
+/// units. The view converts at its edge.
 #[derive(Debug, Clone)]
 pub struct FieldCopy {
     pub key: &'static str,
     pub label: &'static str,
     pub help: &'static str,
     pub dim: crate::components::units_fmt::Dimension,
-    /// The engine's default, for "Default: N" in the helptext.
-    pub default: f64,
     /// A slider's bounds and step, stored units; None for a free field.
     pub range: Option<(f64, f64, f64)>,
     /// A free field's step, stored units.
@@ -271,16 +215,12 @@ pub struct FieldCopy {
 }
 
 impl FieldCopy {
-    fn seed() -> crate::config::schema::SkipRuleParams {
-        crate::config::schema::SkipRuleParams::default()
-    }
     pub fn already_wet() -> Self {
         Self {
             key: "already_wet_in",
             label: "Already-wet threshold",
             help: "If today's rain is at or above this, skip: the soil is presumed saturated.",
             dim: crate::components::units_fmt::Dimension::Depth,
-            default: Self::seed().already_wet_in,
             range: None,
             step: 0.01,
         }
@@ -291,7 +231,6 @@ impl FieldCopy {
             label: "Rain-now intensity",
             help: "Skip if the live rain rate is above this when the next run is decided.",
             dim: crate::components::units_fmt::Dimension::Rate,
-            default: Self::seed().rain_now_in_hr,
             range: None,
             step: 0.001,
         }
@@ -302,13 +241,12 @@ impl FieldCopy {
             label: "Rain in next 4 h",
             help: "Forecast accumulation in the next 4 hours. At or above means skip.",
             dim: crate::components::units_fmt::Dimension::Depth,
-            default: Self::seed().rain_next_4h_skip_in,
             range: None,
             step: 0.01,
         }
     }
     pub fn rain_skip() -> Self {
-        Self { key: "rain_skip_in", label: "Rain skip threshold", help: "Your own 'how much rain is enough'. Used in the 3-day rollup and the morning check.", dim: crate::components::units_fmt::Dimension::Depth, default: Self::seed().rain_skip_in, range: Some((0.0, 10.0, 0.05)), step: 0.05 }
+        Self { key: "rain_skip_in", label: "Rain skip threshold", help: "Your own 'how much rain is enough'. Used in the 3-day rollup and the morning check.", dim: crate::components::units_fmt::Dimension::Depth, range: Some((0.0, 10.0, 0.05)), step: 0.05 }
     }
     pub fn max_wind() -> Self {
         Self {
@@ -316,13 +254,12 @@ impl FieldCopy {
             label: "Max wind",
             help: "Skip when sustained wind is at or above this.",
             dim: crate::components::units_fmt::Dimension::Wind,
-            default: Self::seed().max_wind_mph,
             range: Some((0.0, 50.0, 1.0)),
             step: 1.0,
         }
     }
     pub fn wind_slack() -> Self {
-        Self { key: "wind_forecast_slack_mph", label: "Wind forecast slack", help: "Added to max wind when judging forecast wind, so a brief gust does not cancel the run.", dim: crate::components::units_fmt::Dimension::Wind, default: Self::seed().wind_forecast_slack_mph, range: Some((0.0, 20.0, 1.0)), step: 1.0 }
+        Self { key: "wind_forecast_slack_mph", label: "Wind forecast slack", help: "Added to max wind when judging forecast wind, so a brief gust does not cancel the run.", dim: crate::components::units_fmt::Dimension::Wind, range: Some((0.0, 20.0, 1.0)), step: 1.0 }
     }
     pub fn min_temp() -> Self {
         Self {
@@ -330,7 +267,6 @@ impl FieldCopy {
             label: "Min temperature",
             help: "Skip when the air is below this at the run, or is forecast to be overnight.",
             dim: crate::components::units_fmt::Dimension::Temp,
-            default: Self::seed().min_temp_f,
             range: Some((20.0, 70.0, 1.0)),
             step: 1.0,
         }
@@ -341,7 +277,6 @@ impl FieldCopy {
             label: "Soil frost threshold",
             help: "Skip when the yard-wide soil temperature is below this. Needs a soil sensor.",
             dim: crate::components::units_fmt::Dimension::Temp,
-            default: Self::seed().frost_skip_soil_f,
             range: Some((28.0, 50.0, 1.0)),
             step: 1.0,
         }
@@ -352,7 +287,6 @@ impl FieldCopy {
             label: "Heat advisory temp",
             help: "Daily high at or above this.",
             dim: crate::components::units_fmt::Dimension::Temp,
-            default: Self::seed().heat_advisory_temp_f,
             range: Some((85.0, 120.0, 1.0)),
             step: 1.0,
         }
@@ -370,18 +304,6 @@ impl FieldCopy {
             Self::frost(),
             Self::heat_temp(),
         ]
-    }
-    /// The helptext as rendered: the sentence, then the engine's default
-    /// in the viewer's units.
-    pub fn helptext(&self, p: crate::components::units_fmt::UnitPrefs) -> String {
-        let prec = self.dim.precision(p);
-        format!(
-            "{} Default: {:.*} {}",
-            self.help,
-            prec,
-            self.dim.to_display(self.default, p),
-            self.dim.unit(p)
-        )
     }
     pub fn label(&self, p: crate::components::units_fmt::UnitPrefs) -> String {
         format!("{} ({})", self.label, self.dim.unit(p))
@@ -416,7 +338,7 @@ fn unit_field(
         let input = view! {
             <input
                 type=if copy.range.is_some() { "range" } else { "number" }
-                class=if copy.range.is_some() { "slider-clay" } else { "ui-input" }
+                class=if copy.range.is_some() { "ui-slider__input" } else { "ui-input" }
                 step=format!("{step}")
                 min=lo.map(|v| format!("{v:.*}", prec))
                 max=hi.map(|v| format!("{v:.*}", prec))
@@ -432,12 +354,11 @@ fn unit_field(
                 }
             />
         };
-        let readout = copy.range.map(|_| view! { <span class="seasonal-dial__value">{move || format!("{} {}", shown(), dim.unit(p))}</span> });
+        let readout = copy.range.map(|_| view! { <span class="seasonal-dial__value">{move || dim.shown(sig.get(), p)}</span> });
         view! {
             <FormField
                 label=copy.label(p)
-                helptext=copy.helptext(p)
-                error=Signal::derive(|| None::<String>)
+                helptext=copy.help
             >
                 <div class="seasonal-dial">{input}{readout}</div>
             </FormField>
@@ -485,7 +406,7 @@ fn bounded_numeric_input(
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct SkipRulesDraft {
     already_wet_in: f64,
@@ -543,7 +464,7 @@ async fn fetch_skip_rules() -> Result<SkipRulesDraft, String> {
 }
 
 #[cfg(feature = "hydrate")]
-async fn patch_skip_rules(d: SkipRulesDraft) -> Result<(), String> {
+async fn patch_skip_rules(d: SkipRulesDraft) -> Result<&'static str, String> {
     // Read-merge-write: the merge below must start from the live document,
     // so a failed GET is a failed save, never a PUT built on garbage.
     let mut cfg = crate::components::config_client::get_config().await?;
@@ -602,39 +523,16 @@ async fn patch_skip_rules(d: SkipRulesDraft) -> Result<(), String> {
     // tick), so the PUT's restart reasons are not surfaced here.
     crate::components::config_client::put_config(&cfg)
         .await
-        .map(|_| ())
+        .map(|_| crate::voice::SAVED_LIVE)
 }
 
 #[cfg(test)]
-mod default_copy_tests {
+mod copy_tests {
     use super::*;
-    use crate::components::units_fmt::{Dimension, UnitPrefs, METRIC};
-
-    /// Every helptext ends with the engine's own default for its field:
-    /// the number after "Default:" equals SkipRuleParams::default(), in
-    /// the viewer's units. The copy used to say 15 / 40 / 38 where the
-    /// engine used 10 / 38 / 35.
-    #[test]
-    fn every_default_in_the_copy_is_the_engines() {
-        let seed = serde_json::to_value(crate::config::schema::SkipRuleParams::default()).unwrap();
-        for f in FieldCopy::all() {
-            let engine = seed[f.key]
-                .as_f64()
-                .unwrap_or_else(|| panic!("{} is numeric", f.key));
-            let help = f.helptext(UnitPrefs::default());
-            let after = help.split("Default: ").nth(1).expect("a Default: clause");
-            let number: f64 = after.split_whitespace().next().unwrap().parse().unwrap();
-            assert!(
-                (number - engine).abs() < 0.005,
-                "{}: copy says {number}, engine {engine}",
-                f.key
-            );
-            assert!(help.ends_with(f.dim.unit(UnitPrefs::default())), "{help}");
-        }
-    }
+    use crate::components::units_fmt::{Dimension, METRIC};
 
     /// A metric preference renders millimeters, Celsius and km/h on every
-    /// label, and the number beside "Default:" is converted with it.
+    /// label.
     #[test]
     fn a_metric_preference_renders_metric_on_every_label() {
         for f in FieldCopy::all() {
@@ -643,11 +541,6 @@ mod default_copy_tests {
             assert!(label.ends_with(&format!("({unit})")), "{label}");
             assert!(matches!(unit, "mm" | "mm/hr" | "°C" | "km/h"), "{unit}");
         }
-        let wet = FieldCopy::already_wet();
-        assert_eq!(
-            wet.helptext(METRIC).split("Default: ").nth(1).unwrap(),
-            "1.3 mm"
-        );
         // And the edge converts both ways.
         let p = METRIC;
         assert!(

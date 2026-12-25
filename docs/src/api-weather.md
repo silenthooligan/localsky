@@ -27,6 +27,8 @@ Precipitation requires a fresh gauge/radar/hail reading, not a forecast chance. 
 
 `rain_today_suspect_source` names a source whose daily rain total went down within the day, and `rain_today_suspect_epoch` is when that first happened. LocalSky keeps the higher total. Both are null otherwise. [Gauges that reset at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
 
+A reading no source has ever reported is `null`, never 0: a site without a barometer has `"pressure_inhg": null`. Zero is a reported zero. Only the unversioned `/api/snapshot` and `/api/stream` still send 0 for it, for pages opened before LocalSky 1.2.3. A source that goes quiet leaves its last value in place, and `current_weather` below says how old that is.
+
 `cloud_cover_pct` and `visibility_mi` on the snapshot are the current values from whichever source reports them (a sky sensor, a station report or a model's analysis), null when none does.
 
 `feels_like_f` uses the NWS heat-index eligibility check and humidity corrections, or wind chill at/below 50°F with wind above 3 mph. Otherwise it uses air temperature. `wet_bulb_f` is a Stull sea-level estimate, not a WBGT heat-stress measurement: it is unavailable outside -20 to 50°C and 5 to 100% RH, or in the cold/dry corner (below 0°C and 20% RH). Saturation gives the air temperature. These calculations require fresh inputs: missing humidity is not 0%, and missing wind cannot establish calm conditions for wind chill. A fresh reported `dew_point_f` is preferred; otherwise it is derived from fresh temperature and humidity. All three fields can be null; clients must preserve unavailable values.

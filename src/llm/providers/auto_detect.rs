@@ -60,7 +60,10 @@ pub async fn detect(targets: Vec<ProbeTarget>, model: String) -> Option<Arc<dyn 
             ProbeKind::OpenaiCompat => "/v1/models",
         };
         let url = format!("{}{}", target.base_url.trim_end_matches('/'), probe_path);
-        debug!("auto-detect probing {url}");
+        // The id and the log name the server, never a login in its address.
+        let shown = crate::net::address::public(&url);
+        let base = crate::net::address::public(&target.base_url);
+        debug!("auto-detect probing {shown}");
         // SSRF-hardened, IP-pinned probe via the LLM-scoped fetch policy: the
         // probe_order is operator-supplied and reachable from the wizard's
         // test_llm endpoint, so each candidate still gets the forbidden-target
@@ -75,21 +78,21 @@ pub async fn detect(targets: Vec<ProbeTarget>, model: String) -> Option<Arc<dyn 
             match crate::net::build_llm_probe_client(&url, Duration::from_secs(3)).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    debug!("auto-detect: {url} not a permitted target: {e}");
+                    debug!("auto-detect: {shown} not a permitted target: {e}");
                     continue;
                 }
             };
         match client.get(safe_url).send().await {
             Ok(r) if r.status().is_success() => {
-                info!("auto-detect: {url} responded; using {:?}", target.kind);
+                info!("auto-detect: {shown} responded; using {:?}", target.kind);
                 let provider: Arc<dyn LlmProvider> = match target.kind {
                     ProbeKind::Ollama => Arc::new(OllamaProvider::new(
-                        format!("auto:ollama:{}", target.base_url),
+                        format!("auto:ollama:{base}"),
                         target.base_url,
                         model.clone(),
                     )),
                     ProbeKind::OpenaiCompat => Arc::new(OpenaiCompatProvider::new(
-                        format!("auto:openai_compat:{}", target.base_url),
+                        format!("auto:openai_compat:{base}"),
                         target.base_url,
                         model.clone(),
                         None,
@@ -97,8 +100,8 @@ pub async fn detect(targets: Vec<ProbeTarget>, model: String) -> Option<Arc<dyn 
                 };
                 return Some(provider);
             }
-            Ok(r) => debug!("auto-detect: {url} returned {}", r.status()),
-            Err(e) => debug!("auto-detect: {url} unreachable: {e}"),
+            Ok(r) => debug!("auto-detect: {shown} returned {}", r.status()),
+            Err(e) => debug!("auto-detect: {shown} unreachable: {}", e.without_url()),
         }
     }
     warn!("auto-detect: no local LLM provider responded");
@@ -158,14 +161,14 @@ mod tests {
         });
         let targets = vec![ProbeTarget {
             kind: ProbeKind::OpenaiCompat,
-            base_url: format!("http://127.0.0.1:{}", addr.port()),
+            base_url: format!("http://me:password@127.0.0.1:{}", addr.port()),
         }];
         let p = detect(targets, "model".into()).await;
         let p = p.expect("a live loopback endpoint must be detected");
-        assert!(
-            p.id().starts_with("auto:openai_compat:"),
-            "detected provider id carries the endpoint: {}",
-            p.id()
+        assert_eq!(
+            p.id(),
+            format!("auto:openai_compat:http://127.0.0.1:{}", addr.port()),
+            "the provider id carries the endpoint, without the login"
         );
     }
 }

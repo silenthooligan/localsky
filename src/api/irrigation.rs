@@ -1594,7 +1594,7 @@ async fn accuracy(
 /// Portable history export over the existing windowed readers.
 /// `?format=csv` (default) streams the run/skip events as CSV; `?format=json`
 /// returns the full `{runs, decisions}` structured export. `?days=N` bounds the
-/// window (default 365, max 3650). Served under the same gated history routes.
+/// window (default 365, max `EXPORT_MAX_DAYS`). Served under the same gated history routes.
 #[derive(Debug, serde::Deserialize)]
 struct ExportQuery {
     #[serde(default = "default_export_days")]
@@ -1661,7 +1661,7 @@ async fn export(
     State(conn): State<Arc<Mutex<Connection>>>,
     Query(q): Query<ExportQuery>,
 ) -> impl IntoResponse {
-    let days = q.days.clamp(1, 3650);
+    let days = q.days.clamp(1, crate::history::types::EXPORT_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
     // JSON error envelope like every other API error path (an integrator's

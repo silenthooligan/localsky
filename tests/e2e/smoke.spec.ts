@@ -1,5 +1,6 @@
 import { test, expect, Page, ConsoleMessage } from "@playwright/test";
 import visualDemo from "./fixtures/visual-demo.json";
+import { liveFrom, startEmpty } from "./fixtures/live";
 
 // The five pages a real user lives in. If any of these renders blank, throws a
 // hydration/panic error in the console, or 404s, that is a regression the
@@ -107,6 +108,7 @@ test.describe("fixed demo visuals " + screen.name, () => {
       const unexpected: string[] = [];
       const served = new Set<string>();
       const responses: Record<string, unknown> = visualDemo.responses;
+      await startEmpty(page);
       // Freeze external map artwork for visual comparisons. The radar suite
       // separately checks real tile configuration and layer interactions.
       await page.route("**/*", async route => {
@@ -118,17 +120,16 @@ test.describe("fixed demo visuals " + screen.name, () => {
         }
         return route.fallback();
       });
-      const streams: Record<string, string> = {
-        "/api/stream": "/api/snapshot",
-        "/api/irrigation/stream": "/api/irrigation/snapshot",
-        "/api/forecast/stream": "/api/forecast/snapshot",
-      };
       await page.clock.setFixedTime(new Date(visualDemo.now));
       await page.route("**/api/**", async (route) => {
         const request = route.request();
         const url = new URL(request.url());
         const key = url.pathname.replace("/api/v1/", "/api/") + url.search;
-        const response = responses[streams[key] ?? (key === "/api/irrigation/history?days=2" ? "/api/irrigation/history?days=30" : key)];
+        if (key === "/api/live/stream") {
+          served.add(key);
+          return route.fulfill(liveFrom(responses));
+        }
+        const response = responses[key === "/api/irrigation/history?days=2" ? "/api/irrigation/history?days=30" : key];
         // Every API request is isolated, including writes. Unknown reads fail
         // visibly instead of borrowing changing data from the target instance.
         if (request.method() !== "GET" || response === undefined) {
@@ -136,12 +137,6 @@ test.describe("fixed demo visuals " + screen.name, () => {
           return route.fulfill({ status: 501, json: { error: "Missing visual fixture" } });
         }
         served.add(key);
-        if (streams[key]) {
-          return route.fulfill({
-            contentType: "text/event-stream",
-            body: `event: snapshot\ndata: ${JSON.stringify(response)}\n\n`,
-          });
-        }
         return route.fulfill({ json: response });
       });
 
@@ -150,7 +145,7 @@ test.describe("fixed demo visuals " + screen.name, () => {
       await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
       await expect(page.locator("html")).toHaveAttribute("data-demo", "true");
       await expect.poll(() => [
-        ...Object.keys(streams), "/api/info", "/api/health", "/api/irrigation/tuning",
+        "/api/live/stream", "/api/info", "/api/health", "/api/irrigation/tuning",
       ].every((key) => served.has(key))).toBe(true);
       if (p.path === "/irrigation" || p.path === "/zones") {
         await expect.poll(() => served.has("/api/irrigation/quick-run")).toBe(true);

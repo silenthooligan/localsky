@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
 /// "Now" as a UNIX epoch (seconds), the single clock the slot-tense logic reads.
-/// Production always returns the real wall clock. Under test a thread-local
+/// Production always returns the page's clock (`timefmt`). Under test a thread-local
 /// override (set via `test_support::with_frozen_now`) pins it, so
 /// `today_run_passed` / `resolve_next_run` evaluate against a FIXED instant
 /// instead of `Utc::now()`, removing the ~midnight / minute-boundary flake (FIX
@@ -21,7 +21,7 @@ fn now_epoch_secs() -> i64 {
             return fixed;
         }
     }
-    chrono::Utc::now().timestamp()
+    crate::timefmt::now_epoch()
 }
 
 #[cfg(test)]
@@ -716,7 +716,7 @@ fn format_relative_day(epoch: i64, tz: &str) -> String {
     if epoch <= 0 {
         return "-".to_string();
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::timefmt::now_epoch();
     let target_md = format_md(epoch, tz);
     let today_md = format_md(now, tz);
     let tomorrow_md = format_md(now + 86_400, tz);

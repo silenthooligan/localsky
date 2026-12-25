@@ -1,6 +1,7 @@
 // SettingsRadar. Operator surface for ui.radar in /data/localsky.toml:
 // which layers are on when the Live Radar map opens (for browsers with no
-// stored per-browser preference), and which radar sources the map offers.
+// stored per-browser preference), which radar sources the map offers, and
+// whether the server keeps the radar pictures for every device.
 // Round-trips through /api/config like every other settings page; the
 // map rebuilds its overlay menu from the new lists on the next load.
 //
@@ -18,7 +19,9 @@
 //   Custom = ui.radar.providers holds exactly the chosen menu. Any
 //            provider is allowed anywhere; that freedom is the point
 //            (a station in Europe can keep a US reflectivity layer
-//            around to compare renderings).
+//            around to compare renderings). The one exception is a source
+//            this server draws itself (`RadarProvider::is_ours`): it is
+//            listed only where it can work.
 //
 // The catalog itself (descriptors + region logic) lives in
 // src/radar_catalog.rs and is shared with the radar map's data
@@ -27,8 +30,20 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, HelpHint, Panel, SegmentedControl, SkeletonRows};
+use super::page::{FormDraft, SettingsPage};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{Panel, SegmentedControl, SkeletonRows, Toggle};
+
+/// What the page stores. The lists are in catalog order, so a switch that was
+/// flipped there and back is no change.
+#[derive(Clone, Debug, PartialEq)]
+struct RadarDraft {
+    custom: bool,
+    /// The chosen sources; empty for Recommended.
+    providers: Vec<String>,
+    default_layers: Vec<String>,
+    keep_tiles: bool,
+}
 
 #[component]
 pub fn SettingsRadar() -> impl IntoView {
@@ -52,35 +67,75 @@ pub fn SettingsRadar() -> impl IntoView {
     // banner never flashes before the config loads.
     let has_radar_source = RwSignal::new(true);
 
+    // Radar pictures kept on the server (ui.radar.keep_tiles). `kept_bytes`
+    // is None where the server keeps none at all, on the demo or without a
+    // data folder: the switch would do nothing there, so it is not shown.
+    let keep_tiles = RwSignal::new(true);
+    let kept_bytes: RwSignal<Option<u64>> = RwSignal::new(None);
+    // Whether the pictures are kept, as the switch stands now.
+    let kept = Signal::derive(move || kept_bytes.get().is_some() && keep_tiles.get());
+
     let loaded = RwSignal::new(false);
     // Initial-load state: Some(err) when the config GET failed. The editor body is
     // replaced by a Retry banner in that case; `load_retry` bumps to re-run the
     // load effect.
     let load_error: RwSignal<Option<String>> = RwSignal::new(None);
     let load_retry = RwSignal::new(0u32);
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+
+    // A choice that is not listed for now stays in the lists.
+    let form = FormDraft::new(move || {
+        let custom = custom.get();
+        let in_order = |ids: &mut dyn Iterator<Item = String>, list: RwSignal<Vec<String>>| {
+            list.with(|chosen| ids.filter(|id| chosen.contains(id)).collect::<Vec<_>>())
+        };
+        let overlays = feature_rows(lat.get(), lon.get())
+            .into_iter()
+            .map(|(id, _)| id);
+        RadarDraft {
+            custom,
+            providers: if custom {
+                in_order(&mut catalog_ids(), enabled)
+            } else {
+                Vec::new()
+            },
+            default_layers: in_order(&mut catalog_ids().chain(overlays), defaults),
+            keep_tiles: keep_tiles.get(),
+        }
+    });
+    let fill = move |draft: RadarDraft| {
+        custom.set(draft.custom);
+        mode.set(if draft.custom { "custom" } else { "auto" }.to_string());
+        keep_tiles.set(draft.keep_tiles);
+        enabled.set(if draft.providers.is_empty() {
+            recommended_ids(
+                lat.get_untracked(),
+                lon.get_untracked(),
+                kept.get_untracked(),
+            )
+        } else {
+            draft.providers
+        });
+        defaults.set(draft.default_layers);
+    };
 
     #[cfg(feature = "hydrate")]
     {
         Effect::new(move |_| {
             let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_radar_ui().await {
+                let answer = fetch_radar_ui().await;
+                let bytes = fetch_kept_bytes().await;
+                if loaded.is_disposed() {
+                    return;
+                }
+                match answer {
                     Ok(d) => {
                         lat.set(d.lat);
                         lon.set(d.lon);
                         has_radar_source.set(d.has_radar_source);
-                        let custom_now = !d.providers.is_empty();
-                        custom.set(custom_now);
-                        mode.set(if custom_now { "custom" } else { "auto" }.to_string());
-                        enabled.set(if d.providers.is_empty() {
-                            recommended_ids(d.lat, d.lon)
-                        } else {
-                            d.providers
-                        });
-                        defaults.set(d.default_layers);
+                        kept_bytes.set(bytes);
+                        fill(d.stored);
+                        form.loaded();
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -96,78 +151,53 @@ pub fn SettingsRadar() -> impl IntoView {
         // Entering Custom with an empty menu seeds from the recommended set so
         // the user edits the recommendation instead of a blank list.
         if to_custom && enabled.get_untracked().is_empty() {
-            enabled.set(recommended_ids(lat.get_untracked(), lon.get_untracked()));
+            enabled.set(recommended_ids(
+                lat.get_untracked(),
+                lon.get_untracked(),
+                kept.get_untracked(),
+            ));
         }
     });
 
-    // An empty Custom menu would round-trip as Auto (empty = Auto in
-    // the schema), silently undoing the user's mode choice. Gate Save.
-    let can_save = move || !custom.get() || !enabled.get().is_empty();
+    // Every source the map could offer at this home.
+    let possible_rows = move || provider_rows(lat.get(), lon.get(), kept.get());
 
-    let on_save = move |_| {
-        if saving.get() || !can_save() || !loaded.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
-        // Stored lists keep catalog order regardless of click order so
-        // the resulting config diff is stable across edits.
-        let providers_out: Vec<String> = if custom.get() {
+    // The sources the map offers right now: the chosen list in Custom, the
+    // catalog's picks for the station in Recommended.
+    let offered = move || -> Vec<String> {
+        if custom.get() {
             let chosen = enabled.get();
-            provider_rows()
+            possible_rows()
                 .into_iter()
                 .map(|(id, ..)| id)
                 .filter(|id| chosen.contains(id))
                 .collect()
         } else {
-            Vec::new()
-        };
-        let chosen_defaults = defaults.get();
-        let layers_out: Vec<String> = provider_rows()
-            .into_iter()
-            .map(|(id, ..)| id)
-            .chain(
-                feature_rows(lat.get(), lon.get())
-                    .into_iter()
-                    .map(|(id, _)| id),
-            )
-            .filter(|id| chosen_defaults.contains(id))
-            .collect();
-        #[cfg(feature = "hydrate")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                match patch_radar_ui(providers_out, layers_out).await {
-                    Ok(()) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = (providers_out, layers_out);
+            recommended_ids(lat.get(), lon.get(), kept.get())
         }
     };
 
-    // The sources the map offers right now: the chosen list in Custom, the
-    // catalog's picks for the station in Recommended.
-    let offered = move || {
-        if custom.get() {
-            enabled.get()
-        } else {
-            recommended_ids(lat.get(), lon.get())
+    // An empty Custom menu would round-trip as Auto (empty = Auto in
+    // the schema), silently undoing the user's mode choice. Gate Save.
+    let can_save = move || !custom.get() || !offered().is_empty();
+
+    let on_save = Callback::new(move |()| {
+        let allowed = can_save();
+        if !allowed {
+            form.fail("Switch on at least one source, or choose Recommended.".to_string());
         }
-    };
+        #[cfg(feature = "hydrate")]
+        if allowed {
+            let keeps = kept_bytes.get_untracked().is_some();
+            form.save(move |draft| async move {
+                patch_radar_ui(draft, keeps).await?;
+                if keeps {
+                    kept_bytes.set(fetch_kept_bytes().await);
+                }
+                Ok(crate::voice::SAVED_LIVE)
+            });
+        }
+    });
 
     // "When the map opens": one switch per offered source and per overlay.
     let start_sources = move || {
@@ -178,11 +208,11 @@ pub fn SettingsRadar() -> impl IntoView {
             .filter(|id| offered.contains(id))
             .skip(1)
             .collect();
-        provider_rows()
+        possible_rows()
             .into_iter()
             .filter(|(id, ..)| offered.contains(id) && !backups.contains(id))
             .map(|(id, label, ..)| {
-                view! { <li>{list_switch("start", defaults, id, label, String::new())}</li> }
+                view! { <li>{list_switch("start", defaults, id, label, None)}</li> }
             })
             .collect_view()
     };
@@ -192,7 +222,7 @@ pub fn SettingsRadar() -> impl IntoView {
         feature_rows(lat.get(), lon.get())
             .into_iter()
             .map(|(id, label)| {
-                view! { <li>{list_switch("start", defaults, id, label, String::new())}</li> }
+                view! { <li>{list_switch("start", defaults, id, label, None)}</li> }
             })
             .collect_view()
     };
@@ -200,16 +230,16 @@ pub fn SettingsRadar() -> impl IntoView {
     // "Radar sources", Recommended: what the station's location resolves to,
     // as plain rows without a control.
     let recommended_rows = move || {
-        let rec = recommended_ids(lat.get(), lon.get());
-        provider_rows()
+        let rec = recommended_ids(lat.get(), lon.get(), kept.get());
+        possible_rows()
             .into_iter()
             .filter(|(id, ..)| rec.contains(id))
-            .map(|(_, label, coverage, attribution)| {
+            .map(|(_, label, coverage, attribution, credit_url)| {
                 view! {
                     <li class="radar-settings__source">
                         <span class="radar-settings__source-name">{label}</span>
                         <span class="radar-settings__source-meta">
-                            {source_meta(&coverage, &attribution)}
+                            {source_meta(coverage, attribution, credit_url)}
                         </span>
                     </li>
                 }
@@ -217,42 +247,41 @@ pub fn SettingsRadar() -> impl IntoView {
             .collect_view()
     };
 
-    // "Radar sources", Custom: every catalog source with a switch, in two
+    // "Radar sources", Custom: every possible source with a switch, in two
     // groups: the ones recommended for the station, then the rest. Any source
     // is allowed anywhere; the quiet line says where it has coverage.
     let custom_rows = move |want_recommended: bool| {
-        let rec = recommended_ids(lat.get(), lon.get());
-        provider_rows()
+        let rec = recommended_ids(lat.get(), lon.get(), kept.get());
+        possible_rows()
             .into_iter()
             .filter(|(id, ..)| rec.contains(id) == want_recommended)
-            .map(|(id, label, coverage, attribution)| {
-                let meta = source_meta(&coverage, &attribution);
-                view! { <li>{list_switch("offer", enabled, id, label, meta)}</li> }
+            .map(|(id, label, coverage, attribution, credit_url)| {
+                let meta = source_meta(coverage, attribution, credit_url).into_any();
+                view! { <li>{list_switch("offer", enabled, id, label, Some(meta))}</li> }
             })
             .collect_view()
     };
     let has_other = move || {
-        let rec = recommended_ids(lat.get(), lon.get());
-        provider_rows().iter().any(|(id, ..)| !rec.contains(id))
+        let rec = recommended_ids(lat.get(), lon.get(), kept.get());
+        possible_rows().iter().any(|(id, ..)| !rec.contains(id))
     };
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Radar"<HelpHint topic="radar"/></h1>
-                <p class="settings-page__subtitle">
-                    "Which layers are on when the map opens, and which radar sources it offers."
-                </p>
-            </header>
+        <SettingsPage
+            title="Radar"
+            help="radar"
+            intro="Which layers are on when the map opens, and which radar sources it offers."
+        >
 
             // A failed initial GET replaces the whole editor with a Retry banner
             // rather than a form seeded with placeholder Auto/40,-75 defaults (a
-            // Save from which would overwrite the real ui.radar block).
+            // Save from which would overwrite the real ui.radar block). Until it
+            // has loaded there is a skeleton, for the same reason.
             <Show
                 when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
+            <Show when=move || loaded.get() fallback=|| view! { <SkeletonRows count=4/> }>
 
             // Radar imagery comes from a radar-capable weather source: an
             // enabled Open-Meteo source with "Provide radar" on, which is the
@@ -296,7 +325,7 @@ pub fn SettingsRadar() -> impl IntoView {
                 </ul>
             </Panel>
 
-            <Panel title="Radar sources".to_string() help_topic="radar">
+            <Panel title="Radar sources".to_string()>
                 <div class="radar-settings__mode">
                     <SegmentedControl
                         value=mode
@@ -332,30 +361,35 @@ pub fn SettingsRadar() -> impl IntoView {
                     .into_any()
                 }}
 
-                <Show when=move || custom.get() && enabled.get().is_empty()>
+                <Show when=move || !can_save()>
                     <p class="setup-result setup-result--err" role="alert">
                         "Switch on at least one source to save a custom list."
                     </p>
                 </Show>
             </Panel>
 
-            <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    on_click=Callback::new(on_save)
-                    disabled=Signal::derive(move || saving.get() || !loaded.get() || !can_save())
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
-            </div>
+            <Show when=move || kept_bytes.get().is_some()>
+                <Panel title="Radar pictures".to_string()>
+                    <div class="radar-settings__keep">
+                        <Toggle
+                            checked=keep_tiles
+                            id="radar-keep-tiles"
+                            label="Keep radar pictures on this server"
+                            helptext="Each picture is fetched once and shared by every device that opens the map."
+                        />
+                        <Show when=move || keep_tiles.get()>
+                            <p class="radar-settings__kept">
+                                {move || kept_bytes.get().map(kept_label)}
+                            </p>
+                        </Show>
+                    </div>
+                </Panel>
             </Show>
 
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
-
-            <Show when=move || !loaded.get() && load_error.get().is_none()>
-                <SkeletonRows count=4/>
             </Show>
-        </div>
+            </Show>
+            {form.bar(on_save, fill)}
+        </SettingsPage>
     }
 }
 
@@ -368,13 +402,12 @@ fn list_switch(
     list: RwSignal<Vec<String>>,
     id: String,
     label: String,
-    meta: String,
+    meta: Option<AnyView>,
 ) -> impl IntoView {
     let dom_id = format!("radar-{scope}-{id}");
     let on_id = id.clone();
     let is_on = Signal::derive(move || list.get().contains(&on_id));
-    let meta_line =
-        (!meta.is_empty()).then(move || view! { <span class="ui-toggle__helptext">{meta}</span> });
+    let meta_line = meta.map(|meta| view! { <span class="ui-toggle__helptext">{meta}</span> });
     view! {
         <div class="ui-toggle">
             <label for=dom_id.clone() class="ui-toggle__label-block">
@@ -407,9 +440,29 @@ fn list_switch(
 }
 
 /// The quiet line under a source's name: where it has coverage, then whose
-/// data it is.
-fn source_meta(coverage: &str, attribution: &str) -> String {
-    format!("{coverage} · {attribution}")
+/// data it is, with the link the source asks for.
+fn source_meta(
+    coverage: String,
+    attribution: String,
+    credit_url: Option<&'static str>,
+) -> impl IntoView {
+    let credit = match credit_url {
+        Some(url) => {
+            view! { <a href=url target="_blank" rel="noopener">{attribution}</a> }.into_any()
+        }
+        None => attribution.into_any(),
+    };
+    view! { {format!("{coverage} · ")}{credit} }
+}
+
+/// "38 MB kept".
+fn kept_label(bytes: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    match bytes {
+        0 => "Nothing kept yet".to_string(),
+        b if b < MB => "Less than 1 MB kept".to_string(),
+        b => format!("{} MB kept", (b + MB / 2) / MB),
+    }
 }
 
 // ---- Catalog access -----------------------------------------------------
@@ -417,19 +470,34 @@ fn source_meta(coverage: &str, attribution: &str) -> String {
 // API in exactly one place. The settings UI only needs identity + display
 // fields; kind/url/wms-layer plumbing stays radar.rs + radar.js business.
 
-/// (id, label, coverage label, attribution) per provider, catalog order.
-fn provider_rows() -> Vec<(String, String, String, String)> {
+/// (id, label, coverage label, attribution, its link) per provider that can
+/// be offered at this home, catalog order. `kept` says whether the server
+/// keeps radar pictures.
+fn provider_rows(
+    lat: f64,
+    lon: f64,
+    kept: bool,
+) -> Vec<(String, String, String, String, Option<&'static str>)> {
     crate::radar_catalog::providers()
         .iter()
+        .filter(|p| p.possible(lat, lon, kept))
         .map(|p| {
             (
                 p.id.to_string(),
                 p.label.to_string(),
                 p.coverage_label.to_string(),
                 p.attribution.to_string(),
+                p.attribution_url,
             )
         })
         .collect()
+}
+
+/// Every provider id, catalog order.
+fn catalog_ids() -> impl Iterator<Item = String> {
+    crate::radar_catalog::providers()
+        .iter()
+        .map(|p| p.id.to_string())
 }
 
 /// (id, label) per feature overlay, catalog order. Takes the station
@@ -455,8 +523,8 @@ fn animated_ids() -> Vec<String> {
 
 /// Provider ids the catalog recommends for a station location (the
 /// Auto set).
-fn recommended_ids(lat: f64, lon: f64) -> Vec<String> {
-    crate::radar_catalog::recommended(lat, lon)
+fn recommended_ids(lat: f64, lon: f64, kept: bool) -> Vec<String> {
+    crate::radar_catalog::recommended(lat, lon, kept)
         .iter()
         .map(|p| p.id.to_string())
         .collect()
@@ -466,18 +534,31 @@ fn recommended_ids(lat: f64, lon: f64) -> Vec<String> {
 
 #[cfg(feature = "hydrate")]
 #[derive(Clone, Debug)]
-struct RadarUiDraft {
+struct RadarUi {
     lat: f64,
     lon: f64,
-    providers: Vec<String>,
-    default_layers: Vec<String>,
+    stored: RadarDraft,
     /// True when an enabled source supplies radar map tiles (an Open-Meteo
     /// source with include_radar). False -> the "no radar source" banner shows.
     has_radar_source: bool,
 }
 
+/// How much the server keeps; None where it keeps no radar pictures.
 #[cfg(feature = "hydrate")]
-async fn fetch_radar_ui() -> Result<RadarUiDraft, String> {
+async fn fetch_kept_bytes() -> Option<u64> {
+    let answer = gloo_net::http::Request::get("/api/v1/radar/tiles")
+        .send()
+        .await
+        .ok()?;
+    if !answer.ok() {
+        return None;
+    }
+    let body: serde_json::Value = answer.json().await.ok()?;
+    body.get("kept_bytes")?.as_u64()
+}
+
+#[cfg(feature = "hydrate")]
+async fn fetch_radar_ui() -> Result<RadarUi, String> {
     let val = crate::components::config_client::get_config().await?;
     let radar = val.get("ui").and_then(|u| u.get("radar"));
     let str_list = |key: &str| -> Vec<String> {
@@ -522,7 +603,8 @@ async fn fetch_radar_ui() -> Result<RadarUiDraft, String> {
             })
         })
         .unwrap_or(false);
-    Ok(RadarUiDraft {
+    let providers = str_list("providers");
+    Ok(RadarUi {
         lat: loc
             .and_then(|l| l.get("lat"))
             .and_then(|v| v.as_f64())
@@ -531,15 +613,23 @@ async fn fetch_radar_ui() -> Result<RadarUiDraft, String> {
             .and_then(|l| l.get("lon"))
             .and_then(|v| v.as_f64())
             .unwrap_or(-75.0),
-        providers: str_list("providers"),
-        default_layers,
+        stored: RadarDraft {
+            custom: !providers.is_empty(),
+            providers,
+            default_layers,
+            keep_tiles: radar
+                .and_then(|r| r.get("keep_tiles"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+        },
         has_radar_source,
     })
 }
 
+/// `keeps`: this server keeps radar pictures, so its switch is on the page.
 #[cfg(feature = "hydrate")]
-async fn patch_radar_ui(providers: Vec<String>, default_layers: Vec<String>) -> Result<(), String> {
-    // Re-read the live document right before the PUT so the two radar
+async fn patch_radar_ui(draft: RadarDraft, keeps: bool) -> Result<(), String> {
+    // Re-read the live document right before the PUT so the radar
     // fields are the only thing this page rewrites.
     let mut cfg = crate::components::config_client::get_config().await?;
     let root = cfg
@@ -557,9 +647,43 @@ async fn patch_radar_ui(providers: Vec<String>, default_layers: Vec<String>) -> 
     let radar_obj = radar
         .as_object_mut()
         .ok_or_else(|| "ui.radar is not a table".to_string())?;
-    radar_obj.insert("providers".into(), serde_json::json!(providers));
-    radar_obj.insert("default_layers".into(), serde_json::json!(default_layers));
+    radar_obj.insert("providers".into(), serde_json::json!(draft.providers));
+    radar_obj.insert(
+        "default_layers".into(),
+        serde_json::json!(draft.default_layers),
+    );
+    if keeps {
+        radar_obj.insert("keep_tiles".into(), serde_json::json!(draft.keep_tiles));
+    }
     crate::components::config_client::put_config(&cfg)
         .await
         .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{kept_label, provider_rows};
+
+    #[test]
+    fn the_bureaus_line_says_what_it_is_and_only_where_it_works() {
+        let row = |lat, lon, kept| {
+            provider_rows(lat, lon, kept)
+                .into_iter()
+                .find(|(id, ..)| id == "bom")
+        };
+        let (_, label, coverage, credit, link) = row(-33.9, 151.2, true).unwrap();
+        assert_eq!(label, "Bureau of Meteorology (Australia)");
+        assert_eq!(coverage, "Radars around your home, for your own use");
+        assert_eq!(credit, "Bureau of Meteorology");
+        assert_eq!(link, Some("https://www.bom.gov.au/"));
+        assert_eq!(row(28.5, -81.4, true), None);
+        assert_eq!(row(-33.9, 151.2, false), None);
+    }
+
+    #[test]
+    fn the_kept_size_reads_plainly() {
+        assert_eq!(kept_label(0), "Nothing kept yet");
+        assert_eq!(kept_label(4096), "Less than 1 MB kept");
+        assert_eq!(kept_label(38 * 1024 * 1024 + 9), "38 MB kept");
+    }
 }

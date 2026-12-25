@@ -6,8 +6,9 @@
 //     crossorigin script/link tags, so browsers fetch these without
 //     credentials; gating them kills hydration. Compiled assets only.
 //   - Static asset files at the site root (favicon, brand mark, PWA
-//     manifest, fonts): public. Browsers fetch manifests without
-//     credentials. User photos under /site/photos stay protected.
+//     manifest) and the ones under /icons, /fonts and /vendor: public.
+//     Browsers fetch manifests without credentials, and the sign-in page
+//     needs its typefaces. User photos under /site/photos stay protected.
 //   - /api/v1/info + /api/info: public. The HACS probe + pairing
 //     precheck; carries auth_required so clients know to ask for a token.
 //   - /api/*/auth/status|login|setup: public (setup only honored while
@@ -54,6 +55,14 @@ use super::AuthStore;
 /// prompt for a token; the health handler uses it for body trimming.
 #[derive(Clone, Copy, Debug)]
 pub struct AuthRequired(pub bool);
+
+/// Response extension on a 401 that only means nobody is signed in: a read
+/// with no credential, or with a session that has ended. A page left open past
+/// its session asks for these, so the log does not call them failures
+/// (`api::error_boundary`). A refused API token, a refused write and a failed
+/// sign-in never carry it.
+#[derive(Clone, Copy, Debug)]
+pub struct SignedOut;
 
 /// Identity attached to authenticated requests (request extension).
 /// Handlers that care (health trimming, token CRUD) read it.
@@ -208,6 +217,12 @@ fn is_public_asset(path: &str) -> bool {
     // here fails the whole precache, so the offline shell and push
     // notification icons never work. Static brand/shell bytes, no secrets.
     if path == "/offline.html" || path.starts_with("/icons/") {
+        return true;
+    }
+    // The faces and the map scripts every page names in its head, the sign-in
+    // page too: without them it is drawn in the system's fonts and asks for
+    // three files it may not have. The same bytes in every image.
+    if path.starts_with("/fonts/") || path.starts_with("/vendor/") {
         return true;
     }
     if path.starts_with("/site/photos") {
@@ -672,6 +687,19 @@ fn is_privileged_path(method: &Method, path: &str) -> bool {
     !matches!(*method, Method::HEAD | Method::OPTIONS)
 }
 
+/// The radar pictures this server keeps (src/api/radar_tiles.rs): the frame
+/// lists, the tiles, and how much is kept. A tile that is not kept yet costs
+/// a request to its source from the owner's address, and the sources' terms
+/// allow a cache for one's own people, not a service. So with sign-in off
+/// these routes take the network rule of the privileged ones. With sign-in
+/// required they are ordinary reads.
+fn is_radar_tiles_path(path: &str) -> bool {
+    let path = normalize_api_prefix(path);
+    path == "/api/radar/tiles"
+        || path.starts_with("/api/radar/tiles/")
+        || path.starts_with("/api/radar/frames/")
+}
+
 fn wants_html(req: &Request<Body>) -> bool {
     req.method() == Method::GET
         && req
@@ -939,8 +967,9 @@ pub async fn enforce_no_store(
 
     // Privileged gate, IP-vouching only (no credential possible without a
     // store). This is the fail-closed core: config/backup/push/photo/
-    // actuation/wizard-config-write are refused for a non-vouched caller.
-    if is_privileged_path(req.method(), &path) {
+    // actuation/wizard-config-write are refused for a non-vouched caller,
+    // and so are the kept radar pictures: nobody can sign in here.
+    if is_privileged_path(req.method(), &path) || is_radar_tiles_path(&path) {
         // Reverse-proxy identity first: checked against the raw socket peer
         // BEFORE any X-Forwarded-For resolution (spoof-proof; see
         // proxy_identity_vouched). An authenticating proxy the operator
@@ -1130,7 +1159,11 @@ pub async fn enforce(
     // redacted demo data, so the privileged READ gate would only break the
     // demo's "kick the tires" browsing without adding protection. Skip the
     // gate in demo mode; demo_guard remains the demo's mutation boundary.
-    if is_privileged_path(req.method(), &path) && !super::demo_guard::is_demo() {
+    // The kept radar pictures join the gate while sign-in is off; with
+    // sign-in required the ordinary gate below covers them.
+    let gated =
+        is_privileged_path(req.method(), &path) || (!policy.required && is_radar_tiles_path(&path));
+    if gated && !super::demo_guard::is_demo() {
         // Reverse-proxy identity (auth.proxy_auth_header): an authenticating
         // proxy inside trusted_proxies has already logged this caller in and
         // stamps its identity header. Checked against the raw socket peer
@@ -1257,7 +1290,12 @@ pub async fn enforce(
         let login = format!("{}/login", crate::base::from_headers(req.headers()));
         return Redirect::temporary(&login).into_response();
     }
-    unauthorized_api()
+    let mut refusal = unauthorized_api();
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    if read && bearer_token(&req).or_else(|| query_token(&req)).is_none() {
+        refusal.extensions_mut().insert(SignedOut);
+    }
+    refusal
 }
 
 #[cfg(test)]
@@ -1271,6 +1309,8 @@ mod tests {
         assert!(is_public_asset("/brand-mark.svg"));
         assert!(is_public_asset("/manifest.webmanifest"));
         assert!(is_public_asset("/favicon.ico"));
+        assert!(is_public_asset("/fonts/dm-sans-regular.ttf"));
+        assert!(is_public_asset("/vendor/leaflet/leaflet.css"));
         assert!(!is_public_asset("/site/photos/zone.jpg"));
         assert!(!is_public_asset("/api/v1/snapshot"));
         assert!(!is_public_asset("/zones"));
@@ -1315,6 +1355,7 @@ mod tests {
             "/api/v1/push/preferences/read"
         ));
         assert!(is_privileged_path(&Method::POST, "/api/push/unsubscribe"));
+        assert!(is_privileged_path(&Method::POST, "/api/v1/push/test"));
         assert!(is_privileged_path(&Method::POST, "/api/zones/photo"));
         assert!(is_privileged_path(&Method::POST, "/api/v1/zones/photo"));
         // The notification test makes the server send, with a stored token.
@@ -2069,6 +2110,89 @@ mod tests {
         }
     }
 
+    /// The kept radar pictures: this install's own people while sign-in is
+    /// off, and with sign-in required the rule of every other read.
+    #[tokio::test]
+    async fn the_kept_radar_pictures_are_for_this_installs_own_people() {
+        let xff = [("x-forwarded-for", "10.0.0.50")];
+        // (sign-in required, peer, headers, expected), none of them signed in.
+        let cases: [(bool, &str, &[(&str, &str)], StatusCode); 8] = [
+            (false, "203.0.113.5", &[], StatusCode::UNAUTHORIZED),
+            (false, "203.0.113.5", &xff, StatusCode::UNAUTHORIZED),
+            (false, "10.0.0.50", &[], StatusCode::OK),
+            (false, "127.0.0.1", &[], StatusCode::OK),
+            // Behind a proxy nobody declared, the address is the proxy's.
+            (false, "10.0.0.2", &xff, StatusCode::UNAUTHORIZED),
+            (true, "203.0.113.5", &[], StatusCode::UNAUTHORIZED),
+            (true, "10.0.0.50", &[], StatusCode::UNAUTHORIZED),
+            // As on every ordinary read, also from the same machine.
+            (true, "127.0.0.1", &[], StatusCode::UNAUTHORIZED),
+        ];
+        let paths = [
+            "/api/v1/radar/frames/librewxr",
+            "/api/v1/radar/tiles",
+            "/api/v1/radar/tiles/librewxr/v2/radar/1/512/1/0/0/2/1_1.png",
+        ];
+        for (required, peer, headers, expect) in cases {
+            let (rt, _db) = auth_runtime(required);
+            let app = gated_app(rt.clone());
+            for path in paths {
+                let req = gated_req(Method::GET, path, peer, headers);
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    expect,
+                    "{path} from {peer} with {headers:?}, sign-in required: {required}"
+                );
+            }
+            // The map data beside them stays an ordinary read.
+            let req = gated_req(Method::GET, "/api/v1/radar/precip", peer, headers);
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status() == StatusCode::OK, !required, "{peer}");
+
+            if (required, peer, headers.len()) != (false, "203.0.113.5", 0) {
+                continue;
+            }
+            // A credential passes from anywhere.
+            let uid = rt
+                .store
+                .create_user("owner", "hunter22valid")
+                .await
+                .unwrap();
+            let token = rt.store.create_api_token(uid, "map").await.unwrap();
+            let bearer = format!("Bearer {token}");
+            for path in paths {
+                let req = gated_req(
+                    Method::GET,
+                    path,
+                    peer,
+                    &[("authorization", bearer.as_str())],
+                );
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::OK,
+                    "{path} from {peer}, signed in"
+                );
+            }
+        }
+
+        // Without a database nobody can sign in: the network rule alone.
+        let app = axum::Router::new().fallback(|| async { "ok" }).layer(
+            axum::middleware::from_fn_with_state(Arc::new(NoStoreGate::new()), enforce_no_store),
+        );
+        for path in paths {
+            for (peer, expect) in [
+                ("203.0.113.5", StatusCode::UNAUTHORIZED),
+                ("10.0.0.50", StatusCode::OK),
+            ] {
+                let req = gated_req(Method::GET, path, peer, &[]);
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), expect, "{path} from {peer}, no database");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn enforce_disabled_mode_privileged_matrix() {
         let (rt, _db) = auth_runtime(false);
@@ -2289,7 +2413,41 @@ mod tests {
                 resp.headers().contains_key(header::WWW_AUTHENTICATE),
                 "401 carries the Bearer challenge"
             );
+            assert!(
+                resp.extensions().get::<SignedOut>().is_some(),
+                "a read nobody signed in for is not a failure"
+            );
         }
+
+        // A token that is refused is one: somebody presented a credential.
+        for (path, headers) in [
+            (
+                "/api/v1/snapshot",
+                &[("authorization", "Bearer lsk_unknown")][..],
+            ),
+            ("/api/v1/live/stream?access_token=lsk_unknown", &[][..]),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(gated_req(Method::GET, path, "203.0.113.5", headers))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+            assert!(resp.extensions().get::<SignedOut>().is_none(), "{path}");
+        }
+        // And so is a write.
+        let resp = app
+            .clone()
+            .oneshot(gated_req(
+                Method::POST,
+                "/api/v1/irrigation/quick-run/stop",
+                "203.0.113.5",
+                &[],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(resp.extensions().get::<SignedOut>().is_none());
 
         // A live session cookie is accepted.
         let uid = rt
@@ -2354,6 +2512,10 @@ mod tests {
             resp.status(),
             StatusCode::UNAUTHORIZED,
             "an expired session must be refused"
+        );
+        assert!(
+            resp.extensions().get::<SignedOut>().is_some(),
+            "a page left open past its session is not a failure"
         );
     }
 

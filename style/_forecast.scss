@@ -802,14 +802,15 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   color: var(--text);
   font-family: var(--font-sans);
-  // Closed: faded out and lifted slightly toward the chip, unfocusable
+  // Closed: faded out and drawn in toward the chip, unfocusable
   // and click-proof. We fade and drop rather than slide the full panel
   // width: animating a long translate on a backdrop-filtered element
   // over the live map forces a per-frame blur re-raster across the swept
-  // area, which reads as a glitchy stutter. Opacity plus a 6px nudge
-  // composite cleanly and leave the blur region effectively in place.
+  // area, which reads as a glitchy stutter. Opacity plus a small scale from
+  // the chip's corner composites cleanly, leaves the blur region in place and
+  // shows where the panel came from.
   opacity: 0;
-  transform: translateY(-6px);
+  transform: scale(0.94);
   transform-origin: top right;
   visibility: hidden;
   will-change: opacity, transform;
@@ -821,7 +822,7 @@
 
 .radar-drawer.is-open {
   opacity: 1;
-  transform: translateY(0);
+  transform: none;
   visibility: visible;
   transition-delay: 0s;
 }
@@ -1245,9 +1246,9 @@ html:not([data-nerd="true"]) .skip-breakdown:not(:has(.sk-row-tripped)) {
 
 // ------------------------------------------------------------------
 // Weather-only install: hide the irrigation-only nav doors.
-// app.rs sets data-no-irrigation="true" on <html> after /api/v1/info
-// reports has_irrigation=false (no controller/zone configured), same
-// mechanism as data-nerd / data-dry-run above. The docs promise these
+// The server writes data-no-irrigation="true" on <html> when no controller
+// or zone is configured (install_facts.rs), so the first frame is right,
+// same mechanism as data-dry-run. The docs promise these
 // entries disappear on a weather-only box so a no-hardware user is not
 // staring at empty Irrigation / Week / Zones / Sensors doors. Targeted
 // by href so it spans the desktop sidebar AND the mobile tab-bar / More

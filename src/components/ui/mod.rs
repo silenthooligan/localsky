@@ -23,6 +23,7 @@
 //   help_hint.rs  - tooltip/popover wrapper
 //   photo_field.rs - file upload + preview
 //   secret_input.rs - masked input + show/hide reveal toggle
+//   transition.rs - one change shown as a move from the old page to the new
 
 pub mod button;
 pub mod chart_key;
@@ -49,6 +50,7 @@ pub mod stepper;
 pub mod temperature_value;
 pub mod toast;
 pub mod toggle;
+pub mod transition;
 
 pub use button::Button;
 pub use chart_key::ChartKey;
@@ -73,5 +75,6 @@ pub use stepper::Stepper;
 pub use temperature_value::TemperatureValue;
 pub use toast::{use_toast, ToastHub, ToastKind, ToastViewport};
 pub use toggle::Toggle;
+pub use transition::{row_style, with_move, Move};
 
 pub use diagnostic_details::DiagnosticDetails;

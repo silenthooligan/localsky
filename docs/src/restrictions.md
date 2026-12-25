@@ -163,8 +163,8 @@ that apply to it and the rest of the decision ladder.
 
 ## Starter templates
 
-The page has three one-click starter templates so you do not start from a
-blank form. Each adds a generic restriction you then edit for your area:
+Under your restrictions, the page lists three starter templates so you do not
+start from a blank form. Each adds a generic restriction you then edit for your area:
 
 - **No midday watering**: forbids 10:00 to 16:00, all year, any day.
 - **Two days a week**: water Wednesday and Saturday only, plus the same

@@ -65,9 +65,6 @@
   // Legacy aliases → v2 elevation (light). Light separates by shadow,
   // so glass/clay surfaces become white cards with the v2 shadow ramp.
 
-  --clay-shadow-light: rgba(255, 255, 255, 0.85);
-  --clay-shadow-dark: rgba(15, 21, 37, 0.12);
-
   --surface-soft: rgba(15, 21, 37, 0.04);
   --surface-softer: rgba(15, 21, 37, 0.02);
 
@@ -183,12 +180,6 @@
   --glass-bg: #000000;
   --glass-border: #ffffff;
 
-  --clay-surface: #000000;
-  --clay-shadow-light: #ffffff;
-  --clay-shadow-dark: #ffffff;
-  --clay-shadow: 0 0 0 2px #ffffff;
-  --clay-shadow-pressed: 0 0 0 3px #ffffff inset;
-
   // Disable brand gradients in HC: solid colors only.
   --grad-flow: var(--brand-blue-300);
   // CTA gradient in HC MUST stay the light solid (= --grad-flow), NOT inherit
@@ -282,9 +273,8 @@ button, a, label, summary, [role="button"], .btn {
   touch-action: manipulation;
 }
 
-// Mode banners. app.rs sets data-dry-run / data-demo on <html> after
-// fetching /api/v1/info on hydrate; these banners are pure CSS from
-// there. Without them, an operator who left LOCALSKY_SMART_DRY_RUN=1
+// Mode banners. The server writes data-dry-run / data-demo on <html>
+// (install_facts.rs); these banners are pure CSS from there. Without them, an operator who left LOCALSKY_SMART_DRY_RUN=1
 // after a test cycle sees "nothing happened this morning" and assumes
 // a regression, when in fact the scheduler is logging the dispatch
 // and silently doing nothing. body::before/after are taken by the
@@ -366,7 +356,6 @@ html:is([data-demo="true"], [data-dry-run="true"]) body { padding-top: var(--wat
   flex-direction: column;
   gap: var(--space-5);
   z-index: var(--z-nav);
-
 
 }
 

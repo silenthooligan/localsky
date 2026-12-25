@@ -1907,10 +1907,10 @@ mod finalize_tests {
     fn the_next_run_is_decided_once_per_pass_after_the_overlay() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let assembly = std::fs::read_to_string(root.join("src/assembly/mod.rs")).unwrap();
-        let before_tests = assembly.split("#[cfg(test)]").next().unwrap();
+        let shipped = crate::engine::clock::without_tests(&assembly);
         let assemble_body = {
-            let start = before_tests.find("pub fn assemble(").unwrap();
-            let end = before_tests[start..]
+            let start = shipped.find("pub fn assemble(").unwrap();
+            let end = shipped[start..]
                 .find(
                     "
 }
@@ -1918,17 +1918,15 @@ mod finalize_tests {
                 )
                 .unwrap()
                 + start;
-            crate::engine::clock::code_only(&before_tests[start..end])
+            crate::engine::clock::code_only(&shipped[start..end])
         };
         assert!(
             !assemble_body.contains("set_next_run("),
             "assemble decides no next run"
         );
         let budget_body = {
-            let start = before_tests
-                .find("pub(crate) fn apply_budget_plan(")
-                .unwrap();
-            let end = before_tests[start..]
+            let start = shipped.find("pub(crate) fn apply_budget_plan(").unwrap();
+            let end = shipped[start..]
                 .find(
                     "
 }
@@ -1936,11 +1934,11 @@ mod finalize_tests {
                 )
                 .unwrap()
                 + start;
-            crate::engine::clock::code_only(&before_tests[start..end])
+            crate::engine::clock::code_only(&shipped[start..end])
         };
         assert!(!budget_body.contains("set_next_run("));
         assert_eq!(
-            crate::engine::clock::code_only(before_tests)
+            crate::engine::clock::code_only(&shipped)
                 .matches("set_next_run(")
                 .count(),
             2,
@@ -2423,9 +2421,8 @@ mod seam_tests {
                 continue;
             }
             let src = std::fs::read_to_string(&f).unwrap();
-            // Only the code above the test module counts; the tests may
-            // name what they ban.
-            let code = crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap());
+            // Only shipped code counts; the tests may name what they ban.
+            let code = crate::engine::clock::code_only(&crate::engine::clock::without_tests(&src));
             for banned in [
                 "tokio",
                 ".await",
@@ -2471,7 +2468,7 @@ mod seam_tests {
                 continue;
             }
             let src = std::fs::read_to_string(&f).unwrap();
-            let code = crate::engine::clock::code_only(src.split("#[cfg(test)]").next().unwrap());
+            let code = crate::engine::clock::code_only(&crate::engine::clock::without_tests(&src));
             let mut banned = vec![
                 "crate::ha",
                 "crate::integrations",
@@ -2508,9 +2505,7 @@ mod seam_tests {
     }
 }
 
-// The sibling test files for pass.rs and readings.rs. Declared last so
-// the source guards above, which read this file up to its first test
-// module, see all of the code.
+// The sibling test files for pass.rs and readings.rs.
 #[cfg(test)]
 mod pass_tests;
 #[cfg(test)]

@@ -34,9 +34,12 @@
 /// controller lives rather than where the page is rendered.
 /// The current instant as UNIX seconds. The one clock read the views make;
 /// every "today" and "how long ago" derives from it plus the deployment
-/// timezone, never from the browser's or the server's local zone.
+/// timezone, never from the browser's or the server's local zone. While a
+/// page is drawn and until the browser has taken it over, it is the moment
+/// the server read the page's values (`first_frame`), so both sides agree on
+/// which day it is and on what has passed.
 pub fn now_epoch() -> i64 {
-    chrono::Utc::now().timestamp()
+    page_clock::now().unwrap_or_else(|| chrono::Utc::now().timestamp())
 }
 
 pub fn day_key_in_tz(epoch_secs: i64, tz_iana: &str) -> String {
@@ -46,6 +49,16 @@ pub fn day_key_in_tz(epoch_secs: i64, tz_iana: &str) -> String {
 /// The day key parsed, for arithmetic on days.
 pub fn day_in_tz(epoch_secs: i64, tz_iana: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(&day_key_in_tz(epoch_secs, tz_iana), "%Y-%m-%d").ok()
+}
+
+/// Today in `tz`; the UTC day when the browser cannot say.
+pub fn today_in_tz(tz_iana: &str) -> chrono::NaiveDate {
+    let now = now_epoch();
+    day_in_tz(now, tz_iana).unwrap_or_else(|| {
+        chrono::DateTime::from_timestamp(now, 0)
+            .unwrap_or_default()
+            .date_naive()
+    })
 }
 
 /// Whole days from the day `epoch` falls on to the day `now` falls on,
@@ -99,20 +112,78 @@ pub fn split_local_days(start: i64, end: i64, tz: &str) -> Vec<(i64, i64)> {
     pieces
 }
 
-/// The viewer's clock preference. Set by the units preference loader on
-/// hydrate; false (24-hour) on the server, which renders the first frame,
-/// and until the preference is read. Thread-local: wasm is one thread,
-/// and a server thread renders for one request at a time in the default.
+/// The viewer's clock preference: 12-hour with AM/PM, or 24-hour. On the
+/// server it belongs to the page being drawn; in the browser the units
+/// preference loader sets it.
+pub fn clock_12h() -> bool {
+    page_clock::twelve_hour().unwrap_or_else(|| CLOCK_12H.with(|c| c.get()))
+}
+
 pub fn set_clock_12h(on: bool) {
     CLOCK_12H.with(|c| c.set(on));
 }
 
-pub fn clock_12h() -> bool {
-    CLOCK_12H.with(|c| c.get())
-}
-
 thread_local! {
     static CLOCK_12H: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The server draws many pages at a time, so the page's clock is in its
+/// context, not in the process.
+#[cfg(feature = "ssr")]
+mod page_clock {
+    use crate::first_frame::PageClock;
+    use leptos::prelude::use_context;
+
+    pub fn now() -> Option<i64> {
+        use_context::<PageClock>().map(|page| page.now_epoch)
+    }
+
+    pub fn twelve_hour() -> Option<bool> {
+        use_context::<PageClock>().map(|page| page.twelve_hour)
+    }
+}
+
+/// The browser has one page. Its clock is the server's from `start_page`,
+/// before the first view is built, to `page_started`.
+#[cfg(not(feature = "ssr"))]
+mod page_clock {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STARTING: Cell<Option<i64>> = const { Cell::new(None) };
+    }
+
+    pub fn now() -> Option<i64> {
+        STARTING.with(Cell::get)
+    }
+
+    pub fn twelve_hour() -> Option<bool> {
+        None
+    }
+
+    #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+    pub fn set(now_epoch: Option<i64>) {
+        STARTING.with(|clock| clock.set(now_epoch));
+    }
+}
+
+/// The browser begins to take over a page the server drew at `now_epoch`.
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+pub fn start_page(now_epoch: i64, twelve_hour: bool) {
+    page_clock::set(Some(now_epoch));
+    set_clock_12h(twelve_hour);
+}
+
+/// The browser has begun to take the page over and is not done.
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+pub fn page_is_starting() -> bool {
+    page_clock::now().is_some()
+}
+
+/// The page is the browser's; the clock is its own from here.
+#[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+pub fn page_started() {
+    page_clock::set(None);
 }
 
 #[cfg(feature = "hydrate")]
@@ -140,34 +211,28 @@ mod imp {
         opts
     }
 
-    pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
-        let twelve = super::clock_12h();
+    pub fn format_hm(epoch_secs: i64, tz_iana: &str, twelve: bool) -> String {
         let opts = options(tz_iana);
-        // 24-hour by default, "14:05"; 12-hour with AM/PM when the viewer chose it.
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("hour12"),
-            &JsValue::from_bool(twelve),
-        );
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("hour"),
-            &JsValue::from_str("2-digit"),
-        );
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("minute"),
-            &JsValue::from_str("2-digit"),
-        );
+        let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("hour12"), &JsValue::FALSE);
+        for part in ["hour", "minute"] {
+            let _ = js_sys::Reflect::set(
+                &opts,
+                &JsValue::from_str(part),
+                &JsValue::from_str("2-digit"),
+            );
+        }
         // `to_locale_time_string_with_options` is the stable js-sys binding that
         // takes an options object (the plain variant takes only a locale).
-        date(epoch_secs)
-            .to_locale_time_string_with_options(
-                if twelve { "en-US" } else { "en-GB" },
-                opts.as_ref(),
-            )
+        let text = date(epoch_secs)
+            .to_locale_time_string_with_options("en-GB", opts.as_ref())
             .as_string()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The browser's own 12-hour text differs from the server's (a leading
+        // zero, a narrow space), so it only says which minute it is.
+        match super::hhmm_minute(&text) {
+            Some(minute) if twelve => super::minute_12h(minute),
+            _ => text,
+        }
     }
 
     pub fn format_wday_short(epoch_secs: i64, tz_iana: &str) -> String {
@@ -273,8 +338,8 @@ mod imp {
         }
     }
 
-    pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
-        if super::clock_12h() {
+    pub fn format_hm(epoch_secs: i64, tz_iana: &str, twelve: bool) -> String {
+        if twelve {
             fmt(epoch_secs, tz_iana, "%-I:%M %p")
         } else {
             fmt(epoch_secs, tz_iana, "%H:%M")
@@ -324,8 +389,8 @@ mod imp {
         }
     }
 
-    pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
-        if super::clock_12h() {
+    pub fn format_hm(epoch_secs: i64, tz_iana: &str, twelve: bool) -> String {
+        if twelve {
             fmt(epoch_secs, tz_iana, "%-I:%M %p")
         } else {
             fmt(epoch_secs, tz_iana, "%H:%M")
@@ -357,7 +422,7 @@ mod imp {
 /// deployment timezone `tz_iana`. Empty `tz_iana` -> browser-local (hydrate) or
 /// UTC (ssr/dev). Never panics.
 pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
-    imp::format_hm(epoch_secs, tz_iana)
+    imp::format_hm(epoch_secs, tz_iana, clock_12h())
 }
 
 /// The minute after midnight a "HH:MM" text names (00:00 to 23:59). `None`
@@ -384,9 +449,14 @@ pub fn minute_hhmm(minute: u32) -> String {
 
 /// A minute after midnight in the viewer's clock: "09:00", or "9:00 AM".
 pub fn minute_label(minute: u32) -> String {
-    if !clock_12h() {
-        return minute_hhmm(minute);
+    if clock_12h() {
+        minute_12h(minute)
+    } else {
+        minute_hhmm(minute)
     }
+}
+
+fn minute_12h(minute: u32) -> String {
     let hour = minute / 60 % 24;
     let half = if hour < 12 { "AM" } else { "PM" };
     let twelve = (hour + 11) % 12 + 1;
@@ -396,10 +466,7 @@ pub fn minute_label(minute: u32) -> String {
 /// The minute after local midnight `epoch_secs` falls on in `tz_iana`,
 /// whatever clock the viewer prefers.
 pub fn local_minute_of_day(epoch_secs: i64, tz_iana: &str) -> Option<u32> {
-    let twelve = clock_12h();
-    set_clock_12h(false);
-    let text = imp::format_hm(epoch_secs, tz_iana);
-    set_clock_12h(twelve);
+    let text = imp::format_hm(epoch_secs, tz_iana, false);
     // Some browsers write the first hour of the day as 24.
     let text = match text.strip_prefix("24:") {
         Some(rest) => format!("00:{rest}"),

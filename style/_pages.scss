@@ -28,10 +28,6 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 
 // Soil moisture cards.
 .soil-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: var(--space-4); }
-// A gateway card spans the row so its probes lay out in columns inside it.
-// Sharing the 260px probe track squeezed it to one column, too narrow for a
-// probe card plus the gateway card's own padding.
-.soil-grid--gateways { grid-template-columns: minmax(0, 1fr); }
 .soil-card {
   display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
   background: var(--elev-1); border: 1px solid var(--elev-border);
@@ -43,7 +39,6 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 // shrink and wrap so the age pill stays inside the card.
 .soil-card__name { font-weight: 700; color: var(--text-bright); min-width: 0; overflow-wrap: anywhere; }
 .soil-card__head > .soil-card__pill { flex: none; }
-.soil-card__status { align-self: flex-start; }
 .soil-card__pill {
  font-size: var(--text-micro); font-weight: 800; letter-spacing: 0.06em;
   color: var(--sc); padding: 2px 7px; border-radius: var(--radius-sm);
@@ -70,18 +65,18 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 }
 .soil-card__remove:focus-visible { @include focus-ring(2px); }
 
-// Removed probes: one quiet row each, the name wrapping at path levels and
-// the way back held at the row's end.
-.hidden-probes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
-.hidden-probes__row {
+// Things put away (removed probes, earlier versions): one quiet row each, the
+// name wrapping at path levels and the way back held at the row's end.
+.quiet-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.quiet-list__row {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   min-width: 0;
 }
-.hidden-probes__name {
+.quiet-list__name {
   min-width: 0; overflow-wrap: anywhere;
   font-size: var(--text-body-sm); color: var(--text-dim);
 }
-.hidden-probes__row > .btn { flex: none; }
+.quiet-list__row > .btn { flex: none; }
 
 // Assigned soil sensor's live reading + origin, shown under the zone's
 // sensor picker so the zone carries the full data picture. Also the chip
@@ -228,7 +223,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 }
 .zone-detail__back-icon { transform: rotate(180deg); }
 .zone-detail__empty { color: var(--text-faint); padding: var(--space-7); text-align: center; }
-.zone-detail__head { display: flex; align-items: center; gap: var(--space-3); }
+.zone-detail__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .zone-detail__name { font-family: var(--font-editorial); font-weight: 400; margin: 0; font-size: var(--text-h1); letter-spacing: var(--tracking-display); color: var(--text-bright); }
 .zone-detail__verdict {
  font-size: var(--text-micro); font-weight: 800; letter-spacing: 0.06em;
@@ -291,29 +286,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 }
 .zone-detail__actions { flex-direction: row; align-items: center; }
 .zone-detail__run { display: flex; align-items: center; gap: var(--space-3); }
-// Home Assistant integration: hero + capability cards with status
-// chips and inline actions. Outcome-language UX, not a status dump.
-.ha-hero {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-4);
-  padding: var(--space-5);
-  @include surface;
-
-}
-.ha-hero--ok { border-color: color-mix(in oklab, var(--status-online) 35%, transparent); }
-.ha-hero__icon {
-  display: flex; align-items: center; justify-content: center;
-  width: 46px; height: 46px; flex: none;
-  @include surface($background: (var(--elev-2)), $radius: (var(--radius-md)), $shadow: null);
-  color: var(--text-faint);
-}
-.ha-hero--ok .ha-hero__icon { color: var(--status-online); border-color: color-mix(in oklab, var(--status-online) 35%, transparent); }
-.ha-hero__text { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
-.ha-hero__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
-.ha-hero__row strong { font-size: var(--text-h3); color: var(--text-bright); }
-.ha-hero__text p { margin: 0; color: var(--text-dim); line-height: 1.5; max-width: 64ch; }
-
+// Home Assistant: what it can do for you, each with its state and its action.
 .ha-chip {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 2px 10px; border-radius: 999px;
@@ -328,15 +301,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .ha-chip--warn .ha-chip__dot { background: var(--verdict-wind); }
 .ha-chip--off { color: var(--text-faint); border-color: var(--elev-border-strong); background: var(--elev-2); }
 
-.ha-cards { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
-.ha-card {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-4);
-  padding: var(--space-4) var(--space-5);
-  @include surface($shadow: null);
-
-}
+.ha-card { display: flex; align-items: flex-start; gap: var(--space-4); }
 .ha-card__icon {
   display: flex; align-items: center; justify-content: center;
   width: 38px; height: 38px; flex: none; margin-top: 2px;
@@ -368,35 +333,13 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   margin: var(--space-4) 0 var(--space-2);
 }
 
-// HA panel: simple tier (connect guide + plain flow lines + advanced
-// disclosure).
-.ha-connect {
-  margin-top: var(--space-4);
-  padding: var(--space-4) var(--space-5);
-  background: var(--elev-1);
-  border: 1px solid var(--elev-border);
-  border-radius: var(--radius-lg);
-}
-.ha-connect__title { margin: 0 0 var(--space-2); font-weight: 700; color: var(--text-bright); }
-.ha-connect__steps { margin: 0 0 var(--space-3); padding-left: 1.2rem; display: flex; flex-direction: column; gap: var(--space-2); color: var(--text-dim); line-height: 1.5; }
+// The connect guide and the plain flow lines.
+.ha-connect__steps { margin: 0 0 var(--space-4); padding-left: 1.2rem; display: flex; flex-direction: column; gap: var(--space-2); color: var(--text-dim); line-height: 1.5; }
 .ha-connect__steps strong { color: var(--text); }
 
-.ha-flows-simple {
-  margin-top: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-4) var(--space-5);
-  background: var(--elev-1);
-  border: 1px solid var(--elev-border);
-  border-radius: var(--radius-lg);
-}
 .ha-flow-line { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text-dim); line-height: 1.5; }
 .ha-flow-line svg { color: var(--status-online); flex: none; margin-top: 3px; }
 .ha-flow-line strong { color: var(--text); }
-
-.ha-advanced { margin-top: var(--space-6); display: grid; gap: var(--space-3); > p { margin: 0; } }
-.ha-advanced__title { margin: 0; color: var(--text-bright); font-size: var(--text-h3); }
 
 // Wizard: progress bar + hero + pillars + needs list + optional badge.
 .setup-progress { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
@@ -573,7 +516,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   display: flex; flex-direction: column; gap: var(--space-1);
   color: var(--text-soft); font-size: var(--text-meta);
 }
-.zone-tuning__apply { display: flex; gap: var(--space-2); }
+.zone-tuning__apply { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 // The do-not-suggest-again action: subtle text control, never a danger
 // treatment (it silences a suggestion; it destroys nothing).
 .zone-tuning__dismiss { align-self: flex-start; }
@@ -602,7 +545,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
     align-self: center;
   }
 }
-.tuning-strip__link { color: var(--text-bright); font-weight: 600; text-decoration: none; }
+.tuning-strip__link { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-bright); font-weight: 600; text-decoration: none; }
 .tuning-strip__link:hover { text-decoration: underline; }
 
 @media (max-width: 700px) {

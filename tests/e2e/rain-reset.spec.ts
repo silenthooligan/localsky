@@ -1,5 +1,6 @@
 import visualDemo from "./fixtures/visual-demo.json";
 import { test, expect, Page, TestInfo } from "@playwright/test";
+import { live } from "./fixtures/live";
 
 // A rain gauge that resets its daily total at a set time: the field on each
 // mapping form, and the notice that proposes the time. Every write is
@@ -17,7 +18,7 @@ const mqtt = {
   ] },
 };
 
-async function fixture(page: Page, source: any, fell = false) {
+async function fixture(page: Page, source: any, fell: number | null = null) {
   let stored: any = {
     schema_version: 3,
     deployment: { location: { lat: -33.87, lon: 151.21 }, units: "metric", timezone: "Australia/Sydney" },
@@ -44,18 +45,17 @@ async function fixture(page: Page, source: any, fell = false) {
     }
     if (path === "/api/config") return route.fulfill({ json: stored });
     if (path === "/api/irrigation/snapshot") return route.fulfill({ json: irrigation });
-    if (path === "/api/irrigation/stream") return route.fulfill({ contentType: "text/event-stream",
-      body: `event: snapshot\ndata: ${JSON.stringify(irrigation)}\n\n` });
+    if (path === "/api/live/stream") return route.fulfill(live({ irrigation }));
     if (path === "/api/config/source_catalog") return route.fulfill({ json: { lat: -33.87, lon: 151.21, cloud_sources: [] } });
     if (path === "/api/devices") return route.fulfill({ json: stored.sources.map((s: any) => ({
       id: `source:${s.id}`, source_id: s.id, source_kind: s.kind, name: "Paddock gauge",
       kind: "weather_gateway", origin: "native", online: true, enabled: s.enabled, children: [],
     })) });
     if (path === "/api/snapshot") {
-      const suspect = fell && !JSON.stringify(stored).includes("resets_at");
+      const suspect = fell !== null && writes.length === 0;
       return route.fulfill({ json: { ...responses["/api/snapshot"],
         rain_today_suspect_source: suspect ? source.id : null,
-        rain_today_suspect_epoch: suspect ? FELL_AT : null } });
+        rain_today_suspect_epoch: suspect ? fell : null } });
     }
     return route.continue();
   });
@@ -82,7 +82,7 @@ const fits = (page: Page) => page.evaluate(() => document.documentElement.scroll
 for (const width of [1280, 390]) {
   test(`the notice fills in the time a gauge was seen to reset at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
-    const f = await fixture(page, mqtt, true);
+    const f = await fixture(page, mqtt, FELL_AT);
     await f.open();
     const notice = page.locator(".rain-fall-notice");
     await expect(notice).toContainText(/went down at (09:02|9:02 AM)\. If your gauge resets its daily total at a set time, tell LocalSky when\./);
@@ -177,6 +177,25 @@ for (const width of [1280, 390]) {
     expect(f.errors).toEqual([]);
   });
 }
+
+// The quarter hour before 09:12 is the time already set, so the button offers
+// the minute of the fall.
+test("the notice offers the minute of a fall when its quarter hour is already set", async ({ page }) => {
+  const source = structuredClone(mqtt) as any;
+  source.config.subscriptions[1].resets_at = "09:00";
+  const f = await fixture(page, source, FELL_AT + 10 * 60);
+  await f.open();
+  const notice = page.locator(".rain-fall-notice");
+  await expect(notice).toContainText(/went down at (09:12|9:12 AM), not at its reset time of (09:00|9:00 AM)\./);
+  await notice.getByRole("button", { name: /^Fill in (09:12|9:12 AM) as the reset time$/ }).click();
+  await expect(resetTime(page)).toHaveValue("09:12");
+  await save(page).click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  expect(f.writes[0].sources[0].config.subscriptions[1].resets_at).toBe("09:12");
+  await expect(notice).toHaveCount(0);
+  expect(f.unexpected).toEqual([]);
+  expect(f.errors).toEqual([]);
+});
 
 const rainRow = [{ field: "rain_today_in", json_path: "rain", zone_slug: null, scale: 1, offset: 0 }];
 for (const [kind, config, stored] of [

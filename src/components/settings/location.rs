@@ -2,14 +2,15 @@
 // Reads + writes via /api/config; round-trips through PUT so the
 // engine picks up new lat/lon on the next tick.
 //
-// Live validation matches the wizard's LocationStep. Save is gated
-// when validation fails.
+// Live validation matches the wizard's LocationStep. Nothing is sent
+// while validation fails.
 
 use leptos::prelude::*;
 
+use super::page::{FormDraft, SettingsPage};
 use crate::components::geo_search::{GeoPick, GeoSearch};
-use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, FormField, Panel, SkeletonRows};
+use crate::components::settings_ui::SettingsLoadError;
+use crate::components::ui::{FormField, Panel, SkeletonRows};
 
 #[component]
 pub fn SettingsLocation() -> impl IntoView {
@@ -28,9 +29,23 @@ pub fn SettingsLocation() -> impl IntoView {
     // load effect.
     let load_error: RwSignal<Option<String>> = RwSignal::new(None);
     let load_retry = RwSignal::new(0u32);
-    let saving = RwSignal::new(false);
-    let result_msg = RwSignal::new(String::new());
-    let result_ok = RwSignal::new(false);
+    let form = FormDraft::new(move || LocationDraft {
+        lat: lat.get(),
+        lon: lon.get(),
+        elevation: elevation.get(),
+        tz: tz.get(),
+        display_name: display_name.get(),
+    });
+    let fill = move |d: LocationDraft| {
+        lat.set(d.lat);
+        lon.set(d.lon);
+        elevation.set(d.elevation);
+        // A persisted non-zero elevation is treated as a manual
+        // value: don't auto-overwrite it on the next location set.
+        elevation_user_edited.set(d.elevation != 0.0);
+        tz.set(d.tz);
+        display_name.set(d.display_name);
+    };
 
     // Load current config on mount.
     #[cfg(feature = "hydrate")]
@@ -40,17 +55,8 @@ pub fn SettingsLocation() -> impl IntoView {
             wasm_bindgen_futures::spawn_local(async move {
                 match crate::components::config_client::get_config().await {
                     Ok(cfg) => {
-                        let cfg = LocationDraft::from_config(&cfg);
-                        lat.set(cfg.lat);
-                        lon.set(cfg.lon);
-                        elevation.set(cfg.elevation);
-                        // A persisted non-zero elevation is treated as a manual
-                        // value: don't auto-overwrite it on the next location set.
-                        if cfg.elevation != 0.0 {
-                            elevation_user_edited.set(true);
-                        }
-                        tz.set(cfg.tz);
-                        display_name.set(cfg.display_name);
+                        fill(LocationDraft::from_config(&cfg));
+                        form.loaded();
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -79,45 +85,19 @@ pub fn SettingsLocation() -> impl IntoView {
         }
     });
 
-    let can_save = move || lat_err.get().is_none() && lon_err.get().is_none();
-
-    let on_save = move |_| {
-        if !can_save() || saving.get() {
-            return;
+    let on_save = Callback::new(move |()| {
+        if lat_err.get_untracked().is_some() || lon_err.get_untracked().is_some() {
+            form.fail("Correct the coordinate marked above.".to_string());
+        } else {
+            #[cfg(feature = "hydrate")]
+            form.save(patch_location);
         }
-        saving.set(true);
-        result_msg.set(String::new());
-        let payload = LocationDraft {
-            lat: lat.get(),
-            lon: lon.get(),
-            elevation: elevation.get(),
-            tz: tz.get(),
-            display_name: display_name.get(),
-        };
-        #[cfg(feature = "hydrate")]
-        {
-            wasm_bindgen_futures::spawn_local(async move {
-                match patch_location(payload).await {
-                    Ok(()) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
-                }
-                saving.set(false);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = payload;
-        }
+    });
+    // A looked-up value is for the place it was asked for: by the time it
+    // comes, Discard may have put the old one back.
+    #[cfg(feature = "hydrate")]
+    let still_at = move |la: f64, lo: f64| {
+        lat.try_get_untracked() == Some(la) && lon.try_get_untracked() == Some(lo)
     };
 
     // Fill the timezone from the chosen lat/lon (offline tz lookup).
@@ -134,7 +114,9 @@ pub fn SettingsLocation() -> impl IntoView {
                 if let Ok(resp) = gloo_net::http::Request::get(&url).send().await {
                     if let Ok(v) = resp.json::<serde_json::Value>().await {
                         if let Some(name) = v.get("timezone").and_then(|t| t.as_str()) {
-                            tz.set(name.to_string());
+                            if still_at(la, lo) {
+                                tz.set(name.to_string());
+                            }
                         }
                     }
                 }
@@ -159,7 +141,7 @@ pub fn SettingsLocation() -> impl IntoView {
                     if resp.ok() {
                         if let Ok(v) = resp.json::<serde_json::Value>().await {
                             if let Some(m) = v.get("elevation_m").and_then(|e| e.as_f64()) {
-                                if !elevation_user_edited.get_untracked() {
+                                if still_at(la, lo) && !elevation_user_edited.get_untracked() {
                                     elevation.set(m.round());
                                 }
                             }
@@ -184,18 +166,11 @@ pub fn SettingsLocation() -> impl IntoView {
     });
 
     view! {
-        <div class="settings-page">
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Location"</h1>
-                <p class="settings-page__subtitle">
-                    "Per-deployment. Stored in /data/localsky.toml; engine "
-                    "and forecast sources pick up on the next tick. A
-                     snapshot of the previous config goes into the
-                     rollback history before the write."
-                </p>
-            </header>
-
+        <SettingsPage
+            title="Location"
+            help="location"
+            intro="Where your yard is, for its weather, its sun and its clock."
+        >
             // A failed initial GET replaces the whole editor with a Retry banner
             // rather than a form seeded with 0,0 (a VALID coordinate a Save would
             // write over the real location).
@@ -204,7 +179,7 @@ pub fn SettingsLocation() -> impl IntoView {
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
 
-            <Panel title="Coordinates".to_string() help_topic="location">
+            <Panel title="Coordinates">
                 // Closed until the config has loaded: a pick before that
                 // would be overwritten by the load, silently.
                 <GeoSearch
@@ -217,8 +192,8 @@ pub fn SettingsLocation() -> impl IntoView {
                 />
                 <div class="grid settings-field-grid">
                 <FormField
-                    label="Latitude".to_string()
-                    helptext="Decimal degrees (positive north).".to_string()
+                    label="Latitude"
+                    helptext="Negative south of the equator."
                     error=lat_err
                 >
                     <input
@@ -235,8 +210,8 @@ pub fn SettingsLocation() -> impl IntoView {
                 </FormField>
 
                 <FormField
-                    label="Longitude".to_string()
-                    helptext="Decimal degrees (positive east).".to_string()
+                    label="Longitude"
+                    helptext="Negative west of Greenwich."
                     error=lon_err
                 >
                     <input
@@ -253,9 +228,8 @@ pub fn SettingsLocation() -> impl IntoView {
                 </FormField>
 
                 <FormField
-                    label="Elevation (m)".to_string()
-                    helptext="Auto-filled from your location; edit to override. Used by the FAO-56 Penman-Monteith net-radiation term.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Elevation (m)"
+                    helptext="Filled in from the coordinates until you edit it."
                 >
                     <input
                         type="number"
@@ -273,12 +247,11 @@ pub fn SettingsLocation() -> impl IntoView {
                 </div>
             </Panel>
 
-            <Panel title="Identity".to_string() help_topic="location">
+            <Panel title="Name and time">
                 <div class="grid settings-field-grid">
                 <FormField
-                    label="Deployment name".to_string()
-                    helptext="Surfaces in the MQTT discovery node_id and the dashboard title. Slugified for topic safety.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Deployment name"
+                    helptext="Used in the dashboard title and for the device Home Assistant finds over MQTT."
                 >
                     <input
                         type="text"
@@ -290,9 +263,8 @@ pub fn SettingsLocation() -> impl IntoView {
                 </FormField>
 
                 <FormField
-                    label="Timezone".to_string()
-                    helptext="IANA name (e.g. America/New_York). Leave blank to derive from lat/lon at boot.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Timezone"
+                    helptext="Leave blank to take it from the coordinates."
                 >
                     <input
                         type="text"
@@ -305,30 +277,17 @@ pub fn SettingsLocation() -> impl IntoView {
                 </div>
             </Panel>
 
-            <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    // Gate Save on a successful load: lat/lon init to 0.0 (a
-                    // VALID coordinate), so saving before the GET resolves or
-                    // after it errored would silently write location 0,0.
-                    disabled=Signal::derive(move || !can_save() || saving.get() || !loaded.get())
-                    on_click=Callback::new(on_save)
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
-            </div>
             </Show>
-
-            <SettingsResult result_msg=result_msg result_ok=result_ok/>
 
             <Show when=move || !loaded.get() && load_error.get().is_none()>
                 <SkeletonRows count=3/>
             </Show>
-        </div>
+            {form.bar(on_save, fill)}
+        </SettingsPage>
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct LocationDraft {
     lat: f64,
@@ -378,7 +337,7 @@ impl LocationDraft {
 /// through the shared config client. A failed re-read is an error, never
 /// a PUT of whatever body came back.
 #[cfg(feature = "hydrate")]
-async fn patch_location(d: LocationDraft) -> Result<(), String> {
+async fn patch_location(d: LocationDraft) -> Result<&'static str, String> {
     use crate::components::config_client::{get_config, put_config};
     let mut cfg = get_config().await?;
     if let Some(dep) = cfg.get_mut("deployment") {
@@ -403,5 +362,5 @@ async fn patch_location(d: LocationDraft) -> Result<(), String> {
             }
         }
     }
-    put_config(&cfg).await.map(|_| ())
+    put_config(&cfg).await.map(|_| crate::voice::SAVED_LIVE)
 }

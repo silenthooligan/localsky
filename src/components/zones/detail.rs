@@ -299,10 +299,13 @@ pub fn ZoneDetailView(
         match zone() {
         // No matching zone. Before the first snapshot streams in we can't
         // tell "still loading" from "bad slug", so show the skeleton; once
-        // the snapshot has loaded (last_refresh_epoch > 0) an unmatched
+        // the snapshot has loaded (`has_arrived`) an unmatched
         // slug is a real miss and gets an explicit empty state instead of
         // an infinite skeleton.
-        None if snap.get().last_refresh_epoch > 0 => view! {
+        // Beside an empty list there is no zone to miss: the list says why.
+        None if !back && snap.get().has_arrived() && snap.get().zones.is_empty() => ().into_any(),
+        None if snap.get().never_reached() => view! { <super::ZonesUnreachable/> }.into_any(),
+        None if snap.get().has_arrived() => view! {
             <div class="zone-detail">
                 {back.then(|| view! { <a class="zone-detail__back" href="/zones"><Icon name="chevron-right" size=16 class="zone-detail__back-icon".to_string()/>"Zones"</a> })}
                 <crate::components::ui::EmptyState

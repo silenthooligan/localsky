@@ -2,6 +2,11 @@
 
 // radar and its Leaflet overrides
 .radar-map .radar-basemap { filter: var(--radar-basemap-filter); }
+// Leaflet adds the edges of neighboring tiles up (`plus-lighter`). Where a tile
+// edge falls between two pixels that leaves a line in the map instead of
+// closing it, so the opaque map tiles are painted over each other.
+.radar-map .radar-basemap img.leaflet-tile,
+.geo-map__canvas .leaflet-tile-pane img.leaflet-tile { mix-blend-mode: normal; }
 .radar-map.leaflet-container { background: var(--bg-deep); }
 //
 // Split out of main.scss, which had grown to 11,330 lines.
@@ -242,31 +247,6 @@
   align-items: center;
   gap: 0.85rem;
   padding: 0.4rem 0;
-}
-.ui-slider__input {
-  flex: 1;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--bg-panel-soft);
-  appearance: none;
-  cursor: pointer;
-}
-.ui-slider__input::-webkit-slider-thumb {
-  appearance: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--accent);
-  border: 2px solid var(--bg-deep);
-  cursor: pointer;
-}
-.ui-slider__input::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--accent);
-  border: 2px solid var(--bg-deep);
-  cursor: pointer;
 }
 // Editable value box sitting to the right of the range track. The
 // number input is the manual-entry counterpart to dragging the slider;
@@ -546,54 +526,82 @@
 .ui-empty__cta:focus-visible { @include focus-ring(2px); box-shadow: var(--focus-halo); }
 
 // ---- Settings UI ----
+// The frame every settings page stands in (settings/page.rs), on its own route
+// and in the shell's pane: one width, one left edge, one gap between blocks.
 .settings-page {
-  // Use available width up to a wide-enough cap to comfortably show a
-  // segmented control with 8 options + a populated form column without
-  // hyphenating button labels. Below 1280px we use whatever's there;
-  // 60ch caps apply per-element (subtitle, helptext) to keep paragraphs
-  // readable without starving form widgets of horizontal space.
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: var(--space-5) var(--space-6) var(--space-9);
-  // Stack header + panels with breathing room so each section reads as
-  // its own block instead of a continuous slab of glass. Per-element
-  // margin-bottom on the header is reset below so this gap is the only
-  // source of vertical rhythm here.
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  width: 100%;
+  max-width: var(--settings-pane-max);
+  min-width: 0;
 }
-.settings-page > .settings-page__header {
-  margin-bottom: 0;
+.settings-page__header { min-width: 0; }
+.settings-page__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 32px;
+  // The mark stands on the page's edge, not inside it.
+  margin-left: -4px;
+  color: var(--accent);
+  text-decoration: none;
+  font-size: var(--text-body-sm);
+  font-weight: 600;
+  &:hover { text-decoration: underline; }
 }
+.settings-page__title {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  font-family: var(--font-editorial);
+  color: var(--text-bright);
+  font-size: var(--text-h1);
+  font-weight: 400;
+  letter-spacing: var(--tracking-tight);
+  // The help text hangs from the title, so it starts at the page's edge and
+  // stays inside a narrow window.
+  .help-hint { position: static; margin: 0; letter-spacing: normal; }
+}
+// A sentence under a title or beside a control.
+.settings-page__subtitle, .settings-note {
+  margin: 0;
+  max-width: 68ch;
+  color: var(--text-dim);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+}
+.settings-page__header .settings-page__subtitle { margin-top: var(--space-1); font-size: var(--text-body); }
+.panel__body > :is(.settings-page__subtitle, .settings-note):not(:last-child) { margin-bottom: var(--space-4); }
+// Things that each stand alone in a panel: a hairline between, no box around.
+.settings-rows > * + * { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--elev-line); }
 
-// A faint hairline under the header anchors each settings section, so the
-// page reads as distinct blocks at a glance.
+// A faint hairline under a panel's title.
 :is(.settings-page, .zone-editor-host) .panel__header {
   padding-bottom: var(--space-3);
-  margin-bottom: var(--space-1);
-  border-bottom: 1px solid color-mix(in oklab, var(--text-bright) 6%, transparent);
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--elev-line);
+  > .panel__title { min-width: 0; }
 }
 
-// Field grid for the single-form settings pages. Denser than the
-// default .grid (240px vs 320px min) so short threshold fields pack
-// 3-4 per row inside the 1280px page cap instead of stretching one
-// wide field per line, the tall-skinny-column problem on wide screens.
+// The fields of a form, as many to a row as fit.
 .settings-field-grid {
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  grid-auto-rows: auto;
   gap: var(--space-4) var(--space-5);
+  &:not(:last-child) { margin-bottom: var(--space-4); }
+  > .ui-form-field { margin-bottom: 0; }
+  // The boxes of a row stand on one line, however long the hints above them.
+  .ui-form-field__input { margin-top: auto; }
 }
-// P3-10: the "+ Add X" toggle button under a settings list (replaces ad-hoc
-// inline margin-top on those migrated buttons; tokenized + reusable).
-.settings-add-btn { margin-top: var(--space-4); }
 // P2-6: seasonal trust dial.
 .seasonal-dial {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-}
-.seasonal-dial .slider-clay {
-  flex: 1;
 }
 .seasonal-dial__value {
   min-width: 3.4rem;
@@ -603,30 +611,22 @@
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
-.seasonal-dial__effect {
-  margin: 0.5rem 0 0;
-  font-size: var(--text-body-sm);
-  color: var(--text-dim);
-}
-// Block-agnostic dynamic-effect line under a form control ("what this
-// setting does right now"). Same geometry as the dial's effect line,
-// without coupling a dial-free panel to the dial block's future edits.
+// What a setting does as it stands now, under its control.
 .form-effect {
   margin: 0.5rem 0 0;
   font-size: var(--text-body-sm);
   color: var(--text-dim);
 }
 
-// Action row at the bottom of a settings form (Save / Reset).
+// A page's own buttons, below its panels.
 .settings-actions {
   display: flex;
-  gap: 0.6rem;
   flex-wrap: wrap;
-  margin-top: var(--space-6);
+  gap: var(--space-2) var(--space-3);
 }
 // Reading priority: the forecast source, then each reading with its sources in
 // order. Hairlines between, no boxes inside the panel.
-.data-sources { display: grid; gap: var(--space-4); min-width: 0; }
+.data-sources { display: grid; gap: var(--space-5); min-width: 0; }
 .data-source-row {
   display: flex;
   align-items: center;
@@ -824,35 +824,6 @@
   line-height: var(--leading-normal);
 }
 
-.settings-page__header { margin-bottom: var(--space-6); }
-.settings-page__back {
-  display: inline-block;
-  color: var(--accent);
-  text-decoration: none;
-  font-size: var(--text-body);
-  margin-bottom: var(--space-2);
-  &:hover { text-decoration: underline; }
-}
-.settings-page__title {
-  font-family: var(--font-editorial);
-  margin: var(--space-1) 0 var(--space-2);
-  color: var(--text-bright);
-  font-size: var(--text-h1);
-  font-weight: 400;
-  letter-spacing: var(--tracking-tight);
-}
-.settings-page__subtitle {
-  color: var(--text-dim);
-  font-size: var(--text-body);
-  line-height: var(--leading-normal);
-  max-width: 60ch;
-}
-
-// (legacy .settings-group padding removed, the v2 SettingsShell defines
-// .settings-group as a flush flex column below; the stale 16px top padding
-// here was pushing the left column's group headers down out of alignment
-// with the detail pane's "Configuration" header.)
-
 .settings-group__title {
   margin: 0;
   font-size: var(--text-h3);
@@ -907,18 +878,10 @@
 }
 
 // ============================================================
-// Settings UI kit: polished list items for the configuration
-// pages. SettingsCard / SettingsBadge / SettingsKv components in
-// src/components/settings_ui.rs render against these classes.
-//
-// Goals (driven by user feedback that the old list-item-with-edit
-// pattern "looked cheap and felt cheap"):
-//   - Click row to expand details inline, no edit mode required.
-//   - Status visible at a glance via color-coded badges.
-//   - Edit / Delete / Make-default sit alongside the read-only
-//     view, not behind a separate edit button.
-//   - Glass surface + per-state accent stripe for visual rhythm
-//     matching the rest of the app.
+// Settings UI kit: the things a page lists. SettingsCard / SettingsBadge /
+// SettingsKv in src/components/settings_ui.rs render against these classes.
+// A thing is a row in its panel: press it for the details in place, with its
+// state in badges and its actions always in view.
 // ============================================================
 
 .settings-card-list {
@@ -927,30 +890,16 @@
   margin: 0;
   display: flex;
   flex-direction: column;
-  // Canonical peer-card gap. --space-3 is the ONE within-section rhythm shared
-  // by .cloud-weather-list; between-section gap is the larger --space-6 on
-  // section margins.
-  gap: var(--space-3);
+}
+.settings-card-list > li + li { border-top: 1px solid var(--elev-line); }
+// The actions stand at the end of the row, or below it where there is no room.
+.settings-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-4);
 }
 
-// The zone editor, opened in place beneath the row it belongs to. It reads as
-// an open drawer hanging off that zone rather than another card in the list:
-// an accent rail down the left ties it to the row above, the inset ground and
-// the step in from the edge say "this is a form, not a peer", and the whole
-// thing is unmistakably attached to one zone rather than floating under all of
-// them. Before this the editor rendered after the entire list, flat and
-// card-shaped, so on a long yard the operator clicked Edit and nothing they
-// could see happened.
-
-@media (max-width: 640px) {
-  // Screen width is scarcer than the visual tie-in; keep the rail, lose the
-  // indent.
-}
-
-// "Add a device" bar on the Devices hub: the two create actions grouped on the
-// left, the "scan the network" discovery action clearly separated on the right,
-// so what-does-what is obvious. A defined card with real breathing room below it
-// before the device list starts.
 // First-run "Finish setting up" checklist on the settings overview pane.
 .settings-checklist {
   margin-bottom: var(--space-5);
@@ -1055,52 +1004,13 @@
   color: var(--accent-rain);
 }
 
-// Grouped bands within a settings page (e.g. Advanced's "This device" vs
-// "Maintenance & danger"). The danger band gets a warm-tinted enclosure so a
-// beginner sees at a glance that the tools inside change server-side state.
-.settings-band {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  margin-bottom: var(--space-6);
-}
-.settings-band__head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.settings-band__title {
-  margin: 0;
-  font-size: var(--text-h3);
-  font-weight: 700;
-  letter-spacing: var(--tracking-tight);
-  color: var(--text-bright);
-}
-.settings-band__sub {
-  margin: 0;
-  font-size: var(--text-meta);
-  color: var(--text-dim);
-}
-.settings-band--danger {
-  padding: var(--space-5);
-  border: 1px solid color-mix(in oklab, var(--accent-warm) 35%, transparent);
-  border-radius: var(--radius-lg);
-  background: color-mix(in oklab, var(--accent-warm) 5%, transparent);
-  .settings-band__title {
-    color: var(--accent-warm);
-  }
-}
-
 // P2-4: inline "presets show their work" facts (species FAO-56 params, precip
 // estimate) under the relevant zone-form field.
 .zone-form__facts {
-  margin: -0.4rem 0 0.9rem;
-  padding: 0.4rem 0.7rem;
-  background: color-mix(in oklab, var(--accent) 7%, transparent);
+  margin: calc(-1 * var(--space-2)) 0 var(--space-4);
   color: var(--text-dim);
   font-size: var(--text-body-sm);
-  line-height: 1.45;
-  border-radius: var(--radius-md);
+  line-height: 1.5;
 }
 
 // The fine-tuning at the end of the zone form, on the page like the rest.
@@ -1120,7 +1030,6 @@
   // The control sizes to its words, and shares a phone's line equally.
   .ui-segmented { flex: 0 1 auto; flex-wrap: nowrap; }
 }
-.device-guide { color: var(--accent); white-space: nowrap; }
 .device-list__title {
   display: flex;
   align-items: baseline;
@@ -1178,7 +1087,6 @@
     list-style: none;
     margin: var(--space-2) 0 0;
     padding: 0;
-    max-width: 40rem;
 
     li {
       display: flex;
@@ -1217,12 +1125,15 @@
   // The name has the line, what is known about it the next one.
   .data-source-chain__name { flex: 1 1 calc(100% - 5rem); }
 }
-// The ways to add a device, in the sheet.
+// Rows that add something: the ways to add a device, in the sheet, and the
+// starter schedules. The sign at the end says what pressing does.
 .device-choices { list-style: none; margin: 0; padding: 0; }
 .device-choices > li + li { border-top: 1px solid var(--elev-line); }
 .device-choice {
   display: grid;
-  gap: 0.2rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.2rem var(--space-3);
   width: 100%;
   padding: var(--space-3) var(--space-2);
   border: 0;
@@ -1234,8 +1145,9 @@
 
   &:hover { background: var(--surface-interactive-hover-bg); }
   &:focus-visible { @include focus-ring(-2px); }
-  &__name { font-weight: 600; }
-  &__for { color: var(--text-dim); font-size: var(--text-body-sm); }
+  &__name { grid-column: 1; font-weight: 600; }
+  &__for { grid-column: 1; color: var(--text-dim); font-size: var(--text-body-sm); }
+  > svg { grid-area: 1 / 2 / span 2; color: var(--text-dim); }
 }
 
 .settings-empty {
@@ -1272,27 +1184,6 @@
   margin-top: var(--space-1);
 }
 
-// The SettingsCard component (settings_ui.rs). Owns this selector outright now
-// that the settings hub's nav-list is .settings-nav-card -- previously a second
-// flat .settings-card rule collided here, winning bg/border/radius/shadow at
-// equal specificity and (because it had no transition) deadening the hover +
-// expand animation. Tokens are the elev values the component already rendered.
-.settings-card {
-  @include surface;
-
-  overflow: hidden;
-  transition: border-color 120ms ease, box-shadow 200ms ease;
-
-  &:hover {
-    border-color: color-mix(in oklab, var(--accent) 32%, var(--elev-border));
-  }
-
-  &.is-expanded {
-    border-color: color-mix(in oklab, var(--accent) 48%, var(--elev-border));
-    box-shadow: var(--shadow-2);
-  }
-}
-
 .settings-card__header {
   // Flex (not a 4-col grid): icon | flexible text column | chevron. The badges
   // live INSIDE the text column (below the title), so on a narrow viewport they
@@ -1302,9 +1193,10 @@
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  width: 100%;
+  flex: 1 1 20rem;
+  min-width: 0;
   min-height: 44px;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4) 0;
   background: transparent;
   border: 0;
   text-align: left;
@@ -1312,15 +1204,8 @@
   color: inherit;
   font: inherit;
 
-  // Clear, unmistakable hover so the header reads as the clickable target.
-  &:hover {
-    background: var(--surface-interactive-hover-bg);
-    box-shadow: var(--hover-ring);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
+  &:hover .settings-card__title { color: var(--accent); }
+  &:focus-visible { @include focus-ring(2px); }
 }
 
 .settings-card__icon {
@@ -1334,18 +1219,6 @@
   font-size: 1.2rem;
   background: color-mix(in oklab, var(--text-bright) 4%, transparent);
   color: var(--accent);
-}
-
-// On an entity card, tint the icon chip + the expanded border to the entity
-// color so the identity reads from the stripe, badge, AND icon together.
-.entity-stripe {
-  .settings-card__icon {
-    color: var(--entity-color, var(--accent));
-    background: color-mix(in oklab, var(--entity-color, var(--accent)) 12%, transparent);
-  }
-  &.is-expanded {
-    border-color: color-mix(in oklab, var(--entity-color, var(--accent)) 48%, var(--glass-border));
-  }
 }
 
 .settings-card__head-text {
@@ -1391,6 +1264,9 @@
 }
 
 .settings-card__body {
+  order: 1;
+  flex: 1 0 100%;
+  min-width: 0;
   // CSS-only collapse of the details. The action row is outside, always shown.
   max-height: 0;
   overflow: hidden;
@@ -1409,11 +1285,10 @@
 
 .settings-card__kvs {
   margin: 0;
-  padding: var(--space-2) var(--space-4) var(--space-4);
+  padding: 0 0 var(--space-4);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--space-2) var(--space-5);
-  border-top: 1px solid color-mix(in oklab, var(--text-bright) 6%, transparent);
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: var(--space-3) var(--space-5);
 }
 
 .settings-kv {
@@ -1443,9 +1318,11 @@
 .settings-card__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  padding: 0 var(--space-4) var(--space-4);
+  margin-left: auto;
+  padding-block: var(--space-2);
   &:empty { display: none; }
 }
 
@@ -1762,7 +1639,7 @@
 .source-kind-tile:hover:not(.source-kind-tile--active) {
   color: var(--text);
   border-color: var(--border-strong);
-  background: color-mix(in oklab, var(--accent) 8%, var(--bg-panel-soft));
+  background: var(--surface-interactive-hover-bg);
 }
 .source-kind-tile--active {
   @include selected;
@@ -1859,11 +1736,6 @@
 // should still prefer <Button>.
 .setup-footer__btn { min-height: 44px; }
 
-// Secondary / Cancel: bordered surface (maps to .btn--secondary).
-
-// Primary: the signature blue->teal flow gradient (matches .btn--primary).
-.setup-footer__btn--primary { margin-left: auto; }
-
 // Action row at the bottom of a settings *form panel* (add/edit form).
 // Cancel sits on the left, the primary commit (Add to list / Save X
 // changes) on the right, paired so the user does not have to scroll
@@ -1877,9 +1749,3 @@
   flex-wrap: wrap;
   margin-top: var(--space-4);
 }
-// Cancel/Save sit next to each other on the right of the row. The
-// global `.setup-footer__btn--primary` rule has `margin-left:auto`
-// for the setup-wizard footer layout, which here would push Save to
-// the far right edge and leave Cancel stranded on the left. Reset it
-// in this context so the gap between them is just the row's gap.
-.settings-form-actions .setup-footer__btn--primary { margin-left: 0; }

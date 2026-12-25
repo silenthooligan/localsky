@@ -16,6 +16,7 @@ Keep a recoverable copy of configuration and history outside the LocalSky host. 
 | `localsky.toml.draft` | First-run wizard progress, if you saved mid-wizard; deleted when the wizard finishes |
 | `instance-id` | A stable random identity used for mDNS and Home Assistant pairing |
 | `site/photos/` | Zone photos uploaded through the zone editor |
+| `radar-tiles/` | Radar pictures kept for the map, at most 200 MB. LocalSky fetches them again when they are missing |
 
 The database runs in WAL mode, so SQLite can recover interrupted database transactions. Replacing the config, ledger, and database is a separate operation: an interrupted restore refuses startup until you recover a complete set.
 
@@ -48,11 +49,14 @@ Deliberately **not** in the bundle:
 - The web push VAPID private key (wherever `VAPID_PRIVATE_KEY_PATH` points). A casually shared backup should not leak a signing key; copy it separately if you use web push.
 - `instance-id`. Restoring a bundle onto new hardware mints a new identity on purpose.
 - The cache of outside answers in the database. LocalSky fetches them again when they are needed.
+- The kept radar pictures (`/data/radar-tiles/`). LocalSky fetches them again.
 - Zone photos (`/data/site/photos/`). Copy that directory yourself if the photos matter to you.
 
 ## Full data-directory copy
 
 Stop LocalSky before copying its complete data directory. Include the database and its own journal sidecars, configuration and ledger, instance identity, and photos. Copy any Web Push key stored outside that directory separately.
+
+The copy also carries up to 200 MB of radar pictures in `radar-tiles`. LocalSky can fetch them again, so you can leave that folder out.
 
 A raw copy of a running SQLite database can miss committed WAL data. Use the built-in bundle for online backups instead. Keep the original directory until a restore has been tested.
 
@@ -141,6 +145,8 @@ printf 'Test data retained at %s\n' "$restore_test_dir"
 ## Recovery patterns
 
 ### "I broke my config and the UI still loads"
+
+Settings -> Advanced -> **Earlier versions** lists the configuration as it was before each of the last 20 saves. **Go back** makes one of them the configuration again and keeps the present one in the list.
 
 Settings -> Advanced -> **Raw TOML editor** edits `/data/localsky.toml` directly and validates before saving. Or push a known-good config file without restoring the database:
 

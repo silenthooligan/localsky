@@ -16,6 +16,56 @@ use crate::model::IrrigationSnapshot;
 use card::ZoneCard;
 pub use detail::{ZoneDetailPage, ZoneDetailView};
 
+/// What a page about zones can draw. "No zones yet" is an answer, so it waits
+/// for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZonesView {
+    /// Nobody has answered yet.
+    Loading,
+    /// Home Assistant, where the zones are read from, has not answered since
+    /// LocalSky started.
+    Unreachable,
+    /// Nothing is configured, or an update arrived without zones.
+    Empty,
+    Listed,
+}
+
+impl ZonesView {
+    fn of(snap: &IrrigationSnapshot, has_irrigation: bool) -> Self {
+        if !snap.zones.is_empty() {
+            Self::Listed
+        } else if snap.never_reached() && has_irrigation {
+            Self::Unreachable
+        } else if snap.has_arrived() || !has_irrigation {
+            Self::Empty
+        } else {
+            Self::Loading
+        }
+    }
+}
+
+/// The view for `snap`, tracking whether irrigation is configured at all.
+pub fn zones_view(
+    snap: &IrrigationSnapshot,
+    has_irrigation: Option<crate::app::HasIrrigation>,
+) -> ZonesView {
+    ZonesView::of(snap, has_irrigation.is_none_or(|h| h.0.get()))
+}
+
+/// In place of the zones while Home Assistant has never answered.
+#[component]
+pub fn ZonesUnreachable() -> impl IntoView {
+    view! {
+        <crate::components::ui::EmptyState
+            title="Home Assistant is not answering"
+            body="LocalSky reads your zones from Home Assistant and has had no answer since it started. It keeps trying, and the zones appear here as soon as it answers."
+            cta_label="Check the connection"
+            cta_href="/settings?section=devices"
+            icon="zones"
+        />
+    }
+}
+
 #[component]
 pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let override_confirmation = crate::components::irrigation::controls::provide_override_actions();
@@ -104,6 +154,7 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     }
 
     let detail_slug = Signal::derive(move || selected.get().unwrap_or_default());
+    let has_irrigation = use_context::<crate::app::HasIrrigation>();
 
     // When the user picks a different zone the detail pane swaps in place
     // (no navigation), so move focus into the pane and let SR/keyboard users
@@ -169,6 +220,11 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             // loads (unknown is never a fabricated zero).
             {move || {
                 let s = snap.get();
+                let unknown = matches!(
+                    zones_view(&s, has_irrigation),
+                    ZonesView::Loading | ZonesView::Unreachable
+                );
+                let count = |n: usize| if unknown { "-".to_string() } else { n.to_string() };
                 let total = s.zones.len();
                 let running = s.zones.iter().filter(|z| z.is_running_or_unconfirmed()).count();
                 // Due and Planned ride the shared skip-aware predicate
@@ -198,11 +254,11 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     .unwrap_or_else(|| "-".to_string());
                 view! {
                     <div class="zones-kpis">
-                        <StatTile label="Zones" value=total.to_string() icon="zones"/>
-                        <StatTile label="Running" value=running.to_string() icon="play" accent="var(--verdict-run)".to_string()/>
-                        <StatTile label="Due this morning" value=due.to_string() icon="droplet" accent="var(--accent)".to_string()/>
-                        <StatTile label="Skipping" value=skipping.to_string() icon="ban" accent="var(--verdict-skip)".to_string()/>
-                        <StatTile label="Planned" value=planned_min.to_string() unit="min" icon="gauge" accent="var(--chart-water)".to_string()/>
+                        <StatTile label="Zones" value=count(total) icon="zones"/>
+                        <StatTile label="Running" value=count(running) icon="play" accent="var(--verdict-run)".to_string()/>
+                        <StatTile label="Due this morning" value=count(due) icon="droplet" accent="var(--accent)".to_string()/>
+                        <StatTile label="Skipping" value=count(skipping) icon="ban" accent="var(--verdict-skip)".to_string()/>
+                        <StatTile label="Planned" value=count(planned_min as usize) unit="min" icon="gauge" accent="var(--chart-water)".to_string()/>
                         <StatTile label="Suggestions" value=suggestions icon="zap" accent="var(--attention)".to_string()/>
                     </div>
                 }
@@ -213,20 +269,23 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 <div class="zones-cards">
                     {move || {
                         let s = snap.get();
-                        if s.last_refresh_epoch == 0 {
-                            // First snapshot hasn't streamed in yet.
-                            return view! { <crate::components::ui::SkeletonRows count=4/> }.into_any();
-                        }
-                        if s.zones.is_empty() {
-                            return view! {
-                                <crate::components::ui::EmptyState
-                                    title="No zones yet"
-                                    body="Add a controller, scan it for stations, and your zones show up here with live status."
-                                    cta_label="Add a controller"
-                                    cta_href="/settings?section=devices"
-                                    icon="zones"
-                                />
-                            }.into_any();
+                        match zones_view(&s, has_irrigation) {
+                            ZonesView::Loading => {
+                                return view! { <crate::components::ui::SkeletonRows count=4/> }.into_any();
+                            }
+                            ZonesView::Unreachable => return view! { <ZonesUnreachable/> }.into_any(),
+                            ZonesView::Empty => {
+                                return view! {
+                                    <crate::components::ui::EmptyState
+                                        title="No zones yet"
+                                        body="Add a controller, scan it for stations, and your zones show up here with live status."
+                                        cta_label="Add a controller"
+                                        cta_href="/settings?section=devices"
+                                        icon="zones"
+                                    />
+                                }.into_any();
+                            }
+                            ZonesView::Listed => {}
                         }
                         let soil: std::collections::HashMap<String, f64> = s
                             .soil_forecasts
@@ -273,5 +332,29 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             {override_confirmation}
             <crate::components::settings::zones::ZoneEditorHost/>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_zones_is_said_only_when_somebody_answered() {
+        let mut snap = IrrigationSnapshot::default();
+        assert_eq!(ZonesView::of(&snap, true), ZonesView::Loading);
+        // Nothing is configured: the answer is known without an update.
+        assert_eq!(ZonesView::of(&snap, false), ZonesView::Empty);
+        // The first try failed: that is known, and it is not "no zones".
+        snap.refresh_failed = true;
+        assert!(snap.has_arrived());
+        assert_eq!(ZonesView::of(&snap, true), ZonesView::Unreachable);
+        assert_eq!(ZonesView::of(&snap, false), ZonesView::Empty);
+        snap.last_refresh_epoch = 1_700_000_000;
+        assert_eq!(ZonesView::of(&snap, true), ZonesView::Empty);
+        snap.zones.push(Default::default());
+        assert_eq!(ZonesView::of(&snap, true), ZonesView::Listed);
+        // Zones that are there are shown, whatever an older page was told.
+        assert_eq!(ZonesView::of(&snap, false), ZonesView::Listed);
     }
 }

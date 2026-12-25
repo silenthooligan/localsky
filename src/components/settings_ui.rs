@@ -3,11 +3,8 @@
 // schedules...) shares a consistent visual language instead of every
 // page rolling its own list + button salad. Three pieces:
 //
-//   SettingsCard  , expandable item with header (name, badges) +
-//                    click-to-expand details + action bar.
-//                    Replaces the old "settings-list__item--row" with
-//                    a real card surface that lets the user browse
-//                    config without entering edit mode.
+//   SettingsCard  , one thing in a panel's list: header (name, badges) +
+//                    click-to-expand details + its actions.
 //   SettingsBadge , semantic status pill (default, enabled, disabled,
 //                    warning, danger). Color + text in one component.
 //   SettingsKv    , key-value display row for inside the expanded
@@ -19,76 +16,6 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
 use crate::components::ui::Button;
-
-/// Status hero for an integration/settings page: icon + title + a status chip +
-/// a plain-English meaning. Promotes the Home Assistant page's hero pattern into
-/// a shared component so every integration page (LLM, Notifications, Radar, ...)
-/// reads as one family. `ok` drives the chip color + the highlighted border;
-/// `chip` is the short status word; `meaning` is the one-line explanation.
-/// Also keeps each page's monomorphized view tree flat (it's one component, not
-/// inline nesting that overflows rustc's type-depth budget).
-#[component]
-pub fn StatusHero(
-    icon: &'static str,
-    title: &'static str,
-    #[prop(into)] ok: Signal<bool>,
-    #[prop(into)] chip: Signal<String>,
-    #[prop(into)] meaning: Signal<String>,
-) -> impl IntoView {
-    view! {
-        <div class="ha-hero" class:ha-hero--ok=move || ok.get()>
-            <span class="ha-hero__icon">
-                <crate::components::ui::Icon name=icon size=24/>
-            </span>
-            <div class="ha-hero__text">
-                <div class="ha-hero__row">
-                    <strong>{title}</strong>
-                    <span class=move || {
-                        if ok.get() { "ha-chip ha-chip--on" } else { "ha-chip ha-chip--off" }
-                    }>
-                        <span class="ha-chip__dot" aria-hidden="true"></span>
-                        {move || chip.get()}
-                    </span>
-                </div>
-                <p>{move || meaning.get()}</p>
-            </div>
-        </div>
-    }
-}
-
-/// The four first-class entities in LocalSky's mental model. Drives the
-/// left-stripe color + the uppercase identity badge on every entity card, so
-/// "is this a source, a sensor, a controller, or a zone?" is answerable at a
-/// glance. SOURCE provides -> SENSOR (a reading) binds to -> ZONE <- fired by
-/// CONTROLLER.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EntityKind {
-    Source,
-    Sensor,
-    Controller,
-    Zone,
-}
-
-impl EntityKind {
-    /// CSS slug for the entity-stripe-- / entity-badge-- modifier classes.
-    pub fn slug(self) -> &'static str {
-        match self {
-            EntityKind::Source => "source",
-            EntityKind::Sensor => "sensor",
-            EntityKind::Controller => "controller",
-            EntityKind::Zone => "zone",
-        }
-    }
-    /// Badge label.
-    pub fn label(self) -> &'static str {
-        match self {
-            EntityKind::Source => "Source",
-            EntityKind::Sensor => "Sensor",
-            EntityKind::Controller => "Controller",
-            EntityKind::Zone => "Zone",
-        }
-    }
-}
 
 /// Semantic color tone for SettingsBadge.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,10 +144,10 @@ fn render_value(v: &serde_json::Value) -> String {
     }
 }
 
-/// Expandable settings card. The header (icon + title + subtitle +
+/// One thing in a list, as a row. The header (icon + title + subtitle +
 /// badges + chevron) is the expand affordance; clicking it toggles
-/// the body, a `<dl>` of KV pairs (details). The action row is always
-/// on the card, open or not: a closed card hides no control. Callers
+/// the body, a `<dl>` of KV pairs (details). The actions are always
+/// on the row, open or not: a closed one hides no control. Callers
 /// always pass both children closures; pass an empty `view!{}` if a
 /// section is not needed.
 #[component]
@@ -233,10 +160,6 @@ pub fn SettingsCard(
     /// zone species). Empty string hides the subtitle row.
     #[prop(default = String::new())]
     subtitle: String,
-    /// Entity identity. When set, the card gets a left color-stripe + an
-    /// uppercase identity badge so its category is instantly legible.
-    #[prop(default = None)]
-    entity: Option<EntityKind>,
     /// True when the card opens an editor. Adds the shared `.is-editable`
     /// affordance (a persistent pencil cue in the top-right per the affordance
     /// grammar), so a native, editable device is distinguishable at rest without
@@ -258,13 +181,8 @@ pub fn SettingsCard(
 ) -> impl IntoView {
     let expanded = RwSignal::new(false);
     let toggle = move |_| expanded.update(|v| *v = !*v);
-    // Entity stripe class is fixed for the card's lifetime; fold it into the
-    // (reactive) expanded class so its badge and icon take the entity's color.
-    let stripe = entity
-        .map(|e| format!(" entity-stripe entity-stripe--{}", e.slug()))
-        .unwrap_or_default();
     // The editable pencil cue is fixed for the card's lifetime; fold it into the
-    // (reactive) class alongside the stripe.
+    // (reactive) class.
     let editable_cls = if editable { " is-editable" } else { "" };
     let card_class = move || {
         let base = if expanded.get() {
@@ -272,7 +190,7 @@ pub fn SettingsCard(
         } else {
             "settings-card"
         };
-        format!("{base}{stripe}{editable_cls}")
+        format!("{base}{editable_cls}")
     };
     let chevron_class = move || {
         if expanded.get() {
@@ -304,11 +222,6 @@ pub fn SettingsCard(
                 <span class="settings-card__head-text">
                     <span class="settings-card__title">{title}</span>
                     <span class="settings-card__badges">
-                        {entity.map(|e| view! {
-                            <span class=format!("entity-badge entity-badge--{}", e.slug())>
-                                {e.label()}
-                            </span>
-                        })}
                         {badges()}
                     </span>
                     {show_subtitle.then(|| view! {

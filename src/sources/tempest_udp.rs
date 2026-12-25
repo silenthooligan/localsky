@@ -217,7 +217,7 @@ impl TempestUdp {
                 let _ = bus.send(SourceEvent::Observation {
                     source_id: self.id.clone(),
                     fields: vec![(WeatherField::BatteryV, voltage)],
-                    at_epoch: crate::timefmt::now_epoch(),
+                    at_epoch: chrono::Utc::now().timestamp(),
                 });
             }
             _ => {}
@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn a_null_reading_publishes_no_field_at_all() {
         let parsed = ObsSt::from_array(&row_at(
-            crate::timefmt::now_epoch(),
+            chrono::Utc::now().timestamp(),
             ",0.18,0.22,0.27,144,6,1017.57,null,null,328,0.03,3,0.0,0,0,0,2.41,1",
         ))
         .expect("a row with a time is still an observation");
@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn a_reported_zero_is_still_published() {
         let parsed = ObsSt::from_array(&row_at(
-            crate::timefmt::now_epoch(),
+            chrono::Utc::now().timestamp(),
             ",0,0,0,0,6,1013,0,0,0,0,0,0,0,0,0,0,1",
         ))
         .expect("decodes");
@@ -685,8 +685,8 @@ mod tests {
     /// slots it never reached publish nothing.
     #[test]
     fn a_truncated_row_publishes_only_what_it_carried() {
-        let parsed =
-            ObsSt::from_array(&row_at(crate::timefmt::now_epoch(), ",0.18,0.22")).expect("decodes");
+        let parsed = ObsSt::from_array(&row_at(chrono::Utc::now().timestamp(), ",0.18,0.22"))
+            .expect("decodes");
         let fields = observation_fields(&parsed);
         let has = |want: WeatherField| fields.iter().any(|(f, _)| *f == want);
         assert!(has(WeatherField::WindMph));
@@ -714,7 +714,7 @@ mod tests {
         };
         let src = TempestUdp::new("tempest".into(), cfg.clone(), 100, None);
         let (tx, mut rx) = tokio::sync::broadcast::channel::<SourceEvent>(16);
-        let t = crate::timefmt::now_epoch();
+        let t = chrono::Utc::now().timestamp();
 
         src.publish(rapid_wind(t, ",null,null"), &cfg, &tx).await;
         assert!(

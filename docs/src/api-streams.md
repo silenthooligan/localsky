@@ -4,11 +4,24 @@ LocalSky publishes complete JSON snapshots as Server-Sent Events. Use them for d
 
 | Stream | Payload |
 |---|---|
+| `/api/v1/live/stream` | All three below on one connection |
 | `/api/v1/stream` | Current weather snapshot |
 | `/api/v1/irrigation/stream` | Irrigation snapshot |
 | `/api/v1/forecast/stream` | Selected forecast snapshot |
 
-The event name is **snapshot**. These are state feeds, not a durable event log.
+On the last three the event name is **snapshot**. These are state feeds, not a durable event log.
+
+## All three on one connection
+
+`/api/v1/live/stream` names each event after its content: **weather**, **irrigation** and **forecast**. The payloads are those of the three single streams. All three arrive when the connection opens, then each one again when it changes. LocalSky's own pages use it.
+
+Use it when you need more than one of them. Over plain HTTP a browser opens at most six connections to one address, so three streams for every open tab leave none for the third tab.
+
+```javascript
+const live = new EventSource("/api/v1/live/stream");
+live.addEventListener("weather", (event) => show(JSON.parse(event.data)));
+live.addEventListener("irrigation", (event) => showZones(JSON.parse(event.data)));
+```
 
 ## Connect from a terminal
 
@@ -20,7 +33,7 @@ curl --no-buffer --fail-with-body \
 
 Parse SSE event boundaries before decoding the `data:` payload as JSON. A network read can contain part of an event or several events.
 
-Weather and irrigation streams send keep-alives every 15 seconds; forecast uses 30 seconds. A keep-alive is not a new measurement.
+The live, weather and irrigation streams send keep-alives every 15 seconds; forecast uses 30 seconds. A keep-alive is not a new measurement.
 
 ## Connect from the app's origin
 

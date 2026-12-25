@@ -159,7 +159,8 @@ impl IrrigationController for Throttled {
             // A reading served later has to say when it was taken. An
             // adapter that stamps its own keeps it, so its fallback still
             // carries the original reading's time.
-            st.observed_epoch.get_or_insert(crate::timefmt::now_epoch());
+            st.observed_epoch
+                .get_or_insert(chrono::Utc::now().timestamp());
             // The generation test happens while HOLDING the cache lock,
             // because `forget` takes that same lock. Testing first and
             // locking afterwards left a window: a command could retire
