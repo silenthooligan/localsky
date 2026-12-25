@@ -10,6 +10,7 @@
 <p align="center">
 <a href="https://github.com/silenthooligan/localsky/releases/latest"><img src="https://img.shields.io/github/v/release/silenthooligan/localsky?label=release" alt="Latest release"></a>
 <a href="https://github.com/silenthooligan/localsky/actions/workflows/ci.yml"><img src="https://github.com/silenthooligan/localsky/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/silenthooligan/localsky/releases/latest"><img src="https://img.shields.io/github/v/release/silenthooligan/localsky?label=release" alt="Latest release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="Apache 2.0 license"></a>
 </p>
 
@@ -17,12 +18,15 @@ LocalSky brings your weather, soil conditions, and irrigation into one app. It d
 
 Run it on your own server, NAS, Raspberry Pi, or Home Assistant OS. Use your existing supported controller and sensors. Home Assistant is optional. There is no LocalSky cloud account or subscription.
 
-**LocalSky 1.0.1 adds per-device notification settings.** Choose which alerts
-each phone or browser receives, set quiet hours, and opt into a daily watering
-outlook. The first stable release, 1.0.0, added Quick Run, watering progress and
-Stop across the app, Field Green and Classic Blue theme choices, and clearer
-setup, Settings and watering decisions. Feedback remains available in the app.
-[Release notes](https://github.com/silenthooligan/localsky/releases/tag/v1.0.1)
+**New in 1.2**
+
+- A calmer interface. Settings for Devices and Notifications are in full view, with no closed sections to hunt through.
+- **Send test notification** for ntfy and Slack, with the result right below the button.
+- Encrypted MQTT, and [your own certificate authority](https://localsky.io/docs/notifications) for every encrypted connection LocalSky opens.
+- Rain gauges that [reset at a set time](https://localsky.io/docs/sources), such as 09:00, count each calendar day right.
+- The radar is drawn over the map again, and its loop keeps playing while you move around.
+
+[Release notes](https://github.com/silenthooligan/localsky/releases/latest)
 
 ![LocalSky irrigation dashboard with Quick Run and zone controls](docs/assets/screenshots/irrigation-desktop.png)
 
@@ -63,6 +67,7 @@ You can use LocalSky for weather alone. Add a controller when you want irrigatio
 - **Local controllers:** OpenSprinkler, supported HTTP controllers, MQTT valves, and Home Assistant service calls.
 - **Cloud controllers:** supported Rachio, Hydrawise, B-hyve, and Rain Bird adapters.
 - **Weather and soil:** local stations and probes, HA passthrough, MQTT, HTTP ingest, and forecast providers.
+- **Notifications:** Web Push to each phone or browser with its own choices and quiet hours, ntfy, and Slack.
 - **Other software:** REST, live SSE streams, MQTT publishing, and the Home Assistant integration.
 
 Support and testing vary by adapter. Check the [compatibility guide](https://localsky.io/docs/controllers) before choosing hardware.
