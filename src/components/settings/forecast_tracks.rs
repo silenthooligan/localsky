@@ -1,5 +1,5 @@
 //! Extra models share the app's config client and form primitives.
-use crate::components::ui::{Button, DiagnosticDetails, FormField, Icon, ToastHub};
+use crate::components::ui::{Button, DiagnosticDetails, FormField, Panel, ToastHub};
 use crate::config::ForecastTrack;
 use crate::forecast::window::TrackStatus;
 use leptos::prelude::*;
@@ -114,11 +114,8 @@ pub fn ForecastTracks() -> impl IntoView {
     });
 
     view! {
-        <section class="forecast-tracks" aria-labelledby="forecast-tracks-title">
-            <div class="forecast-tracks__heading">
-                <Icon name="sources" size=20/>
-                <h3 id="forecast-tracks-title">"Extra forecast models"</h3>
-            </div>
+        <div class="forecast-tracks" role="region" aria-label="Extra forecast models">
+        <Panel title="Extra forecast models">
             <p class="forecast-tracks__intro">"Keep a separate forecast for Home Assistant or another app."
                 " "<a href="/docs/forecast.html#forecast-tracks">"Learn more"</a>
             </p>
@@ -167,12 +164,17 @@ pub fn ForecastTracks() -> impl IntoView {
                     <Button variant="secondary" on_click=add loading=Signal::derive(move || saving.get())
                         disabled=Signal::derive(move || !loaded.get() || name.get().trim().is_empty())>"Add model"</Button>
                 </div>
+                // A button that cannot be pressed says why.
+                <Show when=move || loaded.get() && name.with(|n| n.trim().is_empty())>
+                    <p class="forecast-tracks__coverage">"Enter a short name to add a model."</p>
+                </Show>
                 <p class="forecast-tracks__coverage">{move || {
                     let id = model.get();
                     crate::forecast::model_catalog::model_by_id(&id).map(|entry| format!("Coverage: {}", entry.region)).unwrap_or_default()
                 }}</p>
             </Show>
             <Show when=move || !error.get().is_empty()><p class="setup-result setup-result--err" role="alert">{move || error.get()}</p></Show>
-        </section>
+        </Panel>
+        </div>
     }
 }

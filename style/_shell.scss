@@ -63,7 +63,7 @@
     backdrop-filter: var(--blur-chrome);
     border-bottom: 1px solid var(--border);
     position: sticky;
-    top: 0;
+    top: var(--watering-mode-offset);
     z-index: var(--z-raised);
   }
 
@@ -236,7 +236,7 @@ a { color: var(--accent); }
 // change looked like it silently did not take).
 .health-banner--sticky {
   position: sticky;
-  top: var(--space-2);
+  top: calc(var(--watering-mode-offset) + var(--space-2));
   z-index: var(--z-base);
   box-shadow: var(--shadow-1);
 }
@@ -244,7 +244,7 @@ a { color: var(--accent); }
   // A pending setup can have several reasons. Keep the notice available
   // without covering the form or squeezing its text beside the actions.
   .health-banner--sticky {
-    top: calc(4.25rem + env(safe-area-inset-top));
+    top: calc(var(--watering-mode-offset) + 4.25rem + env(safe-area-inset-top));
     flex-wrap: wrap;
     align-items: flex-start;
     max-height: 35dvh;
@@ -253,7 +253,7 @@ a { color: var(--accent); }
   .health-banner--sticky .health-banner__text { flex-basis: calc(100% - 2rem); }
   // Native focus and scroll-into-view must leave room for both sticky bars.
   html:has(.health-banner--sticky) {
-    scroll-padding-top: calc(4.25rem + env(safe-area-inset-top) + 35dvh + 1rem);
+    scroll-padding-top: calc(var(--watering-mode-offset) + 4.25rem + env(safe-area-inset-top) + 35dvh + 1rem);
     scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
   }
 }
@@ -337,7 +337,7 @@ html:has(.setup-shell):has(.health-banner--sticky) {
 // Mode toggle (segmented control). Two-segment pill with both
 // "Simple" and "Nerd" labels always visible so the user reads it as
 // a choice between modes, not a single flag that flips. The active
-// segment carries the accent fill; the other is dimmed. Clicking
+// segment is tinted, outlined and bold; the other is dimmed. Clicking
 // either segment moves the highlight; the same global NerdMode
 // signal drives the Advanced settings toggle and the CSS gating.
 .mode-toggle {
@@ -355,7 +355,7 @@ html:has(.setup-shell):has(.health-banner--sticky) {
   &:first-of-type { border-radius: var(--radius-sm) 0 0 var(--radius-sm); border-right: 0; }
   &:last-of-type { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
   &:hover { background: var(--elev-2); color: var(--text-bright); }
-  &.is-active { background: var(--text-bright); color: var(--bg-panel); border-color: var(--text-bright); font-weight: 700; }
+  &.is-active { @include selected; }
 }
 
 // Wide-screen tiers. The weather page's .grid (auto-fit minmax(320px, 1fr))

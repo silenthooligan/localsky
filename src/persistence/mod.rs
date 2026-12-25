@@ -28,6 +28,7 @@ pub mod sensor_history;
 pub mod soil_decisions;
 pub mod tuning_dismissals;
 pub mod tuning_report;
+pub mod upstream_cache;
 pub mod verdict_history;
 
 pub use active_runs::{ActiveRun, ActiveRunsError, ActiveRunsStore};
@@ -46,6 +47,7 @@ pub use tuning_dismissals::{
     SNOOZE_DAYS, SOIL_INVITE_FIELD,
 };
 pub use tuning_report::{TuningReportStateError, TuningReportStateStore};
+pub use upstream_cache::UpstreamCacheStore;
 pub use verdict_history::{NewVerdict, VerdictHistoryError, VerdictHistoryStore, VerdictRow};
 
 pub mod watering_commands;

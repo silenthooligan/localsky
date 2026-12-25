@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use {
     crate::weather::arbitration::{field_owner_key, owner_is_stale},
     crate::weather::derived::{feels_like_f, wet_bulb_c},
+    crate::weather::rain_reset::{rain_since, GaugeMark, FALL_EPSILON_IN},
     arc_swap::ArcSwap,
     std::collections::{HashMap, VecDeque},
     std::sync::{Arc, Mutex},
@@ -173,6 +174,11 @@ pub struct Snapshot {
     /// how this class of misconfiguration survives for months.
     #[serde(default)]
     pub rain_today_suspect_source: Option<String>,
+    /// When that source's total first fell today (UNIX epoch). A gauge that
+    /// resets at a set time falls at that time, so this is the time to
+    /// propose for the source's `resets_at`.
+    #[serde(default)]
+    pub rain_today_suspect_epoch: Option<i64>,
     /// Current sky cover, percent, from whichever source owns it: a sky
     /// sensor, a nearby station's cloud report, or a model's current
     /// analysis. `None` when no source reports it; never read as clear.
@@ -331,14 +337,6 @@ pub struct RainOwner {
 #[cfg(feature = "ssr")]
 const SOLAR_WINDOW_S: i64 = 10 * 60;
 
-/// Slack before a fall in today's rain total counts as a fall.
-///
-/// A gauge that reports hundredths can jitter in the last place on a
-/// unit conversion round trip. Real per-minute rain mapped to a daily
-/// field drops by far more than this the moment the minute is dry.
-#[cfg(feature = "ssr")]
-const RAIN_ACCUM_EPSILON_IN: f64 = 0.005;
-
 /// An accepted current value travels with its own evidence. Transport locality
 /// and measurement nature are independent: an NWS observation is measured,
 /// while a model's current interval remains an estimate.
@@ -401,6 +399,10 @@ pub struct LiveWeatherStore {
     pub(super) max_ages: ArcSwap<HashMap<String, i32>>,
     pub(super) rain_natures: ArcSwap<HashMap<String, crate::model::RainNature>>,
     observed_condition_fields: ArcSwap<HashMap<String, [bool; 3]>>,
+    /// Sources whose rain-today total resets at a set time: minutes after
+    /// local midnight. An unlisted source resets at midnight and its total is
+    /// taken as given. Set at boot and on hot reload.
+    rain_resets: ArcSwap<HashMap<String, u32>>,
     /// The configured site, for the sky's sun position. Set at boot and on
     /// hot reload, like the priorities.
     site: Mutex<Option<(f64, f64)>>,
@@ -490,6 +492,10 @@ struct RollingBuffers {
     // Independent totals prevent a backup gauge's minutes entering the
     // primary's total. A source/epoch is integrated at most once.
     rain_by_source: HashMap<String, RainAccumulator>,
+    // Gauges put back on midnight, by the local day of their last rebuilt
+    // total. That total stands for the rest of the day and is no evidence
+    // that the gauge's own, lower one fell.
+    rain_back_to_midnight: HashMap<String, i32>,
     // LOCAL calendar day of the last et0_today write (apply_source_fields).
     // 0 = never written through that path (unknown day, e.g. a demo store()
     // seed): the carry-forward then leaves the value alone. Any other day
@@ -504,6 +510,65 @@ struct RainAccumulator {
     day: i32,
     total_mm: f64,
     last_epoch: i64,
+    /// Set for a gauge whose own total resets at a set time.
+    gauge: Option<GaugeMark>,
+    /// When that gauge's total first fell today away from its reset.
+    fell_at: Option<i64>,
+}
+
+#[cfg(feature = "ssr")]
+impl RainAccumulator {
+    fn new(day: i32) -> Self {
+        Self {
+            day,
+            total_mm: 0.0,
+            last_epoch: i64::MIN,
+            gauge: None,
+            fell_at: None,
+        }
+    }
+
+    /// Take one reading of a gauge that resets at `reset_minute`. Answers
+    /// whether it counted: a repeated or late reading adds nothing.
+    fn read_gauge(&mut self, value_in: f64, at_epoch: i64, reset_minute: u32) -> bool {
+        if at_epoch <= self.last_epoch {
+            return false;
+        }
+        let day = local_day_ordinal(at_epoch);
+        if self.day != day {
+            self.day = day;
+            self.total_mm = 0.0;
+            // A new day starts from what the gauge says now, as it does for
+            // a source without a reset time.
+            if self.fell_at.take().is_some() {
+                if let Some(mark) = self.gauge.as_mut() {
+                    mark.value_in = mark.value_in.min(value_in);
+                }
+            }
+        }
+        let step = rain_since(
+            self.gauge,
+            value_in,
+            at_epoch,
+            reset_minute,
+            crate::timeutil::deployment_calendar(),
+        );
+        self.last_epoch = at_epoch;
+        self.gauge = Some(step.mark);
+        self.total_mm += crate::units::in_to_mm(step.added_in);
+        if step.fell && self.fell_at.is_none() {
+            self.fell_at = Some(at_epoch);
+        }
+        true
+    }
+}
+
+/// A gauge's rebuilt calendar day, as the arbiter is offered it.
+#[cfg(feature = "ssr")]
+#[derive(Clone, Copy)]
+struct GaugeDay {
+    total_in: f64,
+    fell_at: Option<i64>,
 }
 
 /// Local calendar-day ordinal for a UNIX epoch: num_days_from_ce of the local
@@ -539,6 +604,7 @@ impl LiveWeatherStore {
             max_ages: ArcSwap::from(Arc::new(HashMap::new())),
             rain_natures: ArcSwap::from(Arc::new(HashMap::new())),
             observed_condition_fields: ArcSwap::from(Arc::new(HashMap::new())),
+            rain_resets: ArcSwap::from(Arc::new(HashMap::new())),
             site: Mutex::new(None),
             current_samples: Mutex::new(HashMap::new()),
             field_owners: Mutex::new(HashMap::new()),
@@ -831,11 +897,7 @@ impl LiveWeatherStore {
         let acc = roll
             .rain_by_source
             .entry(source.to_string())
-            .or_insert(RainAccumulator {
-                day: bucket,
-                total_mm: 0.0,
-                last_epoch: i64::MIN,
-            });
+            .or_insert_with(|| RainAccumulator::new(bucket));
         // UDP may repeat or reorder an observation, including one crossing
         // midnight. Neither can rewind the bucket or charge rain twice.
         if at_epoch < acc.last_epoch {
@@ -851,6 +913,144 @@ impl LiveWeatherStore {
         acc.last_epoch = at_epoch;
         acc.total_mm += last_min_mm;
         Some(acc.total_mm)
+    }
+
+    /// Install which sources reset their daily total at a set time. Answers
+    /// with the sources whose reset time changed, for the caller to rebuild
+    /// their day from history.
+    ///
+    /// A changed time never counts the gauge's present total again: what was
+    /// counted stays, and only later readings are judged by the new time.
+    pub fn set_rain_resets(&self, resets: HashMap<String, u32>) -> Vec<String> {
+        let before = self.rain_resets.swap(Arc::new(resets.clone()));
+        let mut changed: Vec<String> = before
+            .keys()
+            .chain(resets.keys())
+            .filter(|id| before.get(*id) != resets.get(*id))
+            .cloned()
+            .collect();
+        changed.sort();
+        changed.dedup();
+        if changed.is_empty() {
+            return changed;
+        }
+        {
+            let mut roll = self.rolling.lock().unwrap();
+            for id in &changed {
+                match (resets.get(id), roll.rain_by_source.get_mut(id)) {
+                    (Some(minute), Some(acc)) => {
+                        acc.gauge = acc
+                            .gauge
+                            .map(|m| m.retimed(*minute, crate::timeutil::deployment_calendar()));
+                        acc.fell_at = None;
+                    }
+                    (None, Some(acc)) if acc.gauge.is_some() => {
+                        let day = acc.day;
+                        roll.rain_by_source.remove(id);
+                        roll.rain_back_to_midnight.insert(id.clone(), day);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let prev = self.current.load_full();
+        if prev
+            .rain_today_suspect_source
+            .as_ref()
+            .is_some_and(|id| changed.contains(id))
+        {
+            let mut snap = (*prev).clone();
+            snap.rain_today_suspect_source = None;
+            snap.rain_today_suspect_epoch = None;
+            self.store(snap);
+        }
+        changed
+    }
+
+    /// Take one reading of a gauge with a reset time: its calendar day so
+    /// far. A repeated reading answers with the same day; a late or an
+    /// impossible one with none.
+    fn read_gauge(
+        &self,
+        source: &str,
+        value_in: f64,
+        at_epoch: i64,
+        minute: u32,
+    ) -> Option<GaugeDay> {
+        if !value_in.is_finite() || value_in < 0.0 {
+            return None;
+        }
+        let mut roll = self.rolling.lock().unwrap();
+        let acc = roll
+            .rain_by_source
+            .entry(source.to_string())
+            .or_insert_with(|| RainAccumulator::new(local_day_ordinal(at_epoch)));
+        if at_epoch < acc.last_epoch {
+            return None;
+        }
+        let known = acc.fell_at;
+        acc.read_gauge(value_in, at_epoch, minute);
+        if known.is_none() && acc.fell_at.is_some() {
+            tracing::warn!(
+                source,
+                reported_in = value_in,
+                "rain today went DOWN away from the reset time set for this source; keeping the higher total"
+            );
+        }
+        Some(GaugeDay {
+            total_in: crate::units::mm_to_in(acc.total_mm),
+            fell_at: acc.fell_at,
+        })
+    }
+
+    /// The calendar-day total rebuilt from a gauge, on the day of `at_epoch`.
+    fn gauge_total_in(&self, source: &str, at_epoch: i64) -> Option<f64> {
+        let roll = self.rolling.lock().unwrap();
+        roll.rain_by_source
+            .get(source)
+            .filter(|acc| acc.gauge.is_some() && acc.day == local_day_ordinal(at_epoch))
+            .map(|acc| crate::units::mm_to_in(acc.total_mm))
+    }
+
+    /// Replace one gauge's day with the one its stored readings give, oldest
+    /// first, and show it at once when this source provides rain today.
+    /// Answers false, changing nothing, without a reset time or a reading.
+    pub fn replay_gauge(&self, source: &str, readings: &[(i64, f64)], now: i64) -> bool {
+        let Some(minute) = self.rain_resets.load().get(source).copied() else {
+            return false;
+        };
+        let mut acc = RainAccumulator::new(0);
+        let mut last = None;
+        for &(at, value_in) in readings {
+            if at <= now
+                && value_in.is_finite()
+                && value_in >= 0.0
+                && acc.read_gauge(value_in, at, minute)
+            {
+                last = Some(at);
+            }
+        }
+        let Some(last) = last else {
+            return false;
+        };
+        let (day, total_in, fell_at) = (acc.day, crate::units::mm_to_in(acc.total_mm), acc.fell_at);
+        self.rolling
+            .lock()
+            .unwrap()
+            .rain_by_source
+            .insert(source.to_string(), acc);
+        let shown = self
+            .rain_today_owner(last.max(now))
+            .is_some_and(|owner| owner.label == source);
+        if shown {
+            let mut snap = (*self.current.load_full()).clone();
+            snap.rain_in_today = total_in;
+            snap.rain_today_day_ordinal = day;
+            snap.rain_today_suspect_source = fell_at.map(|_| source.to_string());
+            snap.rain_today_suspect_epoch = fell_at;
+            self.store(snap);
+        }
+        true
     }
 
     /// Restore one source's unique minute reports before producers start.
@@ -879,9 +1079,9 @@ impl LiveWeatherStore {
         roll.rain_by_source.insert(
             source.into(),
             RainAccumulator {
-                day: bucket,
                 total_mm: crate::units::in_to_mm(rain_in),
                 last_epoch,
+                ..RainAccumulator::new(bucket)
             },
         );
         true
@@ -963,7 +1163,27 @@ impl LiveWeatherStore {
         let last_min_in = fields
             .iter()
             .find_map(|(f, v)| matches!(f, F::RainLastMinIn).then_some(*v));
+        // The same for a gauge with a reset time: its readings count before
+        // arbitration, so a backup gauge keeps its own complete day.
+        let gauge_minute = self.rain_resets.load().get(source_label).copied();
+        let gauge_day = gauge_minute.and_then(|minute| {
+            let value = fields
+                .iter()
+                .find_map(|(f, v)| matches!(f, F::RainTodayIn).then_some(*v))?;
+            self.read_gauge(source_label, value, at_epoch, minute)
+        });
+        let held_is_rebuilt = self
+            .rolling
+            .lock()
+            .unwrap()
+            .rain_back_to_midnight
+            .get(source_label)
+            .is_some_and(|day| *day == local_day_ordinal(at_epoch));
         let accumulated_today_in = last_min_in.and_then(|v| {
+            if gauge_minute.is_some() {
+                // The gauge's own total already holds this minute.
+                return self.gauge_total_in(source_label, at_epoch);
+            }
             self.accumulate_rain_mm(source_label, crate::units::in_to_mm(v), at_epoch)
                 .map(crate::units::mm_to_in)
         });
@@ -1012,6 +1232,7 @@ impl LiveWeatherStore {
                         | F::RainLastMinIn
                 ) && v < 0.0)
                 || (*field == F::RainLastMinIn && accumulated_today_in.is_none())
+                || (*field == F::RainTodayIn && gauge_minute.is_some() && gauge_day.is_none())
             {
                 continue;
             }
@@ -1188,6 +1409,22 @@ impl LiveWeatherStore {
                 }
                 F::UvIndex => snap.uv_index = v,
                 F::Illuminance => snap.illuminance_lx = v,
+                F::RainTodayIn if gauge_day.is_some() => {
+                    // A gauge with a reset time: LocalSky's own calendar-day
+                    // total, rebuilt from it, not the gauge's number.
+                    if let Some(day) = gauge_day {
+                        let same_day = snap.rain_today_day_ordinal == local_day_ordinal(at_epoch);
+                        snap.rain_in_today = day.total_in;
+                        snap.rain_today_day_ordinal = local_day_ordinal(at_epoch);
+                        if day.fell_at.is_some() {
+                            snap.rain_today_suspect_source = Some(source_label.to_string());
+                            snap.rain_today_suspect_epoch = day.fell_at;
+                        } else if !same_day {
+                            snap.rain_today_suspect_source = None;
+                            snap.rain_today_suspect_epoch = None;
+                        }
+                    }
+                }
                 F::RainTodayIn => {
                     // Rain today is a SINCE-MIDNIGHT ACCUMULATION, and
                     // this path takes the number verbatim. The Tempest
@@ -1228,13 +1465,21 @@ impl LiveWeatherStore {
                     // reporting a total that goes down and up all day.
                     let same_owner = prior_owner.as_deref() == Some(source_label);
                     let same_day = snap.rain_today_day_ordinal == local_day_ordinal(at_epoch);
-                    if same_owner && same_day && v + RAIN_ACCUM_EPSILON_IN < snap.rain_in_today {
+                    let fell = v + FALL_EPSILON_IN < snap.rain_in_today;
+                    if same_owner && same_day && fell && held_is_rebuilt {
+                        // Keep the higher total, as below, without the doubt.
+                    } else if same_owner && same_day && fell {
                         tracing::warn!(
                             source = source_label,
                             reported_in = v,
                             held_in = snap.rain_in_today,
-                            "rain today went DOWN within the same day; keeping the higher                              total. Rain today must be a since-midnight accumulation, not                              per-minute rain. Check which entity is mapped to it."
+                            "rain today went DOWN within the same day; keeping the higher total. If the gauge resets its daily total at a set time, set that time on the source. Per-minute rain must not be mapped to rain today."
                         );
+                        // Every later reading is below the held total too.
+                        // The first one is when it fell.
+                        if snap.rain_today_suspect_source.as_deref() != Some(source_label) {
+                            snap.rain_today_suspect_epoch = Some(at_epoch);
+                        }
                         snap.rain_today_suspect_source = Some(source_label.to_string());
                     } else {
                         snap.rain_in_today = v;
@@ -1246,6 +1491,7 @@ impl LiveWeatherStore {
                         snap.rain_today_day_ordinal = local_day_ordinal(at_epoch);
                         if !same_day {
                             snap.rain_today_suspect_source = None;
+                            snap.rain_today_suspect_epoch = None;
                         }
                     }
                 }
@@ -1756,6 +2002,210 @@ mod rain_day_tests {
         assert_eq!(store.rain_today_owner(at + 700).unwrap().label, "backup");
         publish("primary", at + 710, 0.10);
         assert!((store.snapshot().rain_in_today - 0.40).abs() < 1e-9);
+    }
+
+    const NINE: u32 = 9 * 60;
+
+    /// A store that knows its one gauge resets its total at 09:00.
+    fn nine_oclock_store() -> LiveWeatherStore {
+        let store = LiveWeatherStore::new();
+        store.set_rain_natures(HashMap::from([(
+            "gauge".to_string(),
+            crate::model::RainNature::Measured,
+        )]));
+        store.set_rain_resets(HashMap::from([("gauge".to_string(), NINE)]));
+        store
+    }
+
+    fn total(store: &LiveWeatherStore, epoch: i64, total_in: f64) -> f64 {
+        store.apply_source_fields(
+            &[(
+                crate::ports::weather_source::WeatherField::RainTodayIn,
+                total_in,
+            )],
+            epoch,
+            true,
+            "gauge",
+        );
+        store.snapshot().rain_in_today
+    }
+
+    /// The report of issue 175. Rain falls on both sides of midnight and on
+    /// both sides of the reset, on two days. The store shows each calendar
+    /// day's rain, and the observations ledger (a day maximum) records it.
+    #[test]
+    fn a_nine_oclock_gauge_gives_calendar_day_totals() {
+        // (day of June, hour, minute, the gauge's total, that day's rain)
+        const READINGS: [(u32, u32, u32, f64, f64); 15] = [
+            (8, 23, 50, 0.20, 0.20),
+            (9, 0, 30, 0.25, 0.05),
+            (9, 8, 55, 0.40, 0.20),
+            (9, 9, 5, 0.00, 0.20),
+            (9, 12, 0, 0.00, 0.20),
+            (9, 15, 0, 0.30, 0.50),
+            (9, 23, 55, 0.35, 0.55),
+            (10, 0, 5, 0.35, 0.00),
+            (10, 6, 0, 0.55, 0.20),
+            (10, 8, 58, 0.60, 0.25),
+            (10, 9, 3, 0.10, 0.35),
+            (10, 14, 0, 0.10, 0.35),
+            (10, 20, 0, 0.90, 1.15),
+            (10, 23, 59, 0.90, 1.15),
+            (11, 0, 10, 0.90, 0.00),
+        ];
+        let store = nine_oclock_store();
+        let mut ledger: std::collections::BTreeMap<u32, f64> = Default::default();
+        for (d, h, mi, gauge, expected) in READINGS {
+            let at = local_epoch(2026, 6, d, h, mi);
+            let day = total(&store, at, gauge);
+            println!("{d} June {h:02}:{mi:02}  gauge {gauge:.2} in  LocalSky {day:.2} in");
+            assert!(
+                (day - expected).abs() < 1e-9,
+                "{d} June {h:02}:{mi:02}: {day}, not {expected}"
+            );
+            assert_eq!(store.snapshot().rain_today_suspect_source, None);
+            let (seen, class) = crate::refresher::observers::ledger_observation(
+                &store.snapshot(),
+                store.rain_today_owner(at).as_ref(),
+                at,
+            )
+            .expect("a fresh gauge on its own day is recorded");
+            assert_eq!(class, "gauge");
+            let row = ledger.entry(d).or_insert(0.0);
+            *row = row.max(seen);
+        }
+        println!("ledger {ledger:?}");
+        assert!((ledger[&9] - 0.55).abs() < 1e-9, "{ledger:?}");
+        assert!((ledger[&10] - 1.15).abs() < 1e-9, "{ledger:?}");
+    }
+
+    /// Readings an hour apart, with more rain after the reset than the old
+    /// total held: the number went up, and all of it is new rain.
+    #[test]
+    fn heavy_rain_right_after_the_reset_counts_whole() {
+        let store = nine_oclock_store();
+        total(&store, local_epoch(2026, 6, 9, 23, 0), 0.10);
+        let before = total(&store, local_epoch(2026, 6, 10, 8, 30), 0.30);
+        assert!((before - 0.20).abs() < 1e-9, "{before}");
+        let day = total(&store, local_epoch(2026, 6, 10, 9, 30), 0.80);
+        assert!((day - 1.00).abs() < 1e-9, "{day}");
+    }
+
+    #[test]
+    fn a_fall_away_from_the_reset_is_held_and_the_source_named() {
+        let store = nine_oclock_store();
+        total(&store, local_epoch(2026, 6, 10, 0, 30), 0.10);
+        total(&store, local_epoch(2026, 6, 10, 8, 30), 0.20);
+        total(&store, local_epoch(2026, 6, 10, 9, 30), 0.0);
+        total(&store, local_epoch(2026, 6, 10, 14, 0), 0.50);
+        let fell_at = local_epoch(2026, 6, 10, 15, 2);
+        let held = total(&store, fell_at, 0.10);
+        assert!((held - 0.60).abs() < 1e-9, "{held}");
+        total(&store, fell_at + 60, 0.10);
+        let snap = store.snapshot();
+        assert_eq!(snap.rain_today_suspect_source.as_deref(), Some("gauge"));
+        assert_eq!(snap.rain_today_suspect_epoch, Some(fell_at));
+        // The next day starts clean.
+        total(&store, local_epoch(2026, 6, 11, 0, 5), 0.10);
+        assert_eq!(store.snapshot().rain_today_suspect_source, None);
+        assert_eq!(store.snapshot().rain_today_suspect_epoch, None);
+    }
+
+    /// A per-minute sensor mapped to rain today by mistake, with a reset
+    /// time set as well: the total stops at the wettest minute.
+    #[test]
+    fn a_per_minute_value_cannot_run_a_gauge_up() {
+        let store = nine_oclock_store();
+        let start = local_epoch(2026, 6, 10, 12, 0);
+        for minute in 0..240 {
+            total(
+                &store,
+                start + minute * 60,
+                if minute & 1 == 0 { 0.02 } else { 0.0 },
+            );
+        }
+        let snap = store.snapshot();
+        assert!((snap.rain_in_today - 0.02).abs() < 1e-9);
+        assert_eq!(snap.rain_today_suspect_source.as_deref(), Some("gauge"));
+    }
+
+    #[test]
+    fn repeated_late_and_impossible_gauge_readings_add_nothing() {
+        let store = nine_oclock_store();
+        let at = local_epoch(2026, 6, 10, 12, 0);
+        total(&store, at, 0.10);
+        for value in [0.30, 0.30] {
+            assert!((total(&store, at + 60, value) - 0.30).abs() < 1e-9);
+        }
+        for value in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!((total(&store, at + 120, value) - 0.30).abs() < 1e-9);
+        }
+        assert_eq!(store.snapshot().last_packet_epoch, at + 60);
+        // Late: from before the last one.
+        assert!((total(&store, at + 30, 0.20) - 0.30).abs() < 1e-9);
+        assert!((total(&store, at + 180, 0.35) - 0.35).abs() < 1e-9);
+        assert_eq!(store.snapshot().rain_today_suspect_source, None);
+    }
+
+    #[test]
+    fn a_reset_time_changed_during_the_day_adds_nothing_again() {
+        let store = nine_oclock_store();
+        let at = local_epoch(2026, 6, 10, 12, 0);
+        total(&store, at, 0.40);
+        let moved = HashMap::from([("gauge".to_string(), 11 * 60)]);
+        assert_eq!(store.set_rain_resets(moved.clone()), ["gauge"]);
+        assert!((total(&store, at + 60, 0.45) - 0.45).abs() < 1e-9);
+        assert!(
+            store.set_rain_resets(moved).is_empty(),
+            "the same again changes nothing"
+        );
+        // Back to midnight: the gauge's own total is taken as given.
+        store.set_rain_resets(HashMap::new());
+        assert!((total(&store, at + 120, 0.50) - 0.50).abs() < 1e-9);
+    }
+
+    /// Back to midnight on a rainy day: LocalSky's rebuilt total is above the
+    /// gauge's own, and that is no fall. The next day is judged as usual.
+    #[test]
+    fn back_to_midnight_during_the_day_is_not_a_fall() {
+        let store = nine_oclock_store();
+        total(&store, local_epoch(2026, 6, 10, 0, 30), 0.10);
+        total(&store, local_epoch(2026, 6, 10, 8, 30), 0.30);
+        let day = total(&store, local_epoch(2026, 6, 10, 9, 30), 0.05);
+        assert!((day - 0.25).abs() < 1e-9, "{day}");
+
+        store.set_rain_resets(HashMap::new());
+        for (h, gauge, expected) in [(10, 0.05, 0.25), (15, 0.15, 0.25), (20, 0.30, 0.30)] {
+            let day = total(&store, local_epoch(2026, 6, 10, h, 0), gauge);
+            assert!((day - expected).abs() < 1e-9, "{h}:00: {day}");
+            let snap = store.snapshot();
+            assert_eq!(snap.rain_today_suspect_source, None, "{h}:00");
+            assert_eq!(snap.rain_today_suspect_epoch, None, "{h}:00");
+        }
+        total(&store, local_epoch(2026, 6, 11, 0, 5), 0.30);
+        let fell_at = local_epoch(2026, 6, 11, 9, 5);
+        total(&store, fell_at, 0.0);
+        assert_eq!(store.snapshot().rain_today_suspect_epoch, Some(fell_at));
+    }
+
+    /// A station may send the minute as well as the daily total. The total
+    /// holds that minute, so it is not added on top.
+    #[test]
+    fn a_minute_reading_beside_a_gauge_total_is_not_added() {
+        let store = nine_oclock_store();
+        let at = local_epoch(2026, 6, 10, 12, 0);
+        total(&store, at, 0.10);
+        store.apply_source_fields(
+            &[(
+                crate::ports::weather_source::WeatherField::RainLastMinIn,
+                0.02,
+            )],
+            at + 30,
+            true,
+            "gauge",
+        );
+        assert!((store.snapshot().rain_in_today - 0.10).abs() < 1e-9);
+        assert!((total(&store, at + 60, 0.12) - 0.12).abs() < 1e-9);
     }
 
     #[test]

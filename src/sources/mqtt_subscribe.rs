@@ -424,6 +424,7 @@ mod tests {
             zone_slug: zone.map(str::to_string),
             scale: 1.0,
             offset: 0.0,
+            resets_at: None,
         }
     }
 

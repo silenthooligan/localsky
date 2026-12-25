@@ -359,8 +359,8 @@ mod tests {
         let records = super::super::windgrid::make_records(
             &super::super::windgrid::test_fixture_grid(),
             "2026-06-12T14:00:00Z",
-            vec![1.25, -0.5],
-            vec![0.0, 3.5],
+            vec![Some(1.25), Some(-0.5)],
+            vec![Some(0.0), Some(3.5)],
         );
         assert_json_snapshot!("radar_windgrid_v1", records);
     }

@@ -29,6 +29,22 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
+**2.7.0** (LocalSky 1.2.0). Additive only. New endpoint
+`POST /api/v1/notifications/test` sends one test message through ntfy or Slack
+([details](api-admin.md#post-apiv1notificationstest)). The diagnostics bundle
+adds `extra_ca_certs`: `null` when `LOCALSKY_EXTRA_CA_CERTS` is not set,
+otherwise `{ path, certificates, failure }`. New endpoint
+`GET /api/v1/diagnostics/summary` answers a short settings summary for a public
+issue ([details](api-errors.md#health-and-support-bundle)), under the same
+access rule as the bundle.
+
+The weather snapshot (`GET /snapshot`, `/stream`) adds
+`rain_today_suspect_epoch`: the UNIX time at which the daily rain total of
+`rain_today_suspect_source` first went down within the day, null when it has
+not. Configuration accepts an optional `resets_at` on MQTT, webhook and REST
+poll mappings and `rain_resets_at` on a Home Assistant source. Neither is
+written unless it is set, and the configuration schema version is unchanged.
+
 **2.6.0** (LocalSky 1.1.0). Zones add `soil_probes`, a list of
 `{sensor_id, excluded_from_decisions, stale_after_s}`, and `soil_aggregation`
 (`median`, `average`, or `minimum`). A nonempty list takes precedence over the

@@ -238,15 +238,13 @@ pub fn SetupShell() -> impl IntoView {
                                             on_click=Callback::new(move |_| open.run(EntryAction::Resume))>"Resume saved draft"</Button>
                                     </section>
                                 </Show>
-                            </div>
-                            <details class="setup-reference">
-                                <summary>"Start from scratch"</summary>
-                                <div class="setup-entry-fresh">
+                                <section>
+                                    <h3>"Start from scratch"</h3>
                                     <p>"Create a blank draft instead of using your current settings. This replaces any saved draft."</p>
                                     <Button variant="secondary" disabled=Signal::derive(move || busy.get())
                                         on_click=Callback::new(move |_| open.run(EntryAction::Fresh))>"Create blank draft"</Button>
-                                </div>
-                            </details>
+                                </section>
+                            </div>
                             {move || error.get().map(|message| view! { <p role="alert">{message}</p> })}
                             <Show when=move || busy.get()><p role="status">"Opening your setup…"</p></Show>
                             <Button variant="ghost" href="/settings">"Back to Settings"</Button>
@@ -371,6 +369,10 @@ fn StepPlaceholder(step: String) -> impl IntoView {
 pub fn SetupFooter(
     #[prop(into)] prev: Signal<Option<String>>,
     #[prop(into)] next: Signal<Option<String>>,
+    /// An add form with its own Save is open in this step: Next steps back
+    /// until the form is saved or canceled.
+    #[prop(into, optional)]
+    editing: Signal<bool>,
 ) -> impl IntoView {
     let save_status = crate::components::setup::draft::status();
     let can_leave = Signal::derive(move || {
@@ -395,7 +397,7 @@ pub fn SetupFooter(
             </div>
             <div class="setup-footer__next">
             {move || next.get().filter(|_| can_leave.get()).map(|href| view! {
-                <Button variant="primary" href=href>"Next"</Button>
+                <Button variant=Signal::derive(move || if editing.get() { "secondary" } else { "primary" }.to_string()) href=href>"Next"</Button>
             })}
             </div>
             {move || (pending_status.get().pending > 0).then(|| view! {

@@ -1,21 +1,23 @@
-// SettingsDevices, the Music-Assistant-style unified device hub. Every
-// gateway, hub, controller, cloud account, and HA bridge LocalSky knows about,
-// each an expandable card. Native devices (sources + controllers) are editable
-// in place via the shared SourceEditorPanel / ControllerEditorPanel; HA-origin
-// devices are read-only (managed in Home Assistant). Discovered LAN gateways
-// can be adopted as a source with one click. The same hub is deep-linkable via
-// the settings shell route (which keeps the left section rail):
+// SettingsDevices, the hub for everything LocalSky works with, in three views
+// chosen with one control and kept in the address (`view=`):
+//   devices   the owner's own sources and controllers, one row each (default)
+//   services  every weather service (settings/cloud_weather.rs)
+//   priority  which source provides each reading (settings/data_sources.rs)
+// Native devices are edited in place via the shared SourceEditorPanel /
+// ControllerEditorPanel; HA-origin devices are read-only (managed in Home
+// Assistant). Discovered LAN gateways can be adopted as a source with one
+// click. Deep links, also from "+ Add" buttons elsewhere:
 //   /settings?section=devices&add=source        open the add-source form
 //   /settings?section=devices&add=controller    open the add-controller form
 //   /settings?section=devices&adopt=<host>       adopt a discovered gateway as a source
 //   /settings?section=devices&discover=1         auto-run LAN discovery
-// so contextual "+ Add" buttons elsewhere (zone editor, sensors page) can land
-// the user straight in the right form.
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 #[cfg(feature = "hydrate")]
 use leptos_router::hooks::use_query_map;
+use leptos_router::hooks::{use_location, use_navigate};
+use leptos_router::NavigateOptions;
 use serde::Deserialize;
 
 #[cfg(feature = "hydrate")]
@@ -23,10 +25,16 @@ use crate::components::config_client::{get_config, put_config};
 use crate::components::controllers_form::{
     apply_zone_binds, bind_message, BindOutcome, ControllerEditorPanel, ZoneBind,
 };
-use crate::components::settings::cloud_weather::{cloud_status_word_for_entry, CloudCatalog};
-use crate::components::settings_ui::{BadgeTone, EntityKind, SettingsBadge, SettingsCard};
+use crate::components::settings::cloud_weather::CloudCatalog;
+#[cfg(feature = "hydrate")]
+use crate::components::sources_form::rain_reset::focus_reset_field;
+use crate::components::sources_form::rain_reset::{
+    with_reset_time, RainFall, RainFallNotice, RainResetLine,
+};
 use crate::components::sources_form::SourceEditorPanel;
-use crate::components::ui::{Button, ConfirmSheet, HelpHint, Panel, Toggle};
+use crate::components::ui::{
+    Button, ConfirmSheet, EmptyState, HelpHint, SegmentedControl, Sheet, Toggle,
+};
 
 /// Frontend mirror of `crate::devices::Device`. `kind` and `origin` arrive as
 /// the snake_case strings the API serializes; `source_id` backlinks a native
@@ -68,9 +76,6 @@ struct DeviceChild {
     #[serde(default)]
     id: String,
     label: String,
-    /// "sensor" | "zone" (the DeviceChildKind tag).
-    #[serde(rename = "type")]
-    child_type: String,
     #[serde(default)]
     role: Option<String>,
 }
@@ -133,10 +138,9 @@ async fn fetch_discover() -> Result<Vec<DiscoveredGateway>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// GET the cloud source catalog, so a configured cloud weather-source CARD can
-/// reuse the panel's exact calm status word (looked up by `source_kind`). A miss
-/// (older payload / network error) reads as an empty catalog: the card then falls
-/// back to the plain enabled/off word rather than failing.
+/// GET the cloud source catalog, to know which sources are weather services with
+/// a row of their own. A miss reads as an empty catalog: every source is then
+/// shown among the devices.
 #[cfg(feature = "hydrate")]
 async fn fetch_catalog() -> Result<CloudCatalog, String> {
     use gloo_net::http::Request;
@@ -154,18 +158,7 @@ async fn fetch_catalog() -> Result<CloudCatalog, String> {
     resp.json::<CloudCatalog>().await.map_err(|e| e.to_string())
 }
 
-/// Glyph for a device kind.
-fn kind_icon(kind: &str) -> &'static str {
-    match kind {
-        "weather_gateway" => "sources",
-        "weather_cloud" => "cloud",
-        "irrigation_controller" => "droplet",
-        "ha_bridge" => "home",
-        _ => "settings",
-    }
-}
-
-/// Human label for a device kind (card subtitle).
+/// Human label for a device kind (the row's second word).
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "weather_gateway" => "LAN weather gateway",
@@ -240,11 +233,8 @@ fn ids_except(config: &serde_json::Value, array: &str, exclude_id: &str) -> Vec<
 pub fn SettingsDevices() -> impl IntoView {
     let devices: RwSignal<Vec<Device>> = RwSignal::new(Vec::new());
     let config: RwSignal<serde_json::Value> = RwSignal::new(serde_json::Value::Null);
-    // The cloud source catalog, joined by `source_kind` so a configured cloud
-    // weather-source card reuses the panel's exact calm status word. A native local
-    // station carries no catalog entry (it reads the plain "On, measuring" word),
-    // so an empty catalog is a safe default. Refetched alongside devices after every
-    // toggle/remove so a removed/disabled source stops rendering everywhere.
+    // The weather services: a configured one has its row in that view. Refetched
+    // with the devices after every toggle or removal.
     let catalog: RwSignal<CloudCatalog> = RwSignal::new(CloudCatalog::default());
     // Bumped after a device-card toggle/remove so the CloudWeatherServices panel
     // (which owns its OWN catalog signal for the matrix + discovery) refetches;
@@ -266,12 +256,65 @@ pub fn SettingsDevices() -> impl IntoView {
     let discovering = RwSignal::new(false);
     let discovered_once = RwSignal::new(false);
 
+    // A rain gauge whose daily total fell in the middle of the day: its card
+    // proposes that time as the reset time. The button opens the editor with
+    // the time filled in and the cursor on it; Save is the user's.
+    let focus_reset_time = RwSignal::new(false);
+    // The health API's word and last report for each source.
+    let health: RwSignal<Vec<SourceHealth>> = RwSignal::new(Vec::new());
+    // The sheet with the three ways to add a device.
+    let add_open = RwSignal::new(false);
+
+    // The view is URL state, so it survives a reload, a shared link and Back.
+    let loc = use_location();
+    let view_key = Memo::new(move |_| view_of(&loc.search.get()));
+    let picked = RwSignal::new(view_key.get_untracked().to_string());
+    Effect::new(move |_| picked.set(view_key.get().to_string()));
+    let navigate = use_navigate();
+    let go = Callback::new(move |(view, scroll): (String, bool)| {
+        // The standalone address keeps its path.
+        let to = if loc
+            .pathname
+            .get_untracked()
+            .trim_end_matches('/')
+            .ends_with("/settings/devices")
+        {
+            format!("/settings/devices?view={view}")
+        } else {
+            format!("/settings?section=devices&view={view}")
+        };
+        navigate(
+            &to,
+            NavigateOptions {
+                scroll,
+                ..Default::default()
+            },
+        );
+    });
+    // The control stays where it is on the screen.
+    let go_view = Callback::new(move |view: String| go.run((view, false)));
+    let rain_fall = RainFall {
+        seen: RwSignal::new(None),
+        timezone: RwSignal::new(String::new()),
+        on_set: Callback::new(move |(id, minute): (String, u32)| {
+            if let Some(mut entry) = find_entry(&config.get_untracked(), "sources", &id) {
+                focus_reset_time.set(with_reset_time(&mut entry, minute));
+                sel.set(Sel::EditSource(entry));
+            }
+        }),
+    };
+
     // Called only from the hydrate-gated effects below; SSR builds never
     // invoke it.
     #[allow(unused_variables)]
     let refresh = move || {
         #[cfg(feature = "hydrate")]
         wasm_bindgen_futures::spawn_local(async move {
+            // The catalog first: it decides which sources are rows here, so a
+            // weather service never shows as a device for a moment.
+            if let Ok(cat) = fetch_catalog().await {
+                catalog.set(cat);
+            }
             match fetch_devices().await {
                 Ok(list) => devices.set(list),
                 Err(e) => error.set(e),
@@ -279,10 +322,8 @@ pub fn SettingsDevices() -> impl IntoView {
             if let Ok(cfg) = get_config().await {
                 config.set(cfg);
             }
-            if let Ok(cat) = fetch_catalog().await {
-                catalog.set(cat);
-            }
             loaded.set(true);
+            rain_fall.refresh().await;
         });
     };
 
@@ -290,6 +331,33 @@ pub fn SettingsDevices() -> impl IntoView {
     {
         Effect::new(move |_| {
             refresh();
+        });
+        // The word on each row follows the device list.
+        Effect::new(move |_| {
+            devices.track();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(sources) = fetch_health().await {
+                    let _ = health.try_set(sources);
+                }
+            });
+        });
+        // Another address (a view, the section in the rail, Back) leaves an
+        // open editor. One that opens a form is handled below. The config is
+        // read again too: a view may have saved to it, and the rows here write
+        // the whole document from this copy.
+        Effect::new(move |before: Option<String>| {
+            let now = loc.search.get();
+            if before.is_some_and(|b| b != now) {
+                sel.set(Sel::List);
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Ok(cfg) = get_config().await {
+                        if config.try_with_untracked(|mine| *mine != cfg) == Some(true) {
+                            let _ = config.try_set(cfg);
+                        }
+                    }
+                });
+            }
+            now
         });
         // Deep-link handling from query params: ?add=source|controller opens the
         // matching add form, ?adopt=<host> opens the adopt-gateway form, and
@@ -428,6 +496,7 @@ pub fn SettingsDevices() -> impl IntoView {
                         Ok(list) => devices.set(list),
                         Err(e) => error.set(e),
                     }
+                    rain_fall.refresh().await;
                 }
                 Err(e) => {
                     result_ok.set(false);
@@ -536,12 +605,12 @@ pub fn SettingsDevices() -> impl IntoView {
             if let Ok(cfg) = get_config().await {
                 config.set(cfg);
             }
+            if let Ok(cat) = fetch_catalog().await {
+                catalog.set(cat);
+            }
             match fetch_devices().await {
                 Ok(list) => devices.set(list),
                 Err(e) => error.set(e),
-            }
-            if let Ok(cat) = fetch_catalog().await {
-                catalog.set(cat);
             }
             // Tell the CloudWeatherServices panel (its own catalog signal) to
             // refetch so its matrix + discovery are not left stale.
@@ -786,6 +855,12 @@ pub fn SettingsDevices() -> impl IntoView {
         }
     });
 
+    // "Change" on a row's reset line: its editor, at that field.
+    let on_change_reset = Callback::new(move |id: String| {
+        focus_reset_time.set(true);
+        on_edit.run(format!("source:{id}"));
+    });
+
     // When an editor opens (sel leaves List), bring the top of the page into
     // view. Clicking Edit on a card far down the list otherwise leaves the
     // browser scrolled where the click happened, so the editor swaps in above
@@ -797,8 +872,14 @@ pub fn SettingsDevices() -> impl IntoView {
         if opening {
             wasm_bindgen_futures::spawn_local(async move {
                 gloo_timers::future::TimeoutFuture::new(0).await;
-                if let Some(win) = web_sys::window() {
-                    win.scroll_to_with_x_and_y(0.0, 0.0);
+                let Some(win) = web_sys::window() else {
+                    return;
+                };
+                win.scroll_to_with_x_and_y(0.0, 0.0);
+                // Opened for the reset time: go to it.
+                if focus_reset_time.get_untracked() {
+                    focus_reset_time.set(false);
+                    focus_reset_field();
                 }
             });
         }
@@ -811,7 +892,7 @@ pub fn SettingsDevices() -> impl IntoView {
         })));
     });
 
-    let on_discover = move |_| {
+    let on_discover = move || {
         #[cfg(feature = "hydrate")]
         {
             discovering.set(true);
@@ -825,135 +906,146 @@ pub fn SettingsDevices() -> impl IntoView {
         }
     };
 
-    // STRUCTURAL peer sections (D3): the device list splits into "Weather sources"
-    // and "Controllers", each with its own eyebrow header + live count + whitespace,
-    // so category is carried by GROUPING (Gestalt), not by a color tint wall and not
-    // by a row of filter tabs. Sources = the local stations + gateways + cloud
-    // services; Controllers = irrigation controllers. The HA bridge (and any other
-    // kind) falls under sources as an ingest endpoint.
-    let cards = move || {
+    // What is on the page: the owner's own devices as rows, in two lists. A
+    // weather service in use has its row under Weather services, so here one
+    // line names it (exactly once, see `shown_in_services`).
+    let device_lists = move || {
         let all = devices.get();
-        // Read the catalog here so the card status words re-resolve when a
-        // toggle/remove refetches it (this closure re-runs on catalog change too).
-        let cat = catalog.get();
         if all.is_empty() {
-            let msg = if !loaded.get() {
-                "Loading devices\u{2026}"
-            } else if !error.get().is_empty() {
-                "Could not load devices."
-            } else {
-                "No devices yet. Add a weather source or controller above, or scan your network."
-            };
-            return view! { <p class="settings-empty">{msg}</p> }.into_any();
+            if !loaded.get() {
+                return view! { <p class="settings-empty">"Loading devices\u{2026}"</p> }
+                    .into_any();
+            }
+            if !error.get().is_empty() {
+                return view! { <p class="settings-empty">"Could not load devices."</p> }
+                    .into_any();
+            }
+            return view! {
+                // FIRST-RUN ONLY: the model in one glance. A user with devices
+                // already knows it.
+                <div class="entity-pipeline" aria-hidden="true">
+                    <span class="entity-badge entity-badge--source">"Source"</span>
+                    <span class="entity-pipeline__rel">"carries \u{2192}"</span>
+                    <span class="entity-badge entity-badge--sensor">"Sensors"</span>
+                    <span class="entity-pipeline__rel" class:u-muted=true>"bind to \u{2192}"</span>
+                    <span class="entity-badge entity-badge--zone" class:u-muted=true>"Zones"</span>
+                    <span class="entity-pipeline__rel" class:u-muted=true>"\u{2190} run by"</span>
+                    <span class="entity-badge entity-badge--controller" class:u-muted=true>"Controller"</span>
+                </div>
+                // The shared empty state has a link; it opens the same sheet as
+                // the button does, and works as a link without one.
+                <div on:click=move |ev| {
+                    if is_link_click(&ev) {
+                        ev.prevent_default();
+                        add_open.set(true);
+                    }
+                }>
+                    <EmptyState
+                        title="No devices yet"
+                        body="Add a weather source or a controller, or scan your network."
+                        cta_label="Add a device"
+                        cta_href="/settings?section=devices&add=source"
+                    />
+                </div>
+            }
+            .into_any();
         }
+        let services: Vec<Device> = catalog.with(|cat| {
+            all.iter()
+                .filter(|d| shown_in_services(d, &all, cat))
+                .cloned()
+                .collect()
+        });
         let (controllers, sources): (Vec<_>, Vec<_>) = all
             .into_iter()
+            .filter(|d| !services.iter().any(|s| s.id == d.id))
             .partition(|d| d.kind == "irrigation_controller");
-
-        // The calm status word for a weather-source device, built from CLONEABLE
-        // data (so the card's Fn children stay Fn). Resolution:
-        //   * disabled native source (enabled == Some(false)) -> dim "Off",
-        //   * a configured CLOUD kind present in the catalog -> the panel's exact
-        //     word via `cloud_status_word_for_entry` (looked up by source_kind),
-        //   * any other local weather_gateway station -> owner "On, measuring".
-        // Returns None for a device that carries no status word (controllers, HA
-        // bridges, non-weather kinds); those keep their existing badge-only header.
-        let status_for = |d: &Device| -> Option<(&'static str, String)> {
-            // A switched-off controller says so on its collapsed card: its zones
-            // do not water, and the switch that brings it back is inside.
-            // Running controllers and the HA bridge keep their badge-only header.
-            if d.origin == "native" && d.id.starts_with("controller:") {
-                return (d.enabled == Some(false)).then(|| ("dim", "Off".to_string()));
-            }
-            // Otherwise only config-backed native SOURCES carry a status word.
-            if d.origin != "native" || !d.id.starts_with("source:") {
-                return None;
-            }
-            if d.enabled == Some(false) {
-                return Some(("dim", "Off".to_string()));
-            }
-            // A configured cloud source reuses the panel's exact word (matched on
-            // the SourceKind slug, READ-ONLY). Two same-kind cloud sources sharing a
-            // word is acceptable per the status contract.
-            if let Some(kind) = d.source_kind.as_deref() {
-                if let Some(entry) = cat
-                    .cloud_sources
-                    .iter()
-                    .find(|e| e.kind == kind && e.already_configured)
-                {
-                    let (slug, word) = cloud_status_word_for_entry(entry);
-                    return Some((slug, word));
-                }
-            }
-            // A local station (weather_gateway) is always-on hardware, measuring
-            // while enabled; any other enabled source (a cloud kind not in the
-            // catalog, or a virtual mqtt/webhook/prometheus/influxdb ingest) is
-            // simply on (it does not "measure" a yard like a station).
-            if d.kind == "weather_gateway" {
-                Some(("owner", "On, measuring".to_string()))
-            } else {
-                Some(("owner", "On".to_string()))
-            }
+        let rows = |list: Vec<Device>| {
+            list.into_iter()
+                .map(|dev| {
+                    view! {
+                        <DeviceRow
+                            dev=dev
+                            health=health
+                            config=config
+                            rain_fall=rain_fall
+                            on_edit=on_edit
+                            on_change_reset=on_change_reset
+                            on_toggle=on_toggle
+                            on_remove=on_remove
+                            on_bind_soil=on_bind_soil
+                            on_remove_soil=on_remove_soil
+                        />
+                    }
+                })
+                .collect_view()
         };
-
-        // One peer section: an eyebrow header carrying the title + a live count,
-        // then the card list. Rendered only when the section has members, so an
-        // empty category never adds a bare header.
-        let section = |title: &'static str, list: Vec<Device>| {
-            (!list.is_empty()).then(|| {
-                let count = list.len();
-                let items: Vec<_> = list
-                    .into_iter()
-                    .map(|d| {
-                        let status = status_for(&d);
-                        device_card(
-                            d,
-                            on_edit,
-                            on_toggle,
-                            on_remove,
-                            config,
-                            on_bind_soil,
-                            on_remove_soil,
-                            status,
-                        )
-                    })
-                    .collect();
-                view! {
-                    <section class="settings-section-head" style="margin-top:var(--space-5)">
-                        <h2 class="settings-section__title" style="display:flex;align-items:baseline;gap:var(--space-2)">
-                            {title}
-                            <span class="settings-checklist__count">{count}</span>
-                        </h2>
-                        <ul class="settings-card-list">{items}</ul>
-                    </section>
-                }
-            })
-        };
-
+        let on_names: Vec<String> = services
+            .iter()
+            .filter(|d| d.enabled != Some(false))
+            .filter_map(|d| d.source_kind.as_deref())
+            .map(crate::components::sources_form::friendly_source_name)
+            .collect();
         view! {
-            {section("Weather sources", sources)}
-            {section("Controllers", controllers)}
+            <section class="panel">
+                <h2 class="device-list__title">
+                    "Weather sources"
+                    <span class="settings-checklist__count">{sources.len()}</span>
+                </h2>
+                {if sources.is_empty() {
+                    view! { <p class="settings-empty">"No station or sensor of your own yet."</p> }.into_any()
+                } else {
+                    view! { <ul class="device-list__rows">{rows(sources)}</ul> }.into_any()
+                }}
+                {(!on_names.is_empty()).then(|| view! {
+                    <p class="device-list__services">
+                        <span>{format!("Also on: {}.", on_names.join(", "))}</span>
+                        <Button variant="ghost" size="sm" on_click=Callback::new(move |_| go.run(("services".into(), true)))>
+                            "Weather services"
+                        </Button>
+                    </p>
+                })}
+            </section>
+            <section class="panel">
+                <h2 class="device-list__title">
+                    "Controllers"
+                    <span class="settings-checklist__count">{controllers.len()}</span>
+                </h2>
+                {if controllers.is_empty() {
+                    view! { <p class="settings-empty">"No controller yet."</p> }.into_any()
+                } else {
+                    view! { <ul class="device-list__rows">{rows(controllers)}</ul> }.into_any()
+                }}
+            </section>
         }
         .into_any()
     };
 
     let discovery_results = move || {
+        if discovering.get() {
+            return view! { <p class="settings-empty" role="status">"Scanning your network\u{2026}"</p> }
+                .into_any();
+        }
+        if !discovered_once.get() {
+            return ().into_any();
+        }
         let list = discovered.get();
         if list.is_empty() {
-            if discovered_once.get() && !discovering.get() {
-                return view! { <p class="settings-empty">"No gateways found on the LAN."</p> }
-                    .into_any();
-            }
-            return {
-                let _: () = view! {};
-                ().into_any()
-            };
+            return view! { <p class="settings-empty" role="status">"No gateways found on the LAN."</p> }
+                .into_any();
         }
-        let rows: Vec<_> = list
-            .into_iter()
-            .map(|gw| discovered_card(gw, on_adopt))
-            .collect();
-        view! { <ul class="settings-card-list">{rows}</ul> }.into_any()
+        view! {
+            <section class="panel">
+                <h2 class="device-list__title">
+                    "Found on your network"
+                    <span class="settings-checklist__count">{list.len()}</span>
+                </h2>
+                <ul class="device-list__rows">
+                    {list.into_iter().map(|gw| found_row(gw, on_adopt)).collect_view()}
+                </ul>
+            </section>
+        }
+        .into_any()
     };
 
     // Zones the source editor's mapping rows can bind a soil probe to. The
@@ -976,8 +1068,9 @@ pub fn SettingsDevices() -> impl IntoView {
                 .unwrap_or_default()
                 .to_string();
             let siblings = ids_except(&config.get(), "sources", &cur_id);
+            let saved = find_entry(&config.get(), "sources", &cur_id);
             view! {
-                <SourceEditorPanel existing=Some(entry) sibling_ids=siblings zone_slugs=zone_slugs on_commit=persist_entry on_cancel=on_cancel/>
+                <SourceEditorPanel existing=Some(entry) saved=saved sibling_ids=siblings zone_slugs=zone_slugs on_commit=persist_entry on_cancel=on_cancel/>
             }
             .into_any()
         }
@@ -1021,127 +1114,70 @@ pub fn SettingsDevices() -> impl IntoView {
             <header class="settings-page__header">
                 <h1 class="settings-page__title">"Devices"<HelpHint topic="devices"/></h1>
                 <p class="settings-page__subtitle">
-                    "Everything LocalSky talks to: controllers, weather sources, and the sensors they carry. Native devices are editable here; Home Assistant devices mirror in automatically. "
-                    <a href=crate::docs::doc_url("devices")
-                        target="_blank" rel="noopener noreferrer"
-                        style="color: var(--accent); white-space: nowrap">
+                    "The stations, controllers and weather services LocalSky works with. "
+                    <a class="device-guide" href=crate::docs::doc_url("devices") target="_blank" rel="noopener noreferrer">
                         "Guide \u{2192}"
                     </a>
                 </p>
             </header>
-
-            // Cloud weather, the PROMINENT top section (not a subtle fold):
-            // first-class for every customer. A no-hardware customer sees it as
-            // the primary path; a hardware customer sees the same list framed as
-            // a complement/backup to their station (local sensors always
-            // outrank cloud). A PUT in here refreshes this hub's device list via
-            // on_changed.
-            <crate::components::settings::CloudWeatherServices
-                // The per-field ownership picker (the "Advanced" fold below) is the
-                // ONE home for source-to-reading arbitration now, so the panel's
-                // read-only backup-chain visualization is turned off here to avoid a
-                // second representation of the same fact (persona E: four mappings
-                // collapse to one).
-                show_chain=false
-                for_hardware=Signal::derive(move || {
-                    // LOCAL-FIRST: true when the user has ANY local weather
-                    // hardware (a LAN station OR a gateway), so the panel leads
-                    // with the local band. A Tempest/Davis/Ecowitt LAN station all
-                    // classify as the single "weather_gateway" device kind
-                    // (devices/builder.rs:86), so is_local_weather_source catches
-                    // them; a "weather_cloud" device is excluded (cloud is not
-                    // hardware) so a cloud-only user still reads cloud-first.
-                    devices
-                        .get()
-                        .iter()
-                        .any(|d| is_local_weather_source(&d.kind))
-                })
-                on_changed=Callback::new(move |()| refresh())
-                // Multi-field keyed sources (WeatherKit) cannot use the cloud
-                // panel's single-secret one-click without writing a dead,
-                // 401-ing entry, so they route here: open this hub's full
-                // SourceEditorPanel as a prefilled ADD (id editable, kind seeded,
-                // config = the kind's default template), which captures all four
-                // WeatherKit fields together. AdoptGateway is the existing
-                // "prefilled add" selection the editor already understands.
-                on_edit_full=Callback::new(move |kind: String| {
-                    sel.set(Sel::AdoptGateway(serde_json::json!({ "kind": kind })));
-                })
-                // A device-card toggle/remove bumps this so the panel's matrix +
-                // discovery refetch (they own a separate catalog signal).
-                reload_trigger=panel_reload
-            />
-
-            <Panel>
-                // The mental model, taught in one glance with the same entity chips
-                // used on the cards below. FIRST-RUN ONLY (persona A/D): a user with
-                // devices already knows the model and does not need permanent chrome
-                // promising Zones + a Controller they may not have built, so the
-                // strip only shows while the list is empty. The Zone/Controller half
-                // is dimmed (it is the part a brand-new user has not built yet).
-                // Gated on `loaded` so a fully-configured install does not flash the
-                // new-user strip during the initial GET (empty-but-not-loaded).
-                {move || (loaded.get() && devices.get().is_empty()).then(|| view! {
-                    <div class="entity-pipeline" aria-hidden="true">
-                        <span class="entity-badge entity-badge--source">"Source"</span>
-                        <span class="entity-pipeline__rel">"carries \u{2192}"</span>
-                        <span class="entity-badge entity-badge--sensor">"Sensors"</span>
-                        <span class="entity-pipeline__rel" class:u-muted=true>"bind to \u{2192}"</span>
-                        <span class="entity-badge entity-badge--zone" class:u-muted=true>"Zones"</span>
-                        <span class="entity-pipeline__rel" class:u-muted=true>"\u{2190} run by"</span>
-                        <span class="entity-badge entity-badge--controller" class:u-muted=true>"Controller"</span>
-                    </div>
+            <div class="devices-bar">
+                <SegmentedControl
+                    value=picked
+                    options=VIEWS.iter().map(|(key, label)| (key.to_string(), label.to_string())).collect()
+                    aria_label="Devices view"
+                    on_change=go_view
+                />
+                // With no device yet, the empty state below has the button.
+                {move || (view_key.get() == "devices" && !(loaded.get() && devices.with(|d| d.is_empty()))).then(|| view! {
+                    <Button variant="primary" on_click=Callback::new(move |_| add_open.set(true))>
+                        "Add a device"
+                    </Button>
                 })}
-                <div class="device-add-bar">
-                    <div class="device-add-bar__group">
-                        <span class="device-add-bar__label">"Add a device"</span>
-                        <Button variant="primary" on_click=Callback::new(move |_| sel.set(Sel::AddSource))>"Weather source"</Button>
-                        <Button variant="primary" on_click=Callback::new(move |_| sel.set(Sel::AddController))>"Controller"</Button>
-                    </div>
-                    <div class="device-add-bar__group device-add-bar__group--end">
-                        <span class="device-add-bar__or">"or"</span>
-                        // variant="secondary" (bordered surface at rest) + a radar
-                        // icon so this reads as an actionable button, not helper
-                        // text, alongside its primary "Add a device" siblings.
-                        <Button variant="secondary" icon="search" on_click=Callback::new(on_discover) disabled=Signal::derive(move || discovering.get())>
-                            {move || if discovering.get() { "Scanning network\u{2026}" } else { "Scan the network" }}
-                        </Button>
-                    </div>
-                </div>
-                // The category filter tabs are RETIRED: the list now separates
-                // sources from controllers STRUCTURALLY (two peer sections with
-                // their own header + count), so a tab row that re-filters the same
-                // list is redundant chrome.
-                {move || {
-                    let m = result_msg.get();
-                    (!m.is_empty()).then(|| {
-                        let cls = if result_ok.get() { "setup-result setup-result--ok" } else { "setup-result setup-result--err" };
-                        view! { <p class=cls>{m}</p> }
-                    })
-                }}
-                {discovery_results}
-                {cards}
-            </Panel>
-
-            // FIRST-CLASS control (not an "advanced" fold): deciding which source
-            // provides each reading (your station for wind, radar for rain) is the
-            // core of a self-hosted weather setup, not an afterthought. It sits BELOW
-            // the device-card list (the one weather-source list) so the order reads
-            // hardware inventory -> per-reading arbitration, one mental model. The
-            // raw override map stays in its own advanced sub-fold INSIDE the
-            // component. The standalone /settings/data-sources route redirects here.
-            <section class="settings-section-head" style="margin-top:var(--space-6)">
-                <h2 class="settings-section__title">"Which source provides each reading"</h2>
-                <p class="settings-section-head__sub">
-                    "You decide where each number comes from. Every reading has an ordered "
-                    "chain of sources: the top one reporting now wins, and if it goes quiet "
-                    "the next takes over. LocalSky sets a smart default order for your "
-                    "region; drag to make your own (your station for wind, a cloud service "
-                    "for rain, whatever fits). A source only leads while it is reporting, so "
-                    "a reading is never lost."
-                </p>
-                <crate::components::settings::SettingsDataSources embedded=true/>
-            </section>
+            </div>
+            {move || {
+                let m = result_msg.get();
+                (!m.is_empty()).then(|| {
+                    let cls = if result_ok.get() { "setup-result setup-result--ok" } else { "setup-result setup-result--err" };
+                    view! { <p class=cls role="status">{m}</p> }
+                })
+            }}
+            {move || match view_key.get() {
+                "services" => view! {
+                    <crate::components::settings::CloudWeatherServices
+                        show_chain=false
+                        for_hardware=Signal::derive(move || {
+                            // True when the user has ANY local weather hardware (a
+                            // LAN station OR a gateway): one device kind.
+                            devices.with(|d| d.iter().any(|d| is_local_weather_source(&d.kind)))
+                        })
+                        on_changed=Callback::new(move |()| refresh())
+                        // A kind with several key fields is added in the full
+                        // editor: a prefilled ADD (id editable, kind seeded).
+                        on_edit_full=Callback::new(move |kind: String| {
+                            sel.set(Sel::AdoptGateway(serde_json::json!({ "kind": kind })));
+                        })
+                        on_edit=Callback::new(move |kind: String| {
+                            if let Some(entry) = config.with_untracked(|c| first_of_kind(c, &kind)) {
+                                sel.set(Sel::EditSource(entry));
+                            }
+                        })
+                        on_remove=Callback::new(move |kind: String| {
+                            let id = config.with_untracked(|c| first_of_kind(c, &kind))
+                                .and_then(|e| e.get("id").and_then(|v| v.as_str()).map(str::to_string));
+                            if let Some(id) = id {
+                                on_remove.run(id);
+                            }
+                        })
+                        // A toggle or removal outside the panel bumps this, so
+                        // its own catalog is read again.
+                        reload_trigger=panel_reload
+                    />
+                    <crate::components::settings::forecast_tracks::ForecastTracks/>
+                }
+                .into_any(),
+                "priority" => view! { <crate::components::settings::SettingsDataSources/> }.into_any(),
+                _ => view! { {discovery_results} {device_lists} }.into_any(),
+            }}
         }
         .into_any(),
     }
@@ -1154,6 +1190,22 @@ pub fn SettingsDevices() -> impl IntoView {
         <div class="settings-page">
             <crate::components::settings::RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
             {detail}
+            <Sheet open=add_open title="Add a device">
+                <ul class="device-choices">
+                    {add_choice("Weather source", "A station, gauge, gateway or feed that brings readings in.", Callback::new(move |()| {
+                        add_open.set(false);
+                        sel.set(Sel::AddSource);
+                    }))}
+                    {add_choice("Controller", "The irrigation controller that runs your zones.", Callback::new(move |()| {
+                        add_open.set(false);
+                        sel.set(Sel::AddController);
+                    }))}
+                    {add_choice("Scan the network", "Look for a weather gateway on your network.", Callback::new(move |()| {
+                        add_open.set(false);
+                        on_discover();
+                    }))}
+                </ul>
+            </Sheet>
             // Both removal confirms are mounted here, once and
             // unconditionally: a card's Remove only stages what the question is
             // about and opens the matching sheet. One sheet per question.
@@ -1194,7 +1246,7 @@ pub fn SettingsDevices() -> impl IntoView {
 
 /// A discovered (not-yet-configured) gateway: model, IP, MAC, and an Adopt
 /// action that opens the add-source form prefilled.
-fn discovered_card(gw: DiscoveredGateway, on_adopt: Callback<String>) -> impl IntoView {
+fn found_row(gw: DiscoveredGateway, on_adopt: Callback<String>) -> impl IntoView {
     let title = if gw.model.is_empty() {
         format!("{} gateway", gw.vendor)
     } else {
@@ -1202,41 +1254,21 @@ fn discovered_card(gw: DiscoveredGateway, on_adopt: Callback<String>) -> impl In
     };
     let subtitle = format!("{} · {}", gw.ip, gw.mac);
     let host = gw.suggested_host.clone();
-    let host_detail = host.clone();
     view! {
-        <li class="settings-card-list__item">
-            <SettingsCard
-                icon="sources".to_string()
-                details_are_key_values=false
-                title=title
-                subtitle=subtitle
-                entity=Some(EntityKind::Source)
-                badges=Box::new(move || {
-                    view! { <SettingsBadge label="Discovered".into() tone=BadgeTone::Accent/> }
-                        .into_any()
-                })
-                details=Box::new(move || {
-                    view! {
-                        <p class="device-child-empty">
-                            "Ecowitt gateway at "<code>{host_detail.clone()}</code>". Adopt it to poll soil + weather natively."
-                        </p>
-                    }
-                    .into_any()
-                })
-                actions=Box::new(move || {
-                    let h = host.clone();
-                    view! {
-                        <Button variant="primary" on_click=Callback::new(move |_| on_adopt.run(h.clone()))>"Adopt as source"</Button>
-                    }
-                    .into_any()
-                })
-            />
+        <li class="device-row">
+            <div class="device-row__id">
+                <span class="device-row__name">{title}</span>
+                <span class="device-row__kind">{subtitle}</span>
+            </div>
+            <div class="device-row__control">
+                <Button variant="secondary" size="sm" on_click=Callback::new(move |_| on_adopt.run(host.clone()))>
+                    "Adopt as source"
+                </Button>
+            </div>
         </li>
     }
 }
 
-/// One device as an expandable card. Native devices with a config backlink get
-/// an Edit action; HA-origin and the HA bridge are read-only.
 /// Repoint every config reference to a renamed source id from `old` to `new`:
 /// the per-reading picks (`field_source_overrides` values), the forecast source
 /// pin (`forecast_provider`), and each zone's soil binding
@@ -1426,353 +1458,352 @@ fn clear_source_id_refs(cfg: &mut serde_json::Value, id: &str) {
     }
 }
 
-fn device_card(
+/// The three views of the page: the key in the address, and its name.
+const VIEWS: [(&str, &str); 3] = [
+    ("devices", "Your devices"),
+    ("services", "Weather services"),
+    ("priority", "Reading priority"),
+];
+
+/// The view an address names. The old Data sources address is Reading
+/// priority; anything unknown is the devices.
+fn view_of(search: &str) -> &'static str {
+    let param = |name: &str| {
+        search
+            .trim_start_matches('?')
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v)
+    };
+    let key =
+        param("view").or_else(|| (param("section") == Some("data-sources")).then_some("priority"));
+    VIEWS
+        .iter()
+        .map(|(k, _)| *k)
+        .find(|k| Some(*k) == key)
+        .unwrap_or("devices")
+}
+
+/// The first source entry of a kind, the one a weather service's row is about.
+fn first_of_kind(config: &serde_json::Value, kind: &str) -> Option<serde_json::Value> {
+    config
+        .get("sources")?
+        .as_array()?
+        .iter()
+        .find(|e| e.get("kind").and_then(|v| v.as_str()) == Some(kind))
+        .cloned()
+}
+
+/// True when a source has its row under Weather services instead of here. A
+/// station read through its maker's cloud is the owner's own hardware and stays
+/// here too, and so does every source of a kind there is more than one of: the
+/// service's row can only stand for one.
+fn shown_in_services(dev: &Device, all: &[Device], catalog: &CloudCatalog) -> bool {
+    let Some(kind) = dev.source_kind.as_deref() else {
+        return false;
+    };
+    dev.origin == "native"
+        && !matches!(kind, "ambient_weather" | "netatmo" | "lacrosse")
+        && catalog.cloud_sources.iter().any(|e| e.kind == kind)
+        && all
+            .iter()
+            .filter(|d| d.source_kind.as_deref() == Some(kind))
+            .count()
+            == 1
+}
+
+/// True for a click on a link inside the element that listens.
+fn is_link_click(ev: &leptos::ev::MouseEvent) -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        event_target::<web_sys::Element>(ev)
+            .closest("a")
+            .is_ok_and(|a| a.is_some())
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ev;
+        false
+    }
+}
+
+/// One way to add a device, in the sheet: what it is, and what it is for.
+fn add_choice(name: &'static str, what_for: &'static str, choose: Callback<()>) -> impl IntoView {
+    view! {
+        <li>
+            <button type="button" class="device-choice" on:click=move |_| choose.run(())>
+                <span class="device-choice__name">{name}</span>
+                " "
+                <span class="device-choice__for">{what_for}</span>
+            </button>
+        </li>
+    }
+}
+
+/// What the health API knows about one source.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct SourceHealth {
+    id: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    last_seen_epoch: Option<i64>,
+}
+
+#[cfg(feature = "hydrate")]
+async fn fetch_health() -> Option<Vec<SourceHealth>> {
+    #[derive(Deserialize)]
+    struct Health {
+        #[serde(default)]
+        sources: Vec<SourceHealth>,
+    }
+    let resp = gloo_net::http::Request::get("/api/v1/health")
+        .send()
+        .await
+        .ok()?;
+    // Degraded health answers with an error status and the same body.
+    resp.json::<Health>().await.ok().map(|h| h.sources)
+}
+
+/// The state word of a device and its color: what the health API says about a
+/// source, else what its switch says.
+fn state_word(dev: &Device, health: Option<&SourceHealth>) -> (&'static str, &'static str) {
+    if dev.enabled == Some(false) {
+        return ("dim", "Off");
+    }
+    if let Some(h) = health.filter(|h| !h.status.is_empty()) {
+        let shown = super::source_status::presentation(&h.status, true, false);
+        let slug = match shown.tone {
+            "fresh" => "owner",
+            "stale" => "warn",
+            "offline" => "fault",
+            _ => "neutral",
+        };
+        return (slug, shown.label);
+    }
+    if dev.online == Some(false) {
+        return ("fault", "Offline");
+    }
+    ("neutral", "On")
+}
+
+/// One device: its name, kind and state, its switch and Edit at the right end,
+/// then its readings and what can be done with it. Nothing opens.
+#[component]
+fn DeviceRow(
     dev: Device,
+    health: RwSignal<Vec<SourceHealth>>,
+    // Live config, for the soil rows and the reset line: a change made here or
+    // anywhere shows without a refetch of the device list.
+    config: RwSignal<serde_json::Value>,
+    rain_fall: RainFall,
     on_edit: Callback<String>,
+    on_change_reset: Callback<String>,
     on_toggle: Callback<(String, bool)>,
     on_remove: Callback<String>,
-    // Live config, for the inline soil rows: zone list + current binding per
-    // probe are derived reactively so a bind made here (or anywhere) updates
-    // the row without a refetch of the device list.
-    config: RwSignal<serde_json::Value>,
-    // Inline soil-probe management on the card itself (bind to a zone /
-    // remove the probe): the card is where the probe is SEEN, so it is also
-    // where it is managed, not a separate lens the user has to find.
     on_bind_soil: Callback<(String, String)>,
     on_remove_soil: Callback<String>,
-    // The calm status word for a weather-source card: (semantic slug, word),
-    // rendered in the header via the same `cloud-word--<slug>` classes the panel
-    // rows use. None for controllers / HA bridges / non-weather kinds.
-    status: Option<(&'static str, String)>,
 ) -> impl IntoView {
-    let icon = kind_icon(&dev.kind).to_string();
-    let title = dev.name.clone();
-    let child_count = dev.children.len();
-    // The item-count moves into the SUBTITLE (persona F: fewer badges): a card
-    // that carries sensors/zones names them in its own subtitle line, so the
-    // badge row is freed for status-by-exception only. Sensors read "sensors",
-    // zones read "zones"; the count word tracks the child kind.
-    let child_word = if dev.kind == "irrigation_controller" {
-        "zone"
-    } else {
-        "sensor"
-    };
-    let count_suffix = if child_count == 0 {
-        String::new()
-    } else {
-        format!(
-            " \u{00b7} {child_count} {child_word}{}",
-            if child_count == 1 { "" } else { "s" }
-        )
-    };
-    let subtitle = match &dev.model {
-        Some(m) => format!("{m} \u{00b7} {}{count_suffix}", kind_label(&dev.kind)),
-        None => format!("{}{count_suffix}", kind_label(&dev.kind)),
+    let name = dev.name.clone();
+    let native = dev.origin == "native";
+    // Every native, config-backed device is editable. The hub is the only way
+    // to a controller's editor; a device Home Assistant manages has none.
+    let native_controller = native && dev.id.starts_with("controller:");
+    let native_source = native && dev.id.starts_with("source:");
+    // The REAL config source id: Edit, the switch and Remove all address the
+    // exact config entry, never one found by its kind.
+    let source_id = native_source.then(|| {
+        dev.source_id
+            .clone()
+            .unwrap_or_else(|| dev.id.trim_start_matches("source:").to_string())
+    });
+    let kind = match &dev.model {
+        Some(m) if *m != dev.name => format!("{m} \u{00b7} {}", kind_label(&dev.kind)),
+        _ => kind_label(&dev.kind).to_string(),
     };
 
-    let origin = dev.origin.clone();
-    let online = dev.online;
-    let also_in_ha = dev.also_in_ha;
-    // Every native, config-backed device is EDITABLE: sources (`source:`, incl.
-    // ha_passthrough + the virtual ingests) AND controllers (`controller:`). The
-    // Devices hub is the sole nav path to edit a controller, so it must keep its
-    // Edit action; only the read-only HA-imported connection (`ha:` + non-native)
-    // is excluded. (Remove stays `source:`-only via native_source below;
-    // controllers get the on/off switch as well.)
-    let editable = dev.origin == "native"
-        && (dev.id.starts_with("source:") || dev.id.starts_with("controller:"));
-    let edit_id = dev.id.clone();
+    let state = {
+        let dev = dev.clone();
+        let id = source_id.clone();
+        move || {
+            if !native {
+                return view! { "Managed in Home Assistant" }.into_any();
+            }
+            health.with(|all| {
+                let mine = all.iter().find(|h| Some(&h.id) == id.as_ref());
+                let (slug, word) = state_word(&dev, mine);
+                let ago = mine
+                    .and_then(|h| h.last_seen_epoch)
+                    .filter(|e| *e > 0 && dev.enabled != Some(false))
+                    .map(|e| format!(" \u{00b7} {}", super::cloud_weather::relative_ago(e)));
+                view! { <span class=format!("cloud-word cloud-word--{slug}")>{word}</span>{ago} }
+                    .into_any()
+            })
+        }
+    };
 
-    // The REAL config source id this card targets (never a kind-join): the
-    // `source:<id>` backlink stripped of its prefix, so Edit/toggle/Remove all
-    // address the exact config entry. None for a controller / HA device.
-    let source_id = dev
-        .source_id
-        .clone()
-        .or_else(|| dev.id.strip_prefix("source:").map(str::to_string));
-    // Any native, config-backed SOURCE (not just weather_gateway/weather_cloud:
-    // also the virtual mqtt/webhook/prometheus/influxdb/demo ingests and
-    // ha_passthrough) gets the on/off toggle + reference-safe Remove, so the one
-    // list can manage EVERY source kind. Controllers (controller:) + HA-imported
-    // devices are excluded from Remove.
-    let native_source =
-        dev.origin == "native" && dev.id.starts_with("source:") && source_id.is_some();
-    // A native weather source carries a config-backed enabled flag, so it gets a
-    // WORKING on/off toggle (a cloud source MUST; a local station may too). The
-    // toggle reflects `enabled != Some(false)`. HA-imported sources (enabled ==
-    // None) get no toggle. Remove is offered for every native source. A native
-    // controller gets the same switch: a turned-off controller is listed (it
-    // used to vanish) and this is how it comes back. Turning one on or off
-    // takes effect at the next restart; the save says so.
-    let native_controller = dev.origin == "native" && dev.id.starts_with("controller:");
-    let toggleable = (native_source || native_controller) && dev.enabled.is_some();
-    let removable = native_source;
-    let toggle_device_id = dev.id.clone();
-    let remove_source_id = source_id.clone();
-    let enabled_now = dev.enabled != Some(false);
-    // A soil-bearing source gets a "Manage probes" action into the sensors
-    // lens (bind to zone, remove probe, gateway health). Phase 2a delisted
-    // the standalone Sensors section (Devices is the single front door), so
-    // without this affordance the lens is reachable only by URL and the
-    // per-probe actions are undiscoverable.
+    let switch = (native && dev.enabled.is_some()).then(|| {
+        let id = dev.id.clone();
+        view! {
+            <Toggle
+                checked=RwSignal::new(dev.enabled != Some(false))
+                label=format!("Use {name}")
+                on_change=Callback::new(move |on| on_toggle.run((id.clone(), on)))
+            />
+        }
+    });
+    let edit = (native_source || native_controller).then(|| {
+        let id = dev.id.clone();
+        view! {
+            <Button
+                variant="secondary"
+                size="sm"
+                aria_label=format!("Edit {name}")
+                on_click=Callback::new(move |_| on_edit.run(id.clone()))
+            >
+                "Edit"
+            </Button>
+        }
+    });
+
+    // Soil probes are bound to a zone here, so each has a line of its own; every
+    // other reading (or zone) is named in one sentence.
+    let (probes, others): (Vec<_>, Vec<_>) = dev
+        .children
+        .iter()
+        .cloned()
+        .partition(|c| c.role.as_deref() == Some("soil") && !c.id.is_empty());
     let has_soil = dev
         .children
         .iter()
         .any(|c| c.role.as_deref() == Some("soil"));
-
-    // Map the device kind to its entity identity so the card carries the
-    // canonical stripe + badge (Source = brings data in, Controller = sends
-    // water out). The HA bridge isn't a source or controller, so it stays
-    // neutral. This is the page meant to teach the model -- it must wear it.
-    let entity_kind = match dev.kind.as_str() {
-        "weather_gateway" | "weather_cloud" => Some(EntityKind::Source),
-        "irrigation_controller" => Some(EntityKind::Controller),
-        _ => None,
+    let readings = if dev.children.is_empty() {
+        "No sensors or zones listed yet.".to_string()
+    } else {
+        others
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     };
+    let probe_rows = probes
+        .into_iter()
+        .map(|c| probe_row(c, config, on_bind_soil, on_remove_soil))
+        .collect_view();
 
-    // Soil probes are pulled OUT of the chip wall and rendered as managed
-    // rows (bind select + Remove) below: this card is where a probe is
-    // managed, not just displayed. Everything else stays a quiet chip.
-    let soil_children: Vec<(String, String)> = dev
-        .children
-        .iter()
-        .filter(|c| c.role.as_deref() == Some("soil") && !c.id.is_empty())
-        .map(|c| (c.id.clone(), c.label.clone()))
-        .collect();
-    // Cap the child-chip block (persona D: a Tempest lists ~13 sensor chips) so
-    // the expand stays scannable. Show at most CHILD_CAP chips, then a single
-    // "+N more" row that states the remainder rather than the wall of chips.
-    // Soil rows are never capped (a gateway carries at most 8 channels and each
-    // row is actionable).
-    const CHILD_CAP: usize = 8;
-    let plain_children: Vec<&DeviceChild> = dev
-        .children
-        .iter()
-        .filter(|c| c.role.as_deref() != Some("soil") || c.id.is_empty())
-        .collect();
-    let overflow = plain_children.len().saturating_sub(CHILD_CAP);
-    let child_rows: Vec<_> = plain_children
-        .iter()
-        .take(CHILD_CAP)
-        .map(|c| {
-            // Child readings are entity chips (the quiet category cue), so the
-            // source -> sensors and controller -> zones relationship is legible
-            // at a glance.
-            let (slug, meta) = if c.child_type == "zone" {
-                ("zone", "zone".to_string())
-            } else {
-                (
-                    "sensor",
-                    c.role.clone().unwrap_or_else(|| "sensor".to_string()),
-                )
-            };
-            view! {
-                <li class="device-child">
-                    <span class="device-child__label">{c.label.clone()}</span>
-                    <span class=format!("entity-badge entity-badge--{slug}")>{meta}</span>
-                </li>
-            }
-        })
-        .collect();
-    let overflow_row = (overflow > 0).then(|| {
+    let quiet_link = |label: &'static str| {
         view! {
-            <li class="device-child device-child-empty">{format!("+{overflow} more")}</li>
+            <Button variant="ghost" size="sm" href="/settings?section=sensors" aria_label=format!("{label}: {name}")>
+                {label}
+            </Button>
+        }
+    };
+    let probes_btn = has_soil.then(|| quiet_link("Manage probes"));
+    let flow_btn = native_controller.then(|| quiet_link("Flow meter"));
+    let remove_btn = source_id.clone().map(|id| {
+        view! {
+            <Button
+                variant="ghost"
+                size="sm"
+                aria_label=format!("Remove {name}")
+                on_click=Callback::new(move |_| on_remove.run(id.clone()))
+            >
+                "Remove"
+            </Button>
         }
     });
 
-    let details_empty = child_rows.is_empty() && soil_children.is_empty();
-    let is_ha = origin == "home_assistant";
-
     view! {
-        <li class="settings-card-list__item">
-            <SettingsCard
-                icon=icon
-                title=title
-                subtitle=subtitle
-                entity=entity_kind
-                editable=editable
-                details_are_key_values=false
-                badges=Box::new(move || {
-                    // STATUS BY EXCEPTION (persona F): the common, expected states
-                    // are silent. A native, online device carries NO badge (that is
-                    // the norm). We surface only the exceptions worth a glance:
-                    //   Offline   -> a real fault (danger)
-                    //   + HA      -> also mirrored into Home Assistant (accent)
-                    //   read-only -> managed in HA, nothing to do here (muted)
-                    // At most two pills ever show, down from up to five.
-                    let offline_badge = matches!(online, Some(false)).then(|| {
-                        view! { <SettingsBadge label="Offline".into() tone=BadgeTone::Danger/> }
-                    });
-                    let readonly_badge = (origin == "home_assistant").then(|| {
-                        view! { <SettingsBadge label="Managed in HA".into() tone=BadgeTone::Muted/> }
-                    });
-                    // The mirror marker only makes sense for a NATIVE device that is
-                    // ALSO in HA; an HA-origin device already reads "Managed in HA".
-                    let mirror_badge = (also_in_ha && origin != "home_assistant").then(|| {
-                        view! { <SettingsBadge label="+ HA".into() tone=BadgeTone::Accent/> }
-                    });
-                    // The calm status WORD for a weather source (the same one-word
-                    // vocabulary the cloud panel rows use), in its single semantic
-                    // color via `cloud-word--<slug>`. Only weather sources carry it.
-                    let status_word = status.as_ref().map(|(slug, word)| {
-                        view! {
-                            <span class=format!("cloud-word cloud-word--{slug}")>{word.clone()}</span>
-                        }
-                    });
-                    view! {
-                        {status_word}
-                        {offline_badge}
-                        {readonly_badge}
-                        {mirror_badge}
-                    }
-                    .into_any()
+        <li class="device-row">
+            <div class="device-row__id">
+                <span class="device-row__name">{name.clone()}</span>
+                <span class="device-row__kind">
+                    {kind}
+                    {(dev.also_in_ha && native).then_some(" \u{00b7} Also in Home Assistant")}
+                </span>
+            </div>
+            <span class="device-row__status">{state}</span>
+            <div class="device-row__control">{switch}{edit}</div>
+            <div class="device-row__more">
+                {(!readings.is_empty()).then(|| view! { <p class="device-row__readings">{readings}</p> })}
+                {source_id.clone().map(|id| view! {
+                    <RainResetLine source_id=id name=name.clone() config=config on_change=on_change_reset/>
+                })}
+                {source_id.map(|id| view! {
+                    <RainFallNotice source_id=id config=config fall=rain_fall/>
+                })}
+                {has_soil.then(|| view! { <ul class="device-row__probes">{probe_rows}</ul> })}
+                <div class="device-row__actions">{probes_btn}{flow_btn}{remove_btn}</div>
+            </div>
+        </li>
+    }
+}
+
+/// A soil probe under its device: the zone it is bound to, and Remove.
+fn probe_row(
+    probe: DeviceChild,
+    config: RwSignal<serde_json::Value>,
+    on_bind_soil: Callback<(String, String)>,
+    on_remove_soil: Callback<String>,
+) -> impl IntoView {
+    let label = probe.label;
+    let pid = probe.id;
+    let remove_pid = pid.clone();
+    let select = move || {
+        // (slug, name) of every zone, and the one that holds this probe.
+        let mut bound: Option<String> = None;
+        let zones: Vec<(String, String)> = config.with(|cfg| {
+            cfg.get("zones")
+                .and_then(|z| z.as_object())
+                .map(|zones| {
+                    zones
+                        .iter()
+                        .map(|(slug, z)| {
+                            if crate::config::soil::json_bindings(z)
+                                .iter()
+                                .any(|p| p.sensor_id == pid)
+                            {
+                                bound = Some(slug.clone());
+                            }
+                            let name = z.get("display_name").and_then(|v| v.as_str());
+                            (slug.clone(), name.unwrap_or(slug).to_string())
+                        })
+                        .collect()
                 })
-                details=Box::new(move || {
-                    if details_empty {
-                        view! { <p class="device-child-empty">"No sensors or zones listed yet."</p> }
-                            .into_any()
-                    } else {
-                        // Managed soil rows: label + reactive zone-bind select +
-                        // Remove. The select reads the live config signal so a
-                        // bind made anywhere updates here without a refetch.
-                        let soil_rows: Vec<_> = soil_children
-                            .iter()
-                            .map(|(id, label)| {
-                                let bind_pid = id.clone();
-                                let remove_pid = id.clone();
-                                let row_pid = id.clone();
-                                let label = label.clone();
-                                view! {
-                                    <li class="device-child device-child--soil">
-                                        <span class="device-child__label">{label}</span>
-                                        <span class="entity-badge entity-badge--sensor">"soil"</span>
-                                        {move || {
-                                            let cfg = config.get();
-                                            let pid = row_pid.clone();
-                                            // (slug, name) zone list + the zone currently holding this probe.
-                                            let mut bound: Option<String> = None;
-                                            let zones: Vec<(String, String)> = cfg
-                                                .get("zones")
-                                                .and_then(|z| z.as_object())
-                                                .map(|zs| {
-                                                    zs.iter()
-                                                        .map(|(slug, z)| {
-                                                            if crate::config::soil::json_bindings(z).iter().any(|p| p.sensor_id == pid)
-                                                            {
-                                                                bound = Some(slug.clone());
-                                                            }
-                                                            (
-                                                                slug.clone(),
-                                                                z.get("display_name")
-                                                                    .and_then(|v| v.as_str())
-                                                                    .unwrap_or(slug)
-                                                                    .to_string(),
-                                                            )
-                                                        })
-                                                        .collect()
-                                                })
-                                                .unwrap_or_default();
-                                            let sel_pid = bind_pid.clone();
-                                            view! {
-                                                <select
-                                                    class="device-soil__bind"
-                                                    aria-label="Bind probe to a zone"
-                                                    on:change=move |ev| {
-                                                        on_bind_soil.run((sel_pid.clone(), event_target_value(&ev)));
-                                                    }
-                                                >
-                                                    <option value="" selected=bound.is_none()>"Not bound"</option>
-                                                    {zones
-                                                        .into_iter()
-                                                        .map(|(slug, name)| {
-                                                            let is_bound = bound.as_deref() == Some(slug.as_str());
-                                                            view! {
-                                                                <option value=slug selected=is_bound>{name}</option>
-                                                            }
-                                                        })
-                                                        .collect_view()}
-                                                </select>
-                                            }
-                                        }}
-                                        <button
-                                            type="button"
-                                            class="soil-card__remove"
-                                            title="Remove this probe: clears its zone binding, and unregisters it on the gateway when the gateway login is set"
-                                            on:click=move |_| { on_remove_soil.run(remove_pid.clone()); }
-                                        >
-                                            "Remove"
-                                        </button>
-                                    </li>
-                                }
-                            })
-                            .collect();
-                        view! { <ul class="device-child-list">{soil_rows}{child_rows}{overflow_row}</ul> }.into_any()
-                    }
-                })
-                actions=Box::new(move || {
-                    // The on/off TOGGLE for a native weather source (a cloud source
-                    // MUST have one; a local station gets one too). Its `checked`
-                    // seeds from the current enabled state. Submit directly from
-                    // the user action, not an Effect owned by this transient card
-                    // view. Refetch-driven reseeding must never submit another PUT.
-                    let toggle = toggleable.then(|| {
-                        let checked = RwSignal::new(enabled_now);
-                        let sid = toggle_device_id.clone();
-                        view! {
-                            <Toggle
-                                checked=checked
-                                label=if enabled_now { "On".to_string() } else { "Off".to_string() }
-                                on_change=Callback::new(move |on| on_toggle.run((sid.clone(), on)))
-                            />
-                        }
-                    });
-                    // Into the sensors lens, only on a card that actually has
-                    // soil probes (a Tempest or a cloud source has nothing to
-                    // manage there). Same settings-shell URL pattern as the
-                    // /sensors page's "Manage all devices" button.
-                    let probes_btn = has_soil.then(|| {
-                        view! {
-                            <Button variant="ghost" href="/settings?section=sensors">"Manage probes"</Button>
-                        }
-                    });
-                    // A controller's flow meter lives in the same sensors lens.
-                    // Without this the lens was reachable only from a soil
-                    // source, so a controller-only install could not see it.
-                    let flow_btn = native_controller.then(|| {
-                        view! {
-                            <Button variant="ghost" href="/settings?section=sensors">"Flow meter"</Button>
-                        }
-                    });
-                    // Edit, for a native editable source/controller.
-                    let edit_btn = editable.then(|| {
-                        let id = edit_id.clone();
-                        view! {
-                            <Button variant="ghost" on_click=Callback::new(move |_| on_edit.run(id.clone()))>"Edit"</Button>
-                        }
-                    });
-                    // Remove, reference-safe (the host clears every reference before
-                    // the PUT). Offered for every native source.
-                    let remove_btn = removable.then(|| {
-                        let rid = remove_source_id.clone().unwrap_or_default();
-                        view! {
-                            <Button variant="ghost" on_click=Callback::new(move |_| on_remove.run(rid.clone()))>"Remove"</Button>
-                        }
-                    });
-                    // An HA-origin device is read-only (nothing to toggle/edit/remove).
-                    let ha_note = (is_ha && !editable && !removable).then(|| {
-                        view! { <span class="device-child-empty">"Managed in Home Assistant"</span> }
-                    });
-                    view! {
-                        {toggle}
-                        {probes_btn}
-                        {flow_btn}
-                        {edit_btn}
-                        {remove_btn}
-                        {ha_note}
-                    }
-                    .into_any()
-                })
-            />
+                .unwrap_or_default()
+        });
+        let pid = pid.clone();
+        view! {
+            <select
+                class="device-row__zone"
+                aria-label="Bind probe to a zone"
+                on:change=move |ev| on_bind_soil.run((pid.clone(), event_target_value(&ev)))
+            >
+                <option value="" selected=bound.is_none()>"Not bound"</option>
+                {zones
+                    .into_iter()
+                    .map(|(slug, name)| {
+                        let is_bound = bound.as_deref() == Some(slug.as_str());
+                        view! { <option value=slug selected=is_bound>{name}</option> }
+                    })
+                    .collect_view()}
+            </select>
+        }
+    };
+    view! {
+        <li>
+            <span class="device-row__probe">{label.clone()}</span>
+            {select}
+            <button
+                type="button"
+                class="soil-card__remove"
+                aria-label=format!("Remove probe {label}")
+                title="Remove this probe: clears its zone binding, and unregisters it on the gateway when the gateway login is set"
+                on:click=move |_| on_remove_soil.run(remove_pid.clone())
+            >
+                "Remove"
+            </button>
         </li>
     }
 }
@@ -1793,6 +1824,62 @@ mod tests {
             toggle_target("source:mqtt"),
             ("sources", "mqtt".to_string(), "Source")
         );
+    }
+
+    /// Every address of the page lands on a view, the old ones too.
+    #[test]
+    fn an_address_names_its_view() {
+        for (search, view) in [
+            ("", "devices"),
+            ("?section=devices", "devices"),
+            ("?section=devices&view=services", "services"),
+            ("view=priority", "priority"),
+            ("?section=data-sources", "priority"),
+            ("?section=data-sources&view=devices", "devices"),
+            ("?view=nonsense", "devices"),
+        ] {
+            assert_eq!(super::view_of(search), view, "{search}");
+        }
+    }
+
+    /// A weather service in use has its row under Weather services, unless
+    /// that row could not stand for it.
+    #[test]
+    fn a_source_is_shown_where_it_can_be_managed() {
+        let device = |id: &str, kind: &str| -> super::Device {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("source:{id}"), "kind": "weather_cloud", "name": id,
+                "origin": "native", "source_kind": kind, "enabled": true
+            }))
+            .unwrap()
+        };
+        let service = |kind: &str| {
+            serde_json::json!({
+                "kind": kind, "data_nature": "forecast", "real_time": "", "localization": "",
+                "watering_risk": "", "key_tier": "no_key", "emits_current_rain": true,
+                "pop_is_synthetic": false, "honesty_rank": 0
+            })
+        };
+        let services = ["nws", "open_meteo", "ambient_weather"].map(service);
+        let catalog: super::CloudCatalog =
+            serde_json::from_value(serde_json::json!({ "cloud_sources": services })).unwrap();
+        let all = [
+            device("nws", "nws"),
+            device("a", "open_meteo"),
+            device("b", "open_meteo"),
+            device("yard", "ambient_weather"),
+            device("gauge", "mqtt"),
+        ];
+        let shown: Vec<bool> = all
+            .iter()
+            .map(|d| super::shown_in_services(d, &all, &catalog))
+            .collect();
+        assert_eq!(shown, [true, false, false, false, false]);
+        assert!(!super::shown_in_services(
+            &all[0],
+            &all,
+            &Default::default()
+        ));
     }
 
     use super::{clear_source_id_refs, migrate_controller_id_refs, migrate_source_id_refs};

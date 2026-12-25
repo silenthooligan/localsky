@@ -212,7 +212,7 @@ for (const width of [320,1440]) test(`existing setup keeps its choices readable 
   await geometry(page);
   await expect(page.getByRole('button',{name:'Edit current setup',exact:true})).toBeEnabled();
   await expect(page.getByRole('button',{name:'Resume saved draft',exact:true})).toBeEnabled();
-  await page.getByText('Start from scratch',{exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Start from scratch',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Create blank draft',exact:true})).toBeEnabled();
   await geometry(page);
   const axe=await new AxeBuilder({page}).include('.setup-shell').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();

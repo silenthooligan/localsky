@@ -184,7 +184,6 @@
   margin: var(--space-3) 0;
   padding: 0.75rem 0.9rem;
   border-radius: var(--radius-md);
-  border-left: 3px solid var(--accent);
   background: color-mix(in oklab, var(--accent) 8%, transparent);
 }
 .welcome-card__decision-head {
@@ -195,17 +194,6 @@
 .welcome-card__why {
   margin-top: var(--space-2);
 }
-.welcome-card__why > summary {
-  cursor: pointer;
-  font-size: var(--text-body-sm);
-  font-weight: 600;
-  color: var(--accent);
-  list-style: none;
-}
-.welcome-card__why > summary::-webkit-details-marker { display: none; }
-.welcome-card__why > summary::before { content: "\25b8  "; }
-.welcome-card__why[open] > summary::before { content: "\25be  "; }
-.welcome-card__why .decision-explainer__checks { margin-top: var(--space-2); }
 .welcome-card__links { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-3); }
 .welcome-card__link { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); @include surface($background: (var(--elev-2)), $radius: (var(--radius-md)), $shadow: null);   color: var(--accent); text-decoration: none; transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease; }
 .welcome-card__link:hover { border-color: var(--accent); background: var(--elev-3); }
@@ -261,6 +249,29 @@
   background: color-mix(in oklab, var(--accent-danger) 12%, transparent);
   color: var(--accent-danger);
   border: 1px solid var(--accent-danger);
+}
+
+.rain-reset__title { margin: var(--space-3) 0 0; font-size: var(--text-body); color: var(--text-bright); }
+
+// A source's rain total fell in the middle of the day: what to do about it,
+// on that source's row.
+.rain-fall-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--accent-warn);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--accent-warn) 12%, transparent);
+
+  p {
+    flex: 1 1 18rem;
+    max-width: 65ch;
+    margin: 0;
+  }
 }
 
 // ---- Wizard info-step lists ----
@@ -339,7 +350,6 @@ html[data-readonly="true"] body::before {
   color: var(--text);
 }
 .source-status-age {
-  font-family: var(--font-mono);
   font-size: 0.82rem;
   color: var(--text-dim);
 }
@@ -405,7 +415,6 @@ html[data-readonly="true"] body::before {
   border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
   background: var(--glass-bg, rgba(15, 19, 28, 0.55));
   color: var(--text-dim);
-  font-family: var(--font-mono);
   font-size: 0.78rem;
   line-height: 1;
   cursor: pointer;
@@ -458,7 +467,6 @@ html[data-readonly="true"] body::before {
 
 .help-hint__doc-link {
   align-self: flex-start;
-  font-family: var(--font-mono);
   font-size: 0.74rem;
   letter-spacing: 0.04em;
   color: var(--accent);
@@ -471,13 +479,7 @@ html[data-readonly="true"] body::before {
 }
 
 .settings-form-error { color: var(--accent-danger); line-height: 1.5; }
-.forecast-tracks {
-  margin-top: 1.5rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--border);
-}
-.forecast-tracks__heading { display: flex; align-items: center; gap: .5rem; }
-.forecast-tracks__heading h3 { margin: 0; font-size: var(--text-body); }
+.forecast-tracks { min-width: 0; margin-top: var(--space-4); }
 .forecast-tracks__intro, .forecast-tracks__coverage {
   color: var(--text-dim); font-size: var(--text-caption); margin: .5rem 0 1rem;
 }
@@ -500,5 +502,4 @@ html[data-readonly="true"] body::before {
     width: 100%;
     min-width: 0;
   }
-  .cloud-weather:has(.forecast-tracks) { min-width: 0; max-width: 100%; }
 }

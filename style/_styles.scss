@@ -1,29 +1,29 @@
 // Visual style is independent of light/dark/auto. High contrast keeps its
 // accessibility palette; switching styles never changes chart meanings.
 @mixin slate-dark {
-  --bg-deep: #0b1220;
-  --bg-wash: #0b1220;
-  --bg-panel: #182637;
-  --bg-panel-soft: #24364a;
+  --bg-deep: #0f131a;
+  --bg-wash: #0f131a;
+  --bg-panel: #1b2128;
+  --bg-panel-soft: #242c35;
   --input-bg: var(--bg-deep);
   --input-bg-disabled: var(--bg-panel-soft);
-  --text: #e9f0f8;
-  --text-bright: #ffffff;
-  --text-soft: #d5e0ed;
-  --text-dim: #bacbdd;
-  --text-faint: #a9bdd1;
-  --border: #4c647f;
-  --border-strong: #829ab6;
-  --elev-3: #2b4058;
-  --elev-line: #415872;
+  --text: #e2e7ec;
+  --text-bright: #f3f3f3;
+  --text-soft: #d8e0e9;
+  --text-dim: #b3bfcc;
+  --text-faint: #93a0ae;
+  --border: #3c4652;
+  --border-strong: #707c89;
+  --elev-3: #2a323d;
+  --elev-line: #313a45;
   --elev-border: var(--border);
   --elev-border-strong: var(--border-strong);
-  --accent: #70c7ff;
-  --accent-text: #a2d9ff;
-  --accent-cool: #a2d9ff;
-  --accent-water: #70c7ff;
-  --accent-rain: #59dfc5;
-  --accent-good: #a5e58d;
+  --accent: #83bee6;
+  --accent-text: #abd2ed;
+  --accent-cool: #abd2ed;
+  --accent-water: #83bee6;
+  --accent-rain: #7ed9c5;
+  --accent-good: #b1e09f;
   --chart-pressure: #cbb2ff;
   --chart-et: #efb4ed;
   --chart-wind: #b4c5fa;
@@ -76,27 +76,27 @@
 // Preserve the pre-Field navy/blue identity, with the shared accessibility and
 // chart semantics. Classic never restores the old ambiguous graph colors.
 @mixin classic-dark {
-  --bg-deep: var(--brand-navy-900);
-  --bg-wash: var(--brand-navy-800);
-  --bg-panel: #11161f;
-  --bg-panel-soft: #1c2636;
-  --elev-3: #28354a;
-  --elev-line: #37465e;
-  --border: #4d5e79;
-  --border-strong: #8b9bb3;
+  --bg-deep: #0e121b;
+  --bg-wash: #18202d;
+  --bg-panel: #13161b;
+  --bg-panel-soft: #21262e;
+  --elev-3: #2e353f;
+  --elev-line: #3e4652;
+  --border: #3e4551;
+  --border-strong: #737b86;
   --elev-border: var(--border);
   --elev-border-strong: var(--border-strong);
-  --text: #e6ecf5;
-  --text-bright: #ffffff;
-  --text-soft: #c3cddf;
-  --text-dim: #b5c1d5;
-  --text-faint: #a9b6cc;
-  --accent: var(--brand-blue-300);
-  --accent-text: var(--brand-blue-200);
-  --accent-cool: var(--brand-blue-300);
-  --accent-water: var(--brand-blue-300);
-  --input-bg: #0b0f17;
-  --input-bg-disabled: #1c2636;
+  --text: #e2e6ed;
+  --text-bright: #f3f3f3;
+  --text-soft: #c6cdd9;
+  --text-dim: #b6becc;
+  --text-faint: #969fae;
+  --accent: #82bcf2;
+  --accent-text: #add1ef;
+  --accent-cool: #82bcf2;
+  --accent-water: #82bcf2;
+  --input-bg: #0d0f14;
+  --input-bg-disabled: #21262e;
   --grad-flow-cta: linear-gradient(135deg, var(--brand-blue-600), var(--brand-teal-600));
 }
 @mixin classic-light {
@@ -124,7 +124,7 @@
 
 .theme-upgrade {
   padding: var(--space-5); margin-bottom: var(--space-6);
-  border: 1px solid var(--elev-border); border-top: 4px solid var(--accent);
+  border: 1px solid var(--elev-border);
   border-radius: var(--radius-lg); background: var(--elev-1);
   h2 { margin: 0; font-size: var(--text-h2); color: var(--text-bright); }
   p { margin: var(--space-2) 0 var(--space-4); color: var(--text-dim); }
@@ -142,7 +142,7 @@
 }
 .theme-upgrade__swatch {
   grid-row: span 2; width: 44px; height: 44px; border: 1px solid var(--elev-border-strong); border-radius: 8px;
-  background: linear-gradient(135deg, #11161f 65%, #5fb4ff 65%);
+  background: linear-gradient(135deg, #0e121b 65%, #82bcf2 65%);
   &[data-preview="field"] { background: linear-gradient(135deg, #eeefe5 65%, #337437 65%); }
 }
 .theme-upgrade__footer {
@@ -167,16 +167,16 @@
   i:nth-child(2) { border-color: #006ba3; }
   i:nth-child(3) { border-color: #935212; }
   &[data-preview="slate"] {
-    background: #0b1220; color: #f3f7fc;
+    background: #0f131a; color: #e2e7ec;
     strong { font: 600 23px var(--font-sans); }
-    i { background: #24364a; border-color: #59dfc5; border-radius: 4px; }
-    i:nth-child(2) { border-color: #70c7ff; }
+    i { background: #242c35; border-color: #7ed9c5; border-radius: 4px; }
+    i:nth-child(2) { border-color: #83bee6; }
     i:nth-child(3) { border-color: #cbb2ff; }
   }
   &[data-preview="classic"] {
-    background: #11161f; color: #e6ecf5;
+    background: #0e121b; color: #e2e6ed;
     strong { font: 600 23px var(--font-sans); }
-    i { background: #1c2636; border-color: #5fb4ff; border-radius: 8px; }
+    i { background: #21262e; border-color: #82bcf2; border-radius: 8px; }
     i:nth-child(2) { border-color: #5bd1c5; }
   }
 }
@@ -205,8 +205,6 @@
   strong { color: var(--accent-text); }
   span { color: var(--text-dim); font-size: var(--text-small); }
 }
-.retention-details { margin: var(--space-4) 0; color: var(--text-dim); }
-.retention-details summary { cursor: pointer; color: var(--text); }
 .source-status-label { min-width: 0; overflow-wrap: anywhere; }
 .source-status-label small { display: block; margin-top: var(--space-1); color: var(--text-dim); font-size: var(--text-small); }
 .settings-overview__dot.is-waiting { background: var(--text-faint); }

@@ -14,7 +14,7 @@ Disable a device to keep its configuration while taking it out of use. Remove it
 
 ## Releasing Tempest for another application
 
-Open **Settings > Devices**, expand the Tempest source, and turn it off or use
+Open **Settings > Devices**, find the Tempest source, and turn it off or use
 **Remove**. Disabling keeps its configuration; removing also clears source
 selections and zone bindings that reference it. Neither action changes the hub.
 
@@ -36,8 +36,8 @@ without changing Docker networking or editing TOML.
 Soil probes are managed wherever you see them:
 
 - **Settings, Devices**: the gateway or source that carries soil probes lists
-  each probe on its card with a bind-to-zone selector and a **Remove** action
-  right there. The card also links to the full soil-probe manager.
+  each probe on its row with a bind-to-zone selector and a **Remove** action
+  right there. The row also links to the full soil-probe manager.
 - **Sensors** (the main sensors view): click a probe and its detail view
   carries a **Remove probe** action; the header's **Manage soil probes**
   button opens the full manager.

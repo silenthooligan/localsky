@@ -360,6 +360,54 @@ pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
     imp::format_hm(epoch_secs, tz_iana)
 }
 
+/// The minute after midnight a "HH:MM" text names (00:00 to 23:59). `None`
+/// for anything else, a missing leading zero included.
+pub fn hhmm_minute(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 5
+        || bytes[2] != b':'
+        || ![bytes[0], bytes[1], bytes[3], bytes[4]]
+            .iter()
+            .all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let hour = u32::from(bytes[0] - b'0') * 10 + u32::from(bytes[1] - b'0');
+    let minute = u32::from(bytes[3] - b'0') * 10 + u32::from(bytes[4] - b'0');
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+/// "HH:MM" for a minute after midnight: the spelling a config stores.
+pub fn minute_hhmm(minute: u32) -> String {
+    format!("{:02}:{:02}", minute / 60 % 24, minute % 60)
+}
+
+/// A minute after midnight in the viewer's clock: "09:00", or "9:00 AM".
+pub fn minute_label(minute: u32) -> String {
+    if !clock_12h() {
+        return minute_hhmm(minute);
+    }
+    let hour = minute / 60 % 24;
+    let half = if hour < 12 { "AM" } else { "PM" };
+    let twelve = (hour + 11) % 12 + 1;
+    format!("{twelve}:{:02} {half}", minute % 60)
+}
+
+/// The minute after local midnight `epoch_secs` falls on in `tz_iana`,
+/// whatever clock the viewer prefers.
+pub fn local_minute_of_day(epoch_secs: i64, tz_iana: &str) -> Option<u32> {
+    let twelve = clock_12h();
+    set_clock_12h(false);
+    let text = imp::format_hm(epoch_secs, tz_iana);
+    set_clock_12h(twelve);
+    // Some browsers write the first hour of the day as 24.
+    let text = match text.strip_prefix("24:") {
+        Some(rest) => format!("00:{rest}"),
+        None => text,
+    };
+    hhmm_minute(&text)
+}
+
 /// Short weekday name (e.g. "Mon") for `epoch_secs` in `tz_iana`. Calendar
 /// contexts only (strip / week column headers, where the row is unmistakably
 /// days): RUN DESCRIPTIONS must use `format_wday_full`, because "Sun" in
@@ -395,6 +443,26 @@ mod tests {
         assert_eq!(format_hm(EPOCH, "America/Los_Angeles"), "11:05");
         // A post-noon hour stays 24h (never "2:05 PM").
         assert_eq!(format_hm(EPOCH, "UTC"), "18:05");
+    }
+
+    #[test]
+    fn a_wall_clock_time_reads_and_writes() {
+        assert_eq!(hhmm_minute("00:00"), Some(0));
+        assert_eq!(hhmm_minute("09:05"), Some(545));
+        assert_eq!(hhmm_minute("23:59"), Some(1439));
+        for bad in ["", "9:00", "24:00", "09:60", "0900", "09:00 ", "ab:cd"] {
+            assert_eq!(hhmm_minute(bad), None, "{bad}");
+        }
+        assert_eq!(minute_hhmm(545), "09:05");
+        assert_eq!(local_minute_of_day(EPOCH, "America/New_York"), Some(845));
+        set_clock_12h(true);
+        assert_eq!(minute_label(0), "12:00 AM");
+        assert_eq!(minute_label(545), "9:05 AM");
+        assert_eq!(minute_label(12 * 60), "12:00 PM");
+        assert_eq!(local_minute_of_day(EPOCH, "America/New_York"), Some(845));
+        assert!(clock_12h(), "the viewer's preference is put back");
+        set_clock_12h(false);
+        assert_eq!(minute_label(545), "09:05");
     }
 
     #[test]

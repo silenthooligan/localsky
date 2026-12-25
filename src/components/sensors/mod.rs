@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
 use crate::components::sources_form::SourceEditorPanel;
-use crate::components::ui::{Button, ConfirmSheet, HelpHint};
+use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint};
 use crate::components::units_fmt::{
     fmt_distance_mi, fmt_pressure, fmt_rain_amount, fmt_rain_rate, fmt_temp_short, fmt_wind,
     temp_unit, temp_value, use_unit_prefs, UnitPrefs,
@@ -413,16 +413,14 @@ pub fn SensorsPage(
                 <p class="sensors-page__sub">
                     "Every sensor LocalSky can use, from both Home Assistant and its own native sources, with the live readings flowing from them. Soil moisture feeds the per-zone skip decision; weather feeds ET."
                 </p>
-                <details class="sensors-howto">
-                    <summary>"Where do sensors come from?"</summary>
-                    <div class="sensors-howto__body">
+                <Disclosure label="Where do sensors come from?" class="sensors-howto">
                         <p><strong>"It doesn't matter where a device lives."</strong>" LocalSky and Home Assistant mirror each other, so a sensor added in either place shows up in both. You don't add probes here one by one."</p>
                         <p><strong>"From Home Assistant:"</strong>" anything HA already sees, Ecowitt soil probes, a Tempest, any weather or moisture entity, is imported automatically and appears here and on the "<a href="/settings?section=devices">"Devices"</a>" page. Pair a new probe in its own app first (for Ecowitt that's the Ecowitt / WS View app); once HA sees it, it shows up with no per-probe setup. Assign soil probes to zones in the "<a href="/settings?section=zones">"zone editor"</a>"."</p>
                         <p><strong>"From LocalSky directly:"</strong>" add a source LocalSky reads itself, with \"Add a data source\" below. A receiver shows its readings here the moment they arrive. Discovered hardware is listed on the "<a href="/settings?section=devices">"Devices"</a>" page."</p>
-                    </div>
-                </details>
+                    </Disclosure>
                 <div class="sensors-page__actions">
-                    <Button variant="primary" icon="plus" on_click=Callback::new(move |_| nav_to.run(Sel::AddSource))>"Add a data source"</Button>
+                    <Button variant=Signal::derive(move || if matches!(selected.get(), Sel::AddSource | Sel::EditSource(_)) { "secondary" } else { "primary" }.to_string())
+                        icon="plus" on_click=Callback::new(move |_| nav_to.run(Sel::AddSource))>"Add a data source"</Button>
                     // One click into the settings SHELL (master-detail with the
                     // left section rail), not the bare /settings/devices route
                     // that drops the rail and reads as a different app.
@@ -441,9 +439,7 @@ pub fn SensorsPage(
             // pressure from a barometer-only gateway) so source priority is
             // self-explanatory rather than a mystery.
             <Show when=move || !conditions.get().is_empty()>
-                <details class="sensors-discovered" open=true>
-                    <summary>"Current conditions sources"</summary>
-                    <div class="sensors-discovered__body">
+                <Disclosure label="Current conditions sources" open=true class="sensors-discovered">
                         <p class="sensors-section__hint">
                             "Each reading is taken from its highest-priority source that provides it. "
                             "A partial source (e.g. a barometer-only gateway) contributes only its fields; "
@@ -455,15 +451,13 @@ pub fn SensorsPage(
                                 <span class="sensors-discovered__val">{c.source}</span>
                             </div>
                         }).collect_view()}
-                    </div>
-                </details>
+                    </Disclosure>
             </Show>
 
             // Everything Home Assistant exposes that LocalSky can use, so
             // nothing is invisible regardless of where it was onboarded.
-            <details class="sensors-discovered">
-                <summary>"Discovered from Home Assistant"</summary>
-                <div class="sensors-discovered__body">
+            <section class="sensors-discovered" aria-labelledby="sensors-ha-title">
+                <h2 id="sensors-ha-title" class="sensors-discovered__title">"Discovered from Home Assistant"</h2>
                     {move || {
                         let d = discovered.get();
                         let Some(obj) = d.as_object() else {
@@ -482,15 +476,14 @@ pub fn SensorsPage(
                             }).collect_view();
                             view! {
                                 <div class="sensors-discovered__group">
-                                    <h4 class="sensors-discovered__role">{role.clone()}" ("{count}")"</h4>
+                                    <h3 class="sensors-discovered__role">{role.clone()}" ("{count}")"</h3>
                                     {rows}
                                 </div>
                             }
                         }).collect_view().into_any()
                     }}
                     <p class="sensors-section__hint">"Soil sensors here are assignable to zones in the zone editor. Pair a new probe in its app and it appears here automatically."</p>
-                </div>
-            </details>
+                </section>
 
             <div class="sensors-shell">
                 <aside class="sensors-list" aria-label="Sensors">

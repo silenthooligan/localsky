@@ -9,9 +9,7 @@ import { test, expect } from "@playwright/test";
 // Two things the scan produces, and this spec checks both:
 //   1. the controller's zone_uuid_map, still filled and still read at
 //      dispatch as the fallback that keeps a pre-picker config watering;
-//   2. the bind table, which is what the user is actually shown now. The
-//      scan no longer forces the Advanced JSON fold open, so the fold is
-//      opened here by clicking it, the way a user would.
+//   2. the bind table, which is what the user is actually shown now.
 // Binding a zone through that table needs a SAVED controller, so the bind
 // half is covered separately (zone-bind.spec.ts); this spec stays on the
 // add-then-save path the issue described.
@@ -75,8 +73,10 @@ test("Rachio scan fills zone_uuid_map, saves, and persists across reload", async
 
   await page.goto("/settings?section=devices", { waitUntil: "networkidle" });
 
-  // Open the add form and pick the Rachio kind.
-  await page.getByRole("button", { name: "Controller", exact: true }).click();
+  // With no device yet the empty state is the way in: its link opens the same
+  // choices as the button does. Then pick the Rachio kind.
+  await page.getByRole("link", { name: "Add a device", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add a device" }).getByRole("button", { name: /^Controller/ }).click();
   await page.getByRole("radio", { name: "Rachio", exact: true }).click();
 
   // Identity + connection fields. The token is the single password input;
@@ -108,11 +108,10 @@ test("Rachio scan fills zone_uuid_map, saves, and persists across reload", async
   ).toBeVisible();
   await expect(page.getByText(/Save this controller first/)).toBeVisible();
 
-  // The map is still filled, in the fold, which the user opens themselves.
-  const fold = page.locator("details#controller-advanced-fold");
-  await expect(fold).not.toHaveAttribute("open", "");
-  await page.getByText("Advanced: raw config JSON").click();
-  const textarea = fold.locator("textarea");
+  // The map is still filled, on the form under its Advanced heading.
+  const advanced = page.locator("#controller-advanced");
+  await expect(advanced.getByRole("heading", { name: "Advanced", exact: true })).toBeVisible();
+  const textarea = advanced.locator("textarea");
   await expect(textarea).toBeVisible();
   await expect(textarea).toHaveValue(/zone_uuid_map/);
   await expect(textarea).toHaveValue(/"front_lawn": "1f00aa00-0000-4000-8000-000000000001"/);
@@ -137,11 +136,8 @@ test("Rachio scan fills zone_uuid_map, saves, and persists across reload", async
   // Reload: the page refetches the (captured) config; editing the entry
   // shows the persisted map in the Advanced JSON.
   await page.reload({ waitUntil: "networkidle" });
-  await page.getByRole("button", { name: /rachio_main/, expanded: false }).click();
-  await page.locator(".settings-card").filter({ hasText: "rachio_main" })
-    .getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByText("Advanced: raw config JSON").click();
-  const reopened = page.locator("#controller-advanced-fold textarea");
+  await page.getByRole("button", { name: "Edit rachio_main", exact: true }).click();
+  const reopened = page.locator("#controller-advanced textarea");
   await expect(reopened).toBeVisible();
   await expect(reopened).toHaveValue(/zone_uuid_map/);
   await expect(reopened).toHaveValue(/"garden": "1f00aa00-0000-4000-8000-000000000004"/);

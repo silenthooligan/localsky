@@ -64,17 +64,18 @@
 }
 .stop-all__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
-// The mono caps title used by the two control panels.
+// The small caps title of the two control panels.
 .override-panel__title,
 .stop-all-title {
   margin: 0;
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
   font-weight: 700;
   letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
   color: var(--text-faint);
 }
+// The emergency panel keeps its own look, its typeface included.
+.stop-all-title { font-family: var(--font-mono); }
 .stop-all--armed .stop-all-title { color: var(--accent-danger); }
 
 .stop-all-help {
@@ -98,10 +99,29 @@
 // extra needed (armed styling is gated on .stop-all--armed).
 
 .radar-time {
+  // The line names the frame's time, the provider when it is not the first
+  // choice, and says so while tiles are failing: it can be wider than a
+  // phone, or than the card in a two-column layout. It keeps its own width
+  // while that fits and wraps inside the row when it does not, so it never
+  // widens the page or leaves its card.
   flex: 0 0 auto;
-  white-space: nowrap;
+  max-width: 100%;
+  // Two lines are held for it from the start. It is empty until the frame
+  // list arrives and wraps when a notice joins it, and the page below must
+  // not move for either.
+  min-height: 2lh;
+  align-content: center;
   text-align: left;
   color: var(--accent);
+
+  // On a wide screen it takes the room beside the button and wraps there.
+  // Its length changes with every frame of the loop ("(now)", a forecast's
+  // lead time, a notice): a line that moved to a row of its own when it
+  // grew made the card change height once a loop.
+  @include desk {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }
 
 .radar-attr {
@@ -109,6 +129,14 @@
   color: var(--text-faint);
   text-decoration: none;
   &:hover { color: var(--text-dim); }
+
+  // A line of its own below the time on a wide screen, for the same
+  // reason: beside the time it was squeezed and released as that line
+  // changed length. A phone stacks the row already (style/_radar.scss).
+  @include desk {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
 }
 
 .leaflet-control-attribution {
@@ -126,7 +154,6 @@
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
-  font-family: var(--font-mono);
   font-size: 0.78rem;
   color: var(--text-faint);
   letter-spacing: 0.05em;

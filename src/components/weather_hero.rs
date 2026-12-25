@@ -208,24 +208,23 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     {move || snap.get().sky.map(|sky| {
                         let (label, explanation) = sky_evidence(&sky);
                         view! {
-                            <details class="hero-sky-evidence">
-                                <summary>{label}<span aria-hidden="true">" ⓘ"</span></summary>
+                            <crate::components::ui::Disclosure label=label class="hero-sky-evidence">
                                 <p>{explanation}</p>
-                            </details>
+                            </crate::components::ui::Disclosure>
                         }
                     })}
                     // Provenance: a subtle "via {source}" chip on the headline
-                    // reading, deep-linking to the per-field data-sources page so
+                    // reading, deep-linking to the Reading priority view of Devices so
                     // provenance surfaces at the point of consumption. Renders
                     // only once a source has claimed the reading (Show on empty).
                     <Show when=move || !provenance().is_empty()>
                         <a
                             class="hero-source"
-                            href="/settings?section=devices"
+                            href="/settings?section=devices&view=priority"
                             title="Temperature source"
                             style="display:inline-flex;align-items:center;gap:0.2em;font-size:0.7rem;\
                                    line-height:1;color:var(--text-dim);text-decoration:none;\
-                                   opacity:0.85;margin-top:0.15rem;"
+                                   margin-top:0.15rem;"
                         >
                             "Temperature via "{provenance}
                         </a>

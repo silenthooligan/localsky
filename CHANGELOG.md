@@ -2,6 +2,150 @@
 
 All notable changes to LocalSky are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- Settings, Notifications: **Send test notification** for ntfy and Slack. The
+  result appears below the button at once: what to look for, or what went wrong
+  and what to change, such as a refused access token or an untrusted
+  certificate. It uses the values in the form, saved or not, follows no redirect
+  and runs once at a time for each channel.
+- Settings, Notifications: an ntfy **access token** can be entered, replaced and
+  removed. Until now it could only be set in the configuration file, and running
+  setup again dropped it. In Settings, in setup and in a test, a saved token is
+  used only with the base URL it was saved with: after the URL changes, enter it
+  again for the new server. A configuration written through the API or the
+  Advanced raw editor keeps the saved token beside a changed URL unless you
+  replace or remove the token there.
+- `LOCALSKY_EXTRA_CA_CERTS`: trust your own certificate authority. Mount its
+  root certificate and name the file in this variable; LocalSky trusts it in
+  addition to the system's authorities for its HTTPS requests.
+- Feedback: **Include a settings summary**, off by default, adds the kinds of
+  devices and services in use, what is switched on and the state of the health
+  checks to the issue. The sheet shows the exact lines first, and they hold no
+  names, addresses, keys, coordinates or log text. **Download full diagnostics**
+  saves the diagnostics file, which no longer holds the ntfy topic, the sign-in
+  allow list or a login or key written into an address. The issue also names the
+  build.
+- API 2.7.0: `POST /api/v1/notifications/test`, `GET /api/v1/diagnostics/summary`,
+  `extra_ca_certs` in the diagnostics bundle, and `rain_today_suspect_epoch` in
+  the weather snapshot.
+- Radar: marks along the lower edge of the map show which frames of the loop
+  have loaded and which one is on screen.
+- Rain gauges that reset at a set time: a **Rain today** mapping on an MQTT,
+  webhook, REST poll or Home Assistant source has **Resets at**. Set it to
+  the gauge's own time, such as 09:00 in Australia, and LocalSky rebuilds the
+  calendar-day total from the gauge. It applies on save, without a restart.
+  Settings, Devices shows the time on the source's row, "Rain total resets at
+  midnight", with a **Change** button that opens the source at that setting.
+- Devices: when a source's rain total goes down in the middle of the day, its
+  row shows when, with a button that fills that time in, rounded down to the
+  quarter hour, as the reset time.
+
+### Changed
+
+- A calmer interface, with nothing moved out of reach. Feedback is the last
+  row of a page instead of a button floating over it. Panels share one plain
+  title, a chosen option is tinted, outlined and bold, and one filled button
+  marks a page's main action, also while a form or a list of results is open.
+  Words use the interface typeface, with monospace kept for figures, times and
+  identifiers. A colored bar along a card's edge now always marks a state: a
+  watering decision, a reading's status, a warning, or the item you chose.
+- Settings, Devices is three views, and the address keeps the one you chose.
+  **Your devices** lists your sources and controllers as rows with their state,
+  the age of their last report, the on/off switch and **Edit**, all visible
+  without opening anything. **Weather services** shows every provider, grouped
+  into Set up, Free in your region, Needs a key and Other regions; "Show more
+  providers" is gone. **Reading priority** holds the forecast source and the
+  order of sources for each reading. Old links land on the right view.
+- A source's and a controller's raw configuration is on its form under
+  **Advanced**. While a source you edit has unsaved changes, **Save changes** and
+  **Discard** stay at the bottom of the window.
+- Settings, Radar is two lists of switches. **When the map opens** comes
+  first and lists only the sources the map offers, so no setting there does
+  nothing; **Radar sources** offers Recommended or Custom. The status card, the
+  coverage tags and the cloud of layer pills are gone.
+- Settings, Notifications shows every channel's settings on the page: this
+  device first, then push, ntfy, Slack, Home Assistant over MQTT and the daily
+  outlook, each with its state beside its title. **Save changes** and
+  **Discard** appear at the bottom of the window as soon as something is
+  unsaved, and cover both this device's choices and the shared channels, which
+  had a Save each. If one of the two cannot be saved, the bar says which and why.
+  A LocalSky login that a password manager fills into the broker or ntfy fields
+  unasked is not taken for a change.
+- Sections that open look and work the same on every page: a full row that says
+  what is inside, with a chevron that turns. They hold only explanations,
+  evidence and past days. What used to be shut inside one is now on the page:
+  the Advanced cards on Settings, Home Assistant; the example rules in the Rule
+  Lab; the example expressions in the Simulator; setup's **Start from
+  scratch**; and the Edit and Remove buttons of a settings card.
+- The zone form's advanced settings are on the page under **Advanced** instead
+  of inside a section that opens.
+- Dark themes are calmer: the same hues with about half the color strength on
+  surfaces and lines, slightly deeper surfaces and a softer accent, in Field
+  Green, Slate and Classic Blue. Text contrast stays at AA or better. Light
+  and High contrast are as before.
+- Map answers are kept in LocalSky's database. After a restart the forecast
+  precipitation, wind and storm layers show what was fetched before, while it is
+  still good, without asking again; the NWS grid and station lookups are kept
+  for 30 days and the update check for its day. Forecast precipitation and wind
+  that are due for a refresh show at once and refresh behind the map, and when
+  the weather service does not answer they stay for up to 2 hours after they
+  were fetched. Only forecast steps still ahead and the wind of the current hour
+  are served. Storm positions are never served from an answer older than 10
+  minutes. Backups leave these answers out.
+- History opens faster: the run log and the daily log draw the newest 14 days
+  and add 14 more as you come near the end, instead of drawing years of days at
+  once. The last line says how much is shown, with **Older days** beside it.
+  Search, the month list and Print cover the whole range as before, Download
+  CSV is unchanged, and Back returns to the day you left. With the keyboard you
+  reach **Older days** right after the days shown.
+- `/metrics` has `localsky_upstream_cache_total`, by kind and result: how often
+  a kept answer was used and how often the outside service was asked.
+
+### Fixed
+
+- Weather: the page below the radar map no longer moves down by a line when the
+  radar's time appears. Two lines are held for it from the start.
+- Radar: the rain picture is drawn over the base map again. The base map, which
+  has had a layer of its own since 0.9.3, was painted on top of the radar frames
+  and the regional radar imagery: the layer was switched on, its frames loaded,
+  and no radar rain was seen, except for a moment during a zoom. Wind, alerts,
+  markers and the optional precipitation forecast were not affected.
+- Radar: where the weather model has no value for a point of the map, the
+  precipitation forecast and the wind layer show a gap instead of "no rain" or
+  "calm", and the line under the map says that part of the view has no data. In
+  `/api/v1/radar/precip` and `/api/v1/radar/windgrid` such a point is `null`.
+- Radar: the animated radar no longer goes blank after a few zooms where
+  RainViewer is the animated source, as it is in Australia. LocalSky asked the
+  source for every frame of the loop on every pan and zoom, passed its request
+  limit, and the source then refused every tile with nothing on screen to say
+  so. The map now uses larger tiles (a quarter of the requests), keeps the frame
+  on screen with the map and brings the rest of the loop back as the limit
+  allows. When a source does refuse tiles, the line under the map says so and
+  LocalSky retries by itself.
+- Radar: the row under the map keeps its height while the loop plays. The
+  time line grows and shrinks with every frame, and on a wide screen the source
+  credit was squeezed beside it into more or fewer lines, so the card changed
+  height once a loop. The credit now has a line of its own under the time.
+- Rain from a gauge that resets at 09:00 was counted on two days: the total
+  from before midnight stood as the new day's rain, and rain after the reset
+  did not show until it passed the old figure. With a reset time set, each
+  day gets its own rain.
+- The log line for a rain total that went down says what to check, without
+  stray spaces.
+- The demo and dry-run notices no longer cover the brand once a page scrolls,
+  and their text is readable in Light. The restart notice stays below them and
+  below the phone's top bar, and a side panel's title starts below them.
+- Schedules and restrictions: a chosen day is marked. The day buttons had no
+  style, so a chosen day looked like the others.
+- On a phone, a long notice wraps inside the screen, the radar's map credit
+  ends before the zoom buttons, **Set location** in Setup stays on one line, and
+  an empty restrictions list shows its whole hint. Home Assistant's entity
+  names wrap inside their card. On a narrow phone the two
+  rain readings stack instead of being cut off.
+
 ## [1.1.3] - 2026-11-20
 
 ### Fixed

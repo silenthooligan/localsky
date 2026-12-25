@@ -97,8 +97,8 @@ docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
     && test "$(fc-match -f "%{family}" "DejaVu Sans Mono")" = "DejaVu Sans Mono" \
     && npm ci --no-audit --no-fund >/dev/null \
     && npx playwright test fresh-install.spec.ts --reporter=list --retries=0 --forbid-only \
-    && npx playwright test axe.spec.ts editor-drawer.spec.ts intent-safety.spec.ts forecast-tracks.spec.ts rachio-scan.spec.ts zone-bind.spec.ts soil-probes.spec.ts --reporter=list --retries=0 --forbid-only \
-    && BASE_URL="$DEMO_BASE_URL" npx playwright test smoke.spec.ts radar.spec.ts demo.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts stable-ux.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts --reporter=list --retries=0 --forbid-only --update-snapshots=none' >/dev/null
+    && npx playwright test axe.spec.ts editor-drawer.spec.ts intent-safety.spec.ts forecast-tracks.spec.ts rachio-scan.spec.ts zone-bind.spec.ts soil-probes.spec.ts rain-reset.spec.ts --reporter=list --retries=0 --forbid-only \
+    && BASE_URL="$DEMO_BASE_URL" npx playwright test smoke.spec.ts radar.spec.ts demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts stable-ux.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts calm.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts --reporter=list --retries=0 --forbid-only --update-snapshots=none' >/dev/null
 for f in package.json package-lock.json playwright.config.ts "$E2E_DIR"/*.spec.ts; do
   case "$f" in /*) src="$f" ;; *) src="$E2E_DIR/$f" ;; esac
   docker cp "$src" "$PW:/e2e/$(basename "$src")"

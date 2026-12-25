@@ -122,6 +122,7 @@ pub fn build(
         source_reachable: sources.reachable.clone(),
         source_last_seen: Some(sources.last_seen.clone()),
         push: Some(stores.push.clone()),
+        history: history.clone().filter(|_| !storage.demo_mode),
     };
     // Built once and cloned into every route that answers health.
     let health = api::health::HealthState {
@@ -177,7 +178,7 @@ pub fn build(
 
     let updates = crate::updates::Updates::new();
     if cfg.map(|c| c.updates.check_enabled).unwrap_or(false) {
-        crate::updates::spawn(&updates);
+        crate::updates::spawn(&updates, storage.upstream_cache());
     }
 
     let app = Router::new()
@@ -223,6 +224,11 @@ pub fn build(
         crate::push::router(crate::push::api::PushState {
             history_conn: history.clone(),
         }),
+    );
+    let app = mount_both(
+        app,
+        "/notifications",
+        api::notifications::router(cfg_store.clone()),
     );
     let app = mount_both(app, "/location", api::location::router(cfg_store.clone()));
     let app = mount_both(app, "/system", api::system::router(history.clone()));
@@ -280,11 +286,17 @@ pub fn build(
         // after the /api/v1 split, so there is no legacy alias to honor).
         .nest(
             "/api/v1/radar",
-            api::windgrid::router(api::windgrid::WindGridState::new(Some(cfg_store.clone())))
-                .merge(api::tropical::router(api::tropical::TropicalState::new()))
-                .merge(api::precip::router(api::precip::PrecipState::new(Some(
-                    cfg_store.clone(),
-                )))),
+            api::windgrid::router(api::windgrid::WindGridState::new(
+                Some(cfg_store.clone()),
+                storage.upstream_cache(),
+            ))
+            .merge(api::tropical::router(api::tropical::TropicalState::new(
+                storage.upstream_cache(),
+            )))
+            .merge(api::precip::router(api::precip::PrecipState::new(
+                Some(cfg_store.clone()),
+                storage.upstream_cache(),
+            ))),
         )
         .nest(
             "/api/v1/backup",

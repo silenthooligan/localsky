@@ -1,8 +1,15 @@
 // SettingsRadar. Operator surface for ui.radar in /data/localsky.toml:
-// which imagery providers the Live Radar map offers, and which layers
-// start visible for browsers with no stored per-browser preference.
+// which layers are on when the Live Radar map opens (for browsers with no
+// stored per-browser preference), and which radar sources the map offers.
 // Round-trips through /api/config like every other settings page; the
 // map rebuilds its overlay menu from the new lists on the next load.
+//
+// The page is two lists built from the shared switch. "When the map opens"
+// comes first because it is what an owner comes to change, and it lists only
+// the sources the map offers, so there is no setting that does nothing.
+// The map animates one source at a time: public/radar.js plays the first
+// offered source of the animated kind and keeps a second one as its backup
+// feed, with no layer of its own. So only the first one gets a switch here.
 //
 // Provider selection is Auto-vs-Custom:
 //   Auto   = ui.radar.providers stays empty and the catalog's
@@ -20,15 +27,16 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
-use crate::components::settings_ui::{
-    BadgeTone, SettingsBadge, SettingsLoadError, SettingsResult, StatusHero,
-};
-use crate::components::ui::{Button, HelpHint, Panel, SkeletonRows};
+use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
+use crate::components::ui::{Button, HelpHint, Panel, SegmentedControl, SkeletonRows};
 
 #[component]
 pub fn SettingsRadar() -> impl IntoView {
     // false = Auto (providers list empty), true = Custom (explicit menu).
     let custom = RwSignal::new(false);
+    // The same choice as text, for the segmented control ("auto" or
+    // "custom"). `custom` stays what the rest of the page reads.
+    let mode = RwSignal::new("auto".to_string());
     // Custom-mode provider menu. Seeded from the config list, or from
     // the recommended set when the config says Auto, so flipping the
     // pill to Custom starts from what Auto resolves to instead of zero.
@@ -64,7 +72,9 @@ pub fn SettingsRadar() -> impl IntoView {
                         lat.set(d.lat);
                         lon.set(d.lon);
                         has_radar_source.set(d.has_radar_source);
-                        custom.set(!d.providers.is_empty());
+                        let custom_now = !d.providers.is_empty();
+                        custom.set(custom_now);
+                        mode.set(if custom_now { "custom" } else { "auto" }.to_string());
                         enabled.set(if d.providers.is_empty() {
                             recommended_ids(d.lat, d.lon)
                         } else {
@@ -80,15 +90,15 @@ pub fn SettingsRadar() -> impl IntoView {
         });
     }
 
-    let flip_mode = move |_| {
-        let to_custom = !custom.get();
+    let on_mode = Callback::new(move |next: String| {
+        let to_custom = next == "custom";
         custom.set(to_custom);
-        // Entering Custom with an empty menu seeds from the Auto set so
+        // Entering Custom with an empty menu seeds from the recommended set so
         // the user edits the recommendation instead of a blank list.
-        if to_custom && enabled.get().is_empty() {
-            enabled.set(recommended_ids(lat.get(), lon.get()));
+        if to_custom && enabled.get_untracked().is_empty() {
+            enabled.set(recommended_ids(lat.get_untracked(), lon.get_untracked()));
         }
-    };
+    });
 
     // An empty Custom menu would round-trip as Auto (empty = Auto in
     // the schema), silently undoing the user's mode choice. Gate Save.
@@ -149,94 +159,81 @@ pub fn SettingsRadar() -> impl IntoView {
         }
     };
 
-    // Read-only rows for Auto mode: what the region resolves to.
-    let auto_rows = move || {
+    // The sources the map offers right now: the chosen list in Custom, the
+    // catalog's picks for the station in Recommended.
+    let offered = move || {
+        if custom.get() {
+            enabled.get()
+        } else {
+            recommended_ids(lat.get(), lon.get())
+        }
+    };
+
+    // "When the map opens": one switch per offered source and per overlay.
+    let start_sources = move || {
+        let offered = offered();
+        // A second animated source is the first one's backup and has no layer.
+        let backups: Vec<String> = animated_ids()
+            .into_iter()
+            .filter(|id| offered.contains(id))
+            .skip(1)
+            .collect();
+        provider_rows()
+            .into_iter()
+            .filter(|(id, ..)| offered.contains(id) && !backups.contains(id))
+            .map(|(id, label, ..)| {
+                view! { <li>{list_switch("start", defaults, id, label, String::new())}</li> }
+            })
+            .collect_view()
+    };
+    // Reactive on lat/lon: the tropical overlay's label localizes once the
+    // configured station loads.
+    let start_overlays = move || {
+        feature_rows(lat.get(), lon.get())
+            .into_iter()
+            .map(|(id, label)| {
+                view! { <li>{list_switch("start", defaults, id, label, String::new())}</li> }
+            })
+            .collect_view()
+    };
+
+    // "Radar sources", Recommended: what the station's location resolves to,
+    // as plain rows without a control.
+    let recommended_rows = move || {
         let rec = recommended_ids(lat.get(), lon.get());
         provider_rows()
             .into_iter()
             .filter(|(id, ..)| rec.contains(id))
             .map(|(_, label, coverage, attribution)| {
                 view! {
-                    <li class="radar-settings__row">
-                        <div class="radar-settings__row-text">
-                            <span class="radar-settings__row-label">{label}</span>
-                            <span class="radar-settings__row-meta">{attribution}</span>
-                        </div>
-                        <div class="radar-settings__row-aside">
-                            <SettingsBadge label=coverage tone=BadgeTone::Accent/>
-                        </div>
+                    <li class="radar-settings__source">
+                        <span class="radar-settings__source-name">{label}</span>
+                        <span class="radar-settings__source-meta">
+                            {source_meta(&coverage, &attribution)}
+                        </span>
                     </li>
                 }
             })
             .collect_view()
     };
 
-    // Editable rows for Custom mode: every catalog provider with an
-    // On/Off pill, plus a Recommended badge on the Auto picks so the
-    // user can see what they are diverging from.
-    let custom_rows = move || {
+    // "Radar sources", Custom: every catalog source with a switch, in two
+    // groups: the ones recommended for the station, then the rest. Any source
+    // is allowed anywhere; the quiet line says where it has coverage.
+    let custom_rows = move |want_recommended: bool| {
         let rec = recommended_ids(lat.get(), lon.get());
         provider_rows()
             .into_iter()
+            .filter(|(id, ..)| rec.contains(id) == want_recommended)
             .map(|(id, label, coverage, attribution)| {
-                let recommended = rec.contains(&id);
-                let on_id = id.clone();
-                let is_on = Signal::derive(move || enabled.get().contains(&on_id));
-                let toggle = move |_| {
-                    enabled.update(|v| {
-                        if let Some(pos) = v.iter().position(|e| *e == id) {
-                            v.remove(pos);
-                        } else {
-                            v.push(id.clone());
-                        }
-                    });
-                };
-                view! {
-                    <li class="radar-settings__row">
-                        <div class="radar-settings__row-text">
-                            <span class="radar-settings__row-label">{label}</span>
-                            <span class="radar-settings__row-meta">{attribution}</span>
-                        </div>
-                        <div class="radar-settings__row-aside">
-                            {recommended.then(|| view! {
-                                <SettingsBadge label="Recommended".to_string() tone=BadgeTone::Good/>
-                            })}
-                            <SettingsBadge label=coverage tone=BadgeTone::Muted/>
-                            <button
-                                type="button"
-                                class="toggle-pill"
-                                role="switch"
-                                aria-checked=move || if is_on.get() { "true" } else { "false" }
-                                on:click=toggle
-                            >
-                                <span class="toggle-pill__opt toggle-pill__opt--on" class:is-active=move || is_on.get()>"On"</span>
-                                <span class="toggle-pill__opt toggle-pill__opt--off" class:is-active=move || !is_on.get()>"Off"</span>
-                            </button>
-                        </div>
-                    </li>
-                }
+                let meta = source_meta(&coverage, &attribution);
+                view! { <li>{list_switch("offer", enabled, id, label, meta)}</li> }
             })
             .collect_view()
     };
-
-    // Status hero (Auto vs Custom), matching the other integration pages.
-    let hero_chip = move || {
-        if custom.get() {
-            "Custom".to_string()
-        } else {
-            "Auto".to_string()
-        }
-    };
-    let hero_meaning = move || {
-        if custom.get() {
-            let n = enabled.get().len();
-            format!(
-                "Custom menu: {n} provider{} you picked.",
-                if n == 1 { "" } else { "s" }
-            )
-        } else {
-            "Auto: imagery providers are chosen for your region. Switch to Custom below to pick your own.".to_string()
-        }
+    let has_other = move || {
+        let rec = recommended_ids(lat.get(), lon.get());
+        provider_rows().iter().any(|(id, ..)| !rec.contains(id))
     };
 
     view! {
@@ -245,10 +242,7 @@ pub fn SettingsRadar() -> impl IntoView {
                 <a class="settings-page__back" href="/settings">"← Settings"</a>
                 <h1 class="settings-page__title">"Radar"<HelpHint topic="radar"/></h1>
                 <p class="settings-page__subtitle">
-                    "Choose which imagery providers the Live Radar map offers "
-                    "and which layers start visible. Stored in /data/localsky.toml "
-                    "under ui.radar. Per-browser layer toggles made on the map "
-                    "itself still win over the defaults set here."
+                    "Which layers are on when the map opens, and which radar sources it offers."
                 </p>
             </header>
 
@@ -259,14 +253,6 @@ pub fn SettingsRadar() -> impl IntoView {
                 when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
-
-            <StatusHero
-                icon="sources"
-                title="Radar"
-                ok=Signal::derive(|| true)
-                chip=Signal::derive(hero_chip)
-                meaning=Signal::derive(hero_meaning)
-            />
 
             // Radar imagery comes from a radar-capable weather source: an
             // enabled Open-Meteo source with "Provide radar" on, which is the
@@ -286,91 +272,71 @@ pub fn SettingsRadar() -> impl IntoView {
                 </p>
             </Show>
 
-            <p class="settings-page__subtitle">
-                "The radar imagery comes from a radar-capable weather source: "
-                "Open-Meteo with radar turned on, which is the default. The "
-                "imagery providers menu below picks which radar overlay layers "
-                "the map offers (such as RainViewer and regional reflectivity); "
-                "the default layers picker chooses which start visible."
-            </p>
+            <Panel title="When the map opens".to_string()>
+                <p class="radar-settings__hint">
+                    "These layers are on when the map opens. A layer someone "
+                    "switches on the map itself stays their choice in that browser."
+                </p>
+                <h3 class="radar-settings__group-title" id="radar-start-sources">"Radar layers"</h3>
+                <Show
+                    when=move || !offered().is_empty()
+                    fallback=|| view! {
+                        <p class="radar-settings__hint">
+                            "No radar source is switched on under Radar sources."
+                        </p>
+                    }
+                >
+                    <ul class="radar-settings__list" aria-labelledby="radar-start-sources">
+                        {start_sources}
+                    </ul>
+                </Show>
+                <h3 class="radar-settings__group-title" id="radar-start-overlays">"Overlays"</h3>
+                <ul class="radar-settings__list" aria-labelledby="radar-start-overlays">
+                    {start_overlays}
+                </ul>
+            </Panel>
 
-            <Panel title="Imagery providers".to_string() help_topic="radar">
+            <Panel title="Radar sources".to_string() help_topic="radar">
                 <div class="radar-settings__mode">
-                    <span class="radar-settings__mode-label">"Provider menu"</span>
-                    <button
-                        type="button"
-                        class="toggle-pill"
-                        role="switch"
-                        aria-label="Use a custom provider menu instead of the regional recommendation"
-                        aria-checked=move || if custom.get() { "true" } else { "false" }
-                        on:click=flip_mode
-                    >
-                        <span class="toggle-pill__opt" class:is-active=move || !custom.get()>"Auto"</span>
-                        <span class="toggle-pill__opt" class:is-active=move || custom.get()>"Custom"</span>
-                    </button>
+                    <SegmentedControl
+                        value=mode
+                        options=vec![
+                            ("auto".into(), "Recommended".into()),
+                            ("custom".into(), "Custom".into()),
+                        ]
+                        aria_label="Which radar sources the map offers".to_string()
+                        on_change=on_mode
+                    />
                 </div>
 
                 {move || if custom.get() {
                     view! {
                         <p class="radar-settings__hint">
-                            "Exactly these providers, anywhere on Earth. The "
-                            "coverage label says where a source actually renders "
-                            "tiles, but nothing stops you from enabling an "
-                            "out-of-region provider to compare."
+                            "The map offers the sources you switch on."
                         </p>
-                        <ul class="radar-settings__rows">{custom_rows()}</ul>
+                        <h3 class="radar-settings__group-title">"Recommended for your location"</h3>
+                        <ul class="radar-settings__list">{custom_rows(true)}</ul>
+                        <Show when=has_other>
+                            <h3 class="radar-settings__group-title">"Other sources"</h3>
+                            <ul class="radar-settings__list">{move || custom_rows(false)}</ul>
+                        </Show>
                     }
                     .into_any()
                 } else {
                     view! {
                         <p class="radar-settings__hint">
-                            {move || format!(
-                                "Auto follows the station location ({:.2}, {:.2}): \
-                                 global composites always, regional sources when \
-                                 the station sits inside their coverage. Today \
-                                 that resolves to:",
-                                lat.get(),
-                                lon.get(),
-                            )}
+                            "The map offers the sources that cover your location."
                         </p>
-                        <ul class="radar-settings__rows">{auto_rows()}</ul>
+                        <ul class="radar-settings__list">{recommended_rows()}</ul>
                     }
                     .into_any()
                 }}
 
                 <Show when=move || custom.get() && enabled.get().is_empty()>
                     <p class="setup-result setup-result--err" role="alert">
-                        "Enable at least one provider to save a Custom menu."
+                        "Switch on at least one source to save a custom list."
                     </p>
                 </Show>
-            </Panel>
-
-            <Panel title="Default layers".to_string()>
-                <p class="radar-settings__hint">
-                    "Layers that start visible for browsers with no stored map "
-                    "preference. A default for a provider missing from the menu "
-                    "above is ignored, so leaving extras lit is harmless."
-                </p>
-                <div class="radar-settings__group">
-                    <h3 class="radar-settings__group-title">"Providers"</h3>
-                    <div class="radar-settings__chips">
-                        {provider_rows()
-                            .into_iter()
-                            .map(|(id, label, ..)| layer_chip(defaults, id, label))
-                            .collect_view()}
-                    </div>
-                </div>
-                <div class="radar-settings__group">
-                    <h3 class="radar-settings__group-title">"Feature overlays"</h3>
-                    // Reactive on lat/lon: the tropical chip's label
-                    // localizes once the configured station loads.
-                    <div class="radar-settings__chips">
-                        {move || feature_rows(lat.get(), lon.get())
-                            .into_iter()
-                            .map(|(id, label)| layer_chip(defaults, id, label))
-                            .collect_view()}
-                    </div>
-                </div>
             </Panel>
 
             <div class="settings-actions">
@@ -393,30 +359,57 @@ pub fn SettingsRadar() -> impl IntoView {
     }
 }
 
-/// One default-visibility chip. Toggles `id` in and out of the
-/// default-layers draft; lit means the layer starts visible.
-fn layer_chip(defaults: RwSignal<Vec<String>>, id: String, label: String) -> impl IntoView {
+/// One row of a list: a name, an optional quiet second line, and the shared
+/// switch. The switch puts `id` in `list` or takes it out. The markup is
+/// `ui::Toggle`'s, which wants one bool signal per switch; these rows are
+/// views of a list instead.
+fn list_switch(
+    scope: &'static str,
+    list: RwSignal<Vec<String>>,
+    id: String,
+    label: String,
+    meta: String,
+) -> impl IntoView {
+    let dom_id = format!("radar-{scope}-{id}");
     let on_id = id.clone();
-    let is_on = Signal::derive(move || defaults.get().contains(&on_id));
+    let is_on = Signal::derive(move || list.get().contains(&on_id));
+    let meta_line =
+        (!meta.is_empty()).then(move || view! { <span class="ui-toggle__helptext">{meta}</span> });
     view! {
-        <button
-            type="button"
-            class="radar-settings__chip"
-            class:is-on=move || is_on.get()
-            aria-pressed=move || if is_on.get() { "true" } else { "false" }
-            on:click=move |_| {
-                defaults.update(|v| {
-                    if let Some(pos) = v.iter().position(|e| *e == id) {
-                        v.remove(pos);
-                    } else {
-                        v.push(id.clone());
-                    }
-                });
-            }
-        >
-            {label}
-        </button>
+        <div class="ui-toggle">
+            <label for=dom_id.clone() class="ui-toggle__label-block">
+                <div class="ui-toggle__label-text">
+                    <span class="ui-toggle__label">{label}</span>
+                    {meta_line}
+                </div>
+            </label>
+            <button
+                id=dom_id
+                type="button"
+                role="switch"
+                aria-checked=move || if is_on.get() { "true" } else { "false" }
+                class="ui-toggle__switch"
+                class:ui-toggle__switch--on=move || is_on.get()
+                on:click=move |_| {
+                    list.update(|v| {
+                        if let Some(pos) = v.iter().position(|e| *e == id) {
+                            v.remove(pos);
+                        } else {
+                            v.push(id.clone());
+                        }
+                    });
+                }
+            >
+                <span class="ui-toggle__thumb"></span>
+            </button>
+        </div>
     }
+}
+
+/// The quiet line under a source's name: where it has coverage, then whose
+/// data it is.
+fn source_meta(coverage: &str, attribution: &str) -> String {
+    format!("{coverage} · {attribution}")
 }
 
 // ---- Catalog access -----------------------------------------------------
@@ -447,6 +440,16 @@ fn feature_rows(lat: f64, lon: f64) -> Vec<(String, String)> {
     crate::radar_catalog::features(lat, lon)
         .into_iter()
         .map(|f| (f.id.to_string(), f.label))
+        .collect()
+}
+
+/// Ids of the sources the map can animate, catalog order. The map plays the
+/// first one it is offered and keeps the next as a backup feed.
+fn animated_ids() -> Vec<String> {
+    crate::radar_catalog::providers()
+        .iter()
+        .filter(|p| p.kind == crate::radar_catalog::ProviderKind::Rainviewer)
+        .map(|p| p.id.to_string())
         .collect()
 }
 

@@ -98,11 +98,9 @@ async fn restart(
             // Give the 202 below time to flush before the Supervisor tears us
             // down mid-response.
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            let client = reqwest::Client::new();
-            let resp = client
+            let resp = crate::net::client(std::time::Duration::from_secs(10))
                 .post("http://supervisor/addons/self/restart")
                 .bearer_auth(&token)
-                .timeout(std::time::Duration::from_secs(10))
                 .send()
                 .await;
             match resp {

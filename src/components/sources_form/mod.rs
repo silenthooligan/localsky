@@ -6,11 +6,12 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{Button, FormField, Panel};
+use crate::components::ui::{Button, FormField, Panel, SaveBar};
 use crate::docs::doc_url;
 
 pub mod field_map_forms;
 pub mod field_schema;
+pub mod rain_reset;
 pub mod soil_forms;
 pub use field_map_forms::{
     DeviceFieldMapEditor, HaFieldMapEditor, WeatherFieldMapEditor, WEATHER_FIELD_OPTIONS,
@@ -625,6 +626,11 @@ pub fn SourceEditorPanel(
     /// bouncing off a server 422.
     #[prop(optional)]
     sibling_ids: Vec<String>,
+    /// The entry as it is stored, when `existing` is one. The form is long, so
+    /// Save then follows it in the shared bar while it differs from this. It
+    /// can differ from the start: a rain notice opens it with a time filled in.
+    #[prop(default = None)]
+    saved: Option<serde_json::Value>,
 ) -> impl IntoView {
     // "edit" = the seed carries a real id (lock the id field). A seed with no
     // id but a kind/config (e.g. "adopt this discovered gateway") is a
@@ -697,7 +703,7 @@ pub fn SourceEditorPanel(
     }
 
     let sibling_ids_for_save = sibling_ids.clone();
-    let on_save = move |_| {
+    let on_save = Callback::new(move |_: ()| {
         // The id we will store. If the user never edited the ID field, keep the
         // stored id VERBATIM (do not full-normalize a legacy non-slug id, which
         // would look like a rename the user never asked for). Only when they
@@ -735,6 +741,10 @@ pub fn SourceEditorPanel(
             "kind": kind.get(),
             "config": cfg_value,
         });
+        if let Some(problem) = rain_reset::reset_time_problem(&payload) {
+            error.set(problem);
+            return;
+        }
         // On a RENAME carry the old id so the caller replaces the right slot,
         // migrates every reference (per-reading picks, forecast source, zone soil
         // bindings), and resolves the entry's redacted secrets from the old id.
@@ -742,7 +752,57 @@ pub fn SourceEditorPanel(
             payload["old_id"] = serde_json::Value::String(original_id.clone());
         }
         on_commit.run(payload);
-    };
+    });
+
+    let save_bar = saved.map(|saved| {
+        let stored = StoredValue::new(saved);
+        let draft = move || {
+            // Text that does not parse differs from any stored entry.
+            let config = serde_json::from_str::<serde_json::Value>(&config_text.get()).ok();
+            (id.get(), priority.get(), enabled.get(), config)
+        };
+        let as_stored = move || {
+            stored.with_value(|s| {
+                (
+                    s["id"].as_str().unwrap_or("").to_string(),
+                    s["priority"].as_i64().unwrap_or(50) as i32,
+                    s["enabled"].as_bool().unwrap_or(true),
+                    s.get("config").cloned(),
+                )
+            })
+        };
+        let unsaved = Memo::new(move |_| draft() != as_stored());
+        let edits = RwSignal::new(0u32);
+        Effect::new(move |_| {
+            let _ = draft();
+            edits.update(|n| *n += 1);
+        });
+        let on_discard = Callback::new(move |_: ()| {
+            let (stored_id, stored_priority, stored_enabled, config) = as_stored();
+            id.set(stored_id);
+            id_touched.set(false);
+            priority.set(stored_priority);
+            enabled.set(stored_enabled);
+            // The labeled fields follow this text.
+            config_text.set(
+                config
+                    .and_then(|c| serde_json::to_string_pretty(&c).ok())
+                    .unwrap_or_else(|| "{}".into()),
+            );
+            error.set(String::new());
+        });
+        view! {
+            <SaveBar
+                visible=unsaved
+                saving=Signal::derive(|| false)
+                edits=edits
+                problem=error
+                on_save=on_save
+                on_discard=on_discard
+            />
+        }
+    });
+    let has_bar = save_bar.is_some();
 
     view! {
         <div class="source-editor">
@@ -882,7 +942,7 @@ pub fn SourceEditorPanel(
             <Panel title="Behavior".to_string()>
                 <FormField
                     label="Default rank (advanced)".to_string()
-                    helptext="Rarely needed. Drag the chain under 'Which source provides each reading' instead; this only seeds the starting order for readings you have not reordered.".to_string()
+                    helptext="Rarely needed. Drag the source under Devices, Reading priority instead; this only seeds the starting order for readings you have not reordered.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <input
@@ -915,15 +975,9 @@ pub fn SourceEditorPanel(
                 </FormField>
             </Panel>
 
-            // ADVANCED: the raw config JSON escape hatch, demoted into a fold so
-            // the labeled fields above read as the obvious primary editor. Still
-            // two-way synced, so unusual keys + power users are covered.
-            <details class="settings-section-fold">
-                <summary class="settings-section-fold__summary">
-                    "Advanced: raw config JSON"
-                    <span class="settings-section-fold__hint">"the labeled fields above are the primary editor"</span>
-                </summary>
-                <div class="settings-section-fold__body">
+            // The raw config JSON, below the labeled fields it is synced with, for
+            // keys they do not cover.
+            <Panel title="Advanced">
                     <FormField
                         label="Config (JSON)".to_string()
                         helptext="For keys the form above has no field for. It stays in sync both ways.".to_string()
@@ -936,22 +990,25 @@ pub fn SourceEditorPanel(
                             on:input=move |ev| config_text.set(event_target_value(&ev))
                         ></textarea>
                     </FormField>
-                </div>
-            </details>
+            </Panel>
 
+            // With the bar, what stopped a save is said beside its Save.
             {move || {
                 let e = error.get();
-                (!e.is_empty()).then(|| view! { <p class="source-editor__error">{e}</p> })
+                (!has_bar && !e.is_empty()).then(|| view! { <p class="source-editor__error">{e}</p> })
             }}
 
             <div class="settings-form-actions">
                 <Button variant="ghost" on_click=Callback::new(move |_| on_cancel.run(()))>
                     "Cancel"
                 </Button>
-                <Button variant="primary" on_click=Callback::new(on_save)>
-                    {if editing { "Save changes" } else { "Add source" }}
-                </Button>
+                {(!has_bar).then(|| view! {
+                    <Button variant="primary" on_click=Callback::new(move |_| on_save.run(()))>
+                        {if editing { "Save changes" } else { "Add source" }}
+                    </Button>
+                })}
             </div>
+            {save_bar}
         </div>
     }
 }

@@ -41,7 +41,7 @@ those systems' logs. LocalSky does not install its own upgrades.
 | `LS_HTTP_REJECTED` | upstream rejected the request | Check the reported status against the provider API contract. |
 | `LS_NET_TIMEOUT` | request deadline expired | Check source availability and latency from the LocalSky host. |
 | `LS_NET_CONNECT` | connection to the source failed | Check DNS, routing, port and TLS trust from the LocalSky host; use the OS error kind/code when present. |
-| `LS_TLS_CERTIFICATE` | source TLS certificate validation failed | Use the certificate reason to fix the certificate chain, validity or hostname. Keep certificate verification enabled. |
+| `LS_TLS_CERTIFICATE` | source TLS certificate validation failed | Use the certificate reason to fix the certificate chain, validity or hostname. Keep certificate verification enabled. For `unknown_issuer` from a server with a certificate from your own authority, see [Your own certificate authority](notifications.md#your-own-certificate-authority). |
 | `LS_TLS_PROTOCOL` | TLS negotiation with the source failed | Check the source HTTPS port and TLS configuration; use the reported TLS reason. |
 | `LS_NET_REQUEST` | HTTP request could not be sent | Check the configured API address and credential header format. |
 | `LS_NET_BODY` | response body transfer failed | Check for interrupted or malformed HTTP responses in source/proxy logs. |
@@ -66,6 +66,7 @@ those systems' logs. LocalSky does not install its own upgrades.
 | `LS_PROVIDER_OFFLINE` | provider is unavailable | Check the provider connection and its last recorded transport failure. |
 | `LS_LLM_MODEL_UNAVAILABLE` | requested language model is unavailable | Check the configured model name and the provider's installed model list. |
 | `LS_CONFIG_MISSING` | configuration file was not found | Check the data mount and complete setup if this is a new installation. |
+| `LS_CONFIG_EXTRA_CA` | extra certificate authorities file cannot be used | Check that `LOCALSKY_EXTRA_CA_CERTS` names a readable, mounted PEM file with certificates only, then restart LocalSky. The system's trusted roots stay in use. |
 | `LS_CONFIG_SCHEMA` | configuration schema is not supported by this binary | Check the reported schema versions and use a compatible LocalSky release before restoring or loading this configuration. |
 | `LS_CONFIG_SNAPSHOT_MISSING` | requested configuration snapshot was not found | Refresh the available snapshots and select an existing version. |
 | `LS_TOML_PARSE` | configuration contains invalid TOML or an incompatible value | Check the reported byte offset and field against the configuration schema; do not share secrets from the file. |

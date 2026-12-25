@@ -222,7 +222,7 @@ pub fn ControllersStep() -> impl IntoView {
                 }.into_any()
             } else {
                 view! {
-                    <Button variant="primary" on_click=Callback::new(move |_| adding.set(true))>"+ Add a controller"</Button>
+                    <Button variant="secondary" on_click=Callback::new(move |_| adding.set(true))>"+ Add a controller"</Button>
                 }.into_any()
             }}
 
@@ -233,6 +233,7 @@ pub fn ControllersStep() -> impl IntoView {
             <SetupFooter
                 prev=prev_step_href("controllers")
                 next=next_step_href("controllers")
+                editing=adding
             />
         </div>
     }
@@ -551,7 +552,7 @@ fn WizardControllerRow(
             <div class="setup-scan">
                 <p class="setup-scan__title">"Zones found on this controller"</p>
                 {rows}
-                <Button variant="primary" on_click=Callback::new(on_import.clone())>
+                <Button variant="secondary" on_click=Callback::new(on_import.clone())>
                     {move || format!("Import {} zone{}", n_selected(), if n_selected() == 1 { "" } else { "s" })}
                 </Button>
             </div>

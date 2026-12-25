@@ -17,6 +17,10 @@ async fn main() -> anyhow::Result<()> {
     use std::future::IntoFuture;
 
     let logging = boot::logging::init();
+    // Read the operator's certificate authorities now, so a file that cannot
+    // be used is reported at the start of the log and not at the first
+    // outbound request.
+    localsky::net::extra_ca::current();
     let storage = boot::storage::open()
         .map_err(|e| localsky::diagnostics::from_anyhow(&e, "startup storage and recovery"))?;
     let config = boot::config::load(&storage)

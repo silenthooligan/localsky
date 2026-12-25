@@ -1,6 +1,6 @@
 # LocalSky guide
 
-Service 1.1.3; API 2.6.0.
+Service 1.2.0; API 2.7.0.
 
 
 ---
@@ -10,7 +10,7 @@ Source: https://localsky.io/docs/introduction.html
 # The LocalSky guide
 
 <div class="ls-doc-hero">
-<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.1.3</p>
+<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.0</p>
 <p class="ls-doc-tagline">Know your weather.<br><em>Understand your watering.</em></p>
 <p>LocalSky brings weather, soil conditions, and irrigation into one app on your own hardware. See what happened today, what is planned next, and why.</p>
 <a class="ls-doc-primary" href="getting-started.html">Install LocalSky →</a>
@@ -517,7 +517,7 @@ Source: https://localsky.io/docs/verdict-strip.html
 
 # The week ahead
 
-The Irrigation outlook shows how the current plan develops over the coming days. Select a day or **View zones** to open its zone details.
+The Irrigation outlook shows how the current plan develops over the coming days. Select a day to open its zone details.
 
 ## Read a day
 
@@ -552,6 +552,8 @@ History separates delivered watering from the decisions that scheduled or held i
 ## Run log
 
 Choose a date range or month, then search by zone or reason. **All Months** includes the available history across months.
+
+The newest 14 days are drawn first, and 14 more each time you come near the end of the list. The last line says how much is shown, such as "Showing 28 of 445 days", beside **Older days**, which does the same by hand. The Daily log works the same way. Search, the month list and **Print** always cover the whole range; your browser's own find-in-page sees only the days drawn so far.
 
 Watering sessions are grouped by their start date in your installation's timezone. Expand a session to see its cycle-and-soak segments and original records. Automatic and manual runs retain their sources.
 
@@ -608,6 +610,8 @@ Choose which channels should receive run, decision, and device alerts in **Setti
 
 Three channels deliver them: **Web Push** to a subscribed browser or the installed app, **ntfy** to any topic on any ntfy server, and **Slack** through an incoming webhook. Enable any or all under Settings, then Notifications; the wizard asks for the ntfy and Slack URLs on a new install. The Home Assistant MQTT block on the same page is a different feature, the discovery publisher for entities and sensor states; see the [HACS integration](hacs.md) page. The dashboard-only nudges (a tuning report is ready, a run cap was raised) go to Web Push alone.
 
+The page has two parts. **This device** holds the choices for the phone or browser you are using. **The whole installation** holds the channels everyone shares: push, ntfy, Slack, Home Assistant over MQTT, and the daily outlook for ntfy and Slack. As soon as something is unsaved in either part, **Save changes** and **Discard** appear at the bottom of the window, and they cover the whole page. If one part cannot be saved, the bar stays and says which part and why; the other part is saved.
+
 ## Device choices and quiet hours
 
 Open **Settings > Notifications** in each phone or browser and select **Connect this device**. Choices are saved on your LocalSky server for that subscription, so they apply while the PWA is closed and survive server restarts. Reconnecting an existing subscription keeps its choices. Disconnecting removes that subscription; use **Notifications on this device** to pause delivery and retain your preferences.
@@ -638,11 +642,45 @@ Conditions must clear before another alert, with at least one hour between alert
 
 Each device gets at most one outlook per local day. This limit survives restarts and forecast changes. LocalSky skips a missed 15-minute delivery window rather than sending an old outlook later. Zone plans may change before watering starts.
 
-**Server and shared channels > Shared channel outlook** separately controls the optional summary for ntfy and Slack. PWA preferences and quiet hours do not change those channels.
+**Daily outlook for ntfy and Slack**, under **The whole installation** on the same page, separately controls the optional summary for those two channels. PWA preferences and quiet hours do not change those channels.
 
 ## ntfy and Slack
 
-ntfy wants a server (the public `https://ntfy.sh` or your own) and a topic; an access token is optional. LocalSky posts one message per event with the headline as the title. Slack wants an incoming webhook URL; LocalSky posts the headline in bold and the detail on the next line. A sink that fails is logged and never blocks the others. Email delivery is not supported.
+ntfy wants a server (the public `https://ntfy.sh` or your own) and a topic. Set an **access token** only if your server asks for one. A saved token is never shown again: type a new one to replace it, or select **Remove token** and save. LocalSky posts one message per event with the headline as the title. Slack wants an incoming webhook URL; LocalSky posts the headline in bold and the detail on the next line. A sink that fails is logged and never blocks the others. Email delivery is not supported.
+
+### Send a test notification
+
+Open **Settings > Notifications** and select **Send test notification** under **ntfy** or **Slack**. LocalSky sends one message, titled **LocalSky test**, with the values in the form. You do not need to save first, and the test saves nothing. The result appears below the button: what to look for, or what went wrong and what to change.
+
+A test sends to servers on your network and on the LocalSky host as well as on the internet. It does not send to link-local, unspecified, multicast or broadcast addresses or to the metadata addresses of Alibaba Cloud, AWS and Google Cloud, and it does not follow a redirect: if the server answers with one, the result names the address to enter instead. Only one test per channel runs at a time; a second one is told to wait.
+
+The saved access token belongs to the saved base URL. If you change the address, a test does not send the token and **Save changes** removes it, so enter it again for the new server. The same happens in the setup wizard when you leave the step with another address. Changing only the topic keeps the token.
+
+This holds for the Settings form, the setup wizard and the test only. If you change the base URL in the raw configuration editor (**Settings > Advanced**) or through the API and leave the token as `***redacted***`, LocalSky keeps the saved token and sends it to the new server with the next notification. Enter the new server's token there in the same change, or remove the token.
+
+A code such as `LS_HTTP_401` below a failed test is a diagnostic code; [Connection error codes](source-errors.md) explains each one. For ntfy and Slack messages that fail later, during normal use, check the container logs.
+
+### Your own certificate authority
+
+If your ntfy server, or another server LocalSky reads over HTTPS, uses a certificate from an authority you run yourself, LocalSky does not trust it at first, and a test answers `LS_TLS_CERTIFICATE (unknown_issuer)`. Give LocalSky the authority's root certificate:
+
+1. Save the root certificate as a PEM file, for example `my-ca.pem`. The file may hold several certificates. Leave private keys out: LocalSky refuses a file that contains one.
+2. Mount the file and name its path inside the container in `LOCALSKY_EXTRA_CA_CERTS`:
+
+    ```yaml
+    environment:
+      - LOCALSKY_EXTRA_CA_CERTS=/certs/my-ca.pem
+    volumes:
+      - ./my-ca.pem:/certs/my-ca.pem:ro
+    ```
+
+3. Recreate the container (`docker compose up -d`), then send the test again.
+
+LocalSky reads the file once, at startup, and trusts these authorities in addition to the system's own, for its HTTPS requests. MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use the file. The app runs as uid 10001, which must be able to read the file. If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The diagnostics bundle shows the path and the number of certificates, never their contents.
+
+If the file is loaded and the server is still not trusted, the failed test names the file and the number of certificates in it. Check that the file holds the authority that issued the server's certificate, and that the server sends its intermediate certificates along with its own.
+
+A self-signed server certificate is not an authority and is usually still refused when added this way. Issue the server a certificate from your own authority, with the server's name or address in it.
 
 ## Web Push
 
@@ -650,7 +688,7 @@ Subscribe each browser or installed web app that should receive notifications. D
 
 Web Push needs a VAPID keypair so the push service can verify that notifications are signed by your LocalSky instance. The keypair is generated once and reused for the life of the deployment.
 
-If the page says setup is needed, enable Web Push in **Setup** to generate the server keypair. Under **Settings > Notifications > Server and shared channels**, **Send push alerts** enables or pauses server delivery without removing keys. Then **Connect this device** on each phone or browser and allow notifications when asked. Runtime readiness includes keys supplied through environment variables.
+If the page says setup is needed, enable Web Push in **Setup** to generate the server keypair. In **Settings > Notifications**, **Send push alerts** under **Push to phones and browsers** enables or pauses server delivery without removing keys. Then **Connect this device** on each phone or browser and allow notifications when asked. Runtime readiness includes keys supplied through environment variables.
 
 Watering notifications offer **Stop watering** on supported browsers. This stops the current run and cancels the remaining Quick Run queue. An ordinary tap opens the app. If the alert is old, the connection is lost, or sign-in has expired, LocalSky reports that Stop was not confirmed and opens the watering controls. The phone must be able to reach your instance; a notification is not an offline remote control.
 
@@ -828,11 +866,17 @@ Source: https://localsky.io/docs/devices.html
 
 # Device setup
 
-**Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. The Sensors page shows discovered channels and their latest readings.
+**Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. It has three views:
+
+- **Your devices**: your own weather sources and controllers. Each row shows its state and the age of its last report, with its on/off switch, **Edit**, and what else you can do with it.
+- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#forecast-tracks) are at the end.
+- **Reading priority**: which source provides each reading, and which provides the forecast. [Reading sources](sources.md).
+
+The Sensors page shows discovered channels and their latest readings.
 
 ## Add a device
 
-1. Choose **Add a device** and the relevant type.
+1. On **Your devices**, choose **Add a device**, then **Weather source**, **Controller**, or **Scan the network**.
 2. Enter its address or provider credentials.
 3. Use the available connection test or discovery action.
 4. Save, then check its status and latest readings.
@@ -846,13 +890,15 @@ A weather source may supply current observations, forecasts, or both. Add your s
 
 A connected source can be on standby because another source is preferred. That is different from a failed connection.
 
+A rain gauge that starts its daily total over at a set time, such as 09:00, needs that time on its **Rain today** mapping. [Gauges that reset at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
+
 ## Controllers
 
 A controller connects LocalSky to valves. Supported scanners can import controller zones or offer bindings for existing LocalSky zones.
 
 Check the controller station for every zone. Display names can differ; LocalSky needs the correct underlying station or entity ID.
 
-A controller that is switched off stays on its card with an On/Off switch, and the zone editor marks it "(off)". Zones bound to it do not water until it is switched on. The change takes effect after a restart.
+A controller that is switched off keeps its row and its on/off switch, and the zone editor marks it "(off)". Zones bound to it do not water until it is switched on. The change takes effect after a restart.
 
 [Controller guide](controllers.md)
 
@@ -952,7 +998,7 @@ Source: https://localsky.io/docs/sources.html
 
 # Choose reading sources
 
-Open **Settings → Devices → Which source provides each reading** to choose where temperature, wind, rain, and other readings come from.
+Open **Settings → Devices → Reading priority** to choose where temperature, wind, rain, and other readings come from.
 
 A source can be useful for one field and unsuitable for another. For example, a nearby measured wind observation and a modeled wind estimate are different kinds of evidence.
 
@@ -989,6 +1035,26 @@ Match the sensor's measurement interval to its mapping. A preceding-minute rainf
 
 Forecast rain remains expected rain. It is not added to the observed rainfall history.
 
+### A gauge that resets at a set time
+
+LocalSky counts rain by calendar day, from midnight to midnight. Some gauges start their daily total over at another time, such as 09:00, the convention in Australia. Tell LocalSky the time and it rebuilds the calendar-day total from the gauge:
+
+1. Open **Settings → Devices**. Under **Your devices**, the source's row says when its total resets, for example "Rain total resets at midnight". The line is there for MQTT, HTTP webhook, REST poll, and Home Assistant sources that have a mapping for **Rain today**.
+2. Choose **Change** beside it. The source opens at **Daily rain total**; set **Resets at** to **Another time**.
+3. Enter the **Reset time** on this installation's clock, for example `09:00`, and save.
+
+The time applies at once, without a restart. LocalSky works out today's rain again from the readings it has stored since yesterday, and does the same after a restart. Days already recorded keep their totals, and if today's total was too high before the change, the recorded total for today stays at that figure.
+
+If a gauge's total goes down in the middle of the day and no reset time explains it, LocalSky keeps the higher total, and the source's row shows the time of the fall with a button that fills in that time, rounded down to the quarter hour. Nothing changes until you save.
+
+Good to know:
+
+- Report often. LocalSky can only place rain on the right side of midnight, or of the reset, to within one report. After a gap, the rain counts on the day the gauge comes back. If the gauge was silent all of yesterday and comes back before today's reset, its total is not counted, because LocalSky cannot tell which day that rain fell on. With an evening reset, most of that total can be today's rain. If the gauge comes back within 10 minutes after today's reset, after more than a day of silence, its first total counts only once it rises further. In these cases LocalSky counts too little rain, so a watering may run that could have been skipped.
+- Set the time to the minute the gauge really resets by LocalSky's clock. If the gauge resets at 08:55, enter `08:55`, also when the button filled in `08:45`. A gauge that resets up to 10 minutes later than the set time is counted right. A gauge that resets before it can have the rain of those minutes counted twice after a dry day, and a watering may be skipped that was needed.
+- A gauge that does not follow daylight saving needs its reset time changed twice a year, and the notice on its row is the sign. Until you correct it, a reset time that is wrong by more than 10 minutes can count rain twice: at the first rise after the set time, LocalSky can add the gauge's whole running total again, yesterday's rain included.
+- If the gauge shows exactly the same total before and after its reset, LocalSky counts it as no new rain.
+- A reset time does not turn rain per minute into a daily total. LocalSky keeps such a value from adding up, and the total stops at the wettest minute.
+
 ## Soil readings
 
 Soil probes bind to individual zones. Configure them in the zone editor rather than a global weather chain. [Soil probes](soil-sensors.md).
@@ -1006,7 +1072,7 @@ LocalSky combines enabled forecast providers into the forecast used by the app a
 
 ## Choose the main forecast
 
-Open **Settings > Devices** and the forecast selection under **Which source provides each reading**. Automatic selection keeps available fallback providers in play. Choosing a preferred provider makes it the first choice; another eligible source can supply data when it is unavailable.
+Open **Settings > Devices > Reading priority** and choose the **Forecast provider**. Automatic selection keeps available fallback providers in play. Choosing a preferred provider makes it the first choice; another eligible source can supply data when it is unavailable.
 
 Fallback requires usable data. If every source is stale or missing, LocalSky cannot manufacture a current forecast. Automatic watering holds when required forecast evidence is incomplete.
 
@@ -1014,7 +1080,7 @@ Bias correction learns from available local observations over time. It can adjus
 
 ## Extra forecast models
 
-Under **Settings > Devices > Cloud weather**, add an **Extra forecast model**. Use a short ID and choose a model covering your location. Up to four tracks can be configured.
+Under **Settings > Devices > Weather services**, add an **Extra forecast model**. Use a short ID and choose a model covering your location. Up to four tracks can be configured.
 
 Tracks refresh about every 30 minutes and retain their last successful data across restarts. A failed refresh leaves the original age visible. Changes take effect within about 15 seconds.
 
@@ -1557,7 +1623,7 @@ Disable a device to keep its configuration while taking it out of use. Remove it
 
 ## Releasing Tempest for another application
 
-Open **Settings > Devices**, expand the Tempest source, and turn it off or use
+Open **Settings > Devices**, find the Tempest source, and turn it off or use
 **Remove**. Disabling keeps its configuration; removing also clears source
 selections and zone bindings that reference it. Neither action changes the hub.
 
@@ -1579,8 +1645,8 @@ without changing Docker networking or editing TOML.
 Soil probes are managed wherever you see them:
 
 - **Settings, Devices**: the gateway or source that carries soil probes lists
-  each probe on its card with a bind-to-zone selector and a **Remove** action
-  right there. The card also links to the full soil-probe manager.
+  each probe on its row with a bind-to-zone selector and a **Remove** action
+  right there. The row also links to the full soil-probe manager.
 - **Sensors** (the main sensors view): click a probe and its detail view
   carries a **Remove probe** action; the header's **Manage soil probes**
   button opens the full manager.
@@ -1685,9 +1751,21 @@ Recent radar frames represent observations or estimates of precipitation. Frames
 
 Map imagery is not a yard rain gauge. Use the source-aware readings and recorded history when investigating an irrigation decision.
 
+## The radar loop
+
+The animation plays the frames that have loaded. The marks along the lower edge of the map show the loop, one mark per frame: a mark grows once its frame has loaded, the tallest mark is the frame on screen, and a dashed mark is a forecast frame.
+
+Radar sources limit how many map tiles one connection may request in a short time. LocalSky stays inside that limit. After you pan or zoom, the frame on screen follows the map at once and the rest of the loop returns over the next seconds. On a large screen, or after many zooms in a row, the full loop can take up to a minute to return.
+
+Browsers and devices on the same internet connection share one allowance, so a source can still refuse tiles. The line under the map then says that some radar tiles did not load and that LocalSky is trying again. It waits and retries by itself; you do not need to reload the page.
+
+If one piece of the map keeps failing while the rest loads, the loop plays with that gap and LocalSky tries the piece again every few minutes. A frame the source no longer has is left out of the loop until the next list of frames arrives.
+
 ## Household defaults
 
-Set **Default layers** to choose the first view for a new browser. Once someone changes layers on that device, its saved choices take precedence.
+In Settings, Radar, the switches under **When the map opens** choose the first view for a new browser. Once someone changes layers on that device, its saved choices take precedence.
+
+**Radar sources** decides what the map offers: **Recommended** follows your location, **Custom** offers the sources you switch on. The map animates one radar source at a time: with LibreWXR and RainViewer both on, it plays LibreWXR and keeps RainViewer as its backup.
 
 [Forecasts](forecast.md) · [Provider capabilities](provider-matrix.md)
 
@@ -2812,7 +2890,7 @@ Back up, update the server, then update the Home Assistant companion if you use 
 
 Download a bundle from **Settings > Advanced > Backup and restore**. Keep it outside the LocalSky host. Copy zone photos and the Web Push private key separately if you need them; the bundle excludes both.
 
-Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.1.3`.
+Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.2.0`.
 
 ## Docker Compose
 
@@ -2885,7 +2963,7 @@ Keep a recoverable copy of configuration and history outside the LocalSky host. 
 |---|---|
 | `localsky.toml` | Your entire configuration: location, sources, controllers, zones, schedules, restrictions, notification channels |
 | `localsky.ledger.toml` | LocalSky's own record beside the config: which config migrations have run, which forecast authorities it seeded, the Home Assistant helper migration. Not for editing |
-| `irrigation.db` | The SQLite database: run history, sensor history, verdict history, decision traces, web push subscriptions, and (when auth is enabled) accounts, sessions, and API tokens |
+| `irrigation.db` | The SQLite database: run history, sensor history, verdict history, decision traces, web push subscriptions, and (when auth is enabled) accounts, sessions, and API tokens. It also holds a small cache of outside answers: the map's forecast, wind and storm layers, the NWS grid cell and stations for your location, and the update check |
 | `irrigation.db-wal`, `irrigation.db-shm` | SQLite write-ahead-log sidecars; present while the container runs |
 | `*.restore`, `irrigation.db.restore-state.json` | Pending restore files and the durable record that identifies a complete staged set; preserve them if startup reports an interrupted restore |
 | `localsky.toml.restore-hot-apply.pending` | Present during a config-only restore; a leftover means the apply did not finish and startup requires recovery |
@@ -2924,6 +3002,7 @@ Deliberately **not** in the bundle:
 
 - The web push VAPID private key (wherever `VAPID_PRIVATE_KEY_PATH` points). A casually shared backup should not leak a signing key; copy it separately if you use web push.
 - `instance-id`. Restoring a bundle onto new hardware mints a new identity on purpose.
+- The cache of outside answers in the database. LocalSky fetches them again when they are needed.
 - Zone photos (`/data/site/photos/`). Copy that directory yourself if the photos matter to you.
 
 ## Full data-directory copy
@@ -3075,7 +3154,16 @@ curl -i http://localhost:8090/api/v1/info
 
 Use `GET /api/v1/health` for health detail; anonymous responses are reduced. `?strict=1` returns 503 when overall status is not healthy. Supply a bearer token for privileged diagnostics.
 
-For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID. The diagnostics endpoint collects health, recent logs, redacted configuration, and decision context. Review the bundle for personal addresses and identifiers before sharing it.
+For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID.
+
+## Report a problem
+
+**Feedback**, the last row of every page, opens a GitHub issue with your words and the version, build, page, window size and browser already filled in. Nothing is sent until you submit the issue on GitHub. Two more things are there if you want them:
+
+- **Include a settings summary** adds the kinds of sources, controllers and services you use, what is switched on, and the state of the health checks. It has no names, addresses, keys, coordinates or log text, and the sheet shows the exact lines first. The UTC offset and the regional services in it show your country or region. If your own text is long, the end of the summary is cut and its last line says so.
+- **Download full diagnostics** saves `localsky-diagnostics-<date>.json`: health, the configuration, the current watering decision and the last 300 log lines. Passwords, keys, the ntfy topic and the sign-in allow list are removed. Names, contact and network addresses, identifiers and your location are in it. LocalSky does not send it anywhere. Read it before you attach it to a public issue, or keep it for a maintainer who asks.
+
+Both need the same access as changing settings. With sign-in off, anyone on your own network has that access and sees both. The same data is at `GET /api/v1/diagnostics/summary` and `GET /api/v1/diagnostics`.
 
 [API error reference](api-errors.md) · [Source error codes](source-errors.md)
 
@@ -3112,6 +3200,15 @@ A cloud Tempest connection is a separate path with its own credentials and inter
 ## Ecowitt discovery finds nothing
 
 Local discovery needs broadcast reachability to the gateway. Enter the gateway IP manually for a polling source if discovery cannot cross your network. For custom uploads, verify the destination host, port, protocol, and path against [sensor setup](sensors.md).
+
+## Rain today went down within the same day
+
+The log says `rain today went DOWN within the same day; keeping the higher total`, and the source's row under **Settings → Devices** shows the time it happened. A daily total should only rise until midnight, so LocalSky keeps the higher figure. There are two usual causes:
+
+- The gauge resets its daily total at a set time, such as 09:00. [Set that time](sources.md#a-gauge-that-resets-at-a-set-time) on the source.
+- The mapped value is rain per minute or rain in the last hour, not a daily total. Map a daily total instead.
+
+The log line `rain today went DOWN away from the reset time set for this source` means a reset time is set and the total fell at another time. Check the time in the gauge's own settings, and the time zone under **Settings → Location**.
 
 ## Watering did not run
 
@@ -3197,7 +3294,7 @@ those systems' logs. LocalSky does not install its own upgrades.
 | `LS_HTTP_REJECTED` | upstream rejected the request | Check the reported status against the provider API contract. |
 | `LS_NET_TIMEOUT` | request deadline expired | Check source availability and latency from the LocalSky host. |
 | `LS_NET_CONNECT` | connection to the source failed | Check DNS, routing, port and TLS trust from the LocalSky host; use the OS error kind/code when present. |
-| `LS_TLS_CERTIFICATE` | source TLS certificate validation failed | Use the certificate reason to fix the certificate chain, validity or hostname. Keep certificate verification enabled. |
+| `LS_TLS_CERTIFICATE` | source TLS certificate validation failed | Use the certificate reason to fix the certificate chain, validity or hostname. Keep certificate verification enabled. For `unknown_issuer` from a server with a certificate from your own authority, see [Your own certificate authority](notifications.md#your-own-certificate-authority). |
 | `LS_TLS_PROTOCOL` | TLS negotiation with the source failed | Check the source HTTPS port and TLS configuration; use the reported TLS reason. |
 | `LS_NET_REQUEST` | HTTP request could not be sent | Check the configured API address and credential header format. |
 | `LS_NET_BODY` | response body transfer failed | Check for interrupted or malformed HTTP responses in source/proxy logs. |
@@ -3222,6 +3319,7 @@ those systems' logs. LocalSky does not install its own upgrades.
 | `LS_PROVIDER_OFFLINE` | provider is unavailable | Check the provider connection and its last recorded transport failure. |
 | `LS_LLM_MODEL_UNAVAILABLE` | requested language model is unavailable | Check the configured model name and the provider's installed model list. |
 | `LS_CONFIG_MISSING` | configuration file was not found | Check the data mount and complete setup if this is a new installation. |
+| `LS_CONFIG_EXTRA_CA` | extra certificate authorities file cannot be used | Check that `LOCALSKY_EXTRA_CA_CERTS` names a readable, mounted PEM file with certificates only, then restart LocalSky. The system's trusted roots stay in use. |
 | `LS_CONFIG_SCHEMA` | configuration schema is not supported by this binary | Check the reported schema versions and use a compatible LocalSky release before restoring or loading this configuration. |
 | `LS_CONFIG_SNAPSHOT_MISSING` | requested configuration snapshot was not found | Refresh the available snapshots and select an existing version. |
 | `LS_TOML_PARSE` | configuration contains invalid TOML or an incompatible value | Check the reported byte offset and field against the configuration schema; do not share secrets from the file. |
@@ -3374,7 +3472,7 @@ The examples read `LOCALSKY_URL` and an optional `LOCALSKY_TOKEN` from the envir
 ## Contract basics
 
 - **Base path:** `/api/v1`.
-- **Response contract:** API **2.6.0**. The version in the URL and response contract are separate.
+- **Response contract:** API **2.7.0**. The version in the URL and response contract are separate.
 - **Authentication:** bearer API token when required.
 - **Unknown data:** null remains unknown. Some legacy snapshot numbers also require their accompanying validity or timestamp fields.
 - **Time:** epoch values are UTC seconds. Daily grouping uses the installation timezone.
@@ -3591,7 +3689,7 @@ Source: https://localsky.io/docs/api.html
 
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.1.3** uses response contract **2.6.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.0** uses response contract **2.7.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
 
@@ -3604,7 +3702,7 @@ Start with the [API quick start](api-quickstart.md), or download the [OpenAPI re
 | Devices, entity inventory, sensor history, ingest | [Devices and data ingest](api-devices.md) |
 | Configuration, setup, accounts, backups, system operations | [Configuration and administration](api-admin.md) |
 | Live snapshot subscriptions | [SSE streams](api-streams.md) |
-| HTTP failures, request IDs, and source diagnostics | [Errors and diagnostics](api-errors.md) |
+| HTTP failures, request IDs, source diagnostics, and the settings summary | [Errors and diagnostics](api-errors.md) |
 | Compatibility and migration history | [Versions and migrations](api-versions.md) |
 
 ## Authentication
@@ -3699,6 +3797,8 @@ Precipitation requires a fresh gauge/radar/hail reading, not a forecast chance. 
 | `precipitating` | A fresh measured precipitation reading is positive |
 | `windy` | Sustained wind of at least 20 mph or gusts of at least 30 mph |
 | `at_epoch` | When the evidence was evaluated |
+
+`rain_today_suspect_source` names a source whose daily rain total went down within the day, and `rain_today_suspect_epoch` is when that first happened. LocalSky keeps the higher total. Both are null otherwise. [Gauges that reset at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
 
 `cloud_cover_pct` and `visibility_mi` on the snapshot are the current values from whichever source reports them (a sky sensor, a station report or a model's analysis), null when none does.
 
@@ -3974,13 +4074,13 @@ These endpoints are mounted only when the history database is available (it is, 
 
 ## Radar map data
 
-Server-side data services for the radar map's overlay layers. Canonical prefix only (`/api/v1/radar/*`, no legacy `/api` alias). All three are built from upstream feeds with server-side caching, so map panning does not hammer the upstreams; on an upstream failure they return `502` and the frontend degrades the layer silently.
+Server-side data services for the radar map's overlay layers. Canonical prefix only (`/api/v1/radar/*`, no legacy `/api` alias). All three are built from upstream feeds with server-side caching, so map panning does not hammer the upstreams, and the answers are kept in the database, so a restart does not fetch them again while they are good. On an upstream failure `windgrid` and `precip` return the kept answer while it is less than 2 hours old, and otherwise `502`, on which the frontend degrades the layer silently. Their `x-localsky-fetched-epoch` response header says when the answer was fetched, in Unix seconds.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/v1/radar/windgrid?bbox=minLon,minLat,maxLon,maxLat` | GET | Wind field for the leaflet-velocity layer: a grib2json-style two-record array (U then V components in m/s) over an 8x8 grid clamped to the bbox. Cached about 30 minutes |
-| `/api/v1/radar/precip?bbox=minLon,minLat,maxLon,maxLat` | GET | Short-range precipitation nowcast grid: 8 future 15-minute frames (the next 2 hours) of mm-per-15-min values over the same 8x8 grid, plus a `max_mm` scale hint. Cached about 15 minutes |
-| `/api/v1/radar/tropical` | GET | Basin-aware tropical cyclone GeoJSON, normalized from the NHC/CPHC, JMA, and JTWC feeds into one FeatureCollection (positions, tracks, forecast tracks, cones) plus a per-agency `sources` health array. Cached 10 minutes |
+| `/api/v1/radar/windgrid?bbox=minLon,minLat,maxLon,maxLat` | GET | Wind field for the leaflet-velocity layer: a grib2json-style two-record array (U then V components in m/s) over an 8x8 grid clamped to the bbox. A point the model has no value for is `null` in both records. Always the forecast for the current hour, named in `refTime`. Fetched again after 30 minutes: the first request past that gets the kept answer at once and the next one the new answer |
+| `/api/v1/radar/precip?bbox=minLon,minLat,maxLon,maxLat` | GET | Short-range precipitation nowcast grid: 8 future 15-minute frames (the next 2 hours) of mm-per-15-min values over the same 8x8 grid, plus a `max_mm` scale hint. A point the model has no value for is `null` in `values`, and `max_mm` leaves it out. Every frame lies ahead of the request. Fetched again after 15 minutes, the same way as `windgrid` |
+| `/api/v1/radar/tropical` | GET | Basin-aware tropical cyclone GeoJSON, normalized from the NHC/CPHC, JMA, and JTWC feeds into one FeatureCollection (positions, tracks, forecast tracks, cones) plus a per-agency `sources` health array. Kept 10 minutes and never served older than that; when no agency answers, the collection is empty and every source says `ok: false` |
 
 ## Data ingest
 
@@ -4010,7 +4110,7 @@ Always mounted. Until the wizard writes `/data/localsky.toml`, `GET /api/v1/conf
 
 ### `GET /api/v1/config`
 
-Current config as JSON, with secrets redacted. Every known secret-bearing string (API keys, bearer tokens, controller passwords, and similar) is replaced with the sentinel `***redacted***` on the wire. The PUT handler accepts the sentinel back and preserves the stored value, so a GET-edit-PUT round trip never needs to know the real secrets.
+Current config as JSON, with secrets redacted. Every known secret-bearing string (API keys, bearer tokens, controller passwords, and similar) is replaced with the sentinel `***redacted***` on the wire. The PUT handler accepts the sentinel back and preserves the stored value, so a GET-edit-PUT round trip never needs to know the real secrets. It does so whatever address stands beside the secret: when you change a base URL or host, send the new secret in place of the sentinel, or `null` where the field is optional. Otherwise the saved secret goes to the new address. The same holds for `PUT /api/v1/config/raw` and `PUT /api/v1/wizard/draft`.
 
 ### `GET /api/v1/config/schema`
 
@@ -4073,7 +4173,7 @@ Read and write the raw TOML text instead of the JSON projection, for operators w
 
 ### `GET /api/v1/config/field_sources`
 
-The dataset behind the Data sources page: the user-facing fields with a per-field picker (`user_fields`), every enabled source with the fields it can provide plus its tier (`device` / `cloud`), data nature, and region priority (`sources`), the saved per-field pins and ordered chains (`overrides`, `field_source_chains`), the forecast-capable candidates and the saved pin (`forecast_candidates`, `forecast_provider`), and a `region_label` for the "Automatic (region default)" tag. A field absent from both `overrides` and `field_source_chains` uses the automatic region order (sort that field's candidates by `region_priority` descending). This is the read side of the chain editor; writes go through the normal config PUT.
+The dataset behind Settings > Devices > Reading priority: the user-facing fields with a per-field picker (`user_fields`), every enabled source with the fields it can provide plus its tier (`device` / `cloud`), data nature, and region priority (`sources`), the saved per-field pins and ordered chains (`overrides`, `field_source_chains`), the forecast-capable candidates and the saved pin (`forecast_candidates`, `forecast_provider`), and a `region_label` for the "Automatic (region default)" tag. A field absent from both `overrides` and `field_source_chains` uses the automatic region order (sort that field's candidates by `region_priority` descending). This is the read side of the chain editor; writes go through the normal config PUT.
 
 ### `GET /api/v1/config/source_catalog`
 
@@ -4131,6 +4231,30 @@ Body: the `PushSubscription` JSON from the browser's `pushManager.subscribe()` (
 Body: `{ "endpoint": "..." }`. Returns `{ "ok": true, "removed": <n> }`.
 
 Both subscribe endpoints return `503` if the history database was not openable at startup.
+
+## Shared channel test
+
+### `POST /api/v1/notifications/test`
+
+Send one message, titled `LocalSky test`, through ntfy or Slack. Privileged like every config write. Nothing is saved.
+
+```bash
+curl -X POST http://localhost:8090/api/v1/notifications/test \
+    -H "Authorization: Bearer $LOCALSKY_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d '{"channel": "ntfy", "ntfy": {"base_url": "https://ntfy.sh", "topic": "your-private-topic", "auth_token": null}}'
+```
+
+`channel` is `ntfy` or `slack`. The `ntfy` and `slack` objects have the shape of the same sections in `GET /api/v1/config`; leave the object out to test the saved values. A redacted secret stands for the saved one, and a test uses the saved access token only with the saved `base_url`.
+
+The test follows no redirect and does not send to link-local, unspecified, multicast or broadcast addresses or to the metadata addresses of Alibaba Cloud, AWS and Google Cloud. Private and loopback addresses are allowed.
+
+| Status | Body |
+|---|---|
+| `200` | `{ "ok": true, "channel": "ntfy" }`: the service accepted the message |
+| `400` | `{ "error", "detail" }`, nothing was sent: `channel_not_configured`, `invalid_address`, `topic_missing`, `unmatched_redacted_secret`, `transport_field_mismatch` (a redacted token with another `base_url`) or `blocked_address` |
+| `429` | `{ "error": "notification_test_running", "channel", "detail" }`, nothing was sent: another test of this channel has no answer yet |
+| `502` | `{ "error": "notification_test_failed", "channel", "detail", "diagnostic" }`: the send failed. `detail` says what to change; `diagnostic.failure.code` is a [connection error code](source-errors.md). After a redirect (`LS_HTTP_REDIRECT`) `detail` names the server it points to |
 
 ## Zone photos
 
@@ -4208,7 +4332,8 @@ For HA passthrough, a bulk `/api/states` HTTP 500 triggers bounded individual re
 
 - **GET /api/v1/health:** liveness, with full detail for privileged callers.
 - **GET /api/v1/health?strict=1:** 503 when health is not OK.
-- **GET /api/v1/diagnostics:** privileged diagnostic bundle.
+- **GET /api/v1/diagnostics:** privileged diagnostic bundle. `HEAD` answers `204` when the caller may read it, and collects nothing.
+- **GET /api/v1/diagnostics/summary:** privileged settings summary for a public issue, as `{ lines: [{ label, value }], text }`. Values are versions, yes or no, counts and LocalSky's own identifiers; nothing typed by the owner and no coordinates. Labels can change between versions.
 - **GET /metrics:** operational Prometheus metrics.
 
 Review a support bundle before sharing it. Configuration secrets are scrubbed, but location, names, and operational history can still be personal.
@@ -4250,6 +4375,22 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 | `POST /wizard/test_source` | endpoint | structural validation only; nothing in the UI calls it | absent |
 
 ## Migration notes
+
+**2.7.0** (LocalSky 1.2.0). Additive only. New endpoint
+`POST /api/v1/notifications/test` sends one test message through ntfy or Slack
+([details](api-admin.md#post-apiv1notificationstest)). The diagnostics bundle
+adds `extra_ca_certs`: `null` when `LOCALSKY_EXTRA_CA_CERTS` is not set,
+otherwise `{ path, certificates, failure }`. New endpoint
+`GET /api/v1/diagnostics/summary` answers a short settings summary for a public
+issue ([details](api-errors.md#health-and-support-bundle)), under the same
+access rule as the bundle.
+
+The weather snapshot (`GET /snapshot`, `/stream`) adds
+`rain_today_suspect_epoch`: the UNIX time at which the daily rain total of
+`rain_today_suspect_source` first went down within the day, null when it has
+not. Configuration accepts an optional `resets_at` on MQTT, webhook and REST
+poll mappings and `rain_resets_at` on a Home Assistant source. Neither is
+written unless it is set, and the configuration schema version is unchanged.
 
 **2.6.0** (LocalSky 1.1.0). Zones add `soil_probes`, a list of
 `{sensor_id, excluded_from_decisions, stale_after_s}`, and `soil_aggregation`
@@ -4646,6 +4787,16 @@ Two kinds deserve a callout because they accept data from anything:
 - `mqtt` subscribes to broker topics (Tasmota, ESPHome, Zigbee2MQTT, any raw publisher). Config: `broker_host`, `broker_port` (default 1883), optional `username`/`password`, and a `subscriptions` list mapping each topic to a weather field with optional scale/offset.
 - `http_webhook` accepts JSON POSTs at a path you choose under `/ingest/` from anything that can speak HTTP (Arduino, a Pi script, a commercial gateway). Config: `path`, optional shared-secret `token` (sent as the `X-LocalSky-Token` header or `?token=` query parameter), and a `fields` mapping list.
 
+A mapping to rain today takes an optional `resets_at`, the time a gauge starts its daily total over, as `HH:MM` on the deployment's clock. It works on `mqtt` subscriptions and on `http_webhook` and `rest_poll` fields; an `ha_passthrough` source takes `rain_resets_at` beside its `field_map`. Leave it out for a gauge that resets at midnight. A value that is not a time from `00:00` to `23:59` is refused with the error code `rain_reset_time_invalid`. [How it counts](sources.md#a-gauge-that-resets-at-a-set-time).
+
+```toml
+[[sources.config.subscriptions]]
+topic = "garden/rain"
+field = "rain_today_in"
+scale = 0.03937  # the gauge reports mm
+resets_at = "09:00"
+```
+
 `priority` matters when multiple sources report the same field. Convention: 100 = LAN station; 50 = forecast model; 10 = fallback. Cloud forecast sources added through the UI are re-ranked automatically to the researched region defaults (US: NWS 70 > Pirate 60 > OpenWeather/WeatherKit 55 > Open-Meteo 50; Europe/Nordics: Met.no 70; NWS is auto-disabled outside the US where it has no coverage).
 
 ### Default forecast failover chain
@@ -4698,7 +4849,7 @@ pressure_in_hg = "davis"
 forecast_provider = "nws_forecast"
 ```
 
-The Settings > Devices data-sources editor is the visual equivalent: drag rows or use arrow keys to reorder each reading's chain (toggling between Automatic smart defaults and Custom), and pick the forecast provider. Soil moisture is out of scope here; it is bound per zone via `soil_probes`.
+Settings > Devices > Reading priority is the visual equivalent: drag rows or use arrow keys to reorder each reading's chain (toggling between Automatic smart defaults and Custom), and pick the forecast provider. Soil moisture is out of scope here; it is bound per zone via `soil_probes`.
 
 ## `[[controllers]]`
 
@@ -4850,7 +5001,7 @@ auth_token = null
 webhook_url = "https://hooks.slack.com/services/..."
 ```
 
-Each section is optional. Omit to disable that channel.
+Each section is optional. Omit to disable that channel. **Send test notification** under Settings > Notifications checks ntfy and Slack; see [Notifications](notifications.md#send-a-test-notification).
 
 ## `[engine]`
 
@@ -5030,6 +5181,10 @@ vapid_private_path = "${VAPID_PRIVATE_PATH}"
 
 Escape with `$${literal}` if you need a literal `${...}` in the value.
 
+## Trusted certificates
+
+`LOCALSKY_EXTRA_CA_CERTS` is an environment variable, not a config field: the path, inside the container, of a PEM file with root certificates to trust in addition to the system's. Set it if a server LocalSky connects to uses a certificate from your own authority. It is read at startup and applies to LocalSky's HTTPS requests; MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use it. Unset, nothing changes. Steps: [Your own certificate authority](notifications.md#your-own-certificate-authority).
+
 ## Validation
 
 `PUT /api/v1/config` validates structurally (serde decode) and semantically:
@@ -5127,7 +5282,7 @@ Use [authentication](authentication.md) and network access controls for an insta
 
 ## Raw configuration
 
-The TOML editor exposes settings beyond the standard forms. Saves validate the configuration and retain snapshots. A change can affect watering or require a restart; read the resulting message before leaving the page.
+The TOML editor exposes settings beyond the standard forms. Saves validate the configuration and retain snapshots. A change can affect watering or require a restart; read the resulting message before leaving the page. A secret left as `***redacted***` keeps its saved value even when you change the address beside it, so enter the new server's secret in the same change.
 
 Use the [configuration reference](configuration.md) for fields and [backup guide](backup-restore.md) before recovery work.
 

@@ -52,6 +52,10 @@ because they actuate hardware or read/write configuration and secrets
   `PUT/DELETE /api*/wizard/draft`, `POST /api*/wizard/seed_current`. The wizard
   probe/test/scan/discover endpoints keep a separate LAN onboarding guard and are
   *not* in this set.
+- `POST /api*/notifications/test`: LocalSky sends one message to the ntfy or
+  Slack address in the request and reports how it ended, and it can add the
+  saved access token. The callers are those of a config write (§2); where it may
+  send to is in §6. The read-only demo refuses it.
 - All `/api*/backup*` routes in every method (the download alone exfiltrates
   config + the SQLite DB).
 - `POST /api*/push/subscribe`, `POST /api*/push/unsubscribe`, and
@@ -86,20 +90,73 @@ to the actual reverse-proxy addresses.
 
 ## 6. Outbound requests: the deliberate LAN-SSRF stance (`net::safe_fetch`)
 
-Every operator-overridable outbound client is built through
-`safe_fetch::build_safe_client`, which parses the target, resolves the host, and
-**pins the connection to the resolved IP**, refusing loopback and private/ULA
-ranges (`is_forbidden_target`). So an operator-supplied base URL (Tuya/YoLink
-region, InfluxDB/Prometheus/REST poller, HA passthrough, Davis WLL, WeatherKit,
-Ecowitt gateway) that resolves to a private/loopback address is refused before
-any bytes are sent, preventing a config field from becoming an SSRF primitive.
+The clients for operator-named devices and data sources (Tuya/YoLink region,
+InfluxDB/Prometheus/REST poller, HA passthrough, Davis WLL, WeatherKit, Ecowitt
+gateway, Synoptic, a self-hosted Open-Meteo, local irrigation controllers) are
+built through `safe_fetch::build_safe_client`. It parses the target, accepts only
+http and https, resolves the host once, **pins the connection to the resolved IP**
+and follows no redirect. Loopback, link-local (with the cloud metadata address
+169.254.169.254), unspecified, multicast and broadcast targets are refused
+before any bytes are sent (`is_forbidden_target`).
 
-This is a **deliberate, asymmetric** stance: outbound clients pointed by config
-at the LAN are *forbidden*, while inbound LAN ingest is *open* (§7). LAN sensor
-gateways (Ecowitt, Tempest, MQTT) reach LocalSky inbound; LocalSky does not need
-to reach arbitrary private hosts outbound. The one intended exception is the
-local irrigation controller, addressed through the controller adapter layer, not
-the generic source-fetch path.
+Private LAN ranges (RFC1918 and ULA) are **deliberately allowed**: that is where
+the gateways and controllers are. A caller who may write the config or use the
+wizard's probes can therefore make LocalSky send a request to a LAN host.
+
+Two clients follow the same rule with loopback allowed, because the service often
+runs on the same host:
+
+- The probe for a local language model (`net::build_llm_probe_client`).
+- The notification test, `POST /api*/notifications/test`
+  (`net::build_notification_test_client`), which also refuses the metadata
+  addresses that Alibaba Cloud, AWS and Google Cloud keep outside the link-local
+  ranges.
+
+A caller who passes the privileged gate can use the notification test to make
+the LocalSky host send one POST with a fixed body to any permitted address,
+loopback and the LAN included. For Slack they choose the whole URL, with path and
+query; for ntfy they choose the path and a bearer header. The answer tells them
+whether the address answered, the HTTP status and kind of content, or the TLS or
+network error, and after a redirect the address it points to, never a response
+body. So they can see which LAN and loopback ports answer, and trigger an endpoint
+that acts on a bare POST. An answer about an untrusted certificate also repeats
+the file path held in `LOCALSKY_EXTRA_CA_CERTS`. One test per channel runs at a
+time; there is no other limit.
+
+The test adds the saved access token only when the address is the saved one, and
+the Settings form and the setup step drop the token when its address changes. A
+configuration written through the API (`PUT /api*/config`), the Advanced raw
+editor (`PUT /api*/config/raw`) or the setup draft (`PUT /api*/wizard/draft`) is
+not held to that: the redacted placeholder is replaced by the saved token
+whatever address stands beside it, and the next notification sends the token
+there. These are privileged writes (§3).
+
+The ordinary client (`net::client`, `client_with`, `client_opts`) has no address
+filter and follows redirects. Four of its users go to an address the operator
+sets, whatever it is:
+
+- Real ntfy and Slack deliveries: `[notifications]` in the config.
+- The language model advisor: the base URL and API key of the `[llm]` block, or
+  `LLM_BASE_URL` and `LLM_API_KEY`.
+- The Rachio controller, when its `base_url` replaces the vendor's address.
+- The Home Assistant REST client: `HA_URL` and its token, from the environment.
+
+Its other users take no address from an operator or a caller. They read public
+weather, geocoding and radar services, the vendor clouds (Ambient Weather, B-hyve,
+Hydrawise, LaCrosse View, Netatmo, Tempest) and the release check, ask the Home
+Assistant Supervisor for a restart, or, for the wizard's OpenSprinkler scan, try
+ports 80 and 8080 on the /24 of each private address of the host.
+
+A certificate in the file that `LOCALSKY_EXTRA_CA_CERTS` names is trusted for
+every host, by every HTTP client built in `net`: the filtered clients and the
+ordinary client above, so also for the vendor clouds with their account tokens, the
+language model API with its key, and the release check. Whoever holds that
+authority's key and sits on the path can stand in for any of them. Browser push is
+sent by a separate client that does not use the file. The file is named only in the
+environment, no request can set it, and certificate verification stays on.
+
+If `HTTP_PROXY` or `HTTPS_PROXY` is set, the proxy resolves the name and makes the
+connection, so the pinning does not apply.
 
 ## 7. Open-by-default ingest (`/ingest/*`)
 

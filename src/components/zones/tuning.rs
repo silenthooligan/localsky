@@ -442,13 +442,12 @@ pub fn ZoneTuningPanel(slug: Signal<String>) -> impl IntoView {
                                     })
                                     .collect_view()}
                                 {(!notes.is_empty()).then(|| view! {
-                                    <details class="zone-tuning__notes">
-                                        <summary>{format!("Data notes ({})", notes.len())}</summary>
+                                    <crate::components::ui::Disclosure label="Data notes" meta=notes.len().to_string()>
                                         {notes
                                             .into_iter()
                                             .map(|l| view! { <p>{l}</p> })
                                             .collect_view()}
-                                    </details>
+                                    </crate::components::ui::Disclosure>
                                 })}
                                 {card}
                                 {undo}
@@ -775,18 +774,17 @@ fn TuningRecommendationCard(
                 <dt>{delta_label}</dt>
                 <dd>{delta_value}</dd>
             </dl>
-            <details class="zone-tuning__evidence">
-                <summary>"Why this suggestion"</summary>
+            <crate::components::ui::Disclosure label="Why this suggestion">
                 <ul class="zone-tuning__evidence-list">
                     {evidence
                         .into_iter()
                         .map(|e| view! { <li>{e}</li> })
                         .collect_view()}
                 </ul>
-            </details>
+            </crate::components::ui::Disclosure>
             <div class="zone-tuning__apply">
                 <Button
-                    variant="primary"
+                    variant="secondary"
                     loading=Signal::derive(move || applying.get())
                     on_click=Callback::new(on_apply)
                 >"Apply"</Button>

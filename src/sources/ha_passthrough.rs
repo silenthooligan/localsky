@@ -492,6 +492,7 @@ mod tests {
             bearer_token: "t".into(),
             field_map: fm,
             soil_zone_map: Default::default(),
+            rain_resets_at: None,
         }
     }
 

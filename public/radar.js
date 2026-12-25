@@ -66,6 +66,15 @@
   var windMoveTimer = null;
   var precipMoveTimer = null;
   var animationTimer = null;
+  var framePumpTimer = null;
+  var frameSettleTimer = null;
+  // The radar tile budget outlives a map: leaving the page and coming back
+  // must not hand the same address a fresh allowance while the provider is
+  // still counting. Times are performance.now() values, which run on
+  // across a route change.
+  var tileStamps = [];     // start times of radar tile requests, oldest first
+  var frameHoldUntil = 0;  // no new radar frame before this time, after a failure
+  var frameRefusals = 0;   // pauses in a row; each one is longer
 
   // One console.warn per failed source per page lifetime (not per init):
   // a flaky upstream on a 2-minute refresh loop must not spam the console.
@@ -79,6 +88,8 @@
   function teardownExisting() {
     if (mapResizeObserver) { mapResizeObserver.disconnect(); mapResizeObserver = null; }
     if (animationTimer) { clearTimeout(animationTimer); animationTimer = null; }
+    if (framePumpTimer) { clearTimeout(framePumpTimer); framePumpTimer = null; }
+    if (frameSettleTimer) { clearTimeout(frameSettleTimer); frameSettleTimer = null; }
     if (radarPollTimer) { clearInterval(radarPollTimer); radarPollTimer = null; }
     if (strikePollTimer) { clearInterval(strikePollTimer); strikePollTimer = null; }
     if (warningsPollTimer) { clearInterval(warningsPollTimer); warningsPollTimer = null; }
@@ -395,9 +406,15 @@
     // https://operations.osmfoundation.org/policies/tiles/
     // Theme only the geographic base. Radar colors, warnings, and markers
     // retain their original meaning in every theme.
+    //
+    // The pane sits BELOW Leaflet's tile pane (z-index 200), which holds
+    // the radar frames and the WMS imagery. At the same level the base
+    // pane, being later in the page, is drawn after the tile pane and its
+    // opaque map tiles cover every radar picture: the rain then shows only
+    // for a moment during a zoom, through the gaps of the reloading map.
     var basePane = map.createPane('radar-base');
     basePane.classList.add('radar-basemap');
-    basePane.style.zIndex = '200';
+    basePane.style.zIndex = '100';
     L.tileLayer(
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
       {
@@ -495,7 +512,8 @@
     var radarLayer = rainviewerDesc ? L.layerGroup() : null;
     var activeRadarProvider = rainviewerDesc;
     var radarProviderStatus = '';
-    var radarTiles = {};
+    // One record per radar tile frame of the loop, in playing order
+    // (buildFrame, below, describes a record).
     var radarFrames = [];
     var radarPastCount = 0;
     var radarCurrent = 0;
@@ -565,16 +583,599 @@
       return 0.7;
     }
 
-    // RainViewer's public API caps tile generation at z=7 regardless
-    // of tileSize (verified empirically: both 256 and 512 sizes
-    // return a "Zoom Level Not Supported" placeholder PNG for z>=8).
-    // We use the standard 256 size + maxNativeZoom:7 below so Leaflet
-    // stretches the z=7 tile across higher zooms instead of fetching
-    // unsupported levels. errorTileUrl handles the rare miss with a
-    // transparent 1x1 PNG so users never see the "Not Supported"
-    // placeholder text.
+    // ---------- Radar frames inside the provider's request limit ----------
+    //
+    // RainViewer's public tile host allows one address 300 requests in a
+    // burst and 500 in 60 seconds, counts a refused request against both,
+    // and answers the rest with HTTP 429 (x-ratelimit-* headers, measured
+    // 2026-12-23). Thirteen frames on the map at once asked for thirteen
+    // times the visible tiles on every view change: three zooms ran
+    // through the limit and the layer went blank without a word. So:
+    //
+    //   - frames use 512 px tiles, a quarter of the requests for the same
+    //     picture;
+    //   - when a view change would not fit the budget, only the frame on
+    //     screen follows the map, and the rest of the loop is fetched
+    //     afterwards, a few frames at a time, as the budget allows;
+    //   - the animation plays the frames that have arrived;
+    //   - a frame with a refused tile is taken off the map (never shown
+    //     blank) and tried again after a pause, and the line under the
+    //     map says so.
+    //
+    // RainViewer's budget sits well under its limit so a second tab or
+    // device behind the same address has room. Every request counts, a
+    // cached tile too: the page cannot tell a cache hit from a fetch on
+    // another origin, and counting high only makes the loop fill later.
+    // A source with no stated limit gets a ceiling that stops a runaway
+    // and nothing else. The request times and the pause after a failure
+    // live outside this map (top of the file), so a route change does not
+    // forget them.
+    //
+    // A frame's state comes from its own tile events, not from Leaflet's
+    // 'loading' and 'load': a zoom out and straight back cancels the
+    // tiles in flight and needs no new ones, and Leaflet then never fires
+    // 'load' for that layer.
+    var TILE_BUDGETS = {
+      rainviewer: { windowMs: 60000, windowMax: 330, burstMs: 10000, burstMax: 180 },
+      other: { windowMs: 60000, windowMax: 1500, burstMs: 10000, burstMax: 600 },
+    };
+    var FRAMES_AT_ONCE = 3;        // frames fetching their tiles at the same time
+    var FRAME_TIMEOUT_MS = 15000;  // a frame whose tiles go quiet this long counts as failed
+    var frameCost = 0;       // tiles one frame asked for the last time it loaded a whole view
+    var radarNotice = '';    // added to the time line while frames are failing
+    var deadTiles = new Set(); // tile positions that failed again after a pause, in any frame
+    var lastWholeAt = 0;     // when a frame last drew every tile it asked for, or all but tiles known to be gone
+    var viewMoving = false;  // a pan or zoom is under way
+    var timelineEl = null;   // the loop timeline on the map's lower edge
+
+    // A clock that only runs forward: the budget must keep working when a
+    // test or a device changes the wall clock.
+    function nowMs() {
+      return (window.performance && typeof window.performance.now === 'function')
+        ? window.performance.now()
+        : Date.now();
+    }
+
+    function tileBudget() {
+      var id = activeRadarProvider && activeRadarProvider.id;
+      return TILE_BUDGETS[id] || TILE_BUDGETS.other;
+    }
+
+    // How many more tile requests fit the budget right now.
+    function budgetRoom() {
+      var b = tileBudget();
+      var t = nowMs();
+      while (tileStamps.length && t - tileStamps[0] >= b.windowMs) tileStamps.shift();
+      var burst = 0;
+      for (var i = tileStamps.length - 1; i >= 0 && t - tileStamps[i] < b.burstMs; i--) burst++;
+      return Math.min(b.windowMax - tileStamps.length, b.burstMax - burst);
+    }
+
+    // Milliseconds until `need` more requests fit the budget.
+    function budgetWait(need) {
+      var b = tileBudget();
+      var t = nowMs();
+      var wait = 0;
+      var overWindow = tileStamps.length + need - b.windowMax;
+      if (overWindow > 0) {
+        wait = tileStamps[Math.min(overWindow, tileStamps.length) - 1] + b.windowMs - t;
+      }
+      var burstStart = tileStamps.length;
+      while (burstStart > 0 && t - tileStamps[burstStart - 1] < b.burstMs) burstStart--;
+      var inBurst = tileStamps.length - burstStart;
+      var overBurst = inBurst + need - b.burstMax;
+      if (overBurst > 0 && inBurst > 0) {
+        var freed = tileStamps[burstStart + Math.min(overBurst, inBurst) - 1];
+        wait = Math.max(wait, freed + b.burstMs - t);
+      }
+      return Math.max(200, Math.ceil(wait) + 50);
+    }
+
+    // What one frame costs before a whole view has been measured on this
+    // map: the tiles that cover the container, with one spare row and
+    // column.
+    function guessFrameCost() {
+      var size = map.getSize();
+      return (Math.ceil(size.x / 512) + 1) * (Math.ceil(size.y / 512) + 1);
+    }
+
+    // RainViewer-style hosts make real tiles up to z=7 whatever the tile
+    // size (checked for 256 and 512 on RainViewer and LibreWXR, 2026-12-23;
+    // z=8 answers with a "Zoom Level Not Supported" placeholder). A 512 px
+    // tile at z covers what four 256 px tiles at z+1 do, so the layer
+    // below draws 512 px tiles one zoom level down (zoomOffset -1) and
+    // stops asking past z=7 (maxNativeZoom 8 in map terms): Leaflet
+    // stretches that tile over closer zooms. errorTileUrl covers the rare
+    // miss with a transparent 1x1 PNG.
     function radarTileUrl(host, frame) {
-      return host + frame.path + '/256/{z}/{x}/{y}/2/1_1.png';
+      return host + frame.path + '/512/{z}/{x}/{y}/2/1_1.png';
+    }
+
+    // The tile frame that stays on the map through a view change: the one
+    // on screen, or the latest observed frame while a forecast overlay
+    // (not a tile frame) is showing.
+    function anchorFrame() {
+      if (!radarFrames.length) return -1;
+      if (radarCurrent < radarFrames.length) return radarCurrent;
+      return Math.max(0, Math.min(radarFrames.length, radarPastCount) - 1);
+    }
+
+    function frameDisplayable(idx) {
+      if (idx >= radarFrames.length) return true; // a forecast overlay, built whole
+      return radarFrames[idx].state === 'ready';
+    }
+
+    // One record per frame. state is 'off' (not on the map), 'loading'
+    // (tiles in flight), 'ready' (playable) or 'failed' (a tile was
+    // refused, broke or never answered). pending holds the tiles in
+    // flight and bad the tiles of the layer as it stands that failed, each
+    // with its position; good holds the ones that drew. Only drawing the
+    // frame again empties bad. whole says the count in asked is for a
+    // whole view. fails counts failures in a row and lastBad the positions
+    // of the last one. gaps says the frame plays with holes. retryAt is
+    // this frame's own time to be drawn again (0: none), retries how often
+    // that has happened, startedAt when it was last drawn from nothing and
+    // failedFrom when the draw that last failed began.
+    function buildFrame(host, meta) {
+      var fr = {
+        key: host + meta.path, time: meta.time, path: meta.path, layer: null,
+        state: 'off', pending: new Map(), bad: new Map(), good: new Set(),
+        asked: 0, whole: false, since: 0,
+        fails: 0, lastBad: null, gaps: false, retryAt: 0, retries: 0, startedAt: 0, failedFrom: 0,
+      };
+      fr.layer = L.tileLayer(radarTileUrl(host, meta), {
+        opacity: 0,
+        zIndex: 100,
+        minZoom: 0,
+        maxZoom: 19,
+        tileSize: 512,
+        zoomOffset: -1,
+        minNativeZoom: 1,
+        maxNativeZoom: 8,
+        errorTileUrl: TRANSPARENT_TILE,
+        attribution: activeRadarProvider.attribution,
+        className: 'radar-frame',
+      });
+      fr.layer.on('tileloadstart', function (e) {
+        fr.pending.set(e.tile, tileKey(e.coords));
+        fr.since = nowMs();
+        tileStamps.push(fr.since);
+        if (fr.state === 'ready') {
+          // The view moved and this frame needs more tiles: it is not
+          // ready again until they are in. This draw begins now: a
+          // failure in it is judged against what other frames did since
+          // now, not since the frame first went onto the map.
+          fr.state = 'loading';
+          fr.asked = 0;
+          fr.whole = false;
+          fr.startedAt = fr.since;
+          paintTimeline();
+        }
+        fr.asked++;
+      });
+      fr.layer.on('tileerror', function (e) {
+        fr.good.delete(e.tile);
+        fr.bad.set(e.tile, tileKey(e.coords));
+        tileDone(fr, e.tile);
+      });
+      // A refused tile's stand-in (errorTileUrl) loads and reports too: it
+      // stays a failed tile.
+      fr.layer.on('tileload', function (e) {
+        if (!fr.bad.has(e.tile)) fr.good.add(e.tile);
+        tileDone(fr, e.tile);
+      });
+      // Cancelled by a zoom.
+      fr.layer.on('tileabort', function (e) { tileDone(fr, e.tile); });
+      // Taken away, loaded or not, when the view or the layer goes.
+      fr.layer.on('tileunload', function (e) {
+        fr.bad.delete(e.tile);
+        fr.good.delete(e.tile);
+        tileDone(fr, e.tile);
+      });
+      return fr;
+    }
+
+    function tileKey(coords) {
+      return coords.z + '/' + coords.x + '/' + coords.y;
+    }
+
+    function tileDone(fr, tile) {
+      fr.pending.delete(tile);
+      fr.since = nowMs();
+      if (fr.state === 'loading' && fr.pending.size === 0) queueSettle();
+    }
+
+    // Draw a frame from nothing: onto the map, or again where it is.
+    function startFrame(fr) {
+      fr.state = 'loading';
+      fr.bad.clear();
+      fr.good.clear();
+      fr.asked = 0;
+      fr.whole = true;
+      fr.since = nowMs();
+      fr.startedAt = fr.since;
+      if (radarLayer.hasLayer(fr.layer)) fr.layer.redraw();
+      else radarLayer.addLayer(fr.layer);
+      // Nothing to fetch (a map with no size yet): the frame is as ready
+      // as it can be, and Leaflet asks when the map gets its size.
+      if (fr.pending.size === 0) queueSettle();
+      paintTimeline();
+    }
+
+    function dropFrame(fr) {
+      if (radarLayer.hasLayer(fr.layer)) radarLayer.removeLayer(fr.layer);
+      fr.pending.clear();
+      fr.bad.clear();
+      fr.good.clear();
+      fr.state = 'off';
+      fr.fails = 0;
+      fr.lastBad = null;
+      fr.gaps = false;
+      fr.retryAt = 0;
+      fr.retries = 0;
+    }
+
+    // A frame with a refused or missing tile. The one on screen stays on
+    // the map (part of a picture beats none) and is drawn again after the
+    // pause; any other comes off, so the loop never steps onto a blank
+    // frame.
+    function failFrame(fr) {
+      fr.state = 'failed';
+      fr.gaps = false;
+      if (fr !== radarFrames[anchorFrame()] && radarLayer.hasLayer(fr.layer)) {
+        radarLayer.removeLayer(fr.layer);
+        fr.pending.clear();
+      }
+    }
+
+    // A frame with holes is still a picture when most of it drew: at most
+    // a quarter of its tiles missing, or on a small map up to two, as long
+    // as at least as many drew.
+    function mostlyDrawn(fr) {
+      var total = fr.good.size + fr.bad.size;
+      return fr.good.size > 0 &&
+        fr.bad.size <= Math.max(Math.floor(total / 4), Math.min(2, fr.good.size));
+    }
+
+    // How long a frame waits for a retry of its own: 30 seconds, then
+    // twice as long each time, up to 5 minutes.
+    function retryDelay(fr) {
+      return Math.min(300000, 30000 * Math.pow(2, fr.retries));
+    }
+
+    // One pause for every frame that failed together. The provider counts
+    // a refused request too, so asking again at once only extends the
+    // refusal. A failure after the pause makes the next one longer: 12,
+    // 24, 48, then 60 seconds.
+    function holdAfterFailure() {
+      var t = nowMs();
+      if (t < frameHoldUntil) return;
+      frameRefusals++;
+      frameHoldUntil = t + Math.min(60000, 12000 * Math.pow(2, frameRefusals - 1));
+    }
+
+    // The notice stands while a frame is failed or plays with holes, and
+    // while the frame on screen waits out a pause (a map built during a
+    // pause it inherited has nothing to show yet). A switched-off layer
+    // has nothing to say.
+    function updateNotice() {
+      var on = !!radarLayer && map.hasLayer(radarLayer) && radarFrames.length > 0;
+      var anchor = radarFrames[anchorFrame()];
+      var trying = on && (
+        radarFrames.some(function (fr) { return fr.state === 'failed' || fr.gaps; }) ||
+        (nowMs() < frameHoldUntil && !!anchor && anchor.state !== 'ready'));
+      radarNotice = trying ? ' · some radar tiles did not load, trying again' : '';
+    }
+
+    // Judge a frame whose draw left failed tiles. 'gap': it plays with
+    // the holes. 'alone': it waits on a retry time of its own. 'shared':
+    // the whole loop pauses.
+    function judgeFailed(fr, t) {
+      var keys = [];
+      fr.bad.forEach(function (key) { keys.push(key); });
+      var fresh = keys.filter(function (key) { return !deadTiles.has(key); });
+      var again = !!fr.lastBad && fresh.every(function (key) { return fr.lastBad.indexOf(key) >= 0; });
+      if (mostlyDrawn(fr) && (fresh.length === 0 || again)) {
+        // The only tiles missing are ones that failed again after a
+        // pause, here or in another frame. The page cannot tell a
+        // refusal from a tile the source does not have, but a tile that
+        // fails twice while its neighbors load is rarely a rate limit:
+        // play the frame with the holes, and draw it again later. (It
+        // can still be one when the neighbors came from the browser's
+        // cache. The holes then fill at the frame's next draw.)
+        // Positions from views long gone are dead weight: start over
+        // before the list grows without end.
+        if (deadTiles.size > 256) deadTiles.clear();
+        fresh.forEach(function (key) { deadTiles.add(key); });
+        if (!fr.gaps || fr.whole) fr.retryAt = t + retryDelay(fr);
+        fr.state = 'ready';
+        fr.gaps = true;
+        fr.fails = 0;
+        fr.lastBad = keys;
+        // The source answered everything else: the next pause starts
+        // short, and a frame that fails beside this one fails alone.
+        lastWholeAt = t;
+        if (t >= frameHoldUntil) frameRefusals = 0;
+        return 'gap';
+      }
+      fr.fails++;
+      fr.lastBad = keys;
+      // Failing again while other frames drew whole since its last
+      // failed draw began is this frame's own trouble (the source may no
+      // longer have it): it gets a retry time of its own, and the rest
+      // of the loop goes on. It keeps that retry time for as long as it
+      // fails, also once the others are all in and nothing draws beside
+      // it any more. Any other failure pauses the whole loop.
+      var alone = fr.fails >= 2 && (lastWholeAt > fr.failedFrom || fr.retryAt > 0);
+      fr.failedFrom = fr.startedAt;
+      failFrame(fr);
+      if (alone) {
+        fr.retryAt = t + retryDelay(fr);
+        return 'alone';
+      }
+      fr.retryAt = 0;
+      return 'shared';
+    }
+
+    // Judge several frames in one pass, the ones seen failing before
+    // first: what they teach about tiles that are gone for good spares
+    // the others a pause. True when the whole loop should pause.
+    function judgeAll(frames, t) {
+      var shared = false;
+      frames.slice().sort(function (a, b) {
+        return (b.lastBad ? 1 : 0) - (a.lastBad ? 1 : 0);
+      }).forEach(function (fr) {
+        if (judgeFailed(fr, t) === 'shared') shared = true;
+      });
+      return shared;
+    }
+
+    // Settling runs from a timer of its own, never inside a Leaflet tile
+    // event: taking a layer off the map in the middle of its own event
+    // breaks the rest of that event.
+    function queueSettle() {
+      if (frameSettleTimer) return;
+      frameSettleTimer = setTimeout(settleFrames, 0);
+    }
+
+    function settleFrames() {
+      frameSettleTimer = null;
+      if (tearingDown || !radarLayer) return;
+      var settled = radarFrames.filter(function (fr) {
+        return fr.state === 'loading' && fr.pending.size === 0;
+      });
+      if (!settled.length) return;
+      var t = nowMs();
+      // Whole frames first, so a frame that fails beside them is judged
+      // against what the others just did.
+      var whole = false;
+      settled.forEach(function (fr) {
+        if (fr.bad.size > 0) return;
+        // Its holes filled: the same tiles may be back in the other frames.
+        if (fr.gaps) deadTiles.clear();
+        fr.state = 'ready';
+        fr.fails = 0;
+        fr.lastBad = null;
+        fr.gaps = false;
+        fr.retryAt = 0;
+        fr.retries = 0;
+        whole = true;
+        if (fr.whole && fr.asked > 0) frameCost = fr.asked;
+      });
+      if (whole) {
+        lastWholeAt = t;
+        // The source is serving again: the next pause starts short.
+        if (t >= frameHoldUntil) frameRefusals = 0;
+      }
+      var failing = settled.filter(function (fr) { return fr.bad.size > 0; });
+      if (judgeAll(failing, t)) holdAfterFailure();
+      updateNotice();
+      if (radarFrames.length) showRadarFrame(radarCurrent);
+      schedulePump(0);
+    }
+
+    function schedulePump(delay) {
+      if (framePumpTimer) clearTimeout(framePumpTimer);
+      framePumpTimer = setTimeout(pumpFrames, Math.max(0, delay || 0));
+    }
+
+    // Bring the loop onto the map: the frame on screen first, then the
+    // others in playing order, a few at a time, each only when the budget
+    // has room for it. Every frame that settles pumps again.
+    function pumpFrames() {
+      framePumpTimer = null;
+      if (tearingDown || viewMoving || !radarLayer || !map.hasLayer(radarLayer) || !radarFrames.length) return;
+      var t = nowMs();
+      var anchorIdx = anchorFrame();
+      var loading = 0;
+      var soonest = Infinity; // until the first frame in flight would time out
+      var late = [];
+      radarFrames.forEach(function (fr) {
+        if (fr.state !== 'loading') return;
+        if (fr.pending.size === 0) { queueSettle(); return; }
+        var quiet = t - fr.since;
+        if (quiet >= FRAME_TIMEOUT_MS) {
+          // Its tiles stopped answering: they count as failed where they
+          // are, and the frame is judged like any other with failed
+          // tiles. Every frame in that state is judged in this one pass,
+          // under at most one pause.
+          fr.pending.forEach(function (key, tile) {
+            fr.good.delete(tile);
+            fr.bad.set(tile, key);
+          });
+          fr.pending.clear();
+          late.push(fr);
+          return;
+        }
+        loading++;
+        soonest = Math.min(soonest, FRAME_TIMEOUT_MS - quiet);
+      });
+      if (late.length) {
+        if (judgeAll(late, t)) holdAfterFailure();
+        updateNotice();
+        showRadarFrame(radarCurrent);
+      }
+      // A frame whose tiles never answer fires no event, so the pump looks
+      // again when the first one in flight would time out.
+      var watch = soonest + 100;
+      if (t < frameHoldUntil) {
+        schedulePump(Math.min(frameHoldUntil - t, watch));
+        return;
+      }
+      var cost = Math.min(frameCost || guessFrameCost(), tileBudget().burstMax);
+      // The frame on screen first. Then two frames not yet tried for each
+      // one to draw again, in playing order: a run of frames that keep
+      // failing must not stand in front of frames that would load, and a
+      // frame that failed still gets its second try early, which is how
+      // the loop learns that a tile is gone for good.
+      var anchor = radarFrames[anchorIdx];
+      var queue = [];
+      var untried = [];
+      var retries = [];
+      for (var i = 0; i < radarFrames.length; i++) {
+        var cand = radarFrames[(anchorIdx + i) % radarFrames.length];
+        var again = cand.state === 'failed' || (cand.state === 'ready' && cand.gaps);
+        if (cand.state !== 'off' && !again) continue;
+        if (again && cand.retryAt > t) {
+          // Waiting for its own retry time.
+          watch = Math.min(watch, cand.retryAt - t + 100);
+          continue;
+        }
+        if (cand.gaps && cand === anchor && radarPlaying) {
+          // A frame that plays with holes is not drawn again under the
+          // viewer: it waits until the loop has moved on. With the loop
+          // stopped by the viewer it never does, so then it is drawn again
+          // where it is.
+          watch = Math.min(watch, 5000);
+          continue;
+        }
+        if (cand === anchor) queue.push(cand);
+        else if (again) retries.push(cand);
+        else untried.push(cand);
+      }
+      while (untried.length || retries.length) {
+        if (untried.length) queue.push(untried.shift());
+        if (untried.length) queue.push(untried.shift());
+        if (retries.length) queue.push(retries.shift());
+      }
+      for (var q = 0; q < queue.length && loading < FRAMES_AT_ONCE; q++) {
+        var fr = queue[q];
+        // The frame on screen always loads; the rest of the loop waits for room.
+        if (fr !== anchor && budgetRoom() < cost) {
+          schedulePump(Math.min(budgetWait(cost), watch));
+          return;
+        }
+        if (fr.state !== 'off' && fr.retryAt) fr.retries++;
+        startFrame(fr);
+        if (fr.pending.size > 0) {
+          loading++;
+          watch = Math.min(watch, FRAME_TIMEOUT_MS + 100);
+        }
+      }
+      if (!framePumpTimer && isFinite(watch)) schedulePump(watch);
+    }
+
+    // A view change makes every frame on the map ask for tiles again, all
+    // at once. When that does not fit the budget, only the frame on screen
+    // stays with the map, and the pump brings the others back afterwards.
+    //
+    // How much room a change needs, in views of every frame on the map:
+    // a zoom about one and a half (measured: Leaflet fetches for the
+    // animation and again for where it ends), a pan about half (the
+    // edges it uncovers), a resize one ('move' is its only event, and the
+    // cost of a frame is guessed again from the new size). While a change
+    // goes on, the loop is let go once the budget is spent.
+    var VIEW_CHANGE_COST = { zoomstart: 1.5, movestart: 0.5, move: 1 };
+    function onViewChange(e) {
+      var starting = !viewMoving;
+      viewMoving = true;
+      if (framePumpTimer) { clearTimeout(framePumpTimer); framePumpTimer = null; }
+      if (!radarLayer || !map.hasLayer(radarLayer) || !radarFrames.length) return;
+      if (starting && e.type === 'move') frameCost = 0;
+      var anchor = radarFrames[anchorFrame()];
+      var held = 0;
+      radarFrames.forEach(function (fr) {
+        if (!radarLayer.hasLayer(fr.layer)) return;
+        fr.whole = false; // what it asks for from here on is part of a view
+        if (fr !== anchor) held++;
+      });
+      if (held === 0) return;
+      var cost = frameCost || guessFrameCost();
+      var views = e.type === 'zoomstart' ? VIEW_CHANGE_COST.zoomstart : starting ? VIEW_CHANGE_COST[e.type] : 0;
+      var need = views ? Math.ceil((held + 1) * cost * views) : held + 1;
+      if (budgetRoom() >= need) return;
+      radarFrames.forEach(function (fr) {
+        if (fr !== anchor && radarLayer.hasLayer(fr.layer)) dropFrame(fr);
+      });
+      paintTimeline();
+    }
+    map.on('movestart zoomstart move', onViewChange);
+    map.on('moveend', function () {
+      viewMoving = false;
+      schedulePump(250);
+    });
+
+    if (radarLayer) {
+      // While the layer is switched off its group holds no frame, so
+      // switching it on asks for one frame first, not for the loop.
+      radarLayer.on('remove', function () {
+        if (tearingDown) return;
+        radarFrames.forEach(dropFrame);
+        updateNotice();
+        if (radarFrames.length) showRadarFrame(radarCurrent);
+        else paintTimeline();
+      });
+      radarLayer.on('add', function () {
+        // Switched on during a pause, there is nothing to show yet: the
+        // line under the map says why.
+        updateNotice();
+        if (radarFrames.length) showRadarFrame(radarCurrent);
+        else paintTimeline();
+        schedulePump(0);
+      });
+
+      // The loop timeline. It sits on the shell like the Layers chip, so
+      // it never becomes part of the map's own subtree.
+      var timelineShell = el.closest('.radar-map-shell');
+      if (timelineShell) {
+        var staleTimelines = timelineShell.querySelectorAll('.radar-timeline');
+        for (var sti = 0; sti < staleTimelines.length; sti++) {
+          staleTimelines[sti].parentNode.removeChild(staleTimelines[sti]);
+        }
+        timelineEl = document.createElement('div');
+        timelineEl.className = 'radar-timeline';
+        timelineEl.setAttribute('aria-hidden', 'true');
+        timelineEl.hidden = true;
+        timelineShell.appendChild(timelineEl);
+        // Keeps a lane along the map's lower edge free of Leaflet's
+        // corner controls, from the start, so nothing jumps when the
+        // timeline appears.
+        timelineShell.classList.add('has-timeline');
+      }
+    }
+
+    // One mark per frame of the loop: short while a frame is still on its
+    // way, taller once it has arrived, tallest for the one on screen,
+    // dashed for a forecast frame. The time beside the play button says
+    // the same in words, so this is hidden from assistive tech.
+    function paintTimeline() {
+      if (!timelineEl) return;
+      var total = totalFrames();
+      var on = !!(radarLayer && map.hasLayer(radarLayer)) && total > 1;
+      timelineEl.hidden = !on;
+      if (!on) return;
+      while (timelineEl.children.length > total) timelineEl.removeChild(timelineEl.lastChild);
+      while (timelineEl.children.length < total) {
+        var seg = document.createElement('span');
+        seg.className = 'radar-timeline__seg';
+        timelineEl.appendChild(seg);
+      }
+      for (var i = 0; i < total; i++) {
+        var mark = timelineEl.children[i];
+        mark.classList.toggle('is-forecast', i >= radarPastCount);
+        mark.classList.toggle('is-ready', frameDisplayable(i));
+        mark.classList.toggle('is-current', i === radarCurrent);
+      }
     }
 
     // The scrubber spans observed RainViewer frames (indices 0 ..
@@ -582,6 +1183,15 @@
     // layer is on, the Open-Meteo precip overlays appended after them.
     function clockLabel(epochS) {
       return new Date(epochS * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    // Added to the time line while a grid on screen has points the model
+    // gave no value for. The grid spans the view it was fetched for.
+    function gapNotice(what) {
+      return ' · the ' + what + ' has no data for part of this view';
+    }
+    function windNotice() {
+      return windGap && map.hasLayer(windGroup) ? gapNotice('wind') : '';
     }
 
     function showRadarFrame(idx) {
@@ -592,8 +1202,8 @@
       if (idx < tileN) {
         // A radar tile: observed (idx < nowN) or real nowcast (idx >= nowN).
         var visibleOp = rvOpacityForZoom(map.getZoom());
-        Object.keys(radarTiles).forEach(function (k) {
-          radarTiles[k].setOpacity(parseInt(k, 10) === idx ? visibleOp : 0);
+        radarFrames.forEach(function (fr, i) {
+          fr.layer.setOpacity(i === idx ? visibleOp : 0);
         });
         precipOverlays.forEach(function (p) { if (p.overlay) p.overlay.setOpacity(0); });
         var f = radarFrames[idx];
@@ -603,28 +1213,37 @@
           else if (idx >= nowN) {
             tag = ' (+' + Math.max(1, Math.round((f.time - Date.now() / 1000) / 60)) + 'm forecast)';
           }
-          timeEl.textContent = clockLabel(f.time) + tag + radarProviderStatus;
+          timeEl.textContent = clockLabel(f.time) + tag + radarProviderStatus + radarNotice + windNotice();
         }
       } else {
         // Open-Meteo model overlay (where the provider has no radar
         // nowcast); its color already carries per-pixel transparency.
         var pidx = idx - tileN;
-        Object.keys(radarTiles).forEach(function (k) { radarTiles[k].setOpacity(0); });
+        radarFrames.forEach(function (fr) { fr.layer.setOpacity(0); });
         precipOverlays.forEach(function (p, i) {
           if (p.overlay) p.overlay.setOpacity(i === pidx ? 1 : 0);
         });
         var pf = precipOverlays[pidx];
         if (pf && timeEl) {
-          timeEl.textContent = clockLabel(pf.time) + ' (+' + pf.lead_min + 'm forecast)';
+          timeEl.textContent = clockLabel(pf.time) + ' (+' + pf.lead_min + 'm forecast)' +
+            (pf.gap ? gapNotice('forecast') : '') + windNotice();
         }
       }
+      paintTimeline();
     }
 
     function radarTick() {
       var total = totalFrames();
       if (!radarPlaying || total === 0) return;
-      radarCurrent = (radarCurrent + 1) % total;
-      showRadarFrame(radarCurrent);
+      // Step to the next frame that has arrived; stay put when none has.
+      for (var step = 1; step < total; step++) {
+        var cand = (radarCurrent + step) % total;
+        if (frameDisplayable(cand)) {
+          radarCurrent = cand;
+          showRadarFrame(radarCurrent);
+          break;
+        }
+      }
       radarTimer = animationTimer = setTimeout(radarTick, 600);
     }
 
@@ -657,7 +1276,7 @@
     // (Re)build the observed RainViewer frame set (history through now)
     // from the cached weather-maps.json payload. The Open-Meteo forecast
     // frames are appended virtually at animation time (see precipOverlays
-    // + totalFrames), so they are not part of radarTiles.
+    // + totalFrames), so they are not part of radarFrames.
     function rebuildRadarFrames(data) {
       lastRadarData = data;
       var host = data.host;
@@ -669,32 +1288,29 @@
       // nowcast (RainViewer) falls back to the Open-Meteo model overlays
       // built in refreshPrecip.
       var forecastOn = !!(precipGroup && map.hasLayer(precipGroup));
-      radarFrames = forecastOn && nowcast.length ? past.concat(nowcast) : past.slice();
+      var metas = forecastOn && nowcast.length ? past.concat(nowcast) : past.slice();
 
-      Object.keys(radarTiles).forEach(function (k) {
-        radarLayer.removeLayer(radarTiles[k]);
+      // A refresh usually adds one frame and drops one. The frames that
+      // did not change keep their layer, so nothing is asked for twice.
+      var prior = {};
+      radarFrames.forEach(function (fr) { prior[fr.key] = fr; });
+      radarFrames = metas.map(function (meta) {
+        var kept = prior[host + meta.path];
+        if (!kept) return buildFrame(host, meta);
+        delete prior[kept.key];
+        kept.time = meta.time;
+        return kept;
       });
-      radarTiles = {};
-      radarFrames.forEach(function (frame, i) {
-        var t = L.tileLayer(radarTileUrl(host, frame), {
-          opacity: 0,
-          zIndex: 100,
-          minZoom: 0,
-          maxZoom: 19,
-          // RainViewer caps real tile data at z=7. At map zoom > 7
-          // Leaflet upscales the z=7 tile (gets pixelated but never
-          // errors). The crossfade WMS source takes over for detail.
-          maxNativeZoom: 7,
-          errorTileUrl: TRANSPARENT_TILE,
-          attribution: activeRadarProvider.attribution,
-        });
-        radarTiles[i] = t;
-        radarLayer.addLayer(t);
-      });
+      Object.keys(prior).forEach(function (key) { dropFrame(prior[key]); });
+
       radarCurrent = Math.max(0, radarPastCount - 1);
+      updateNotice();
       showRadarFrame(radarCurrent);
       if (radarTimer) clearTimeout(radarTimer);
       if (radarPlaying) radarTimer = animationTimer = setTimeout(radarTick, 1500);
+      // The pump puts the frame on screen on the map first, then the rest,
+      // and does nothing while the layer is switched off.
+      schedulePump(0);
     }
 
     // ---------- Feature: Open-Meteo precipitation forecast ----------
@@ -750,13 +1366,28 @@
     }
 
     // Bilinear sample of a row-major grid (cols x rows, row 0 = north).
+    // A corner without a value (null) is left out and the known corners
+    // share its weight; null when none of the four has a value.
     function precipSample(values, cols, rows, gx, gy) {
-      var x0 = Math.floor(gx), y0 = Math.floor(gy);
+      var x0 = Math.max(0, Math.min(cols - 2, Math.floor(gx)));
+      var y0 = Math.max(0, Math.min(rows - 2, Math.floor(gy)));
       var x1 = Math.min(cols - 1, x0 + 1), y1 = Math.min(rows - 1, y0 + 1);
       var fx = gx - x0, fy = gy - y0;
-      var v00 = values[y0 * cols + x0] || 0, v10 = values[y0 * cols + x1] || 0;
-      var v01 = values[y1 * cols + x0] || 0, v11 = values[y1 * cols + x1] || 0;
-      return (v00 * (1 - fx) + v10 * fx) * (1 - fy) + (v01 * (1 - fx) + v11 * fx) * fy;
+      var sum = 0, known = 0;
+      function corner(x, y, weight) {
+        var v = values[y * cols + x];
+        if (typeof v !== 'number') return;
+        // Never quite zero, so a pixel right on a missing point still
+        // takes the value of the known corners.
+        weight += 1e-9;
+        sum += v * weight;
+        known += weight;
+      }
+      corner(x0, y0, (1 - fx) * (1 - fy));
+      corner(x1, y0, fx * (1 - fy));
+      corner(x0, y1, (1 - fx) * fy);
+      corner(x1, y1, fx * fy);
+      return known ? sum / known : null;
     }
 
     function renderPrecipCanvas(values, cols, rows) {
@@ -831,7 +1462,10 @@
                 attribution: precipDesc.attribution || 'Open-Meteo',
               });
               precipGroup.addLayer(ov);
-              precipOverlays.push({ time: fr.time, lead_min: fr.lead_min, overlay: ov });
+              precipOverlays.push({
+                time: fr.time, lead_min: fr.lead_min, overlay: ov,
+                gap: (fr.values || []).some(function (v) { return v === null; }),
+              });
             });
           }
           if (radarCurrent >= totalFrames()) radarCurrent = Math.max(0, radarPastCount - 1);
@@ -1220,6 +1854,7 @@
       : null;
     var windVelocity = null;  // the real L.velocityLayer, built on first data
     var windFetchSeq = 0;     // drops out-of-order responses after a pan
+    var windGap = false;      // the grid on screen has points without a value
 
     function windGridUrl() {
       // Round to 2 decimals so small pans land on the same server cache
@@ -1255,6 +1890,18 @@
           // route-swap teardown: either way, don't touch layers.
           if (seq !== windFetchSeq || tearingDown) return;
           if (!Array.isArray(data) || data.length < 2 || !data[0] || !data[0].header) return;
+          // leaflet-velocity multiplies the two components as they are, and
+          // null counts as 0 there: calm. NaN carries through instead, and
+          // it draws no particle in a cell with such a corner.
+          windGap = false;
+          data.forEach(function (rec) {
+            rec.data = rec.data.map(function (v) {
+              if (v !== null) return v;
+              windGap = true;
+              return NaN;
+            });
+          });
+          if (totalFrames()) showRadarFrame(radarCurrent);
           if (windVelocity) {
             windVelocity.setData(data);
             return;
@@ -1822,6 +2469,12 @@
         // or out (disable); then fill the model-overlay fallback if on.
         if (lastRadarData) rebuildRadarFrames(lastRadarData);
         if (map.hasLayer(precipGroup)) refreshPrecip();
+        // With no radar frame to go back to, the time line keeps the last
+        // forecast frame's text; its notice goes with the layer.
+        var timeEl = document.getElementById('radar-time');
+        if (timeEl && !totalFrames()) {
+          timeEl.textContent = timeEl.textContent.replace(gapNotice('forecast'), '');
+        }
       }
       // Data features fetch lazily: nothing is requested while the layer
       // is hidden, so kick a refresh when one comes back on.
@@ -1833,8 +2486,9 @@
       }
       // First enable is also where the velocity layer gets built: the
       // group goes on empty and refreshWind populates it from the grid.
-      if (windGroup && e.layer === windGroup && map.hasLayer(windGroup)) {
+      if (windGroup && e.layer === windGroup) {
         refreshWind();
+        if (totalFrames()) showRadarFrame(radarCurrent);
       }
       // Re-apply blend so reflectivity layers coming back pick up the
       // right zoom-based opacity instead of the layer's default.
@@ -1848,11 +2502,15 @@
       if (!rainviewerDesc) return;
       loadRainViewer()
         .then(function (result) {
+          // The answer can arrive after this map is gone. Its timers are
+          // shared with the next map, so it must not start any.
+          if (tearingDown) return;
           activeRadarProvider = result.provider;
           radarProviderStatus = result.provider.id === rainviewerDesc.id ? '' : ' · via ' + result.provider.attribution;
           rebuildRadarFrames(result.data);
         })
         .catch(function (e) {
+          if (tearingDown) return;
           radarProviderStatus = ' · radar unavailable';
           var timeEl = document.getElementById('radar-time');
           if (timeEl) timeEl.textContent = 'Radar unavailable';

@@ -75,20 +75,6 @@
   border-color: color-mix(in oklab, var(--accent-danger) 35%, transparent);
   &:hover:not(:disabled) { border-color: var(--accent-danger); }
 }
-// Positive "go / confirm / install" actions. Solid green, same prominent
-// treatment as --primary so it reads as a real call-to-action (replaces the
-// legacy .btn-clay-good). Deepened to teal-600 -> teal-700: white on the old
-// teal-500 endpoint was only 3.39:1 (failed WCAG AA for this 0.92rem/600
-// label); teal-600 -> teal-700 gives min 4.81:1 white across the sweep. The raw
-// brand palette is not re-themed, so this stays a dark teal in HC too, where
-// white text is correct (4.81 - 6.92:1) - do NOT add it to the HC black-text
-// list (black on this dark teal is only 3.0 - 4.4:1, a regression).
-.btn--success {
-  background: linear-gradient(135deg, var(--brand-teal-600), var(--brand-teal-700));
-  color: #fff;
-  box-shadow: var(--specular), var(--shadow-1);
-  &:hover:not(:disabled) { box-shadow: var(--specular), var(--shadow-2); filter: brightness(1.06); transform: translateY(-1px); }
-}
 
 .btn--loading {
   .btn__label, .btn__icon { visibility: hidden; }
@@ -145,16 +131,14 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-4);
-  @include surface($radius: (var(--radius)), $shadow: (inset 0 2px 0 var(--tile-accent, var(--accent)), var(--shadow-1)));
-
-  // Each tile wears its assigned accent as a 2px top stripe, lifting the KPI row
-  // above supporting panels and giving each metric a glance-able identity.
+  @include surface($radius: (var(--radius)), $shadow: (var(--shadow-1)));
 
   min-width: 0;
 }
 .stat-tile__head { display: flex; align-items: center; gap: var(--space-2); }
 .stat-tile__icon { display: inline-flex; }
 .stat-tile__label {
+  font-family: var(--font-sans);
   font-size: var(--text-meta);
   letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
@@ -315,6 +299,85 @@
 }
 .ui-stepper__suffix { font-size: var(--text-micro); color: var(--text-faint); font-weight: 500; }
 
+// ── Disclosure (ui/disclosure.rs) ──────────────────────────────────────
+.ui-disclosure {
+  min-width: 0;
+  border: 1px solid var(--elev-border);
+  border-radius: var(--radius-md);
+  background: var(--elev-2);
+  &__row {
+    @include disclosure-row;
+    border-radius: inherit;
+  }
+  &[open] > &__row {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+    &::after { @include disclosure-chevron-open; }
+  }
+  &__label { min-width: 0; overflow-wrap: anywhere; }
+  &__meta { color: var(--text-dim); font-size: var(--text-meta); font-weight: 400; }
+  &__body {
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border-top: 1px solid var(--elev-border);
+    color: var(--text-dim);
+    font-size: var(--text-body-sm);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    > p { max-width: 85ch; margin: 0 0 var(--space-2); }
+    > :last-child { margin-bottom: 0; }
+  }
+}
+// The height moves where the browser can animate to a content height, and
+// only for a reader who has not asked for less motion.
+@supports (interpolate-size: allow-keywords) {
+  @media (prefers-reduced-motion: no-preference) {
+    .ui-disclosure {
+      interpolate-size: allow-keywords;
+      &::details-content {
+        block-size: 0;
+        overflow: clip;
+        transition: block-size var(--motion-base) var(--ease-out), content-visibility var(--motion-base) allow-discrete;
+      }
+      &[open]::details-content { block-size: auto; }
+    }
+  }
+}
+
+// ── Save bar (ui/save_bar.rs) ──────────────────────────────────────────
+// Sticky: at the end of its form it rests in its own place in the page, so
+// nothing is ever under it for good.
+.ui-save-bar {
+  position: sticky;
+  bottom: var(--space-4);
+  z-index: var(--z-raised);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  @include surface($background: var(--elev-2), $border: 1px solid var(--elev-border-strong), $shadow: var(--shadow-2));
+  // Above the phone's tab bar.
+  @include phone {
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    > .btn { flex: 1; }
+  }
+  &__text { flex: 1 1 8rem; min-width: 0; margin: 0; color: var(--text); font-weight: 600; line-height: 1.4; }
+  @include phone { &__text { flex-basis: 100%; } }
+  &__text--problem { flex-basis: 100%; font-weight: 400; overflow-wrap: anywhere; }
+}
+// The keyboard brings a field into view above the bar, not beneath it.
+html:has(.ui-save-bar) {
+  scroll-padding-bottom: 6rem;
+  @include phone { scroll-padding-bottom: calc(12rem + env(safe-area-inset-bottom)); }
+}
+// The bar is taller while it says why a save failed.
+html:has(.ui-save-bar__text--problem) {
+  scroll-padding-bottom: 9rem;
+  @include phone { scroll-padding-bottom: calc(17rem + env(safe-area-inset-bottom)); }
+}
+// A pane that scrolls sideways would hold the bar at the end of the form.
+.settings-shell__pane-body:has(.ui-save-bar) { overflow-x: visible; }
+
 // ── ListItem ───────────────────────────────────────────────────────────
 // ── Toast ──────────────────────────────────────────────────────────────
 .ui-toast-viewport {
@@ -357,7 +420,9 @@
   to { opacity: 1; transform: none; }
 }
 .ui-toast__icon { display: inline-flex; flex: 0 0 auto; }
-.ui-toast__msg { font-size: var(--text-body-sm); flex: 1; }
+// Whole words of any length wrap; a long answer from a server scrolls inside
+// the notice instead of growing over the page.
+.ui-toast__msg { font-size: var(--text-body-sm); flex: 1; min-width: 0; line-height: 1.4; max-height: 7em; overflow-y: auto; overflow-wrap: anywhere; }
 .ui-toast__close {
   border: none;
   background: transparent;
@@ -447,7 +512,7 @@ button.mobile-tab {
 .zones-detail {
   min-width: 0;
   position: sticky;
-  top: var(--space-5);
+  top: calc(var(--watering-mode-offset) + var(--space-5));
   // Visual seam between the card rail and the slide-out detail.
   border-left: 1px solid var(--elev-border-strong);
   padding-left: var(--space-6);
@@ -471,10 +536,7 @@ button.mobile-tab {
   flex-direction: column;
   background: var(--elev-1);
   border: 1px solid var(--elev-border);
-  // Entity identity, not status: the left stripe is always the zone color so an
-  // idle zone still reads as a zone (it was gray = "dead sensor" before). Live
-  // status lives on the dot / pill / running glow (--zc).
-  border-left: 3px solid var(--entity-zone);
+  // Live status lives on the dot, the pill and the running glow (--zc).
   border-radius: var(--radius);
   box-shadow: var(--shadow-1);
   overflow: hidden;
@@ -483,7 +545,7 @@ button.mobile-tab {
   // Match the foundation's .is-interactive signature (lift + hairline ring).
   &:hover { box-shadow: var(--shadow-2), var(--hover-ring); transform: translateY(-1px); }
 }
-.zone-card.is-selected { box-shadow: var(--shadow-2), inset 0 0 0 1px var(--zc); border-left-width: 4px; }
+.zone-card.is-selected { box-shadow: var(--shadow-2), inset 0 0 0 1px var(--zc); }
 // Running = water flowing NOW: the most operationally-significant state. A
 // breathing --zc glow (plus the existing dot scale-pulse) makes it impossible to
 // miss, vs the old flat 40% ring. Reduced-motion settles it to the bright frame.
@@ -524,10 +586,13 @@ button.mobile-tab {
 .zone-card__head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .zone-card__dot { width: 9px; height: 9px; border-radius: 50%; background: var(--zc); flex: 0 0 auto; }
 .zone-card--running .zone-card__dot { --pulse-min: 0.3; animation: pulse-fade 1.6s var(--ease-out) infinite; }
-.zone-card__name { flex: 1; font-weight: 700; color: var(--text-bright); min-width: 0; }
+// The name keeps its line; pills wrap below it when both do not fit. A name
+// with no break point, wider than the card, breaks inside the card, and the
+// width limit leaves its first line beside the dot.
+.zone-card__name { flex: 1 1 auto; min-width: 0; max-width: calc(100% - 9px - var(--space-2)); overflow-wrap: anywhere; font-weight: 700; color: var(--text-bright); }
 .zone-card__pill {
   display: inline-flex; align-items: center;
-  font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
+ font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
   // Lift the status ink above its tinted background; scheduled blue alone
   // measured 4.25:1 at this small label size (AA requires 4.5:1).
@@ -536,7 +601,7 @@ button.mobile-tab {
 }
 .zone-card__verdict {
   display: inline-flex; align-items: center;
-  font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
+ font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
   color: var(--vc); padding: 2px var(--space-2); border-radius: 999px;
   background: color-mix(in oklab, var(--vc) 16%, transparent); white-space: nowrap; margin-left: auto;
@@ -559,7 +624,7 @@ button.mobile-tab {
 // tag, not a live status.
 .zone-card__model {
   display: inline-flex; align-items: center;
-  font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
+ font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
   color: var(--accent-cool);
   padding: 2px var(--space-2); @include surface($background: (color-mix(in oklab, var(--accent-cool) 10%, transparent)), $border: (1px solid color-mix(in oklab, var(--accent-cool) 45%, transparent)), $radius: (999px), $shadow: null);
@@ -572,7 +637,6 @@ button.mobile-tab {
 .zone-card__override { display: flex; align-items: center; gap: var(--space-3); }
 .zone-card__override-label {
   flex: none;
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
   font-weight: 700;
   letter-spacing: var(--tracking-eyebrow);

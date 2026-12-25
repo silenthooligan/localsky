@@ -11,6 +11,9 @@ pub mod arbitration;
 pub mod derived;
 pub mod live_store;
 #[cfg(feature = "ssr")]
+pub mod rain_replay;
+pub mod rain_reset;
+#[cfg(feature = "ssr")]
 pub mod sky;
 
 // Every item in `arbitration` is ssr-only, so the glob re-export is

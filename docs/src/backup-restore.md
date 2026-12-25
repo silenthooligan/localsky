@@ -8,7 +8,7 @@ Keep a recoverable copy of configuration and history outside the LocalSky host. 
 |---|---|
 | `localsky.toml` | Your entire configuration: location, sources, controllers, zones, schedules, restrictions, notification channels |
 | `localsky.ledger.toml` | LocalSky's own record beside the config: which config migrations have run, which forecast authorities it seeded, the Home Assistant helper migration. Not for editing |
-| `irrigation.db` | The SQLite database: run history, sensor history, verdict history, decision traces, web push subscriptions, and (when auth is enabled) accounts, sessions, and API tokens |
+| `irrigation.db` | The SQLite database: run history, sensor history, verdict history, decision traces, web push subscriptions, and (when auth is enabled) accounts, sessions, and API tokens. It also holds a small cache of outside answers: the map's forecast, wind and storm layers, the NWS grid cell and stations for your location, and the update check |
 | `irrigation.db-wal`, `irrigation.db-shm` | SQLite write-ahead-log sidecars; present while the container runs |
 | `*.restore`, `irrigation.db.restore-state.json` | Pending restore files and the durable record that identifies a complete staged set; preserve them if startup reports an interrupted restore |
 | `localsky.toml.restore-hot-apply.pending` | Present during a config-only restore; a leftover means the apply did not finish and startup requires recovery |
@@ -47,6 +47,7 @@ Deliberately **not** in the bundle:
 
 - The web push VAPID private key (wherever `VAPID_PRIVATE_KEY_PATH` points). A casually shared backup should not leak a signing key; copy it separately if you use web push.
 - `instance-id`. Restoring a bundle onto new hardware mints a new identity on purpose.
+- The cache of outside answers in the database. LocalSky fetches them again when they are needed.
 - Zone photos (`/data/site/photos/`). Copy that directory yourself if the photos matter to you.
 
 ## Full data-directory copy

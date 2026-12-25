@@ -366,7 +366,7 @@ pub fn OverrideControl(
                     actions.force_target.set(target.get_value());
                     actions.force_open.set(true);
                 })
-    class=Signal::derive(move || format!("override-seg__btn override-seg__btn--run{}", if is("run") { " is-active" } else { "" }))>"Force"</crate::components::ui::Button>
+    class=Signal::derive(move || format!("override-seg__btn{}", if is("run") { " is-active" } else { "" }))>"Force"</crate::components::ui::Button>
         </div>
     };
 

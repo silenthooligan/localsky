@@ -208,6 +208,7 @@ mod tests {
             scale,
             offset: 0.0,
             zone_slug: None,
+            resets_at: None,
         }
     }
 
@@ -240,6 +241,7 @@ mod tests {
                 scale: 1.0,
                 offset: 0.0,
                 zone_slug: Some("back_garden".into()),
+                resets_at: None,
             }],
         );
         assert!(s.handle_post(br#"{"soil": 41.0}"#, None));
@@ -277,6 +279,7 @@ mod tests {
                 scale: 1.8,
                 offset: 32.0,
                 zone_slug: None,
+                resets_at: None,
             }],
         );
         let ok = s.handle_post(b"20.0", None);

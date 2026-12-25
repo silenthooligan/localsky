@@ -380,7 +380,12 @@ use serde::{Deserialize, Serialize};
 /// `cloud_cover_pct` is null when the provider gave none.
 /// 2.6.0: independent zone soil probes, aggregation, per-probe timeouts and
 /// exclusion; sensor inventory exposes per-probe decision eligibility.
-pub const API_VERSION: &str = "2.6.0";
+/// 2.7.0: POST /notifications/test sends one message through ntfy or Slack;
+/// the diagnostics bundle adds extra_ca_certs; GET /diagnostics/summary is the
+/// short settings summary for an issue; the weather snapshot adds
+/// `rain_today_suspect_epoch`, when the rain total of
+/// `rain_today_suspect_source` first fell within the day.
+pub const API_VERSION: &str = "2.7.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {

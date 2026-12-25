@@ -125,7 +125,7 @@ mod tests {
             .filter_map(|s| s.parse().ok())
             .collect();
         let mut previous_x = 0.0;
-        for point in coordinates.chunks_exact(2) {
+        for point in coordinates.as_chunks::<2>().0 {
             assert!((2.0..=198.0).contains(&point[0]));
             assert!((2.0..=58.0).contains(&point[1]));
             assert!(point[0] >= previous_x);

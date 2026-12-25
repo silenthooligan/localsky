@@ -173,7 +173,7 @@ pub fn SourcesStep() -> impl IntoView {
                     }.into_any()
                 } else {
                     view! {
-                        <Button variant="primary" on_click=Callback::new(move |_| adding.set(true))>"+ Add a weather station"</Button>
+                        <Button variant="secondary" on_click=Callback::new(move |_| adding.set(true))>"+ Add a weather station"</Button>
                     }.into_any()
                 }}
             </section>
@@ -230,6 +230,7 @@ pub fn SourcesStep() -> impl IntoView {
             <SetupFooter
                 prev=prev_step_href("sources")
                 next=next_step_href("sources")
+                editing=adding
             />
         </div>
     }

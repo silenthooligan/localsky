@@ -14,10 +14,12 @@
 //   sources  -> the bus, the adapters, the bridges, the recorder
 //   api      -> every router, mounted once at /api and /api/v1
 //
-// Two boot-resolved constants are written here and read as statics
-// rather than threaded: the deployment timezone (`timeutil`) and the
-// instance id (`instance`). Both are resolved before any task spawns
-// and never change for the life of the process.
+// Three boot-resolved constants are written here and read as statics
+// rather than threaded: the deployment timezone (`timeutil`), the
+// instance id (`instance`) and the operator's certificate authorities
+// (`net::extra_ca`, which every HTTP client needs, whoever builds it).
+// All are resolved before any task spawns and never change for the life
+// of the process.
 
 pub mod api;
 pub mod config;
@@ -30,7 +32,7 @@ pub mod stores;
 #[cfg(test)]
 mod tests {
     /// The handles a router reads travel in its state. The only statics
-    /// left are the two boot constants named above, the refresher
+    /// left are the three boot constants named above, the refresher
     /// heartbeat the watchdog reads, the Tempest listener's status, the
     /// stop gate, the metrics registry and the timezone table; a new
     /// `OnceLock` or a `set_*` writer anywhere else is the wiring diagram
@@ -42,6 +44,7 @@ mod tests {
             ("src/timeutil.rs", "CONFIGURED_TZ"),
             ("src/instance.rs", "INSTANCE_ID"),
             ("src/tempest/listener.rs", "CELL"),
+            ("src/net/extra_ca.rs", "CURRENT"),
         ];
         let allowed_setters = [
             "src/timeutil.rs:set_configured_tz",

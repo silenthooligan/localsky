@@ -1,6 +1,6 @@
 [package]
 name = "localsky"
-version = "1.1.3"
+version = "1.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Local-first weather and irrigation control with native FAO-56 ET, multi-source weather merge, multi-controller HAL, optional Home Assistant, and optional local LLM advisor."
@@ -188,6 +188,14 @@ web-sys = { version = "0.3", optional = true, features = [
     "HtmlElement",
     "FocusOptions",
     "DomRect",
+    # historyview::pages: more days as the end of the log comes near, and the
+    # days drawn kept in the history entry.
+    "DomRectReadOnly",
+    "History",
+    "IntersectionObserver",
+    "IntersectionObserverEntry",
+    "IntersectionObserverInit",
+    "ScrollToOptions",
     "NodeList",
     "ScrollIntoViewOptions",
     "ScrollBehavior",
@@ -195,6 +203,9 @@ web-sys = { version = "0.3", optional = true, features = [
     "File",
     "FileList",
     "Blob",
+    # components::feedback saves the diagnostics file.
+    "Url",
+    "HtmlAnchorElement",
     "FormData",
     "Request",
     "RequestInit",

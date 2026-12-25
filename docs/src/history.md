@@ -6,6 +6,8 @@ History separates delivered watering from the decisions that scheduled or held i
 
 Choose a date range or month, then search by zone or reason. **All Months** includes the available history across months.
 
+The newest 14 days are drawn first, and 14 more each time you come near the end of the list. The last line says how much is shown, such as "Showing 28 of 445 days", beside **Older days**, which does the same by hand. The Daily log works the same way. Search, the month list and **Print** always cover the whole range; your browser's own find-in-page sees only the days drawn so far.
+
 Watering sessions are grouped by their start date in your installation's timezone. Expand a session to see its cycle-and-soak segments and original records. Automatic and manual runs retain their sources.
 
 A session ID identifies related records. Older records without an ID remain separate; nearby timestamps alone do not establish that they belong together.

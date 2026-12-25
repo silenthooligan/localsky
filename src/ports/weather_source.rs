@@ -208,22 +208,6 @@ pub const ALL: &[WeatherField] = &[
     WeatherField::VisibilityMi,
 ];
 
-#[cfg(test)]
-mod field_name_tests {
-    use super::*;
-
-    #[test]
-    fn every_field_round_trips_through_its_name() {
-        for f in ALL {
-            assert_eq!(WeatherField::parse(f.name()), Some(*f), "{}", f.name());
-            assert!(!f.label().is_empty());
-        }
-        assert_eq!(WeatherField::parse("no_such_field"), None);
-        assert_eq!(WeatherField::WindMph.history_key(), "wind_avg_mph");
-        assert_eq!(WeatherField::RhPct.history_key(), "rh_pct");
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct SourceCaps {
     pub live_current: bool,
@@ -318,4 +302,20 @@ pub trait WeatherSource: Send + Sync {
     /// field return i32::MIN.
     fn priority(&self, field: WeatherField) -> i32;
     async fn run(self: Arc<Self>, bus: SourceBus, shutdown: ShutdownSignal) -> anyhow::Result<()>;
+}
+
+#[cfg(test)]
+mod field_name_tests {
+    use super::*;
+
+    #[test]
+    fn every_field_round_trips_through_its_name() {
+        for f in ALL {
+            assert_eq!(WeatherField::parse(f.name()), Some(*f), "{}", f.name());
+            assert!(!f.label().is_empty());
+        }
+        assert_eq!(WeatherField::parse("no_such_field"), None);
+        assert_eq!(WeatherField::WindMph.history_key(), "wind_avg_mph");
+        assert_eq!(WeatherField::RhPct.history_key(), "rh_pct");
+    }
 }

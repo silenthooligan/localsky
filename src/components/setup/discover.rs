@@ -130,7 +130,7 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                             <strong>{format!("Tempest station ({hub})")}</strong>
                             <span>"broadcasting on UDP 50222 right now"</span>
                         </span>
-                        <Button variant="primary"
+                        <Button variant="secondary"
                             on_click=Callback::new(move |_| add_source(draft, serde_json::json!({
                                 "id": "tempest_lan",
                                 "priority": 100,
@@ -188,7 +188,7 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                                     <span>"soil probes appear in the Sensors step"</span>
                                 })}
                             </span>
-                            <Button variant="primary"
+                            <Button variant="secondary"
                                 on_click=Callback::new(move |_| add_source(draft, serde_json::json!({
                                     "id": "ecowitt_gw",
                                     "priority": 90,
@@ -226,7 +226,7 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                                 <strong>{label}</strong>
                                 <span>{fw}{" · set the device password, then Test + Scan zones"}</span>
                             </span>
-                            <Button variant="primary"
+                            <Button variant="secondary"
                                 on_click=Callback::new(move |_| add_controller(draft, serde_json::json!({
                                     "id": "opensprinkler",
                                     "default": true,

@@ -16,6 +16,7 @@ fn source(map: &[(&str, &str)]) -> HaPassthrough {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             soil_zone_map: Default::default(),
+            rain_resets_at: None,
         },
     )
 }

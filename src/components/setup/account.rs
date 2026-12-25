@@ -232,7 +232,7 @@ pub fn AccountStep() -> impl IntoView {
                         </FormField>
                         <div class="settings-form-actions" class:u-justify-start=true>
                             <Button
-                                variant="primary"
+                                variant="secondary"
                                 disabled=Signal::derive(move || busy.get())
                                 on_click=Callback::new(on_create)
                             >

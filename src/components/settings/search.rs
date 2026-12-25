@@ -17,7 +17,7 @@ const CONTROLS: &[SearchEntry] = &[
     SearchEntry { label: "Soil or weekly watering", section: "engine", description: "Scheduling model, seasonal adjustment, and cycle-and-soak", keywords: "budget soak cycles interleave seasonal deficit" },
     SearchEntry { label: "Sprinkler rate & soil", section: "zones", description: "Zone area, grass, root depth, and application rate", keywords: "calibration catch cup clay sand texture species water runtime" },
     SearchEntry { label: "Watering days & time windows", section: "restrictions", description: "Allowed days, hours, and blackout dates", keywords: "schedule ban drought weekday municipal" },
-    SearchEntry { label: "Source priority", section: "devices", description: "Choose which weather source supplies each reading", keywords: "sensor fallback override weather station tempest nws open meteo controller rachio opensprinkler hydrawise b hyve mqtt http" },
+    SearchEntry { label: "Source priority", section: "devices&view=priority", description: "Choose which weather source supplies each reading", keywords: "sensor fallback override weather station tempest nws open meteo controller rachio opensprinkler hydrawise b hyve mqtt http" },
     SearchEntry { label: "Theme & display mode", section: "theme", description: "Field Green, Slate, or Classic Blue; light, dark, or system preference", keywords: "theme appearance color aesthetic contrast auto palette green blue upgrade" },
     SearchEntry { label: "Timezone & coordinates", section: "location", description: "Your location, elevation, and local time", keywords: "latitude longitude address clock" },
     SearchEntry { label: "Temperature, rain & wind units", section: "units", description: "Metric or imperial measurements", keywords: "celsius fahrenheit inches millimeters mph kph" },
@@ -103,6 +103,8 @@ mod tests {
         assert_eq!(results("RETENTION")[0].1, "history");
         assert_eq!(results("offline")[0].1, "advanced#source-freshness");
         assert_eq!(results("wind threshold")[0].1, "skip-rules");
+        // The reading order is one view of Devices, so the entry names it.
+        assert_eq!(results("source priority")[0].1, "devices&view=priority");
         assert!(results("MQTT")
             .iter()
             .any(|(_, section, _)| *section == "notifications"));

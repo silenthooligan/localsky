@@ -47,7 +47,7 @@ body:
     attributes:
       label: Relevant logs
       description: |
-        `GET /api/v1/diagnostics` (from the host: `curl -s http://localhost:8090/api/v1/diagnostics`) returns health, info, the last 300 log lines, your config with secrets redacted, and the current decision trace in one scrubbed bundle. Paste that, or `docker logs --since 10m localsky` if you prefer; include the error code, request ID, and timestamp. Review personal information and credentials before sharing.
+        In LocalSky, **Feedback** > **Download full diagnostics** saves the file that `GET /api/v1/diagnostics` answers (from the host: `curl -s http://localhost:8090/api/v1/diagnostics`): health, info, the last 300 log lines, your config, and the current decision trace. Passwords, keys, the ntfy topic and the sign-in allow list are removed. Names, contact and network addresses, identifiers and your location are in it. Paste what you are comfortable making public, or `docker logs --since 10m localsky` if you prefer; include the error code, request ID, and timestamp. Review personal information and credentials before sharing.
       render: shell
   - type: input
     id: deployment

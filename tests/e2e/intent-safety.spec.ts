@@ -119,7 +119,6 @@ test("HA entity prefix names the configured zone and saves only an explicit chan
     return route.fulfill({ json: health });
   });
   await open(page, "/settings/home-assistant");
-  await page.locator("summary.ha-advanced__summary").click();
   const prefix = page.getByRole("textbox", { name: "HA controller entity prefix", exact: true });
   await expect(prefix).toHaveValue("opensprinkler");
   const save = page.getByRole("button", { name: "Save HA entity prefix", exact: true });
@@ -254,11 +253,11 @@ test("Irrigation explains the recorded morning and uses water need instead of we
   await expect(plan.locator(".water-plan__timing")).toHaveCount(0);
   const day = plan.locator(".water-plan__day").first();
   const dayToggle = day.locator(":scope > summary");
-  await expect(dayToggle).toContainText("Hide zones");
+  await expect(day).toHaveAttribute("open", "");
   await dayToggle.focus();
   await page.keyboard.press("Enter");
   await expect(day).not.toHaveAttribute("open", "");
-  await expect(dayToggle.locator(".disclosure-closed")).toBeVisible();
+  await expect(day.locator(".plan-zone__detail").first()).toBeHidden();
   await page.keyboard.press("Space");
   await expect(day).toHaveAttribute("open", "");
   const evidence = day.locator(".plan-zone__detail").first();
@@ -382,8 +381,7 @@ test("HA optional weather mappings save and reload with honest restart and rain 
       field_map: { air_temp_f: "sensor.weatherflow_temperature" } },
   });
   await open(page, "/settings?section=devices");
-  await page.getByText("Fixture HA", { exact: true }).click();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Fixture HA", exact: true }).click();
   await expect(page.getByText(/For HA WeatherFlow precipitation, choose Rain last minute/)).toBeVisible();
   const guide = page.getByRole("link", { name: "WeatherFlow setup guide" });
   const response = await page.request.get((await guide.getAttribute("href"))!);
@@ -419,8 +417,7 @@ test("HA optional weather mappings save and reload with honest restart and rain 
   await expect(page.getByText("Saved. Restart LocalSky to use it.", { exact: true })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
-  await page.getByText("Fixture HA", { exact: true }).click();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Fixture HA", exact: true }).click();
   for (const [field, entity] of Object.entries(additions)) {
     // The saved map is sorted by field when it is reloaded.
     const fields = await page.locator(".soil-sub-card select").evaluateAll(nodes => nodes.map(n => (n as HTMLSelectElement).value));
@@ -438,13 +435,12 @@ for (const action of ["disable", "remove"] as const) {
       config: { bind_addr: "127.0.0.1:50222" },
     });
     await open(page, "/settings?section=devices");
-    await page.getByText("Fixture Tempest", { exact: true }).click();
     if (action === "remove") {
-      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByRole("button", { name: "Remove Fixture Tempest", exact: true }).click();
       await page.getByRole("dialog", { name: "Remove this source?" })
         .getByRole("button", { name: "Remove source", exact: true }).click();
     } else {
-      await page.locator("li.settings-card-list__item")
+      await page.locator("li.device-row")
         .filter({ has: page.getByText("Fixture Tempest", { exact: true }) })
         .getByRole("switch").click();
     }
@@ -457,8 +453,7 @@ for (const action of ["disable", "remove"] as const) {
     if (action === "disable") {
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
-      await page.getByText("Fixture Tempest", { exact: true }).click();
-      const toggle = page.locator("li.settings-card-list__item")
+      const toggle = page.locator("li.device-row")
         .filter({ has: page.getByText("Fixture Tempest", { exact: true }) })
         .getByRole("switch");
       await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -584,7 +579,7 @@ test("watering sessions group cycles and observations across midnight without in
   await expect(first.locator("summary")).toContainText("20");
   await first.locator("summary").press("Enter");
   await expect(first).toHaveAttribute("open", "");
-  await expect(first.locator(":scope > div.runlog-row")).toHaveCount(3);
+  await expect(first.locator(".ui-disclosure__body .runlog-row")).toHaveCount(3);
   await expect(first).toContainText("cycle 1 of 2");
   await expect(first).toContainText("cycle 2 of 2");
   await expect(first).not.toContainText("cycle 3");

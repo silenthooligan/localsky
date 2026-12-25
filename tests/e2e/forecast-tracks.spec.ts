@@ -54,7 +54,7 @@ for (const width of [1280, 390, 320]) {
   test(`forecast model changes persist without replacing other settings at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const state = await fixture(page, width === 320);
-    await page.goto("/settings/devices");
+    await page.goto("/settings/devices?view=services");
     await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
     const card = page.getByRole("region", { name: "Extra forecast models" });
     if (width === 320) {
@@ -90,7 +90,7 @@ for (const width of [1280, 390, 320]) {
 test("a rejected forecast model save keeps the form and reports the failure", async ({ page }) => {
   const state = await fixture(page);
   state.reject();
-  await page.goto("/settings/devices");
+  await page.goto("/settings/devices?view=services");
   const card = page.getByRole("region", { name: "Extra forecast models" });
   await card.getByRole("textbox", { name: "Short name" }).fill("nbm");
   await card.getByRole("button", { name: "Add model" }).click();

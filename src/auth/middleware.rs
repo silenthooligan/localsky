@@ -570,7 +570,8 @@ fn is_privileged_path(method: &Method, path: &str) -> bool {
     }
 
     // The diagnostics bundle carries the (redacted) config, the health
-    // topology and recent logs: the same bar as the config surface.
+    // topology and recent logs: the same bar as the config surface. The
+    // settings summary under it holds far less, and clears the same bar.
     if path == "/api/diagnostics" || path.starts_with("/api/diagnostics/") {
         return true;
     }
@@ -626,6 +627,14 @@ fn is_privileged_path(method: &Method, path: &str) -> bool {
     // feed watering-safety skip logic) or wipe sensor history. State-changing
     // only; the sensor reads it sits beside stay open.
     if path == "/api/sensors/soil/remove"
+        && !matches!(*method, Method::HEAD | Method::OPTIONS | Method::GET)
+    {
+        return true;
+    }
+
+    // POST /api/notifications/test makes this server send a request to an
+    // address in the body, and can attach the stored ntfy token to it.
+    if path == "/api/notifications/test"
         && !matches!(*method, Method::HEAD | Method::OPTIONS | Method::GET)
     {
         return true;
@@ -1308,6 +1317,12 @@ mod tests {
         assert!(is_privileged_path(&Method::POST, "/api/push/unsubscribe"));
         assert!(is_privileged_path(&Method::POST, "/api/zones/photo"));
         assert!(is_privileged_path(&Method::POST, "/api/v1/zones/photo"));
+        // The notification test makes the server send, with a stored token.
+        assert!(is_privileged_path(&Method::POST, "/api/notifications/test"));
+        assert!(is_privileged_path(
+            &Method::POST,
+            "/api/v1/notifications/test"
+        ));
         // The tuning-report Apply persists a ZoneConfig field: a config
         // write under /api/config, privileged automatically on the
         // state-changing method, both prefixes. Pinned so a future route
@@ -2024,6 +2039,36 @@ mod tests {
         }
     }
 
+    /// The settings summary, and the HEAD the feedback sheet asks before it
+    /// offers one, are refused wherever the diagnostics bundle is.
+    #[tokio::test]
+    async fn the_settings_summary_is_refused_as_the_bundle_is() {
+        // (sign-in required, peer, expected), none of them signed in.
+        for (required, peer, expect) in [
+            (false, "10.0.0.50", StatusCode::OK),
+            (false, "203.0.113.5", StatusCode::UNAUTHORIZED),
+            (true, "10.0.0.50", StatusCode::UNAUTHORIZED),
+            (true, "203.0.113.5", StatusCode::UNAUTHORIZED),
+        ] {
+            let (rt, _db) = auth_runtime(required);
+            let app = gated_app(rt);
+            for (method, path) in [
+                (Method::GET, "/api/v1/diagnostics"),
+                (Method::HEAD, "/api/v1/diagnostics"),
+                (Method::GET, "/api/v1/diagnostics/summary"),
+                (Method::GET, "/api/diagnostics/summary"),
+            ] {
+                let req = gated_req(method.clone(), path, peer, &[]);
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    expect,
+                    "{method} {path} from {peer}, sign-in required: {required}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn enforce_disabled_mode_privileged_matrix() {
         let (rt, _db) = auth_runtime(false);
@@ -2079,6 +2124,13 @@ mod tests {
                 "203.0.113.5",
                 StatusCode::UNAUTHORIZED,
                 "valve actuation refused for public-anonymous",
+            ),
+            (
+                Method::POST,
+                "/api/v1/notifications/test",
+                "203.0.113.5",
+                StatusCode::UNAUTHORIZED,
+                "a notification test refused for a caller without a session",
             ),
             (
                 Method::GET,

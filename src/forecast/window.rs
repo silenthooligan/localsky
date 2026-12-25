@@ -134,6 +134,21 @@ pub fn query(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackStatus {
+    pub id: String,
+    pub model: String,
+    pub provider_label: String,
+    pub fetched_at: Option<i64>,
+    pub age_s: Option<i64>,
+    pub tier: String,
+    pub degraded: bool,
+    pub last_error: Option<String>,
+    /// Serialized shared failure record; retained as owned JSON in the browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<serde_json::Value>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,19 +217,4 @@ mod tests {
         assert_eq!(result.temp_max_f, None);
         assert_eq!(result.precip_sum_in, Some(0.0));
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrackStatus {
-    pub id: String,
-    pub model: String,
-    pub provider_label: String,
-    pub fetched_at: Option<i64>,
-    pub age_s: Option<i64>,
-    pub tier: String,
-    pub degraded: bool,
-    pub last_error: Option<String>,
-    /// Serialized shared failure record; retained as owned JSON in the browser.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diagnostic: Option<serde_json::Value>,
 }

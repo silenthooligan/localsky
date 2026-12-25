@@ -31,7 +31,6 @@
     text-align: right;
     font-size: var(--text-meta);
     color: var(--text-dim);
-    font-family: var(--font-mono);
     display: flex;
     justify-content: flex-end;
     align-items: baseline;
@@ -93,7 +92,6 @@
 .balance-bar__surplus { background: var(--status-online); flex: 1; }
 .balance-bar__goal { position: absolute; top: -4px; bottom: -4px; width: 3px; transform: translateX(-1px); background: var(--chart-et); }
 .balance-status {
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   color: var(--text-dim);
   &.is-drying {
@@ -162,7 +160,6 @@
   background: var(--surface-softer);
   border: 1px solid var(--surface-soft);
   color: var(--text-faint);
-  font-family: var(--font-mono);
   font-size: 0.72rem;
   letter-spacing: 0.08em;
   opacity: 0;
@@ -198,7 +195,6 @@
 }
 
 .forecast-block-title {
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -209,7 +205,6 @@
 }
 
 .forecast-block-foot {
-  font-family: var(--font-mono);
   font-size: 0.7rem;
   color: var(--text-faint);
   letter-spacing: 0.04em;
@@ -220,51 +215,26 @@
 
 .rain-today {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  // Two cards side by side where each has room for its reading, one above the
+  // other where it has not: a wide monospace font needs 5em for "0.00".
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
   gap: 0.85rem;
 }
 
 .rain-card {
   position: relative;
-  overflow: hidden; // clip the entity stripe to the card radius
-  padding: 0.85rem 1rem 0.85rem calc(1rem + 3px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 0.85rem 1rem;
   @include surface($background: (var(--surface-softer)), $border: (1px solid var(--surface-soft)), $radius: (var(--radius)), $shadow: null);
 
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   transition: background 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
-
-  // Entity-identity stripe (design language v3): the two provenance cards are
-  // distinct entity KINDS, not styling variants. The first card is the live
-  // station gauge (a SENSOR / named reading), the second is the forecast
-  // provider (a SOURCE / data in). The left stripe lets the eye categorize
-  // them at a glance, matching the Settings entity cards. --entity-color is
-  // set per-position just below.
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 3px;
-    background: var(--entity-color, transparent);
-  }
-
-}
-
-// Position-keyed entity identity: card 1 = local station (SENSOR), card 2 =
-// forecast provider (SOURCE). The component renders them in this fixed order,
-// so the stripe + label tint key off DOM position without needing new classes.
-.rain-today > .rain-card:first-child {
-  --entity-color: var(--entity-sensor);
-  .rain-card-label { color: var(--entity-sensor); }
-}
-.rain-today > .rain-card:last-child {
-  --entity-color: var(--entity-source);
-  .rain-card-label { color: var(--entity-source); }
 }
 
 .rain-card-label {
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -280,7 +250,6 @@
 }
 
 .rain-card-hint {
-  font-family: var(--font-mono);
   font-size: 0.7rem;
   color: var(--chart-rain);
   letter-spacing: 0.04em;
@@ -294,7 +263,6 @@
 .rain-block-config-link {
   align-self: flex-end;
   margin-top: 0.25rem;
-  font-family: var(--font-mono);
   font-size: 0.7rem;
   letter-spacing: 0.04em;
   color: var(--text-faint);
@@ -331,7 +299,6 @@
   justify-content: space-between;
   align-items: baseline;
   gap: var(--space-3);
-  font-family: var(--font-mono);
 
   .rain-bar-label {
     font-size: var(--text-meta);
@@ -395,7 +362,6 @@
 }
 
 .rain-bar-foot {
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
   color: var(--text-dim);
   letter-spacing: 0.04em;
@@ -449,22 +415,7 @@
   margin-bottom: 0.85rem;
 }
 
-// Panel and section titles share one caps recipe. The literals these
-// carried, 0.78rem and 0.16em, are exactly --text-meta and
-// --tracking-eyebrow, so the swap is value for value.
-.panel-title,
-.forecast-title,
-.forecast-section-title {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--text-body);
-  font-weight: 700;
-  letter-spacing: var(--tracking-tight);
-  color: var(--text-bright);
-}
-
 .forecast-section-meta {
-  font-family: var(--font-mono);
   font-size: 0.7rem;
   color: var(--text-faint);
   letter-spacing: 0.04em;
@@ -546,7 +497,6 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  font-family: var(--font-mono);
 }
 
 .daily-card-day {
@@ -695,7 +645,6 @@
   fill: color-mix(in oklab, var(--chart-rain) 4%, transparent);
 }
 .hourly-band-label {
-  font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1112,7 +1061,6 @@
 //   - Glyph: clamp(4rem, 7vw, 7rem). Headline: clamp(2.4rem, 4vw,
 //     3.4rem). Padding: space-6/space-7 (24/32px).
 //   - min-height: 300px on desktop (was 220), cleared on phones.
-//   - Brand gradient accent stripe via the .is-tier-1 token block.
 .next-run-hero {
   // Neutral overview accent: each day states its own result in words.
   --hero-verdict: var(--accent);
@@ -1182,30 +1130,6 @@
 }
 
 // P2-3: deterministic "Explain this decision" expander on the hero.
-.decision-explainer {
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid color-mix(in oklab, var(--accent) 18%, transparent);
-}
-.decision-explainer__summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: var(--text-body-sm);
-  color: var(--accent);
-  list-style: none;
-}
-.decision-explainer__summary::-webkit-details-marker {
-  display: none;
-}
-.decision-explainer__summary::before {
-  content: "\25b8  "; // ▸
-}
-.decision-explainer[open] .decision-explainer__summary::before {
-  content: "\25be  "; // ▾
-}
-.decision-explainer__body {
-  margin-top: var(--space-2);
-}
 .decision-explainer__why {
   margin: 0 0 var(--space-2);
   line-height: 1.5;
@@ -1472,13 +1396,8 @@ html[data-no-irrigation="true"] {
 }
 .override-seg__btn { flex: 1 1 0; }
 
-.override-seg__btn.is-active {
-  color: var(--on-accent);
-  background: var(--accent);
-  box-shadow: var(--shadow-1);
-}
-.override-seg__btn--skip.is-active { background: var(--accent-warn); }
-.override-seg__btn--run.is-active { background: var(--verdict-run); }
+.override-seg__btn.is-active { @include selected; }
+.override-seg__btn--skip.is-active { @include selected(var(--accent-warn)); }
 
 // Compact variant inside a zone card / zone-detail.
 .override-ctl--compact .override-seg { padding: 3px; gap: 3px; }

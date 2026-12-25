@@ -74,7 +74,7 @@ pub fn help_topic(topic: &str) -> &'static str {
         "history" =>
             "What actually happened: completed runs and skipped days over the selected window. The timeline plots every run per zone; per-zone cards break down minutes, cadence, and recent events.",
         "radar" =>
-            "Animated precipitation on your station, plus optional alert, storm, lightning, and wind overlays. Providers default by region (Auto); switch to Custom to pick your own.",
+            "Animated precipitation on your station, plus optional alert, storm, lightning, and wind overlays. The map offers the radar sources that cover your location (Recommended); switch to Custom to pick your own.",
         "restrictions" =>
             "Encode local watering rules: allowed days by address parity, forbidden hours, seasonal windows, and a per-zone minute cap. They gate the verdict before the weather rules.",
         "advanced" =>

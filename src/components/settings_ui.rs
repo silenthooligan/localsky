@@ -219,9 +219,10 @@ fn render_value(v: &serde_json::Value) -> String {
 
 /// Expandable settings card. The header (icon + title + subtitle +
 /// badges + chevron) is the expand affordance; clicking it toggles
-/// the body. The body holds a `<dl>` of KV pairs (details) followed
-/// by an action row. Callers always pass both children closures;
-/// pass an empty `view!{}` if a section is not needed.
+/// the body, a `<dl>` of KV pairs (details). The action row is always
+/// on the card, open or not: a closed card hides no control. Callers
+/// always pass both children closures; pass an empty `view!{}` if a
+/// section is not needed.
 #[component]
 pub fn SettingsCard(
     /// Icon registry name (ui::Icon). Empty string hides the icon slot.
@@ -251,14 +252,14 @@ pub fn SettingsCard(
     /// False for device sensor lists or prose rather than key/value pairs.
     #[prop(default = true)]
     details_are_key_values: bool,
-    /// Right-aligned action button row at the bottom of the body.
+    /// Right-aligned action button row at the bottom of the card.
     /// Pass `move || view!{}` if no actions.
     actions: Children,
 ) -> impl IntoView {
     let expanded = RwSignal::new(false);
     let toggle = move |_| expanded.update(|v| *v = !*v);
     // Entity stripe class is fixed for the card's lifetime; fold it into the
-    // (reactive) expanded class so the left color-stripe renders.
+    // (reactive) expanded class so its badge and icon take the entity's color.
     let stripe = entity
         .map(|e| format!(" entity-stripe entity-stripe--{}", e.slug()))
         .unwrap_or_default();
@@ -314,7 +315,7 @@ pub fn SettingsCard(
                         <span class="settings-card__subtitle">{subtitle}</span>
                     })}
                 </span>
-                <span class=chevron_class aria-hidden="true">"\u{203A}"</span>
+                <span class=chevron_class aria-hidden="true"></span>
             </button>
             <div class="settings-card__body">
                 {if details_are_key_values {
@@ -322,8 +323,8 @@ pub fn SettingsCard(
                 } else {
                     view! { <div class="settings-card__kvs">{details()}</div> }.into_any()
                 }}
-                <div class="settings-card__actions">{actions()}</div>
             </div>
+            <div class="settings-card__actions">{actions()}</div>
         </article>
     }
 }

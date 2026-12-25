@@ -54,7 +54,9 @@ async function fixture(page: Page, style = 'field', theme = 'dark', quick = true
 }
 
 async function open(page: Page, path: string) {
-  await page.goto(path);
+  // Not the load event: on Weather it waits for map tiles from hosts on
+  // the internet, and a slow one runs the test out of time.
+  await page.goto(path, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
 }
 

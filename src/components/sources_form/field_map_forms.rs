@@ -12,7 +12,9 @@
 
 use leptos::prelude::*;
 
+use super::rain_reset::{RainReset, RainResetField};
 use crate::components::ui::{Button, FormField};
+use crate::weather::rain_reset::is_rain_today;
 
 /// (WeatherField value, label) pairs for the "Reading" dropdown. Every value
 /// parses via mqtt_subscribe::parse_weather_field, so the adapter ingests it
@@ -51,9 +53,16 @@ pub struct FieldMapRow {
     pub zone_slug: String,
     pub scale: f64,
     pub offset: f64,
+    /// When the gauge starts its daily total over. Only for rain today.
+    pub reset: RainReset,
 }
 
 impl FieldMapRow {
+    /// A row bound to a zone is a soil probe, whatever its field says.
+    fn is_rain_today(&self) -> bool {
+        self.zone_slug.trim().is_empty() && is_rain_today(&self.field)
+    }
+
     /// A blank mapping seed: air temperature preselected, identity transform.
     pub fn new_default() -> Self {
         Self {
@@ -62,6 +71,7 @@ impl FieldMapRow {
             zone_slug: String::new(),
             scale: 1.0,
             offset: 0.0,
+            reset: RainReset::default(),
         }
     }
 }
@@ -76,6 +86,7 @@ pub fn parse_field_map(config: &serde_json::Value) -> Vec<FieldMapRow> {
         .map(|arr| {
             arr.iter()
                 .map(|s| FieldMapRow {
+                    reset: RainReset::from_json(s, "resets_at"),
                     field: s
                         .get("field")
                         .and_then(|v| v.as_str())
@@ -110,13 +121,15 @@ fn field_map_to_json(row: &FieldMapRow) -> serde_json::Value {
             serde_json::Value::String(t.to_string())
         }
     };
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "field": row.field.trim(),
         "json_path": opt(&row.json_path),
         "zone_slug": opt(&row.zone_slug),
         "scale": row.scale,
         "offset": row.offset,
-    })
+    });
+    row.reset.write(&mut json, "resets_at", row.is_rain_today());
+    json
 }
 
 /// Write rows back into the config's `fields` key, preserving every other key
@@ -202,6 +215,11 @@ pub fn WeatherFieldMapEditor(
                     let offset = row.offset;
                     let path_for_err = json_path.clone();
                     let is_soil = !zone.trim().is_empty();
+                    let reset = row.is_rain_today().then(|| row.reset.clone());
+                    let set_reset = Callback::new(move |reset: RainReset| {
+                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.reset = reset; } });
+                        flush();
+                    });
 
                     let set_field = move |ev: leptos::ev::Event| {
                         let v = event_target_value(&ev);
@@ -263,6 +281,7 @@ pub fn WeatherFieldMapEditor(
                                     }).collect_view()}
                                 </select>
                             </FormField>
+                            {reset.map(|value| view! { <RainResetField value=value on_change=set_reset/> })}
                             <FormField
                                 label="Bind to zone (optional)".to_string()
                                 helptext="For a soil probe only: the value becomes that zone's soil channel. Pick it as the zone's soil sensor in the zone editor.".to_string()
@@ -682,6 +701,9 @@ pub fn DeviceFieldMapEditor(
 pub struct HaFieldRow {
     pub field: String,
     pub entity_id: String,
+    /// When the entity starts its daily total over. Only for rain today;
+    /// stored once per source, as `rain_resets_at`.
+    pub reset: RainReset,
 }
 
 /// Parse HaPassthroughConfig.field_map (an object) into stable field-sorted rows.
@@ -692,6 +714,11 @@ pub fn parse_ha_field_map(config: &serde_json::Value) -> Vec<HaFieldRow> {
         .map(|m| {
             m.iter()
                 .map(|(field, ent)| HaFieldRow {
+                    reset: if is_rain_today(field) {
+                        RainReset::from_json(config, "rain_resets_at")
+                    } else {
+                        RainReset::default()
+                    },
                     field: field.clone(),
                     entity_id: ent.as_str().unwrap_or("").to_string(),
                 })
@@ -724,6 +751,13 @@ pub fn apply_ha_field_map(config: &mut serde_json::Value, rows: &[HaFieldRow]) {
     if let Some(obj) = config.as_object_mut() {
         obj.insert("field_map".into(), serde_json::Value::Object(map));
     }
+    let rain = rows
+        .iter()
+        .rev()
+        .find(|r| is_rain_today(&r.field) && !r.entity_id.trim().is_empty());
+    rain.map(|r| r.reset.clone())
+        .unwrap_or_default()
+        .write(config, "rain_resets_at", true);
 }
 
 /// HA FIELD-MAP FORM. Maps LocalSky readings to Home Assistant entities, so an
@@ -760,7 +794,7 @@ pub fn HaFieldMapEditor(config_text: RwSignal<String>) -> impl IntoView {
         rows.update(|r| {
             r.push(HaFieldRow {
                 field: DEFAULT_FIELD.to_string(),
-                entity_id: String::new(),
+                ..HaFieldRow::default()
             })
         });
         flush();
@@ -787,6 +821,11 @@ pub fn HaFieldMapEditor(config_text: RwSignal<String>) -> impl IntoView {
                     let field = row.field.clone();
                     let entity_id = row.entity_id.clone();
                     let ent_for_err = entity_id.clone();
+                    let reset = is_rain_today(&row.field).then(|| row.reset.clone());
+                    let set_reset = Callback::new(move |reset: RainReset| {
+                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.reset = reset; } });
+                        flush();
+                    });
 
                     let set_field = move |ev: leptos::ev::Event| {
                         let v = event_target_value(&ev);
@@ -818,6 +857,7 @@ pub fn HaFieldMapEditor(config_text: RwSignal<String>) -> impl IntoView {
                                     }).collect_view()}
                                 </select>
                             </FormField>
+                            {reset.map(|value| view! { <RainResetField value=value on_change=set_reset/> })}
                             <FormField
                                 label="HA entity id".to_string()
                                 helptext="The Home Assistant entity that provides this reading.".to_string()
@@ -874,20 +914,61 @@ mod tests {
             HaFieldRow {
                 field: "air_temp_f".into(),
                 entity_id: "".into(),
+                ..HaFieldRow::default()
             },
             HaFieldRow {
                 field: "".into(),
                 entity_id: "sensor.x".into(),
+                ..HaFieldRow::default()
             },
             HaFieldRow {
                 field: "wind_mph".into(),
                 entity_id: "sensor.wind".into(),
+                ..HaFieldRow::default()
             },
         ];
         apply_ha_field_map(&mut cfg, &rows);
         let map = cfg["field_map"].as_object().unwrap();
         assert_eq!(map.len(), 1);
         assert!(map.contains_key("wind_mph"));
+    }
+
+    /// The time rides on the rain mapping, leaves with it, and a source
+    /// without one is written back exactly as before.
+    #[test]
+    fn a_reset_time_round_trips_on_the_rain_mapping_only() {
+        let nine = RainReset {
+            at: Some("09:00".into()),
+            left: true,
+        };
+        let mut cfg = serde_json::json!({});
+        let mut row = FieldMapRow {
+            field: "rain_today_in".into(),
+            reset: nine.clone(),
+            ..FieldMapRow::new_default()
+        };
+        apply_field_map(&mut cfg, &[row.clone()]);
+        assert_eq!(cfg["fields"][0]["resets_at"], "09:00");
+        assert_eq!(parse_field_map(&cfg)[0].reset.at.as_deref(), Some("09:00"));
+        row.zone_slug = "bed".into();
+        apply_field_map(&mut cfg, &[row.clone(), FieldMapRow::new_default()]);
+        assert!(!cfg.to_string().contains("resets_at"));
+
+        let mut ha = serde_json::json!({});
+        let mut rain = HaFieldRow {
+            field: "rain_today_in".into(),
+            entity_id: "sensor.rain".into(),
+            reset: nine,
+        };
+        apply_ha_field_map(&mut ha, &[rain.clone()]);
+        assert_eq!(ha["rain_resets_at"], "09:00");
+        assert_eq!(
+            parse_ha_field_map(&ha)[0].reset.at.as_deref(),
+            Some("09:00")
+        );
+        rain.field = "wind_mph".into();
+        apply_ha_field_map(&mut ha, &[rain]);
+        assert!(ha.get("rain_resets_at").is_none());
     }
 
     #[test]

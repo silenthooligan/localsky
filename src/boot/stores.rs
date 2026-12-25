@@ -97,6 +97,14 @@ pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
         tempest.set_max_ages(crate::runtime::source_max_age_map(cfg));
         tempest.set_field_overrides(crate::runtime::field_override_map(cfg));
         tempest.set_field_chains(crate::runtime::field_chain_map(cfg));
+        // Gauges with a reset time of their own, and their day so far.
+        let gauges = tempest.set_rain_resets(crate::runtime::rain_reset_map(cfg));
+        if !storage.demo_mode && !gauges.is_empty() {
+            if let Some(hc) = storage.history_conn.clone() {
+                let now = chrono::Utc::now().timestamp();
+                crate::weather::rain_replay::replay_gauge_days(hc, &tempest, &gauges, now).await;
+            }
+        }
     }
 
     // The telemetry strip's sparklines come from sensor_history, which

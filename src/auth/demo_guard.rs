@@ -163,6 +163,8 @@ mod tests {
         assert!(blocked(Method::PUT, "/api/v1/config"));
         assert!(blocked(Method::PUT, "/api/config/raw"));
         assert!(blocked(Method::PUT, "/api/v1/config/raw"));
+        assert!(blocked(Method::POST, "/api/notifications/test"));
+        assert!(blocked(Method::POST, "/api/v1/notifications/test"));
         assert!(blocked(Method::POST, "/api/config/rollback"));
         assert!(blocked(Method::POST, "/api/v1/config/rollback"));
     }

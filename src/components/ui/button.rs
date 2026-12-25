@@ -14,9 +14,10 @@ pub fn Button(
     #[prop(into, optional)] id: String,
     #[prop(into, optional)] target: Option<String>,
     #[prop(default = false)] download: bool,
-    /// primary | secondary | ghost | danger
-    #[prop(into, default = "primary".to_string())]
-    variant: String,
+    /// primary | secondary | ghost | danger. Reactive, so a page's main action
+    /// can step back while a form with its own Save is open.
+    #[prop(into, default = "primary".into())]
+    variant: Signal<String>,
     /// sm | md | lg
     #[prop(into, default = "md".to_string())]
     size: String,
@@ -51,6 +52,7 @@ pub fn Button(
     children: Children,
 ) -> impl IntoView {
     let class = move || {
+        let variant = variant.get();
         let mut c = format!("btn btn--{variant} btn--{size}");
         if block {
             c.push_str(" btn--block");

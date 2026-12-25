@@ -17,6 +17,7 @@
 //   GET  /weather/history            observed-weather series (24h sparklines)
 //   GET  /llm/explanation            LLM advisor verdict-explanation
 //   GET  /llm/anomalies              LLM advisor anomaly summary
+//   POST /notifications/test         send one test message (ntfy or Slack)
 //   GET  /config                     read current localsky.toml (secrets redacted)
 //   PUT  /config                     write localsky.toml
 //   POST /config/rollback?to=<v>     restore a prior config snapshot
@@ -40,6 +41,7 @@ pub mod backup;
 pub mod config;
 pub mod devices;
 pub mod diagnostics;
+pub mod diagnostics_summary;
 pub mod error_boundary;
 pub mod forecast;
 pub mod health;
@@ -49,6 +51,7 @@ pub mod irrigation;
 pub mod location;
 pub mod manifest;
 pub mod notification_stop;
+pub mod notifications;
 pub mod photos;
 pub mod precip;
 pub mod quick_run;

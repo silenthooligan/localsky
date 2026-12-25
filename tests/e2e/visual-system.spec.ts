@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import visualDemo from "./fixtures/visual-demo.json";
+import { installClock } from "./fixtures/fake-clock";
 import type { Page } from "@playwright/test";
 
 test.use({ serviceWorkers: "block" });
@@ -52,7 +53,7 @@ for (const width of [390, 1440]) {
 }
 
 test('source freshness distinguishes healthy, disabled, unknown and failed requests', async ({page}) => {
-  await page.clock.install();
+  await installClock(page);
   let failed=false;
   const states=[['active','Active'],['watching','Watching'],['standby','Standby'],['falling_through','Backup in use'],['offline','Offline'],['future_state','Unknown']];
   await page.route(/\/api\/(v1\/)?health(?:\?.*)?$/, route=> failed
@@ -194,12 +195,12 @@ for (const width of [320, 1440]) {
     await expect(page.locator('.theme-card').filter({ has: page.locator('.theme-card__label', { hasText: /^Light$/ }) })).toHaveAttribute("aria-pressed", "true");
     await page.locator('.theme-card').filter({ has: page.locator('.theme-card__label', { hasText: /^Dark$/ }) }).click();
     await expect(picker).toHaveValue("dark");
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#091a17");
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#0d1413");
     await picker.selectOption("auto");
     await page.emulateMedia({ colorScheme: "light" });
     await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#eeefe5");
     await page.emulateMedia({ colorScheme: "dark" });
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#091a17");
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#0d1413");
     await picker.selectOption("hc");
     await page.getByRole("button", { name: "Nerd", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-nerd", "true");
@@ -266,7 +267,7 @@ for (const [style, theme, width] of [
         hour.weather_code = 2;
       }
     });
-    await page.goto('/');
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');
     await expect(page.locator('.hero-condition')).toHaveText('Overcast');
     const evidence=page.locator('.hero-sky-evidence');
@@ -343,7 +344,7 @@ for (const [width, style, theme, scale] of [
     expect(clipped).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
     await page.locator('.condition-cards').screenshot({ path: test.info().outputPath('weather-outlook.png') });
-    await storm.getByText('Forecast details', { exact: true }).focus();
+    await storm.locator('summary').filter({ hasText: 'Forecast details' }).focus();
     await page.keyboard.press('Enter');
     await expect(storm.getByText('CAPE', { exact: true })).toBeVisible();
     const accessibility = await new AxeBuilder({ page }).include('.condition-cards').analyze();
@@ -474,7 +475,7 @@ test("watering history can be explored with a keyboard", async ({ page }) => {
 
 for (const theme of ["light", "dark"]) {
   for (const width of [390, 1440]) {
-    for (const path of ["/week", "/sensors", "/simulator", "/rules", "/irrigation/decisions", "/settings/theme", "/settings/help", "/settings?section=devices"]) {
+    for (const path of ["/week", "/sensors", "/simulator", "/rules", "/irrigation/decisions", "/settings/theme", "/settings/help", "/settings?section=devices", "/settings?section=devices&view=services", "/settings?section=devices&view=priority"]) {
       test(`${path} fits ${width}px in ${theme}`, async ({ page }) => {
         const errors: string[] = [];
         page.on("pageerror", error => errors.push(error.message));

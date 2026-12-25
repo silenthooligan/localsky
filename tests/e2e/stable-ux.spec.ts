@@ -49,7 +49,10 @@ test.describe('mobile More navigation', () => {
 });
 
 async function ready(page: Page, path: string) {
-  await page.goto(path);
+  // Not the load event: on Weather it waits for map tiles from hosts on
+  // the internet, and a slow one runs the test out of time. The page's own
+  // ready mark is what the tests need.
+  await page.goto(path, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
   await page.evaluate(() => document.fonts.ready);
 }
@@ -99,7 +102,6 @@ for (const width of [390, 1440]) test(`daily outlook is opt-in and saves without
     return route.fulfill({ json: saved });
   });
   await ready(page, '/settings/notifications');
-  await page.getByText('Server and shared channels', { exact: true }).click();
   const toggle = page.getByRole('switch', { name: /^Daily outlook for ntfy and Slack/ });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   const input = page.locator('input[type="time"]');
@@ -115,7 +117,6 @@ for (const width of [390, 1440]) test(`daily outlook is opt-in and saves without
   expect(saved.notifications.mqtt.subscribe_enabled).toBe(true);
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-hydrated', 'true');
-  await page.getByText('Server and shared channels', { exact: true }).click();
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
   await expect(input).toHaveValue('10:30');
   await readable(page);
@@ -449,7 +450,7 @@ test('Classic Blue follows system appearance and retains the high-contrast palet
   await ready(page, '/settings/theme');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f9ff');
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b1220');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0e121b');
   await page.getByRole('combobox', { name: 'Display mode', exact: true }).selectOption('hc');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', /^#000(?:000)?$/);
   await readable(page);
@@ -471,9 +472,11 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
     await ready(page, '/sensors');
     await expect(page.locator('.sensor-row.is-active')).toBeVisible();
     await readable(page);
-    await ready(page, '/settings?section=devices');
-    await expect(page.locator('.data-source-chain__nature').first()).toBeVisible();
-    await readable(page);
+    for (const [view, settled] of [['devices', '.device-row'], ['services', '.cloud-row'], ['priority', '.data-source-chain__nature']]) {
+      await ready(page, `/settings?section=devices&view=${view}`);
+      await expect(page.locator(settled).first()).toBeVisible();
+      await readable(page);
+    }
     await ready(page, '/simulator');
     await expect(page.locator('.sim-verdict')).toBeVisible();
     await expect(page.getByRole('spinbutton', { name: 'Humidity', exact: true })).toBeVisible();
@@ -518,4 +521,62 @@ test('simulator rejects stale responses and provides retry after failure', async
   await expect(page.locator('.sim-verdict__reason')).toHaveText('Scenario 14');
   await expect(page.locator('.sim-result').getByRole('alert')).toHaveCount(0);
   await expect(wind).toHaveValue('14');
+});
+
+// Settings, Radar: two lists built from the shared switch. "When the map opens" lists only the
+// sources the map offers, so no switch on the page does nothing.
+for (const width of [390, 1440]) test(`Settings, Radar is two lists of switches at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await ready(page, '/settings/radar');
+  const start = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'When the map opens', exact: true }) });
+  const sources = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Radar sources', exact: true }) });
+  const mode = sources.getByRole('radiogroup', { name: 'Which radar sources the map offers' });
+  // Save stays disabled until the settings have loaded; a click before that could be undone by the load.
+  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
+  await expect(start.getByRole('switch').first()).toBeVisible();
+  // The old page's pill cloud and status card are gone.
+  await expect(page.locator('.radar-settings__chip, .toggle-pill, .ha-hero')).toHaveCount(0);
+
+  // Recommended: plain rows, no control. Custom: a switch per source.
+  await mode.getByRole('radio', { name: 'Recommended', exact: true }).click();
+  await expect(sources.getByRole('switch')).toHaveCount(0);
+  await expect(sources.locator('.radar-settings__source').first()).toBeVisible();
+  await mode.getByRole('radio', { name: 'Custom', exact: true }).click();
+  await expect(sources.getByRole('heading', { name: 'Recommended for your location', exact: true })).toBeVisible();
+  const offered = sources.getByRole('switch', { checked: true });
+  const layers = start.getByRole('list', { name: 'Radar layers' }).getByRole('switch');
+  const before = await offered.count();
+  // The demo's location has both animated sources (LibreWXR, then RainViewer) and two more.
+  expect(before).toBeGreaterThan(2);
+  // The map animates one source and keeps a second as its backup, which has no layer: no switch for it.
+  await expect(start.getByRole('switch', { name: /LibreWXR/ })).toHaveCount(1);
+  await expect(start.getByRole('switch', { name: /RainViewer/ })).toHaveCount(0);
+  await expect(layers).toHaveCount(before - 1);
+
+  // A switch flips.
+  const first = layers.first();
+  const was = await first.getAttribute('aria-checked');
+  await first.click();
+  await expect(first).toHaveAttribute('aria-checked', was === 'true' ? 'false' : 'true');
+  // With LibreWXR off, RainViewer is the animated source and takes its place.
+  await sources.getByRole('switch', { name: /LibreWXR/ }).click();
+  await expect(start.getByRole('switch', { name: /RainViewer/ })).toHaveCount(1);
+  await expect(start.getByRole('switch', { name: /LibreWXR/ })).toHaveCount(0);
+  await expect(layers).toHaveCount(before - 1);
+  // A source switched off leaves "When the map opens".
+  await sources.getByRole('switch', { name: /RainViewer/ }).click();
+  await expect(layers).toHaveCount(before - 2);
+
+  // An empty custom list cannot be saved, and the page says why.
+  for (let left = before - 2; left > 0; left--) await offered.first().click();
+  await expect(sources.getByRole('alert')).toContainText('Switch on at least one source');
+  await expect(start.getByText('No radar source is switched on under Radar sources.')).toBeVisible();
+  await expect(layers).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
+  await sources.getByRole('switch').first().click();
+  await expect(sources.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
+
+  await readable(page);
+  await page.screenshot({ path: test.info().outputPath(`radar-settings-${width}.png`), fullPage: true });
 });

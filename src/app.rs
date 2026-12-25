@@ -128,14 +128,14 @@ pub struct SiteCoordinates(pub RwSignal<Option<(f64, f64)>>);
 /// which resolves against the Router base, so `path` must be the PLAIN route
 /// or it double-prefixes and 404s (issue #3). cfg selects the right one per
 /// build artifact (server binary = ssr, wasm = hydrate).
-fn devices_redirect() -> String {
+fn devices_redirect(path: &'static str) -> String {
     #[cfg(feature = "ssr")]
     {
-        crate::base::url("/settings?section=devices")
+        crate::base::url(path)
     }
     #[cfg(not(feature = "ssr"))]
     {
-        "/settings?section=devices".to_string()
+        path.to_string()
     }
 }
 
@@ -584,23 +584,23 @@ pub fn App() -> impl IntoView {
                     // with the left section rail), so deep links + stale in-app
                     // links land on the live editor with the rail intact instead
                     // of the bare /settings/devices route (which drops the rail)
-                    // or an orphaned raw-JSON page. Per-field source ownership +
-                    // priority now lives co-located in that hub (design #4), so
-                    // /settings/data-sources points there too.
+                    // or an orphaned raw-JSON page. Which source provides a
+                    // reading is that hub's Reading priority view, so
+                    // /settings/data-sources points there.
                     <Route path=path!("/settings/sources")
                         view=|| view! {
                             <leptos_router::components::Redirect
-                                path=devices_redirect()/>
+                                path=devices_redirect("/settings?section=devices")/>
                         }/>
                     <Route path=path!("/settings/data-sources")
                         view=|| view! {
                             <leptos_router::components::Redirect
-                                path=devices_redirect()/>
+                                path=devices_redirect("/settings?section=devices&view=priority")/>
                         }/>
                     <Route path=path!("/settings/controllers")
                         view=|| view! {
                             <leptos_router::components::Redirect
-                                path=devices_redirect()/>
+                                path=devices_redirect("/settings?section=devices")/>
                         }/>
                     <Route path=path!("/settings/help")
                         view=move || view! {
@@ -684,7 +684,7 @@ pub fn App() -> impl IntoView {
                 // transitions and never unmounts/remounts (which would lose
                 // the active highlight animation).
                     <MobileNav/>
-                // Feedback pill: fixed chrome like the nav, outside
+                // Feedback: the last quiet row of the page, outside
                 // <Routes> so it persists across navigation. CSS hides it
                 // in kiosk/readonly modes and on the login gate.
                 <crate::components::feedback::Feedback/>
@@ -1139,7 +1139,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="icon" type="image/svg+xml" href=crate::base::url("/favicon.svg")/>
                 <link rel="apple-touch-icon" href=crate::base::url("/icons/apple-touch-180.png")/>
                 {manifest_link}
-                <meta name="theme-color" content="#091a17"/>
+                <meta name="theme-color" content="#0d1413"/>
                 <meta name="apple-mobile-web-app-capable" content="yes"/>
                 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
                 <meta name="apple-mobile-web-app-title" content="LocalSky"/>

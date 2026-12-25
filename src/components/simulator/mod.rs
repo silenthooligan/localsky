@@ -256,9 +256,24 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             "Return true (or a reason string) to skip. Augment-only: a rule can add a skip, never clear a safety gate. Add it to "
                             <code>"[scripting]"</code>" once it behaves."
                         </p>
-                        <details class="rhai-help">
-                            <summary>"Variables & templates"</summary>
-                            <div class="rhai-help__body">
+                        <p class="rhai-help__h">"Examples to try"</p>
+                        <ul class="rhai-help__templates">
+                            {[
+                                ("rain_today_in > 0.5", "skip after heavy rain today"),
+                                ("wind_max_today_mph > 20.0", "skip on windy days"),
+                                ("humidity_now_pct > 90.0 && temp_now_f < 72.0", "skip when cool and humid"),
+                                ("if days_since_significant_rain < 2 { \"recent rain\" } else { \"\" }", "skip only just after rain"),
+                            ].into_iter().map(|(code, desc)| view! {
+                                <li>
+                                    <button type="button" class="rhai-help__tpl"
+                                        on:click=move |_| test_script.set(code.to_string())>
+                                        <code>{code}</code>
+                                    </button>
+                                    <span class="rhai-help__desc">{desc}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                        <crate::components::ui::Disclosure label="How to write a rule: the variables" class="rhai-help">
                                 <p>
                                     "A rule is a Rhai expression. Return "<code>"true"</code>
                                     " to skip (the reason is the rule's name), or a non-empty "
@@ -276,25 +291,7 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                     <li><code>"temp_min_24h_f"</code>" / "<code>"temp_max_3day_f"</code>" temp extremes (\u{b0}F)"</li>
                                     <li><code>"days_since_significant_rain"</code>" dry-spell length (days)"</li>
                                 </ul>
-                                <p class="rhai-help__h">"Templates: click to try"</p>
-                                <ul class="rhai-help__templates">
-                                    {[
-                                        ("rain_today_in > 0.5", "skip after heavy rain today"),
-                                        ("wind_max_today_mph > 20.0", "skip on windy days"),
-                                        ("humidity_now_pct > 90.0 && temp_now_f < 72.0", "skip when cool and humid"),
-                                        ("if days_since_significant_rain < 2 { \"recent rain\" } else { \"\" }", "skip only just after rain"),
-                                    ].into_iter().map(|(code, desc)| view! {
-                                        <li>
-                                            <button type="button" class="rhai-help__tpl"
-                                                on:click=move |_| test_script.set(code.to_string())>
-                                                <code>{code}</code>
-                                            </button>
-                                            <span class="rhai-help__desc">{desc}</span>
-                                        </li>
-                                    }).collect_view()}
-                                </ul>
-                            </div>
-                        </details>
+                        </crate::components::ui::Disclosure>
                     </div>
 
                     <div class="sim-inputs__reset">

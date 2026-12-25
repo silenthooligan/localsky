@@ -213,7 +213,6 @@ test("re-entering setup explicitly chooses current settings, a saved draft, or a
   await expect(page.getByPlaceholder('e.g. 40.7128')).toHaveValue(String(config.deployment.location.lat));
   await expect(page.locator('.setup-live-intro')).toContainText('Your current settings are loaded');
   await open(page,'/setup');
-  await page.getByText('Start from scratch',{exact:true}).click();
   await page.getByRole('button',{name:'Create blank draft',exact:true}).click();
   await expect(page.locator('.setup-hero')).toBeVisible();
   await expect(page.locator('.setup-live-intro')).toContainText("You're editing a blank draft");

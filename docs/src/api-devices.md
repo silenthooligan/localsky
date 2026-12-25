@@ -26,13 +26,13 @@ These endpoints are mounted only when the history database is available (it is, 
 
 ## Radar map data
 
-Server-side data services for the radar map's overlay layers. Canonical prefix only (`/api/v1/radar/*`, no legacy `/api` alias). All three are built from upstream feeds with server-side caching, so map panning does not hammer the upstreams; on an upstream failure they return `502` and the frontend degrades the layer silently.
+Server-side data services for the radar map's overlay layers. Canonical prefix only (`/api/v1/radar/*`, no legacy `/api` alias). All three are built from upstream feeds with server-side caching, so map panning does not hammer the upstreams, and the answers are kept in the database, so a restart does not fetch them again while they are good. On an upstream failure `windgrid` and `precip` return the kept answer while it is less than 2 hours old, and otherwise `502`, on which the frontend degrades the layer silently. Their `x-localsky-fetched-epoch` response header says when the answer was fetched, in Unix seconds.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/v1/radar/windgrid?bbox=minLon,minLat,maxLon,maxLat` | GET | Wind field for the leaflet-velocity layer: a grib2json-style two-record array (U then V components in m/s) over an 8x8 grid clamped to the bbox. Cached about 30 minutes |
-| `/api/v1/radar/precip?bbox=minLon,minLat,maxLon,maxLat` | GET | Short-range precipitation nowcast grid: 8 future 15-minute frames (the next 2 hours) of mm-per-15-min values over the same 8x8 grid, plus a `max_mm` scale hint. Cached about 15 minutes |
-| `/api/v1/radar/tropical` | GET | Basin-aware tropical cyclone GeoJSON, normalized from the NHC/CPHC, JMA, and JTWC feeds into one FeatureCollection (positions, tracks, forecast tracks, cones) plus a per-agency `sources` health array. Cached 10 minutes |
+| `/api/v1/radar/windgrid?bbox=minLon,minLat,maxLon,maxLat` | GET | Wind field for the leaflet-velocity layer: a grib2json-style two-record array (U then V components in m/s) over an 8x8 grid clamped to the bbox. A point the model has no value for is `null` in both records. Always the forecast for the current hour, named in `refTime`. Fetched again after 30 minutes: the first request past that gets the kept answer at once and the next one the new answer |
+| `/api/v1/radar/precip?bbox=minLon,minLat,maxLon,maxLat` | GET | Short-range precipitation nowcast grid: 8 future 15-minute frames (the next 2 hours) of mm-per-15-min values over the same 8x8 grid, plus a `max_mm` scale hint. A point the model has no value for is `null` in `values`, and `max_mm` leaves it out. Every frame lies ahead of the request. Fetched again after 15 minutes, the same way as `windgrid` |
+| `/api/v1/radar/tropical` | GET | Basin-aware tropical cyclone GeoJSON, normalized from the NHC/CPHC, JMA, and JTWC feeds into one FeatureCollection (positions, tracks, forecast tracks, cones) plus a per-agency `sources` health array. Kept 10 minutes and never served older than that; when no agency answers, the collection is empty and every source says `ok: false` |
 
 ## Data ingest
 

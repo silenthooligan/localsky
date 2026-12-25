@@ -8,7 +8,7 @@ Always mounted. Until the wizard writes `/data/localsky.toml`, `GET /api/v1/conf
 
 ### `GET /api/v1/config`
 
-Current config as JSON, with secrets redacted. Every known secret-bearing string (API keys, bearer tokens, controller passwords, and similar) is replaced with the sentinel `***redacted***` on the wire. The PUT handler accepts the sentinel back and preserves the stored value, so a GET-edit-PUT round trip never needs to know the real secrets.
+Current config as JSON, with secrets redacted. Every known secret-bearing string (API keys, bearer tokens, controller passwords, and similar) is replaced with the sentinel `***redacted***` on the wire. The PUT handler accepts the sentinel back and preserves the stored value, so a GET-edit-PUT round trip never needs to know the real secrets. It does so whatever address stands beside the secret: when you change a base URL or host, send the new secret in place of the sentinel, or `null` where the field is optional. Otherwise the saved secret goes to the new address. The same holds for `PUT /api/v1/config/raw` and `PUT /api/v1/wizard/draft`.
 
 ### `GET /api/v1/config/schema`
 
@@ -71,7 +71,7 @@ Read and write the raw TOML text instead of the JSON projection, for operators w
 
 ### `GET /api/v1/config/field_sources`
 
-The dataset behind the Data sources page: the user-facing fields with a per-field picker (`user_fields`), every enabled source with the fields it can provide plus its tier (`device` / `cloud`), data nature, and region priority (`sources`), the saved per-field pins and ordered chains (`overrides`, `field_source_chains`), the forecast-capable candidates and the saved pin (`forecast_candidates`, `forecast_provider`), and a `region_label` for the "Automatic (region default)" tag. A field absent from both `overrides` and `field_source_chains` uses the automatic region order (sort that field's candidates by `region_priority` descending). This is the read side of the chain editor; writes go through the normal config PUT.
+The dataset behind Settings > Devices > Reading priority: the user-facing fields with a per-field picker (`user_fields`), every enabled source with the fields it can provide plus its tier (`device` / `cloud`), data nature, and region priority (`sources`), the saved per-field pins and ordered chains (`overrides`, `field_source_chains`), the forecast-capable candidates and the saved pin (`forecast_candidates`, `forecast_provider`), and a `region_label` for the "Automatic (region default)" tag. A field absent from both `overrides` and `field_source_chains` uses the automatic region order (sort that field's candidates by `region_priority` descending). This is the read side of the chain editor; writes go through the normal config PUT.
 
 ### `GET /api/v1/config/source_catalog`
 
@@ -129,6 +129,30 @@ Body: the `PushSubscription` JSON from the browser's `pushManager.subscribe()` (
 Body: `{ "endpoint": "..." }`. Returns `{ "ok": true, "removed": <n> }`.
 
 Both subscribe endpoints return `503` if the history database was not openable at startup.
+
+## Shared channel test
+
+### `POST /api/v1/notifications/test`
+
+Send one message, titled `LocalSky test`, through ntfy or Slack. Privileged like every config write. Nothing is saved.
+
+```bash
+curl -X POST http://localhost:8090/api/v1/notifications/test \
+    -H "Authorization: Bearer $LOCALSKY_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d '{"channel": "ntfy", "ntfy": {"base_url": "https://ntfy.sh", "topic": "your-private-topic", "auth_token": null}}'
+```
+
+`channel` is `ntfy` or `slack`. The `ntfy` and `slack` objects have the shape of the same sections in `GET /api/v1/config`; leave the object out to test the saved values. A redacted secret stands for the saved one, and a test uses the saved access token only with the saved `base_url`.
+
+The test follows no redirect and does not send to link-local, unspecified, multicast or broadcast addresses or to the metadata addresses of Alibaba Cloud, AWS and Google Cloud. Private and loopback addresses are allowed.
+
+| Status | Body |
+|---|---|
+| `200` | `{ "ok": true, "channel": "ntfy" }`: the service accepted the message |
+| `400` | `{ "error", "detail" }`, nothing was sent: `channel_not_configured`, `invalid_address`, `topic_missing`, `unmatched_redacted_secret`, `transport_field_mismatch` (a redacted token with another `base_url`) or `blocked_address` |
+| `429` | `{ "error": "notification_test_running", "channel", "detail" }`, nothing was sent: another test of this channel has no answer yet |
+| `502` | `{ "error": "notification_test_failed", "channel", "detail", "diagnostic" }`: the send failed. `detail` says what to change; `diagnostic.failure.code` is a [connection error code](source-errors.md). After a redirect (`LS_HTTP_REDIRECT`) `detail` names the server it points to |
 
 ## Zone photos
 

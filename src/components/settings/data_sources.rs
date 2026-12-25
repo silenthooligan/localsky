@@ -27,7 +27,7 @@
 use leptos::prelude::*;
 
 use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, ConfirmSheet, Icon, Panel, SkeletonRows};
+use crate::components::ui::{Button, ConfirmSheet, Disclosure, Icon, Panel, SkeletonRows};
 
 /// One configured source the chain editor can rank for a field.
 #[derive(Clone, Debug, Default)]
@@ -104,17 +104,9 @@ struct FieldSourcesData {
     region_label: String,
 }
 
+/// The Reading priority view of the Devices page, which owns the page chrome.
 #[component]
-pub fn SettingsDataSources(
-    /// When true this is rendered INSIDE another settings pane (the Devices hub,
-    /// design #4): drop the standalone page chrome (the `.settings-page` wrapper,
-    /// the "← Settings" back-link, and the big page header) so it reads as a
-    /// co-located section of its host rather than a nested page-within-a-page.
-    /// Defaults false so the legacy standalone route (and its redirect target)
-    /// still renders the full page.
-    #[prop(optional)]
-    embedded: bool,
-) -> impl IntoView {
+pub fn SettingsDataSources() -> impl IntoView {
     // Loaded dataset (fields + candidate sources + saved chains).
     let data = RwSignal::new(FieldSourcesData::default());
     // field_name -> the currently-AUTHORED ordered chain of source ids. A field
@@ -478,9 +470,6 @@ pub fn SettingsDataSources(
             .into_iter()
             .map(|(field, label)| {
                 let candidates = sources_for(&field);
-                // Does any configured source provide this field at all? Drives
-                // the empty-caption wording + the "no source" note.
-                let has_candidate = !candidates.is_empty();
                 let has_device = candidates.iter().any(|c| c.tier == "device");
                 let has_cloud = candidates.iter().any(|c| c.tier == "cloud");
                 let label_lower = label.to_lowercase();
@@ -525,7 +514,7 @@ pub fn SettingsDataSources(
                             {format!(
                                 "No {lbl} sensor? A cloud weather service can be your \
                                  {lbl} source, no {lbl} hardware needed. Add one under \
-                                 Devices and it joins this chain."
+                                 Weather services and it joins this chain."
                             )}
                         </p>
                     }
@@ -602,15 +591,6 @@ pub fn SettingsDataSources(
                         </div>
                         {chain_rows}
                         {move || evidence().map(|text| view! { <p class="data-source-chain__caption">{text}</p> })}
-                        <p class="data-source-chain__caption">
-                            "Top source that is reporting wins; if it goes quiet the next "
-                            "takes over. Drag a row (or use the up/down arrows) to reorder."
-                        </p>
-                        {(!has_candidate).then(|| view! {
-                            <p class="data-source-chain__empty">
-                                "No configured source reports this reading. Add one under Devices."
-                            </p>
-                        })}
                         <div class="data-source-row__explain">
                             {cloud_invite}
                         </div>
@@ -624,37 +604,8 @@ pub fn SettingsDataSources(
     // Empty-state when no sources are configured yet.
     let no_sources = move || data.with(|d| d.sources.is_empty());
 
-    // Standalone page chrome (header + back-link). Suppressed when embedded in
-    // the Devices hub, where the host already owns the page header and the
-    // "Per-field sources + priority" section title.
-    let header = (!embedded).then(|| {
-        view! {
-            <header class="settings-page__header">
-                <a class="settings-page__back" href="/settings">"← Settings"</a>
-                <h1 class="settings-page__title">"Data sources"</h1>
-                <p class="settings-page__subtitle">
-                    "Each reading has an ordered chain of sources: the top one that "
-                    "is reporting now wins, and if it goes quiet the next takes over. "
-                    "LocalSky sets a smart default order for your region; drag to make "
-                    "your own. No weather hardware? A cloud weather service can supply "
-                    "any reading's current value, and you decide which service backs "
-                    "up which. A source only leads while it is reporting, so a reading "
-                    "is never lost."
-                </p>
-            </header>
-        }
-    });
-    // Outer wrapper: a full page when standalone, a plain block when embedded
-    // (the host's `.settings-page` already provides the width + padding).
-    let wrap_class = if embedded {
-        "data-sources-embedded"
-    } else {
-        "settings-page"
-    };
-
     view! {
-        <div class=wrap_class>
-            {header}
+        <div class="data-sources">
 
             <RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
 
@@ -667,12 +618,8 @@ pub fn SettingsDataSources(
             >
             <Panel title="Forecast source".to_string() help_topic="sources">
                 <p class="settings-page__subtitle">
-                    "Pick which cloud service supplies your forecast: the daily and "
-                    "hourly outlook, rain expected tomorrow, and the evapotranspiration "
-                    "estimate watering is sized from. This is the main control if you "
-                    "have no local hardware. \"Auto (follow the chain)\" follows the "
-                    "chain of your forecast sources; Open-Meteo (free, no key) is the "
-                    "built-in default at the end of the chain."
+                    "The daily and hourly outlook, tomorrow's rain and the evapotranspiration "
+                    "estimate that sizes watering come from here."
                 </p>
                 <Show
                     when=move || has_forecast()
@@ -684,7 +631,7 @@ pub fn SettingsDataSources(
                         <Show when=move || loaded.get()>
                             <p class="settings-page__subtitle">
                                 "No forecast source is configured. Add Open-Meteo (free, no "
-                                "key) under Devices to get a forecast."
+                                "key) under Weather services to get a forecast."
                             </p>
                         </Show>
                     }
@@ -719,20 +666,15 @@ pub fn SettingsDataSources(
                 </Show>
             </Panel>
 
-            <Panel title="Per-field priority and backup chain".to_string() help_topic="sources">
+            <Panel title="Current readings".to_string() help_topic="sources">
                 <p class="settings-page__subtitle">
-                    "Each reading has an ORDERED chain of sources. The top source that is "
-                    "reporting now wins; if it goes quiet the next takes over, so a reading "
-                    "is never lost. LocalSky sets a smart default order for your region "
-                    "(shown as \"Automatic\") and you can drag to make your own order "
-                    "(\"Custom\"). This is the main control whether or not you have local "
-                    "hardware: with cloud only, this is where you decide which service backs "
-                    "up which."
+                    "For each reading, the top source that is reporting wins; if it goes quiet "
+                    "the next takes over. Drag a source, or use its arrows, to change the order."
                 </p>
                 // The full per-field chains ALWAYS render, even with no local
                 // station: a cloud-only config is exactly where the order matters
                 // most (which service backs up which). A field with no configured
-                // source shows an inline "Add one under Devices" note rather than
+                // source says so where its chain would be, rather than
                 // suppressing the whole section.
                 <div class="data-source-list">{field_rows}</div>
                 // Soil is governed on a DIFFERENT axis (per zone, not a per-reading
@@ -753,12 +695,7 @@ pub fn SettingsDataSources(
             // has to read a priority number or an override map to use this page;
             // the per-field cloud override stays first-class above. Read-only,
             // for the curious + for support.
-            <details class="settings-section-fold data-source-advanced">
-                <summary class="settings-section-fold__summary">
-                    "Advanced: the raw chain"
-                    <span class="settings-section-fold__hint">"most people never open this"</span>
-                </summary>
-                <div class="settings-section-fold__body">
+            <Disclosure label="Advanced: the raw chain" meta="read-only">
                     <p class="settings-page__subtitle">
                         "The region default order (\"Automatic\") comes from each source's "
                         "per-region priority. The chains below are the explicit custom "
@@ -793,8 +730,7 @@ pub fn SettingsDataSources(
                             }}</dd>
                         </div>
                     </dl>
-                </div>
-            </details>
+            </Disclosure>
 
             <div class="settings-actions">
                 <Button
@@ -849,12 +785,12 @@ fn humanize_id(raw: &str) -> String {
 /// honest distinction reads at the point of ordering.
 fn nature_badge(nature: &str) -> impl IntoView {
     let (cls, text) = match nature {
-        "device" => ("data-source-chain__nature--measured", "your device"),
-        "observation" => ("data-source-chain__nature--measured", "measured"),
-        "radar_qpe" => ("data-source-chain__nature--measured", "radar measured"),
-        "nowcast" => ("data-source-chain__nature--nowcast", "real-time"),
-        "forecast" => ("data-source-chain__nature--model", "model forecast"),
-        _ => ("data-source-chain__nature--measured", "measured"),
+        "device" => ("data-source-chain__nature--measured", "Your device"),
+        "observation" => ("data-source-chain__nature--measured", "Measured"),
+        "radar_qpe" => ("data-source-chain__nature--measured", "Measured by radar"),
+        "nowcast" => ("data-source-chain__nature--nowcast", "Nowcast"),
+        "forecast" => ("data-source-chain__nature--model", "Forecast"),
+        _ => ("data-source-chain__nature--measured", "Measured"),
     };
     view! {
         <span class=format!("data-source-chain__nature {cls}")>{text}</span>
@@ -959,17 +895,17 @@ where
     // link of a multi-link chain is the "backstop"; everything else is "standby".
     let is_owner = row_owns_live(cand.as_ref(), owner.as_deref());
     let (marker_cls, marker_text) = if !present {
-        ("data-source-chain__live--off", "off")
+        ("data-source-chain__live--off", "Off")
     } else if is_owner {
-        ("data-source-chain__live--now", "reporting now")
+        ("data-source-chain__live--now", "Reporting now")
     } else if is_last && len > 1 {
-        ("data-source-chain__live--standby", "backstop")
+        ("data-source-chain__live--standby", "Backstop")
     } else {
-        ("data-source-chain__live--standby", "standby")
+        ("data-source-chain__live--standby", "Standby")
     };
 
     // Row classes: struck-through when off; owner-highlighted when reporting.
-    let mut row_cls = String::from("data-source-chain__row entity-stripe entity-stripe--source");
+    let mut row_cls = String::from("data-source-chain__row");
     if !present {
         row_cls.push_str(" data-source-chain__row--off");
     }
@@ -1050,7 +986,7 @@ where
             {(!nature.is_empty()).then(|| nature_badge(&nature))}
             <span class=format!("data-source-chain__live {marker_cls}")>{marker_text}</span>
             {(!present).then(|| view! {
-                <span class="data-source-chain__off-note">"off, re-enable to use"</span>
+                <span class="data-source-chain__off-note">"Turn it on to use it"</span>
             })}
             {primary_off}
             <span class="data-source-chain__moves">

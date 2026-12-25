@@ -977,7 +977,7 @@ impl ForecastSnapshot {
             .map(|h| h.soil_temp_6cm_f)
             .filter(|t| *t != 0.0)
             .fold((0usize, 0.0f64), |(n, sum), t| (n + 1, sum + t));
-        (n > 0).then(|| sum / n as f64)
+        (n > 0).then_some(sum / n as f64)
     }
 
     /// Forecast temperature, F, for the hour containing `epoch`.

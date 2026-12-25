@@ -7,6 +7,7 @@
 
 use leptos::prelude::*;
 
+use crate::components::settings::notification_test::same_address;
 use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
 use crate::components::ui::{FormField, HelpHint, Panel, Toggle};
 
@@ -45,6 +46,14 @@ pub fn NotificationsStep() -> impl IntoView {
     let mqtt_host = RwSignal::new(String::new());
     let ntfy_url = RwSignal::new(String::new());
     let slack_url = RwSignal::new(String::new());
+
+    // The base URL the saved access token belongs to; none without a token.
+    let ntfy_token_url = RwSignal::new(None::<String>);
+    let ntfy_moved = Signal::derive(move || {
+        ntfy_token_url.get().is_some_and(|saved| {
+            !split_ntfy_url(&ntfy_url.get()).is_some_and(|(base, _)| same_address(&saved, &base))
+        })
+    });
 
     let draft = RwSignal::new(serde_json::Value::Null);
     let loaded = RwSignal::new(false);
@@ -88,6 +97,7 @@ pub fn NotificationsStep() -> impl IntoView {
                 let ntfy_base = ntfy.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
                 let ntfy_topic = ntfy.get("topic").and_then(|v| v.as_str()).unwrap_or("");
                 ntfy_url.set(join_ntfy_url(ntfy_base, ntfy_topic));
+                ntfy_token_url.set(saved_token(Some(&ntfy)).map(|_| ntfy_base.to_string()));
 
                 slack_url.set(
                     notif
@@ -113,14 +123,15 @@ pub fn NotificationsStep() -> impl IntoView {
     // enabled web_push is a placeholder object that env_compat overwrites with
     // the real keypair at boot. The changed-guard makes the post-hydration
     // re-run a no-op (the draft already holds the loaded values), so only a
-    // real user edit triggers a save.
-    Effect::new(move |_| {
-        // Track all five inputs so any edit re-runs this effect.
-        let push = push_enabled.get();
-        let mqtt_on = mqtt_enabled.get();
-        let host = mqtt_host.get().trim().to_string();
-        let ntfy_raw = ntfy_url.get();
-        let slack_v = slack_url.get().trim().to_string();
+    // real user edit triggers a save. `leaving` is true once, when the step
+    // goes away: only then is a changed ntfy address written over an entry
+    // with a saved access token (see `ntfy_entry`).
+    let persist = move |leaving: bool| {
+        let push = push_enabled.get_untracked();
+        let mqtt_on = mqtt_enabled.get_untracked();
+        let host = mqtt_host.get_untracked().trim().to_string();
+        let ntfy_raw = ntfy_url.get_untracked();
+        let slack_v = slack_url.get_untracked().trim().to_string();
         if !loaded.get_untracked() {
             return;
         }
@@ -143,14 +154,11 @@ pub fn NotificationsStep() -> impl IntoView {
         } else {
             serde_json::Value::Null
         };
-        let ntfy = match split_ntfy_url(&ntfy_raw) {
-            Some((base_url, topic)) => serde_json::json!({
-                "base_url": base_url,
-                "topic": topic,
-                "auth_token": serde_json::Value::Null,
-            }),
-            None => serde_json::Value::Null,
-        };
+        let ntfy = ntfy_entry(
+            draft.get_untracked().pointer("/config/notifications/ntfy"),
+            &ntfy_raw,
+            leaving,
+        );
         let slack = if slack_v.is_empty() {
             serde_json::Value::Null
         } else {
@@ -189,7 +197,18 @@ pub fn NotificationsStep() -> impl IntoView {
         });
         #[cfg(not(feature = "hydrate"))]
         let _ = candidate;
+    };
+    Effect::new(move |_| {
+        // Track all five inputs so any edit saves.
+        push_enabled.track();
+        mqtt_enabled.track();
+        mqtt_host.track();
+        ntfy_url.track();
+        slack_url.track();
+        persist(false);
     });
+    // The next step's load waits for this save (setup::draft).
+    on_cleanup(move || persist(true));
 
     view! {
         <div class="setup-step">
@@ -246,6 +265,13 @@ pub fn NotificationsStep() -> impl IntoView {
                         prop:value=move || ntfy_url.get()
                         on:input=move |ev| ntfy_url.set(event_target_value(&ev))
                     />
+                    <div class="notify-token" aria-live="polite">
+                        <Show when=move || ntfy_moved.get()>
+                            <p class="ui-form-field__helptext">
+                                "The saved access token is removed when you leave this step, because the address changed. After setup, enter it again for the new server in Settings, Notifications."
+                            </p>
+                        </Show>
+                    </div>
                 </FormField>
             </Panel>
 
@@ -284,9 +310,80 @@ fn retained_push_config(existing: Option<&serde_json::Value>, enabled: bool) -> 
     }
 }
 
+/// The entry's access token (redacted in the draft the browser holds).
+fn saved_token(existing: Option<&serde_json::Value>) -> Option<&str> {
+    existing?
+        .get("auth_token")?
+        .as_str()
+        .filter(|token| !token.is_empty())
+}
+
+/// The ntfy entry for the URL in the field. This step has no field for the
+/// access token, so an entry keeps the one it has while its address stays the
+/// same. With another address, or none, the entry is left as it is until the
+/// user leaves the step: a half-typed address must not cost the token, and
+/// putting the old one back undoes the change. On leaving, the token goes; it
+/// never follows a changed address.
+fn ntfy_entry(
+    existing: Option<&serde_json::Value>,
+    typed: &str,
+    leaving: bool,
+) -> serde_json::Value {
+    let next = split_ntfy_url(typed);
+    let mut kept = serde_json::Value::Null;
+    if let (Some(entry), Some(token)) = (existing, saved_token(existing)) {
+        let saved_url = entry["base_url"].as_str().unwrap_or_default();
+        if matches!(&next, Some((base, _)) if same_address(saved_url, base)) {
+            kept = token.into();
+        } else if !leaving {
+            return entry.clone();
+        }
+    }
+    match next {
+        Some((base_url, topic)) => {
+            serde_json::json!({ "base_url": base_url, "topic": topic, "auth_token": kept })
+        }
+        None => serde_json::Value::Null,
+    }
+}
+
 #[cfg(test)]
 mod notification_key_tests {
     use super::*;
+    #[test]
+    fn a_saved_token_stays_with_its_address() {
+        let entry = serde_json::json!({ "base_url": "https://ntfy.example/", "topic": "lawn", "auth_token": "***redacted***" });
+        let next = |typed: &str, leaving| ntfy_entry(Some(&entry), typed, leaving);
+        // Another topic on the same server is saved at once, with the token.
+        for leaving in [false, true] {
+            let garden = next("https://ntfy.example/garden", leaving);
+            assert_eq!(garden["topic"], "garden");
+            assert_eq!(garden["auth_token"], "***redacted***");
+        }
+        // Another address, or a half-typed one, waits for the user to leave.
+        for typed in [
+            "",
+            "https:/",
+            "https://ntfy.example",
+            "https://new.example/lawn",
+        ] {
+            assert_eq!(next(typed, false), entry, "{typed}");
+        }
+        assert!(next("", true).is_null());
+        let moved = next("https://new.example/lawn", true);
+        assert_eq!(moved["base_url"], "https://new.example");
+        assert!(moved["auth_token"].is_null());
+    }
+    #[test]
+    fn an_entry_without_a_token_is_saved_as_it_is_typed() {
+        let entry = serde_json::json!({ "base_url": "https://ntfy.example", "topic": "lawn", "auth_token": null });
+        for existing in [None, Some(&serde_json::Value::Null), Some(&entry)] {
+            let typed = ntfy_entry(existing, "https://new.example/lawn", false);
+            assert_eq!(typed["base_url"], "https://new.example");
+            assert!(typed["auth_token"].is_null());
+            assert!(ntfy_entry(existing, "", false).is_null());
+        }
+    }
     #[test]
     fn revisiting_or_pausing_setup_retains_the_subscription_keypair() {
         let keys = serde_json::json!({ "vapid_public": "existing-public-key", "vapid_private_path": "/data/existing.pem", "vapid_subject": "https://example.test" });

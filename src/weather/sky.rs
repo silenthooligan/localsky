@@ -39,7 +39,8 @@ pub fn sky_now(
                 .map(|h| ForecastHour {
                     cloud_cover_pct: h.cloud_cover_pct.map(f64::from),
                     weather_code: Some(h.weather_code),
-                    visibility_mi: (h.visibility_ft > 0.0).then(|| h.visibility_ft / FEET_PER_MILE),
+                    visibility_mi: (h.visibility_ft > 0.0)
+                        .then_some(h.visibility_ft / FEET_PER_MILE),
                 })
         });
     classify(&SkyInputs {

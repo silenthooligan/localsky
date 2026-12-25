@@ -1880,6 +1880,7 @@ mod draft_redaction_tests {
                 bearer_token: "supersecret_ha_token_xyz".into(),
                 field_map: Default::default(),
                 soil_zone_map: Default::default(),
+                rain_resets_at: None,
             }),
         });
         WizardDraft {
@@ -2172,6 +2173,7 @@ mod first_apply_restart_tests {
                 source_reachable: crate::sources::SourceReachability::default(),
                 source_last_seen: Some(crate::sources::SourceLastSeen::default()),
                 push: None,
+                history: None,
             }),
             geocode_limiter: GeocodeLimiter::default(),
         }

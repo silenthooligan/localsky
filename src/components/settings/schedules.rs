@@ -279,7 +279,7 @@ pub fn SettingsSchedules() -> impl IntoView {
 
             <Panel title="Configured schedules".to_string()>
                 <ul class="settings-card-list">{schedules_view}</ul>
-                <crate::components::ui::Button variant="primary" size="sm"
+                <crate::components::ui::Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
 
                     class="setup-footer__btn setup-footer__btn--primary u-mt4"
 

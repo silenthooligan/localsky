@@ -176,7 +176,7 @@ const PRESETS: &[ThemePreset] = &[
         id: "dark",
         label: "Dark",
         helptext: "Dark surfaces, bright text.",
-        swatch_bg: "#091a17",
+        swatch_bg: "#0d1413",
         swatch_accent: "#126089",
         swatch_text: "#e4e9df",
     },
@@ -192,7 +192,7 @@ const PRESETS: &[ThemePreset] = &[
         id: "auto",
         label: "Auto",
         helptext: "Follow OS preference.",
-        swatch_bg: "linear-gradient(135deg, #091a17 50%, #eeefe5 50%)",
+        swatch_bg: "linear-gradient(135deg, #0d1413 50%, #eeefe5 50%)",
         swatch_accent: "#126089",
         swatch_text: "#e4e9df",
     },
@@ -302,16 +302,16 @@ pub fn SettingsTheme() -> impl IntoView {
                             <div class="theme-card__swatch" aria-hidden="true" style=move || {
                                 let bg = if style.0.get() == "slate" {
                                     match id {
-                                        "dark" => "#0b1220",
+                                        "dark" => "#0f131a",
                                         "light" => "#edf2f8",
-                                        "auto" => "linear-gradient(135deg, #0b1220 50%, #edf2f8 50%)",
+                                        "auto" => "linear-gradient(135deg, #0f131a 50%, #edf2f8 50%)",
                                         _ => bg,
                                     }
                                 } else if style.0.get() == "classic" {
                                     match id {
-                                        "dark" => "#11161f",
+                                        "dark" => "#0e121b",
                                         "light" => "#f6f9ff",
-                                        "auto" => "linear-gradient(135deg, #11161f 50%, #f6f9ff 50%)",
+                                        "auto" => "linear-gradient(135deg, #0e121b 50%, #f6f9ff 50%)",
                                         _ => bg,
                                     }
                                 } else { bg };

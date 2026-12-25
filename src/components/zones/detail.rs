@@ -844,7 +844,7 @@ pub fn ZoneDetailView(
                                 <div class="zone-detail__run">
                                     <Stepper value=run_min min=1.0 max=120.0 step=1.0 suffix=" min"/>
                                     <Button
-                                        variant="primary"
+                                        variant={if back { "primary" } else { "secondary" }}
                                         icon="play"
                                         loading=Signal::derive(move || pending.get().is_some())
                                         on_click=Callback::new(on_run)
@@ -1049,8 +1049,7 @@ fn ZoneMathPanel(
                 <div class=final_class><dt>"Current plan"</dt><dd>{format!("{:.1} min{cap}", m.scheduled_seconds as f64 / 60.0)}</dd></div>
             </dl>
             {plan.map(|p| view! { <p class="zone-detail__reason">{p.water_need}</p> })}
-            <details>
-                <summary>"How the estimate works"</summary>
+            <crate::components::ui::Disclosure label="How the estimate works">
                 <p class="zone-detail__panel-note">"Deficit increases with weather-based reference water use × the plant's seasonal crop coefficient. Captured rain and completed watering reduce it. Soil texture and root depth set the storage capacity; the plant's allowed depletion sets the trigger."</p>
                 <p class="zone-detail__panel-note">{if soil {
                     "Run minutes = planned net water depth ÷ (application rate × retained fraction) × 60, subject to run limits. The plan also considers forecast rain and the next allowed watering day, so it may refill only part of the deficit."
@@ -1059,7 +1058,7 @@ fn ZoneMathPanel(
                 }}</p>
                 <p class="zone-detail__panel-note">"Application rate describes depth across the zone, so area does not multiply runtime. Sun/shade is saved but does not currently adjust demand. A sensor adds moisture checks; this deficit remains a modeled estimate."</p>
                 <p class="zone-detail__panel-note">"A catalog sprinkler rate is an assumption. A catch-cup measurement can calibrate it; check the soil, plant and root-depth settings too if the modeled need disagrees with the yard."</p>
-            </details>
+            </crate::components::ui::Disclosure>
         </section>
     }
 }

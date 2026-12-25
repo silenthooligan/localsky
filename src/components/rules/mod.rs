@@ -17,7 +17,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
 use crate::components::rules::conditions::ConditionsSection;
-use crate::components::ui::{Button, ConfirmSheet, HelpHint};
+use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint};
 use crate::components::units_fmt::{use_unit_prefs, UnitPrefs};
 use crate::components::verdict::{verdict_label, verdict_token};
 use crate::history::types::DecisionRecord;
@@ -231,18 +231,15 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 #[component]
 fn SafetyGates() -> impl IntoView {
     view! {
-        <details class="rulelab-gates" open>
-            <summary>"Built-in watering rules"</summary>
-            <div class="rulelab-gates__body">
+        <Disclosure label="Built-in watering rules" open=true class="rulelab-gates">
                 <p class="sensors-section__hint">
                     "Protected rules stay on. Open Decisions to see which checks affected watering."
                 </p>
-                <Button variant="primary" href="/settings/skip-rules" class="rulelab-gates__cta">
+                <Button variant="secondary" href="/settings/skip-rules" class="rulelab-gates__cta">
                     "Edit weather thresholds"
                 </Button>
                 <BuiltinGateManager/>
-            </div>
-        </details>
+        </Disclosure>
     }
 }
 
@@ -307,13 +304,15 @@ fn TraceView(trace: DecisionTrace, prefs: Signal<UnitPrefs>, heading: String) ->
                     {checked.into_iter().map(|(i, r)| view! { <RuleRow r prefs step={i+1}/> }).collect_view()}
                 </ol>
                 { (unchecked_count > 0).then(|| view! {
-                    <details class="rulelab-unchecked">
-                        <summary>{format!("Not evaluated · {unchecked_count} {}", if unchecked_count == 1 { "check" } else { "checks" })}</summary>
+                    <Disclosure
+                        class="rulelab-unchecked"
+                        label=format!("Not evaluated · {unchecked_count} {}", if unchecked_count == 1 { "check" } else { "checks" })
+                    >
                         <p>"These checks did not run. They did not affect this decision."</p>
                         <ol class="rulelab-ladder">
                             {unchecked.into_iter().map(|(i, r)| view! { <RuleRow r prefs step={i+1}/> }).collect_view()}
                         </ol>
-                    </details>
+                    </Disclosure>
                 })}
             </section>
         </div>
@@ -573,16 +572,9 @@ fn BuiltinGateManager() -> impl IntoView {
                 view! {
                     <div
                         class="gate-row"
-                        class:gate-row--protected=*protected
                         class:gate-row--off=move || disabled_now().contains(&id_chk)
                     >
-                        <div class="gate-row__text">
-                            <span class="gate-row__label">{label.to_string()}</span>
-                            <details class="gate-row__details">
-                                <summary>{if *protected { "Why it stays on" } else { "What turning it off allows" }}</summary>
-                                <span class="gate-row__meaning">{meaning.to_string()}</span>
-                            </details>
-                        </div>
+                        <span class="gate-row__label">{label.to_string()}</span>
                         {if *protected {
                             view! { <span class="gate-row__lock">"Always on"</span> }.into_any()
                         } else {
@@ -607,6 +599,13 @@ fn BuiltinGateManager() -> impl IntoView {
                     </div>
                 }
             }).collect_view()}
+            <Disclosure label={if protected_group { "Why these stay on" } else { "What each of these does when it is off" }}>
+                <dl class="gate-meanings">
+                    {crate::gates_catalog::builtin_rule_catalog().iter().filter(|g| g.3 == protected_group).map(|(_, label, meaning, _)| view! {
+                        <div><dt>{label.to_string()}</dt><dd>{meaning.to_string()}</dd></div>
+                    }).collect_view()}
+                </dl>
+            </Disclosure>
             </section>
             }).collect_view()}
             </Show>

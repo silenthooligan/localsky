@@ -36,6 +36,10 @@ const COUNTER_META: &[(&str, &str)] = &[
         "localsky_source_fetch_total",
         "Outbound fetches per source and outcome (ok / error)",
     ),
+    (
+        "localsky_upstream_cache_total",
+        "Kept outside answers by kind and result (memory / kept / kept_past_fresh / fetched / error)",
+    ),
 ];
 
 /// Gauge metric names + HELP text.
@@ -122,6 +126,36 @@ where
         secs,
     );
     out
+}
+
+/// Where an answer that is kept across restarts came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UpstreamCacheResult {
+    /// The memory cache, still fresh.
+    Memory,
+    /// The database, still fresh.
+    Kept,
+    /// Either of them, past its fresh time; a refresh runs behind it.
+    KeptPastFresh,
+    /// The outside service.
+    Fetched,
+    /// The outside service failed.
+    Error,
+}
+
+/// Count one use of the kept answers (`localsky_upstream_cache_total`).
+pub fn upstream_cache(kind: &str, result: UpstreamCacheResult) {
+    let result = match result {
+        UpstreamCacheResult::Memory => "memory",
+        UpstreamCacheResult::Kept => "kept",
+        UpstreamCacheResult::KeptPastFresh => "kept_past_fresh",
+        UpstreamCacheResult::Fetched => "fetched",
+        UpstreamCacheResult::Error => "error",
+    };
+    inc(
+        "localsky_upstream_cache_total",
+        format!("{},{}", label("kind", kind), label("result", result)),
+    );
 }
 
 /// Escape a Prometheus label value (backslash, double-quote, newline).

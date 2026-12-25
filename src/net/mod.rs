@@ -4,6 +4,7 @@
 // allows private LAN ranges, DNS-rebinding-proof IP pinning, no redirect
 // following, and an http/https scheme restriction.
 
+pub mod extra_ca;
 pub mod safe_fetch;
 pub mod source_failure;
 pub mod stream_failure;
@@ -33,7 +34,25 @@ pub fn client_opts(
     connect_timeout: Option<std::time::Duration>,
     user_agent: &str,
 ) -> reqwest::Client {
-    let mut b = reqwest::Client::builder()
+    client_trusting(extra_ca::current(), timeout, connect_timeout, user_agent)
+}
+
+/// The builder every client starts from: reqwest's defaults plus the
+/// operator's own certificate authorities (`extra_ca`).
+fn builder() -> reqwest::ClientBuilder {
+    extra_ca::current().apply(reqwest::Client::builder())
+}
+
+/// `client_opts` with the extra authorities passed in, so a test can compare
+/// a client that has them with one that does not.
+fn client_trusting(
+    extra: &extra_ca::ExtraCa,
+    timeout: std::time::Duration,
+    connect_timeout: Option<std::time::Duration>,
+    user_agent: &str,
+) -> reqwest::Client {
+    let mut b = extra
+        .apply(reqwest::Client::builder())
         .timeout(timeout)
         .user_agent(user_agent);
     if let Some(c) = connect_timeout {
@@ -109,35 +128,101 @@ pub async fn build_llm_probe_client(
         .port_or_known_default()
         .ok_or(SafeFetchError::InvalidUrl)?;
 
-    // Resolve once. A bare-IP host resolves to itself; a name hits DNS.
-    let candidates: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+    // The first address that is not forbidden UNDER THE LLM POLICY:
+    // everything `is_forbidden_target` rejects except loopback.
+    let vetted = vetted_addresses(&host, port, |ip| {
+        !safe_fetch::is_forbidden_target(ip) || is_loopback_any(ip)
+    })
+    .await?;
+    let client = pinned_client(&host, &vetted[..1], timeout)?;
+    Ok((client, url))
+}
+
+/// The client of the notification test (`api::notifications`): the LLM
+/// probe's policy, because an ntfy server on the same host or LAN is the main
+/// case, with three differences. The fixed metadata addresses outside the
+/// link-local ranges are refused as well. Every permitted address of a name is
+/// pinned, so a server whose first address does not answer is reached the way
+/// a real delivery reaches it. A bare IPv6 host works, and the lookup is under
+/// the timeout too.
+pub async fn build_notification_test_client(
+    url_str: &str,
+    timeout: std::time::Duration,
+) -> Result<(reqwest::Client, reqwest::Url), safe_fetch::SafeFetchError> {
+    use safe_fetch::SafeFetchError;
+
+    let url = reqwest::Url::parse(url_str).map_err(|_| SafeFetchError::InvalidUrl)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(SafeFetchError::UnsupportedScheme);
+    }
+    let host = url
+        .host_str()
+        .ok_or(SafeFetchError::InvalidUrl)?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let port = url
+        .port_or_known_default()
+        .ok_or(SafeFetchError::InvalidUrl)?;
+    let lookup = vetted_addresses(&host, port, is_notification_test_target);
+    let vetted = tokio::time::timeout(timeout, lookup)
+        .await
+        .map_err(|_| SafeFetchError::DnsFailed)??;
+    let client = pinned_client(&host, &vetted, timeout)?;
+    Ok((client, url))
+}
+
+/// Where a notification test may go: everything but the addresses
+/// `is_forbidden_target` rejects (loopback excepted) and the metadata services
+/// of Alibaba Cloud, AWS and Google Cloud that are not link-local.
+fn is_notification_test_target(ip: &std::net::IpAddr) -> bool {
+    const METADATA: [std::net::IpAddr; 3] = [
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(100, 100, 100, 200)),
+        std::net::IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+        std::net::IpAddr::V6(std::net::Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
+    ];
+    (!safe_fetch::is_forbidden_target(ip) || is_loopback_any(ip))
+        && !METADATA.contains(&ip.to_canonical())
+}
+
+/// Resolve `host` once (a bare IP resolves to itself; a name hits DNS) and
+/// keep the addresses `permitted` accepts. Never empty: no address at all and
+/// no permitted address are errors of their own.
+async fn vetted_addresses(
+    host: &str,
+    port: u16,
+    permitted: fn(&std::net::IpAddr) -> bool,
+) -> Result<Vec<std::net::SocketAddr>, safe_fetch::SafeFetchError> {
+    use safe_fetch::SafeFetchError;
+
+    let mut addresses: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(SafeFetchError::DnsLookup)?
         .collect();
-    if candidates.is_empty() {
+    if addresses.is_empty() {
         return Err(SafeFetchError::DnsFailed);
     }
+    addresses.retain(|address| permitted(&address.ip()));
+    if addresses.is_empty() {
+        return Err(SafeFetchError::BlockedTarget);
+    }
+    Ok(addresses)
+}
 
-    // Pick the first address that is not forbidden UNDER THE LLM POLICY:
-    // everything `is_forbidden_target` rejects except loopback.
-    let chosen = candidates
-        .into_iter()
-        .find(|addr| {
-            let ip = addr.ip();
-            !safe_fetch::is_forbidden_target(&ip) || is_loopback_any(&ip)
-        })
-        .ok_or(SafeFetchError::BlockedTarget)?;
-
-    let client = reqwest::Client::builder()
+/// A client that follows no redirect and reaches `host` only at the vetted
+/// addresses: reqwest connects to exactly what was checked, never to a
+/// re-resolved (rebinding) address.
+fn pinned_client(
+    host: &str,
+    vetted: &[std::net::SocketAddr],
+    timeout: std::time::Duration,
+) -> Result<reqwest::Client, safe_fetch::SafeFetchError> {
+    builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
-        // Pin DNS for this host:port to the vetted IP so reqwest connects to
-        // exactly what we checked, never a re-resolved (rebinding) one.
-        .resolve(&host, chosen)
+        .resolve_to_addrs(host, vetted)
         .build()
-        .map_err(SafeFetchError::ClientBuild)?;
-
-    Ok((client, url))
+        .map_err(safe_fetch::SafeFetchError::ClientBuild)
 }
 
 /// Constant-time byte-string equality (SC-08). Compares the full length
@@ -169,6 +254,10 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/tls_server.rs"]
+mod tls_server;
+
+#[cfg(test)]
 mod tests {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
@@ -191,7 +280,9 @@ mod tests {
 
     /// Every outbound HTTP client is built by `net::client` or `client_with`
     /// (or `safe_fetch`, which pins its own DNS); no adapter, controller
-    /// or service keeps a builder of its own.
+    /// or service keeps a builder of its own, or a bare default client: it
+    /// would have no timeout and would not trust the operator's own
+    /// certificate authorities.
     #[test]
     fn no_client_builder_outside_net() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -209,7 +300,12 @@ mod tests {
             }
             let code = production(&f);
             for (n, line) in code.lines().enumerate() {
-                if line.contains("Client::builder()") {
+                // `reqwest::Client::new()` bare or imported, but not the
+                // constructors of other types whose names end in Client.
+                let bare = line.match_indices("Client::new()").any(|(at, _)| {
+                    !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                });
+                if bare || line.contains("Client::builder()") || line.contains("reqwest::get(") {
                     offenders.push(format!("{rel}:{}: {}", n + 1, line.trim()));
                 }
             }
@@ -306,6 +402,48 @@ mod tests {
             err,
             super::safe_fetch::SafeFetchError::UnsupportedScheme
         ));
+    }
+
+    /// An ntfy server on this host, this network or a tailnet is the main use
+    /// of the notification test; the metadata services and the other addresses
+    /// no server has are refused, in either address family.
+    #[tokio::test]
+    async fn notification_test_client_allows_the_lan_and_refuses_metadata() {
+        use super::safe_fetch::SafeFetchError;
+        let timeout = std::time::Duration::from_secs(1);
+        for allowed in [
+            "http://127.0.0.1:2586/lawn",
+            "http://[::1]:2586/lawn",
+            "https://10.0.0.5:8443/lawn",
+            "http://172.16.4.4/lawn",
+            "http://100.64.0.7/lawn",
+            "http://[fd12:3456::7]/lawn",
+            "https://93.184.216.34/lawn",
+        ] {
+            let built = super::build_notification_test_client(allowed, timeout).await;
+            assert!(built.is_ok(), "{allowed}: {:?}", built.err());
+        }
+        for refused in [
+            "http://169.254.169.254/lawn",
+            "http://[::ffff:169.254.169.254]/lawn",
+            "http://[fe80::1]/lawn",
+            "http://100.100.100.200/lawn",
+            "http://[::ffff:100.100.100.200]/lawn",
+            "http://[fd00:ec2::254]/lawn",
+            "http://[fd20:ce::254]/lawn",
+            "http://0.0.0.0/lawn",
+            "http://[::]/lawn",
+            "http://239.1.2.3/lawn",
+            "http://255.255.255.255/lawn",
+        ] {
+            let built = super::build_notification_test_client(refused, timeout).await;
+            assert!(
+                matches!(built, Err(SafeFetchError::BlockedTarget)),
+                "{refused}"
+            );
+        }
+        let built = super::build_notification_test_client("file:///etc/hosts", timeout).await;
+        assert!(matches!(built, Err(SafeFetchError::UnsupportedScheme)));
     }
 
     #[test]

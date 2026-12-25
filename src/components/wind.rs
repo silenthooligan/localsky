@@ -109,16 +109,18 @@ pub fn WindPanel(
             <h2 class="panel-title">"Wind"</h2>
             <p class="wind-update-note">"Updates automatically as sources report. Station samples and cloud averages can update at different rates."</p>
             <Show when=move || evidence.get().is_some()>
-                <details class="wind-evidence">
-                    <summary>{move || evidence.get().map(|sample| format!("Average: {}", sample.summary_at(irrigation.get().last_refresh_epoch)))}</summary>
+                <crate::components::ui::Disclosure
+                    class="wind-evidence"
+                    label=Signal::derive(move || evidence.get().map(|sample| format!("Average: {}", sample.summary_at(irrigation.get().last_refresh_epoch))).unwrap_or_default())
+                >
                     <p>{move || evidence.get().map(|sample| sample.selection_reason)}
-                        " · "<a href="/settings?section=devices">"Change wind sources"</a>
+                        " · "<a href="/settings?section=devices&view=priority">"Change wind sources"</a>
                     </p>
                     {move || [ ("wind_gust_mph", "Gust"), ("wind_lull_mph", "Lull"), ("rapid_wind_mph", "Now"), ("wind_bearing_deg", "Direction"), ("rapid_wind_bearing_deg", "Direction now") ].into_iter().filter_map(|(field, label)| {
                         let snapshot = irrigation.get();
                         snapshot.current_weather.as_ref().and_then(|samples| samples.get(field)).map(|sample| view! { <p>{format!("{label}: {}", sample.summary_at(snapshot.last_refresh_epoch))}</p> })
                     }).collect_view()}
-                </details>
+                </crate::components::ui::Disclosure>
             </Show>
             <div class="wind-row">
                 <div class="compass" aria-label=move || dir().map(|_| format!("Wind from {}", cardinal())).unwrap_or_else(|| "Wind direction unavailable".into())>

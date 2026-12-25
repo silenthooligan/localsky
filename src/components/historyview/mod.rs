@@ -16,6 +16,7 @@ use leptos_router::NavigateOptions;
 use crate::components::ui::{Button, LineChart, Series, Sparkline, StatTile};
 use crate::components::units_fmt::{fmt_rain_amount, use_unit_prefs};
 mod daily;
+mod pages;
 use crate::history::types::{HistoryWindow, RunRecord};
 #[cfg(feature = "hydrate")]
 use crate::model::IrrigationSnapshot;
@@ -344,24 +345,67 @@ fn render_run_group(group: Vec<RunRecord>, tz: &str) -> AnyView {
         fmt_duration(seconds)
     };
     let watered = group.iter().any(crate::history::rollup::is_watering_record);
+    let row = view! {
+        <span class="runlog-row">
+            <span class="runlog-row__time">{fmt_clock(first.start_epoch, tz)}</span>
+            <span class="runlog-row__zone">{first.zone.replace('_', " ")}</span>
+            <span class="runlog-row__badge">{if watered { "watered" } else { "recorded" }}</span>
+            <span class="runlog-row__detail">{description}</span>
+        </span>
+    }
+    .into_any();
+    let records = group
+        .into_iter()
+        .map(|r| render_run_record(r, tz).into_any())
+        .collect_view();
     view! {
-        <details class="runlog-session">
-            <summary class="runlog-row">
-                <span class="runlog-row__time">{fmt_clock(first.start_epoch, tz)}</span>
-                <span class="runlog-row__zone">{first.zone.replace('_', " ")}</span>
-                <span class="runlog-row__badge">{if watered { "watered" } else { "recorded" }}</span>
-                <span class="runlog-row__detail">{description}" · details"</span>
-            </summary>
-            {group.into_iter().map(|r| render_run_record(r, tz)).collect_view()}
-        </details>
-    }.into_any()
+        <crate::components::ui::Disclosure class="runlog-session" row=row>
+            {records}
+        </crate::components::ui::Disclosure>
+    }
+    .into_any()
 }
 
-fn print_page() {
+/// Draws the whole range, then prints. The dialog opens in a later task: the
+/// browser takes its picture the moment `print()` is called, and until this
+/// click is over the new days are not on the page.
+fn print_page(printing: RwSignal<bool>) {
+    printing.set(true);
     #[cfg(feature = "hydrate")]
-    if let Some(win) = web_sys::window() {
-        let _ = win.print();
+    let _ = set_timeout(
+        || {
+            let _ = window().print();
+        },
+        std::time::Duration::ZERO,
+    );
+}
+
+fn render_run_day(rep_epoch: i64, rows: &[RunRecord], tz: &str) -> AnyView {
+    // Day-total minutes reduce through the same union clustering as every
+    // other minutes surface; the row list below stays the precise record.
+    let watered_s: i64 = crate::history::rollup::watering_intervals_per_zone(rows)
+        .values()
+        .flatten()
+        .map(|e| e.valve_open_s)
+        .sum();
+    let total = if watered_s >= 60 {
+        format!("{} min total", watered_s / 60)
+    } else if watered_s > 0 {
+        "under a minute watered".to_string()
+    } else {
+        "no watering".to_string()
+    };
+    view! {
+        <div class="runlog-day">
+            <div class="runlog-day__head">
+                <span class="runlog-day__date">{fmt_day_header(rep_epoch, tz)}</span>
+                <span class="runlog-day__total">{total}</span>
+            </div>
+            {crate::history::rollup::group_run_records(rows).into_iter()
+                .map(|group| render_run_group(group, tz)).collect_view()}
+        </div>
     }
+    .into_any()
 }
 
 /// Render the watering heatmap as a week-aligned, GitHub-contribution-graph
@@ -637,6 +681,11 @@ pub fn HistoryPage() -> impl IntoView {
     });
 
     let runlog_query = RwSignal::new(String::new());
+    let printing = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    pages::watch_print(printing);
+    // Which log is on the page, for the days drawn that Back brings again.
+    let log_place = Signal::derive(move || format!("{}|{}", loc.search.get(), runlog_query.get()));
     let month_opts: RwSignal<Vec<(i32, u32, String)>> = RwSignal::new(Vec::new());
     // The run log fetches its own window sized to the selection, so "All"
     // and month jumps reach past the page-level 30/90/365 range.
@@ -780,7 +829,7 @@ pub fn HistoryPage() -> impl IntoView {
                     <h1 class="page-title">"History"</h1>
                 </div>
                 <div class="hist-page__tools">
-                    <Button variant="ghost" icon="print" on_click=Callback::new(move |_| print_page())>"Print"</Button>
+                    <Button variant="ghost" icon="print" on_click=Callback::new(move |_| print_page(printing))>"Print"</Button>
                     // Portable export. The attachment header makes it a
                     // download; the endpoint defaults to the full year.
                     <Button
@@ -859,7 +908,7 @@ pub fn HistoryPage() -> impl IntoView {
                 })}
                 {move || {
                     if daily_view.get() {
-                        return view! { <daily::DailyLog window=runlog_window loaded=runlog_loaded error=runlog_error tz month=runlog_month query=runlog_query/> }.into_any();
+                        return view! { <daily::DailyLog window=runlog_window loaded=runlog_loaded error=runlog_error tz month=runlog_month query=runlog_query place=log_place printing/> }.into_any();
                     }
                     if !runlog_loaded.get() {
                         return view! { <crate::components::ui::SkeletonRows count=4/> }.into_any();
@@ -886,7 +935,9 @@ pub fn HistoryPage() -> impl IntoView {
                             }
                         }
                     };
-                    if let Some(date) = search_param(&loc.search.get(), "date") {
+                    let date = search_param(&loc.search.get(), "date");
+                    let whole = date.is_some() || runlog_month.get().is_some();
+                    if let Some(date) = date {
                         runs.retain(|r| day_key_in_tz(r.start_epoch, &tz.get()) == date);
                     }
                     let q = runlog_query.get().trim().to_lowercase();
@@ -910,36 +961,12 @@ pub fn HistoryPage() -> impl IntoView {
                             <div class="hist-empty">"Nothing recorded in this range yet. Widen the range above, or wait: runs and skips land here the moment they happen."</div>
                         }.into_any();
                     }
-                    days.into_iter().map(|(rep_epoch, rows)| {
-                        let row_tz = tzs.clone();
-                        // Day-total minutes reduce through the same union
-                        // clustering as every other minutes surface; the
-                        // row list below stays the precise record.
-                        let watered_s: i64 = crate::history::rollup::watering_intervals_per_zone(&rows)
-                            .values()
-                            .flatten()
-                            .map(|e| e.valve_open_s)
-                            .sum();
-                        let header = fmt_day_header(rep_epoch, &tzs);
-                        view! {
-                            <div class="runlog-day">
-                                <div class="runlog-day__head">
-                                    <span class="runlog-day__date">{header}</span>
-                                    <span class="runlog-day__total">{
-                                        if watered_s >= 60 {
-                                            format!("{} min total", watered_s / 60)
-                                        } else if watered_s > 0 {
-                                            "under a minute watered".to_string()
-                                        } else {
-                                            "no watering".to_string()
-                                        }
-                                    }</span>
-                                </div>
-                                {crate::history::rollup::group_run_records(&rows).into_iter()
-                                    .map(|group| render_run_group(group, &row_tz)).collect_view()}
-                            </div>
-                        }
-                    }).collect_view().into_any()
+                    let total = days.len();
+                    let day: pages::DrawDay = std::sync::Arc::new(move |i| {
+                        let (rep_epoch, rows) = &days[i];
+                        render_run_day(*rep_epoch, rows, &tzs)
+                    });
+                    view! { <pages::LogPages total day class="runlog-days" whole log=log_place.get_untracked() printing/> }.into_any()
                 }}
                 <p class="hist-panel__hint">
                     "Manage stored records in " <a href="/settings?section=history">"History retention"</a>"."
@@ -1114,8 +1141,7 @@ pub fn HistoryPage() -> impl IntoView {
                 }}
             </section>
             </Show>
-            <details class="hist-panel scoreboard hist-forecast-review">
-                <summary class="hist-panel__title">"Rain forecast review"</summary>
+            <crate::components::ui::Disclosure label="Rain forecast review" class="hist-forecast-review">
                 <crate::components::zones::tuning::RainDecisionSummary/>
                 <p class="hist-panel__hint">"How completed-day rain forecasts compared with the gauge. This is forecast feedback, not a record of watering or water saved."</p>
                 {move || {
@@ -1167,7 +1193,7 @@ pub fn HistoryPage() -> impl IntoView {
                     }
                     .into_any()
                 }}
-            </details>
+            </crate::components::ui::Disclosure>
 
         </div>
     }
@@ -1188,7 +1214,7 @@ fn RangeBtn(
         }
     };
     view! {
-        <button type="button" class=cls on:click=move |_| set_days.run(d)>{label}</button>
+        <button type="button" class=cls aria-pressed=move || (days.get() == d).to_string() on:click=move |_| set_days.run(d)>{label}</button>
     }
 }
 

@@ -2,7 +2,7 @@
 //! Stable day/zone keys preserve open disclosures through snapshot refreshes.
 use super::daily::{morning, MorningHistory};
 use super::overview::{projected, short_reasons};
-use crate::components::ui::Icon;
+use crate::components::ui::{Disclosure, Icon};
 use crate::components::units_fmt::{fmt_rain_amount_mm, use_unit_prefs};
 use crate::model::{IrrigationSnapshot, WaterPlanDay, WaterPlanZone};
 use crate::timefmt::{format_hm, format_md, format_wday_full};
@@ -56,8 +56,7 @@ fn PlanZone(zone: Memo<WaterPlanZone>) -> impl IntoView {
                 <span class="watering-state">{move || view! { <Icon name=match zone_tone(&zone.get()) { "run" => "sprinkler", "off" => "alert-triangle", _ => "sprinkler-off" } size=20/> }}{move || if zone_tone(&zone.get()) == "off" { "Awaiting data".into() } else { duration(zone.get().planned_seconds) }}</span>
             </div>
             <p class="plan-zone__reason">{move || zone_reason(&zone.get())}</p>
-            <details class="plan-zone__detail">
-                <summary><span>"Water balance & evidence"</span><Icon name="chevron-down" size=18/></summary>
+            <Disclosure label="Water balance & evidence" class="plan-zone__detail">
                 <div class="plan-zone__evidence">
                     <dl>
                         <div><dt>"Water used from soil"</dt><dd>{move || zone.get().depletion_range_mm.map(|(lo, hi)| format!("{}–{}", fmt_rain_amount_mm(lo, prefs.get()), fmt_rain_amount_mm(hi, prefs.get()))).unwrap_or_else(|| "Unknown".into())}</dd></div>
@@ -66,7 +65,7 @@ fn PlanZone(zone: Memo<WaterPlanZone>) -> impl IntoView {
                     </dl>
                     <p>{move || zone.get().reason}</p>
                 </div>
-            </details>
+            </Disclosure>
         </article>
     }
 }
@@ -91,14 +90,13 @@ fn PlanDay(snap: ReadSignal<IrrigationSnapshot>, initial: WaterPlanDay) -> impl 
         format_wday_full(initial.time_epoch, &tz)
     };
     view! {
-        <details class="water-plan__day" open={initial.day_offset == 1} data-watering=move || outlook.get().tone>
-            <summary>
+        <Disclosure class="water-plan__day" open={initial.day_offset == 1} row=view! {
+            <span class="water-plan__day-row" data-watering=move || outlook.get().tone>
                 <span class="water-plan__day-icon">{move || view! { <Icon name=outlook.get().icon size=28/> }}</span>
                 <span class="water-plan__date"><strong>{name}</strong><span>{format_md(initial.time_epoch, &tz)}</span></span>
                 <span class="water-plan__day-status"><strong>{move || outlook.get().headline}</strong><span>{move || day.get().forecast_rain_mm.map(|r| format!("{} rain forecasted", fmt_rain_amount_mm(r, prefs.get()))).unwrap_or_else(|| "Rain forecast unavailable".into())}</span></span>
-                <span class="water-plan__toggle"><span class="disclosure-closed">"View zones"</span><span class="disclosure-open">"Hide zones"</span><Icon name="chevron-down" size=20/></span>
-            </summary>
-            <div class="water-plan__day-body">
+            </span>
+        }.into_any()>
                 {move || day.get().start_epoch.zip(day.get().finish_epoch).map(|(start, end)| view! {
                     <p class="water-plan__timing">{format!("Projected window {}–{} · includes cycle and soak time", format_hm(start, &snap.get().timezone), format_hm(end, &snap.get().timezone))}</p>
                 })}
@@ -109,8 +107,7 @@ fn PlanDay(snap: ReadSignal<IrrigationSnapshot>, initial: WaterPlanDay) -> impl 
                     }/>
                 </div>
                 {move || (!day.get().evidence_complete).then(|| view! { <p class="water-plan__note">"Forecast inputs are incomplete. Missing rain is not counted."</p> })}
-            </div>
-        </details>
+        </Disclosure>
     }
 }
 
@@ -170,15 +167,12 @@ pub fn WateringPlan(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <For each={move || snap.get().water_plan.into_iter().filter(|d| d.day_offset > 0).collect::<Vec<_>>()} key=|d| d.date_local.clone() children={move |initial| view! { <PlanDay snap initial/> }}/>
                 </div>
             </section>
-            <details class="water-plan__method">
-                <summary><Icon name="rules" size=22/><span>"How timing and water need are calculated"</span><Icon name="chevron-down" size=20/></summary>
-                <div>
+            <Disclosure label="How timing and water need are calculated">
                     <p>"Runs finish 15 minutes before sunrise. Start time subtracts watering, cycles, soak waits and transitions. A zero-minute plan has no watering start."</p>
                     <p>"Rain and irrigation refill the root zone; plant water use draws it down. Soil, roots, planting, season and local weather set its capacity and watering trigger."</p>
                     <p>"Watering waits while the soil can last until rain. A smaller run can bridge a dry gap. Expected rain accounts for probability, local forecast bias and soil storage. It is never measured rain."</p>
                     <p>"Live conditions refresh every 10 seconds. Restrictions, sensor readings and safety checks determine the final run."</p>
-                </div>
-            </details>
+            </Disclosure>
         </div>
     }
 }

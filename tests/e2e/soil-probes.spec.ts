@@ -44,7 +44,8 @@ for (const width of [1280, 390]) {
       await page.goto("/settings/zones?edit=bed", { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
       await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Planter boxes");
-      await page.locator(".zone-form-advanced__summary").click();
+      // The advanced settings are on the page, with nothing to open first.
+      await expect(page.getByRole("region", { name: "Advanced", exact: true }).locator(".soil-probe-editor__row").first()).toBeVisible();
     };
     await openEditor();
     await expect(page.locator(".soil-probe-editor__row")).toHaveCount(1);

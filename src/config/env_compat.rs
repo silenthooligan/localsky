@@ -180,6 +180,7 @@ pub fn synthesize() -> (Config, crate::config::ledger::Ledger) {
                 bearer_token: token.clone(),
                 field_map: Default::default(),
                 soil_zone_map: Default::default(),
+                rain_resets_at: None,
             }),
         });
         // Default controller routes to HA service calls (matches v0.1).

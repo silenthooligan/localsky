@@ -650,6 +650,38 @@ pub fn validate(cfg: &Config) -> ValidationReport {
         }
     }
 
+    // A gauge's reset time. A time that cannot be read would leave the source
+    // on midnight without a word, and count the wrong day's rain.
+    for source in &cfg.sources {
+        let times: Vec<(&str, Option<&str>)> = match &source.source {
+            SourceKind::Mqtt(c) => c
+                .subscriptions
+                .iter()
+                .map(|s| (s.field.as_str(), s.resets_at.as_deref()))
+                .collect(),
+            SourceKind::HttpWebhook(super::schema::HttpWebhookConfig { fields, .. })
+            | SourceKind::RestPoll(super::schema::RestPollConfig { fields, .. }) => fields
+                .iter()
+                .map(|f| (f.field.as_str(), f.resets_at.as_deref()))
+                .collect(),
+            SourceKind::HaPassthrough(c) => vec![("rain_today_in", c.rain_resets_at.as_deref())],
+            _ => Vec::new(),
+        };
+        for (field, time) in times {
+            let Some(time) = time else { continue };
+            if crate::timefmt::hhmm_minute(time).is_none() {
+                r.error(
+                    "rain_reset_time_invalid",
+                    format!(
+                        "source '{}', field {field}: reset time \"{time}\" must use HH:MM \
+                         (00:00 to 23:59)",
+                        source.id
+                    ),
+                );
+            }
+        }
+    }
+
     // WeatherKit is a multi-field credential, so it is NOT covered by the
     // single-secret block above. Its JWT is signed from FOUR pieces (key_id ->
     // `kid`, team_id -> `iss`, service_id -> `sub`, and the .p8 private key);
@@ -1014,6 +1046,70 @@ mod tests {
             .errors
             .iter()
             .any(|e| e.code == "ha_rain_mapping_conflict"));
+    }
+
+    #[test]
+    fn a_malformed_reset_time_is_refused_and_names_source_and_field() {
+        let source = |kind: &str, config: serde_json::Value| {
+            let mut cfg = base();
+            cfg.sources.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "paddock", "kind": kind, "enabled": true, "priority": 50,
+                    "config": config
+                }))
+                .unwrap(),
+            );
+            validate(&cfg)
+                .errors
+                .into_iter()
+                .filter(|e| e.code == "rain_reset_time_invalid")
+                .map(|e| e.detail)
+                .collect::<Vec<_>>()
+        };
+        let configs = |time: &str| {
+            let fields = serde_json::json!([
+                {"field": "rain_today_in", "json_path": "r", "resets_at": time}]);
+            [
+                (
+                    "mqtt",
+                    serde_json::json!({"broker_host": "192.0.2.1", "subscriptions": [
+                        {"topic": "a/r", "field": "rain_today_in", "resets_at": time}]}),
+                ),
+                (
+                    "http_webhook",
+                    serde_json::json!({"path": "/ingest/g", "fields": fields}),
+                ),
+                (
+                    "rest_poll",
+                    serde_json::json!({"url": "http://192.0.2.1/", "fields": fields}),
+                ),
+                (
+                    "ha_passthrough",
+                    serde_json::json!({"base_url": "http://192.0.2.1:8123",
+                        "bearer_token": "fixture", "rain_resets_at": time}),
+                ),
+            ]
+        };
+        for bad in ["", "9:00", "24:00", "09:60", "9am"] {
+            for (kind, config) in configs(bad) {
+                let errors = source(kind, config);
+                assert_eq!(errors.len(), 1, "{kind} {bad:?}");
+                assert!(errors[0].contains("'paddock'"), "{}", errors[0]);
+                assert!(
+                    errors[0]
+                        .to_ascii_lowercase()
+                        .replace('_', "")
+                        .contains("raintodayin"),
+                    "{}",
+                    errors[0]
+                );
+            }
+        }
+        for good in ["00:00", "09:00", "23:59"] {
+            for (kind, config) in configs(good) {
+                assert!(source(kind, config).is_empty(), "{kind} {good}");
+            }
+        }
     }
 
     #[test]

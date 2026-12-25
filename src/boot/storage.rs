@@ -34,6 +34,17 @@ pub struct Storage {
     pub restore: Option<crate::config::restore::ActivatedRestore>,
 }
 
+impl Storage {
+    /// The table of kept outside answers. None without persistence, and in
+    /// demo mode, which keeps nothing of its visitors in the database.
+    pub fn upstream_cache(&self) -> Option<crate::persistence::UpstreamCacheStore> {
+        self.history_conn
+            .clone()
+            .filter(|_| !self.demo_mode)
+            .map(crate::persistence::UpstreamCacheStore::new)
+    }
+}
+
 pub fn open() -> anyhow::Result<Storage> {
     let demo_mode = std::env::var("LOCALSKY_DEMO").ok().as_deref() == Some("1");
     let history_path =

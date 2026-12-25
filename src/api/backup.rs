@@ -271,8 +271,10 @@ async fn get_backup(State(s): State<BackupApiState>) -> Response {
                 conn.execute("VACUUM INTO ?1", rusqlite::params![tmp_clone])
                     .map_err(|e| {
                         Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                    })
-                    .map(|_| ())
+                    })?;
+                drop(conn);
+                crate::persistence::upstream_cache::clear_backup_copy(&tmp_clone);
+                Ok(())
             })
             .await;
         match res {
@@ -1018,6 +1020,7 @@ mod tests {
             source_reachable: crate::sources::SourceReachability::default(),
             source_last_seen: Some(crate::sources::SourceLastSeen::default()),
             push: None,
+            history: None,
         }
     }
 
@@ -1945,6 +1948,11 @@ mod tests {
         let db_path = dir.join("irrigation.db");
         let mut conn = Connection::open(&db_path).unwrap();
         crate::persistence::run_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO upstream_cache VALUES ('wind', 'a viewed area', 1, 'answer');
+             INSERT INTO runs(zone_slug, start_epoch) VALUES ('fixture_yard', 123);",
+        )
+        .unwrap();
 
         let state = BackupApiState {
             cfg_store: Arc::new(FileConfigStore::new(dir.join("localsky.toml"))),
@@ -2002,6 +2010,24 @@ mod tests {
             assert!(names.contains(&expected.to_string()), "missing {expected}");
         }
         assert!(db_bytes.starts_with(b"SQLite format 3\0"));
+
+        // The history is in the copy, the cache of outside answers is not,
+        // and the copy still passes the check a restore runs.
+        let unpacked = dir.join("unpacked.db");
+        std::fs::write(&unpacked, &db_bytes).unwrap();
+        crate::persistence::restore_probe::probe_localsky_db(&unpacked.to_string_lossy()).unwrap();
+        let copy = Connection::open(&unpacked).unwrap();
+        let count = |table: &str| -> i64 {
+            copy.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("runs"), count("upstream_cache")), (1, 0));
+        let area = b"a viewed area";
+        assert!(
+            !db_bytes.windows(area.len()).any(|part| part == area),
+            "the raw file does not hold the cache either"
+        );
+        drop(copy);
 
         // Both disk stages (VACUUM copy + bundle temp) are gone once the
         // stream completed; nothing accumulates across backups.

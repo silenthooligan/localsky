@@ -202,6 +202,7 @@ mod tests {
             json_path: Some(path.to_string()),
             scale,
             offset: 0.0,
+            resets_at: None,
         }
     }
 

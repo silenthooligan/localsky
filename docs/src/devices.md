@@ -1,10 +1,16 @@
 # Device setup
 
-**Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. The Sensors page shows discovered channels and their latest readings.
+**Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. It has three views:
+
+- **Your devices**: your own weather sources and controllers. Each row shows its state and the age of its last report, with its on/off switch, **Edit**, and what else you can do with it.
+- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#forecast-tracks) are at the end.
+- **Reading priority**: which source provides each reading, and which provides the forecast. [Reading sources](sources.md).
+
+The Sensors page shows discovered channels and their latest readings.
 
 ## Add a device
 
-1. Choose **Add a device** and the relevant type.
+1. On **Your devices**, choose **Add a device**, then **Weather source**, **Controller**, or **Scan the network**.
 2. Enter its address or provider credentials.
 3. Use the available connection test or discovery action.
 4. Save, then check its status and latest readings.
@@ -18,13 +24,15 @@ A weather source may supply current observations, forecasts, or both. Add your s
 
 A connected source can be on standby because another source is preferred. That is different from a failed connection.
 
+A rain gauge that starts its daily total over at a set time, such as 09:00, needs that time on its **Rain today** mapping. [Gauges that reset at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
+
 ## Controllers
 
 A controller connects LocalSky to valves. Supported scanners can import controller zones or offer bindings for existing LocalSky zones.
 
 Check the controller station for every zone. Display names can differ; LocalSky needs the correct underlying station or entity ID.
 
-A controller that is switched off stays on its card with an On/Off switch, and the zone editor marks it "(off)". Zones bound to it do not water until it is switched on. The change takes effect after a restart.
+A controller that is switched off keeps its row and its on/off switch, and the zone editor marks it "(off)". Zones bound to it do not water until it is switched on. The change takes effect after a restart.
 
 [Controller guide](controllers.md)
 

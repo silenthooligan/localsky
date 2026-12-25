@@ -1,29 +1,24 @@
-// Section identity is separate from decision state. Colored header fields and
-// crisp edges give every surface a clear beginning in both reading themes.
+@use "mixins" as *;
+
 .panel, .hist-panel, .zone-detail__panel, .forecast-panel, .settings-card {
-  --panel-accent: var(--chart-water);
   border-color: var(--elev-border);
 }
-.wind { --panel-accent: var(--chart-wind); }
-.rain, .humidity, .forecast-panel { --panel-accent: var(--chart-rain); }
-.solar { --panel-accent: var(--chart-temperature); }
-.pressure { --panel-accent: var(--chart-pressure); }
-.lightning { --panel-accent: var(--accent-lightning); }
-.zone-detail__panel { --panel-accent: var(--chart-soil); }
+// One title for every panel, the measurement tiles on Weather among them:
+// type, not a box. A color says what state something is in, not which
+// section it is.
 .panel-title, .panel__title, .forecast-title, .forecast-section-title, .hist-panel__title,
-.zone-detail__panel-title, .settings-card__title, .rulelab__section-title {
-  padding: var(--space-2) var(--space-3);
-  background: color-mix(in oklab, var(--panel-accent, var(--accent)) 13%, var(--elev-1));
-  border-left: 3px solid var(--panel-accent, var(--accent));
-  border-bottom: 1px solid color-mix(in oklab, var(--panel-accent, var(--accent)) 35%, var(--elev-border));
-  border-radius: var(--radius-sm);
+.zone-detail__panel-title, .rulelab__section-title, .verdict-strip-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-h3);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: var(--tracking-tight);
   color: var(--text-bright);
 }
-.weather-grid .panel-title::before { content: none; }
 .weather-observations > .panel { box-shadow: var(--shadow-2); }
 .condition-card {
   --condition-accent: var(--chart-pressure);
-  border-left: 4px solid var(--condition-accent);
   background: color-mix(in oklab, var(--condition-accent) 13%, var(--elev-1));
 }
 .condition-card[data-condition="heat"] { --condition-accent: var(--chart-temperature); }
@@ -43,17 +38,13 @@
 .history-views button {
   display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3);
   padding: var(--space-4); text-align: left; font: inherit; cursor: pointer;
-  border: 1px solid color-mix(in oklab, var(--view-accent) 55%, var(--elev-border)); border-radius: var(--radius-md);
-  border-top: 4px solid var(--view-accent);
-  background: color-mix(in oklab, var(--view-accent) 10%, var(--elev-1)); color: var(--text);
+  border: 1px solid var(--elev-border); border-radius: var(--radius-md);
+  background: var(--elev-1); color: var(--text);
   svg { grid-row: 1 / span 3; color: var(--view-accent); }
   strong { font-size: var(--text-body); }
-  small { grid-column: 2; color: var(--text); line-height: 1.5; }
-  &[aria-pressed="true"] {
-    background: color-mix(in oklab, var(--view-accent) 19%, var(--elev-1));
-    border-color: var(--view-accent); box-shadow: inset 0 0 0 1px var(--view-accent);
-  }
-  &:hover { background: color-mix(in oklab, var(--view-accent) 23%, var(--elev-1)); }
+  small { grid-column: 2; color: var(--text); font-weight: 400; line-height: 1.5; }
+  &:hover { border-color: var(--elev-border-strong); background: var(--elev-2); }
+  &[aria-pressed="true"] { @include selected; border-color: transparent; }
   &:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 }
 .history-view--daily { --view-accent: var(--chart-rain); }

@@ -557,7 +557,7 @@ pub fn SettingsRestrictions() -> impl IntoView {
                 </p>
                 <div class:u-wrap-row=true>
                     <crate::components::ui::Button
-    variant="primary"
+    variant="secondary"
     size="md"
     title="No watering during the hottest part of the day (any day)"
     on_click=Callback::new(move |_| add_starter.run(serde_json::json!({
@@ -565,9 +565,9 @@ pub fn SettingsRestrictions() -> impl IntoView {
                             "effective": { "kind": "all_year" },
                             "forbidden_hour_start": 10, "forbidden_hour_end": 16,
                         })))
-    class="setup-footer__btn setup-footer__btn--primary">"No midday watering"</crate::components::ui::Button>
+    class="setup-footer__btn">"No midday watering"</crate::components::ui::Button>
                     <crate::components::ui::Button
-    variant="primary"
+    variant="secondary"
     size="md"
     title="Water only two days a week (Wed & Sat), no midday"
     on_click=Callback::new(move |_| add_starter.run(serde_json::json!({
@@ -576,9 +576,9 @@ pub fn SettingsRestrictions() -> impl IntoView {
                             "allowed_weekdays": [3, 6],
                             "forbidden_hour_start": 10, "forbidden_hour_end": 16,
                         })))
-    class="setup-footer__btn setup-footer__btn--primary">"Two days a week"</crate::components::ui::Button>
+    class="setup-footer__btn">"Two days a week"</crate::components::ui::Button>
                     <crate::components::ui::Button
-    variant="primary"
+    variant="secondary"
     size="md"
     title="Odd house numbers water Wed/Sat, even Thu/Sun (common parity rule)"
     on_click=Callback::new(move |_| add_starter.run(serde_json::json!({
@@ -586,13 +586,13 @@ pub fn SettingsRestrictions() -> impl IntoView {
                             "effective": { "kind": "all_year" },
                             "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [4, 0],
                         })))
-    class="setup-footer__btn setup-footer__btn--primary">"Odd/even address days"</crate::components::ui::Button>
+    class="setup-footer__btn">"Odd/even address days"</crate::components::ui::Button>
                 </div>
             </Panel>
 
             <Panel title="Configured restrictions".to_string() help_topic="restrictions">
                 <ul class="settings-card-list">{restrictions_view}</ul>
-                <crate::components::ui::Button variant="primary" size="sm"
+                <crate::components::ui::Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
 
                     class="setup-footer__btn setup-footer__btn--primary u-mt4"
 

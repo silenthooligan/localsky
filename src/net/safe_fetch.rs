@@ -162,7 +162,7 @@ pub async fn build_safe_client(
         .find(|addr| !is_forbidden_target(&addr.ip()))
         .ok_or(SafeFetchError::BlockedTarget)?;
 
-    let client = Client::builder()
+    let client = super::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         // Pin DNS for this host:port to the vetted IP so reqwest connects

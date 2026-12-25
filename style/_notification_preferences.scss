@@ -2,24 +2,70 @@
   display: grid;
   gap: 1rem;
   min-width: 0;
-  .ha-chip { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
   &__fields { border: 0; padding: 0; margin: 0; display: grid; gap: 1rem; min-width: 0; }
   &__connection { display: flex; flex-wrap: wrap; gap: .65rem; }
   &__times { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 1rem; max-width: 28rem; }
   &__times label, &__summary-time { display: grid; gap: .4rem; min-width: 0; font-weight: 600; }
   &__summary-time { max-width: 13.5rem; }
   input[type="time"] { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; }
+  &__state { margin: 0 0 var(--space-3); color: var(--text); font-weight: 600; line-height: 1.5; }
+  &__subhead { margin: var(--space-4) 0 var(--space-2); font-size: var(--text-body-sm); }
   &__note { color: var(--text); line-height: 1.6; margin: 0 0 .75rem; }
   &__error { color: var(--text); border-inline-start: 3px solid var(--accent-danger); padding: .75rem 1rem; overflow-wrap: anywhere; }
-  &__details { margin-top: 1rem; line-height: 1.6; }
-  &__details summary { cursor: pointer; min-height: 44px; align-content: center; font-weight: 600; }
   .ui-toggle { padding-block: .9rem; }
   .ui-toggle + .ui-toggle { border-top: 1px solid var(--border); }
-  .settings-actions { flex-wrap: wrap; }
 }
-.pwa-shared-channels {
-  border-top: 1px solid var(--border);
-  padding-top: 1rem;
-  > summary { cursor: pointer; min-height: 48px; align-content: center; font-size: 1.1rem; font-weight: 700; }
-  > p { margin-block: .5rem 1rem; }
+.notify-shared__head {
+  margin-top: var(--space-5);
+  h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-1); color: var(--text-bright); font-size: var(--text-h2); line-height: 1.3; }
+  p { margin: 0; }
+}
+
+// A shared channel's test: the button, the reason beside it, the result below.
+.notify-test {
+  display: grid;
+  gap: var(--space-3);
+  // The page is as wide as its content asks for. A long result wraps in the
+  // width that is there instead of widening the page under the button.
+  > [role="status"] { contain: inline-size; }
+  &__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
+  &__labels { display: inline-grid; }
+  &__label { grid-area: 1 / 1; visibility: hidden; }
+  &__label--shown { visibility: visible; }
+  &__reason { margin: 0; color: var(--text-dim); font-size: var(--text-body-sm); }
+  &__result {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    margin: 0;
+    line-height: 1.5;
+    // The words keep the page's text contrast; the icon carries the color.
+    color: var(--text);
+    > svg { flex: none; margin-top: 0.15em; color: var(--accent-good); }
+    &.setup-result--err > svg { color: var(--accent-danger); }
+    > div { min-width: 0; }
+    p { margin: 0; overflow-wrap: anywhere; }
+    p + p { margin-top: var(--space-1); }
+    a { color: inherit; text-decoration: underline; }
+  }
+  &__code { font-family: var(--font-mono); font-size: var(--text-meta); }
+}
+// The check draws itself once, when a test succeeds. 23 is its length.
+@media (prefers-reduced-motion: no-preference) {
+  .notify-test__check polyline {
+    stroke-dasharray: 23;
+    animation: notify-check-draw var(--motion-slow) var(--ease-out);
+  }
+}
+@keyframes notify-check-draw { from { stroke-dashoffset: 23; } }
+
+.notify-token {
+  display: grid;
+  justify-items: start;
+  margin-top: var(--space-2);
+  contain: inline-size; // As above, for the longer hints.
+  &:empty { margin-top: 0; }
+  p { margin: 0; }
+  // The quiet button's words line up with the field above.
+  .btn { margin-inline-start: -0.95rem; }
 }

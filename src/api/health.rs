@@ -991,7 +991,7 @@ use crate::config::kind_labels::source_kind_label;
 /// entry whose inner flag is off is PARKED by design, never connects,
 /// and must not count as an offline source that degrades overall
 /// health. The shipped UI template creates exactly that parked state.
-fn source_effectively_enabled(entry: &crate::config::schema::SourceEntry) -> bool {
+pub(crate) fn source_effectively_enabled(entry: &crate::config::schema::SourceEntry) -> bool {
     entry.enabled
         && match &entry.source {
             crate::config::schema::SourceKind::Blitzortung(c) => c.enabled,

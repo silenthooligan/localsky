@@ -531,6 +531,7 @@ fn synth_tempest(t_sim: f64) -> TempestSnapshot {
         // The demo accumulator is always today's.
         rain_today_day_ordinal: crate::timeutil::local_day_ordinal(now),
         rain_today_suspect_source: None,
+        rain_today_suspect_epoch: None,
         cloud_cover_pct: Some(DEMO_CLOUD_PCT),
         visibility_mi: Some(10.0),
         sky: None,

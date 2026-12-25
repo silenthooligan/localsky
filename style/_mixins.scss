@@ -53,3 +53,59 @@
   border-radius: $radius;
   @if $shadow != null { box-shadow: $shadow; }
 }
+
+// ─────────────────────────────────────────────────────────────────────
+// Selected
+// ─────────────────────────────────────────────────────────────────────
+// The chosen part of a control: a tint, an outline and bold type. A solid
+// fill belongs to a page's one main action, and color alone never says
+// "selected", so every segmented control uses this. $tone is the color of
+// what is chosen (amber for a held zone); the default is the accent.
+
+@mixin selected($tone: var(--accent)) {
+  background: color-mix(in oklab, $tone 18%, var(--elev-1));
+  box-shadow: inset 0 0 0 1.5px $tone;
+  color: var(--text-bright);
+  font-weight: 700;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// A row that opens
+// ─────────────────────────────────────────────────────────────────────
+// Every section that opens looks like this: a row at least 44 px tall, what
+// is inside at the left, a chevron at the right end that turns. The chevron
+// is drawn with borders, so it needs no markup and keeps its color where a
+// browser forces its own.
+
+@mixin disclosure-chevron {
+  flex: none;
+  box-sizing: content-box;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline: auto 0.25rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-25%) rotate(45deg);
+  transition: transform var(--motion-base) var(--ease-out);
+  @include reduced-motion { transition: none; }
+}
+
+@mixin disclosure-chevron-open { transform: translateY(25%) rotate(-135deg); }
+
+@mixin disclosure-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  color: var(--text);
+  font-size: var(--text-body-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  list-style: none;
+  &::-webkit-details-marker { display: none; }
+  &::after { content: ""; @include disclosure-chevron; }
+  &:hover { background: var(--elev-3); box-shadow: var(--hover-ring); }
+  &:focus-visible { @include focus-ring(-2px); }
+}

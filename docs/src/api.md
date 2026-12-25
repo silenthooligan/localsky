@@ -1,6 +1,6 @@
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.1.3** uses response contract **2.6.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.0** uses response contract **2.7.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
 
@@ -13,7 +13,7 @@ Start with the [API quick start](api-quickstart.md), or download the [OpenAPI re
 | Devices, entity inventory, sensor history, ingest | [Devices and data ingest](api-devices.md) |
 | Configuration, setup, accounts, backups, system operations | [Configuration and administration](api-admin.md) |
 | Live snapshot subscriptions | [SSE streams](api-streams.md) |
-| HTTP failures, request IDs, and source diagnostics | [Errors and diagnostics](api-errors.md) |
+| HTTP failures, request IDs, source diagnostics, and the settings summary | [Errors and diagnostics](api-errors.md) |
 | Compatibility and migration history | [Versions and migrations](api-versions.md) |
 
 ## Authentication

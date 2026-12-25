@@ -13,7 +13,10 @@
 // and each point burns one free-tier call so a rapid burst can 429).
 // The grid is therefore clamped to 8x8 = 64 points (about 1 KB of
 // 2-decimal coords) and responses are cached ~30 minutes keyed on the
-// rounded grid + model so map panning does not hammer upstream.
+// rounded grid + model so map panning does not hammer upstream. An
+// answer up to two hours old is served at once while a new one is
+// fetched behind it: the two hours after the current one are kept too,
+// so what is returned is always the forecast for the current hour.
 //
 // Open-Meteo wind is km/h with meteorological direction (where the
 // wind comes FROM); the conversion to U/V components in m/s is
@@ -34,46 +37,39 @@ use axum::{
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::FileConfigStore;
 use crate::forecast::model_catalog::DEFAULT_MODEL;
 use crate::forecast::open_meteo::configured_open_meteo_model;
 use crate::net;
+use crate::persistence::upstream_cache::{KeptAnswers, FETCHED_HEADER, WIND};
+use crate::persistence::UpstreamCacheStore;
 use crate::ports::config_store::ConfigStore;
 
 /// Grid points per axis: 8x8 = 64 upstream locations, comfortably
 /// inside both verified Open-Meteo ceilings (URL length and free-tier
 /// quota burn) while dense enough for a readable particle field.
 const GRID_N: usize = 8;
-/// Cache TTL. Open-Meteo's own model runs update hourly at best; 30
-/// minutes matches the forecast refresher cadence.
-const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
-/// Cache entry ceiling; beyond this, expired entries are pruned and,
-/// if every entry is still live, the cache is cleared outright. Keeps
-/// a bbox-scanning client from growing the map unboundedly.
-const CACHE_MAX: usize = 64;
-
-type CacheKey = (i64, i64, i64, i64, String);
-type Cache = Mutex<HashMap<CacheKey, (Instant, Arc<serde_json::Value>)>>;
+/// Hours kept from one fetch: the current one and those that become current
+/// while an answer may be used (`WIND.hard_s`).
+const KEPT_HOURS: usize = 1 + (WIND.hard_s / 3600) as usize;
+/// Where the forecast is asked for. A test points a state at its own server.
+const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
 
 #[derive(Clone)]
 pub struct WindGridState {
     client: reqwest::Client,
     cfg_store: Option<Arc<FileConfigStore>>,
-    cache: Arc<Cache>,
-    /// Serializes upstream fetches (simple lock, not per-key
-    /// single-flight: one map, one upstream, contention is rare).
-    /// Concurrent cold-cache requests for the same grid would each
-    /// burn 64 free-tier calls without it; waiters re-check the cache
-    /// after acquiring and find the winner's entry instead.
-    fetch_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Answers by map view and model, in memory and across restarts; ages in
+    /// `persistence::upstream_cache`.
+    answers: KeptAnswers,
+    forecast_url: String,
 }
 
 impl WindGridState {
-    pub fn new(cfg_store: Option<Arc<FileConfigStore>>) -> Self {
+    pub fn new(cfg_store: Option<Arc<FileConfigStore>>, kept: Option<UpstreamCacheStore>) -> Self {
         // Same HTTP discipline as precip: bounded timeout, the derived
         // per-install User-Agent (net::client). 15s because the batched
         // 64-point call is heavier than the single-point forecast.
@@ -81,19 +77,10 @@ impl WindGridState {
         Self {
             client,
             cfg_store,
-            cache: Arc::new(Mutex::new(HashMap::new())),
-            fetch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            answers: KeptAnswers::new(WIND, is_usable, kept),
+            forecast_url: FORECAST_URL.to_string(),
         }
     }
-}
-
-/// Fresh-entry cache lookup, shared by the fast path and the
-/// post-lock re-check. The std mutex is only ever held for the map
-/// access itself, never across an await.
-fn cache_get(cache: &Cache, key: &CacheKey) -> Option<Arc<serde_json::Value>> {
-    let cache = cache.lock().ok()?;
-    let (at, body) = cache.get(key)?;
-    (at.elapsed() < CACHE_TTL).then(|| body.clone())
 }
 
 pub fn router(state: WindGridState) -> Router {
@@ -208,17 +195,18 @@ impl Grid {
         (lats.join(","), lons.join(","))
     }
 
-    fn open_meteo_url(&self, model: &str) -> String {
+    fn open_meteo_url(&self, base: &str, model: &str) -> String {
         let (lat_csv, lon_csv) = self.coord_csv();
         // Times come back in GMT (the upstream default when no
         // timezone parameter is sent), which is what the current-hour
         // index math assumes. Wind stays in the default km/h and is
-        // converted to m/s components here.
+        // converted to m/s components here. Two days, so the hours after
+        // the current one are there late in the GMT day too.
         let mut url = format!(
-            "https://api.open-meteo.com/v1/forecast?\
+            "{base}?\
              latitude={lat_csv}&longitude={lon_csv}&\
              hourly=wind_speed_10m,wind_direction_10m&\
-             forecast_days=1"
+             forecast_days=2"
         );
         if model != DEFAULT_MODEL {
             url.push_str("&models=");
@@ -229,13 +217,15 @@ impl Grid {
 
     /// Cache key: corners scaled to 2-decimal integers + the model, so
     /// every pan landing on the same rounded grid hits the same entry.
-    fn cache_key(&self, model: &str) -> CacheKey {
-        (
-            (self.la1 * 100.0).round() as i64,
-            (self.lo1 * 100.0).round() as i64,
-            (self.la2 * 100.0).round() as i64,
-            (self.lo2 * 100.0).round() as i64,
-            model.to_string(),
+    /// `v2`: a body kept under the older key can hold 0 for a missing value.
+    fn cache_key(&self, model: &str) -> String {
+        let hundredths = |v: f64| (v * 100.0).round() as i64;
+        format!(
+            "v2,{},{},{},{},{model}",
+            hundredths(self.la1),
+            hundredths(self.lo1),
+            hundredths(self.la2),
+            hundredths(self.lo2),
         )
     }
 }
@@ -308,15 +298,16 @@ pub(crate) struct WindHeader {
 #[derive(Serialize)]
 pub(crate) struct WindRecord {
     pub(crate) header: WindHeader,
-    pub(crate) data: Vec<f64>,
+    /// `None` (null) is a point without a value.
+    pub(crate) data: Vec<Option<f64>>,
 }
 
 /// Assemble the two-record [U, V] payload for a grid.
 pub(crate) fn make_records(
     grid: &Grid,
     ref_time: &str,
-    u: Vec<f64>,
-    v: Vec<f64>,
+    u: Vec<Option<f64>>,
+    v: Vec<Option<f64>>,
 ) -> Vec<WindRecord> {
     let header = |number: u32, name: &'static str| WindHeader {
         parameter_category: 2,
@@ -374,81 +365,97 @@ async fn windgrid(State(st): State<WindGridState>, Query(q): Query<WindGridQuery
         None => DEFAULT_MODEL.to_string(),
     };
 
-    let key = grid.cache_key(&model);
-    if let Some(body) = cache_get(&st.cache, &key) {
-        return Json((*body).clone()).into_response();
-    }
-
-    // Cold cache: take the fetch lock, then re-check. A concurrent
-    // request for the same grid that lost the race finds the winner's
-    // cached body here instead of stampeding Open-Meteo.
-    let _fetch_guard = st.fetch_lock.lock().await;
-    if let Some(body) = cache_get(&st.cache, &key) {
-        return Json((*body).clone()).into_response();
-    }
-
-    let url = grid.open_meteo_url(&model);
-    let points: Vec<RawPoint> = match fetch_points(&st.client, &url).await {
-        Ok(p) => p,
-        Err(msg) => {
-            tracing::warn!(error = %msg, "windgrid upstream fetch failed");
-            return error_json(StatusCode::BAD_GATEWAY, msg);
-        }
+    let url = grid.open_meteo_url(&st.forecast_url, &model);
+    let client = st.client.clone();
+    let answer = st
+        .answers
+        .answer(&grid.cache_key(&model), move || async move {
+            fetch_hours(&client, &url)
+                .await
+                .inspect_err(|msg| tracing::warn!(error = %msg, "windgrid upstream fetch failed"))
+        })
+        .await;
+    let kept = match answer {
+        Ok(kept) => kept,
+        Err(msg) => return error_json(StatusCode::BAD_GATEWAY, msg),
     };
-    if points.len() != GRID_N * GRID_N {
-        return error_json(
+    match current_hour(&kept.body, kept.as_of) {
+        Some(hour) => (
+            [(FETCHED_HEADER, kept.fetched_epoch.to_string())],
+            Json(make_records(&grid, &hour.ref_time, hour.u, hour.v)),
+        )
+            .into_response(),
+        None => error_json(
             StatusCode::BAD_GATEWAY,
-            format!(
-                "open-meteo returned {} points, expected {}",
-                points.len(),
-                GRID_N * GRID_N
-            ),
-        );
+            "open-meteo hourly window does not cover the current hour".into(),
+        ),
     }
+}
 
+/// The wind of one hour, U and V in grid order. `None` (null) is a point
+/// without a value.
+#[derive(Serialize, Deserialize)]
+struct WindHour {
+    ref_time: String,
+    u: Vec<Option<f64>>,
+    v: Vec<Option<f64>>,
+}
+
+/// One upstream request, as the body that is kept: the current hour and the
+/// ones a later request will need.
+async fn fetch_hours(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let points = fetch_points(client, url).await?;
+    if points.len() != GRID_N * GRID_N {
+        return Err(format!(
+            "open-meteo returned {} points, expected {}",
+            points.len(),
+            GRID_N * GRID_N
+        ));
+    }
     let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:00").to_string();
     let times = &points[0].hourly.time;
-    let idx = current_hour_index(times, &now_iso);
-    let ref_time = times
-        .get(idx)
-        .map(|t| format!("{t}:00Z"))
-        .unwrap_or_else(|| format!("{now_iso}:00Z"));
+    let first = current_hour_index(times, &now_iso);
+    let hours: Vec<WindHour> = times
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(KEPT_HOURS)
+        .map(|(idx, time)| wind_hour(&points, idx, time))
+        .collect();
+    serde_json::to_string(&hours).map_err(|e| format!("windgrid serialize: {e}"))
+}
 
+fn wind_hour(points: &[RawPoint], idx: usize, time: &str) -> WindHour {
     let mut u = Vec::with_capacity(points.len());
     let mut v = Vec::with_capacity(points.len());
-    for p in &points {
-        // Nulls (a model hole at one grid point) become calm air
-        // rather than failing the whole field.
+    for p in points {
+        // A point without speed or direction (a model hole) is null in
+        // both: unknown, not calm. It does not fail the whole field.
         let speed = p.hourly.wind_speed_10m.get(idx).copied().flatten();
         let dir = p.hourly.wind_direction_10m.get(idx).copied().flatten();
-        let (uu, vv) = match (speed, dir) {
-            (Some(s), Some(d)) => wind_to_uv(s, d),
-            _ => (0.0, 0.0),
-        };
-        u.push(round3(uu));
-        v.push(round3(vv));
+        let uv = speed.zip(dir).map(|(s, d)| wind_to_uv(s, d));
+        u.push(uv.map(|(u, _)| round3(u)));
+        v.push(uv.map(|(_, v)| round3(v)));
     }
-
-    let body = match serde_json::to_value(make_records(&grid, &ref_time, u, v)) {
-        Ok(b) => b,
-        Err(e) => {
-            return error_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("windgrid serialize: {e}"),
-            )
-        }
-    };
-
-    if let Ok(mut cache) = st.cache.lock() {
-        if cache.len() >= CACHE_MAX {
-            cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
-            if cache.len() >= CACHE_MAX {
-                cache.clear();
-            }
-        }
-        cache.insert(key, (Instant::now(), Arc::new(body.clone())));
+    WindHour {
+        ref_time: format!("{time}:00Z"),
+        u,
+        v,
     }
-    Json(body).into_response()
+}
+
+/// The kept hour that `now` falls in. Another hour's wind is never shown as
+/// the current one, so None when the body does not hold it.
+fn current_hour(body: &str, now: i64) -> Option<WindHour> {
+    let ref_time = chrono::DateTime::from_timestamp(now, 0)?
+        .format("%Y-%m-%dT%H:00:00Z")
+        .to_string();
+    let hours: Vec<WindHour> = serde_json::from_str(body).ok()?;
+    hours.into_iter().find(|h| h.ref_time == ref_time)
+}
+
+fn is_usable(body: &str, now: i64) -> bool {
+    current_hour(body, now).is_some()
 }
 
 async fn fetch_points(client: &reqwest::Client, url: &str) -> Result<Vec<RawPoint>, String> {
@@ -577,18 +584,49 @@ mod tests {
     #[test]
     fn url_carries_models_param_only_when_pinned() {
         let g = Grid::from_bbox(&parse_bbox("-82.0,28.3,-81.3,29.0").unwrap());
-        let plain = g.open_meteo_url("best_match");
+        let plain = g.open_meteo_url(FORECAST_URL, "best_match");
         assert!(!plain.contains("models="));
         assert!(plain.contains("hourly=wind_speed_10m,wind_direction_10m"));
-        assert!(plain.contains("forecast_days=1"));
-        let pinned = g.open_meteo_url("gfs_seamless");
+        assert!(plain.contains("forecast_days=2"));
+        let pinned = g.open_meteo_url(FORECAST_URL, "gfs_seamless");
         assert_eq!(pinned, format!("{plain}&models=gfs_seamless"));
+    }
+
+    #[test]
+    fn a_point_without_speed_or_direction_is_null_in_both_records() {
+        let point = |speed: Option<f64>, dir: Option<f64>| RawPoint {
+            hourly: RawWind {
+                time: vec!["2026-06-12T14:00".into()],
+                wind_speed_10m: vec![speed],
+                wind_direction_10m: vec![dir],
+            },
+        };
+        let points = [
+            point(None, Some(90.0)),
+            point(Some(36.0), None),
+            point(None, None),
+            point(Some(0.0), Some(180.0)),
+            point(Some(36.0), Some(90.0)),
+        ];
+        let WindHour { u, v, .. } = wind_hour(&points, 0, "2026-06-12T14:00");
+        for column in [&u, &v] {
+            assert_eq!(column[..3], [None, None, None]);
+            assert_eq!(column[3], Some(0.0), "measured calm stays calm");
+        }
+        assert_eq!((u[4], v[4]), (Some(-10.0), Some(0.0)));
+        // An hour past the end of the series has no value either.
+        assert_eq!(wind_hour(&points, 1, "2026-06-12T15:00").u, [None; 5]);
     }
 
     #[test]
     fn record_headers_carry_grib_identity_and_geometry() {
         let g = Grid::from_bbox(&parse_bbox("-82.0,28.3,-81.3,29.0").unwrap());
-        let recs = make_records(&g, "2026-06-12T14:00:00Z", vec![0.0; 64], vec![0.0; 64]);
+        let recs = make_records(
+            &g,
+            "2026-06-12T14:00:00Z",
+            vec![Some(0.0); 64],
+            vec![Some(0.0); 64],
+        );
         assert_eq!(recs.len(), 2);
         let (u, v) = (&recs[0], &recs[1]);
         for r in [u, v] {
@@ -620,5 +658,179 @@ mod tests {
         let b = Grid::from_bbox(&parse_bbox("-81.996,28.301,-81.297,28.996").unwrap());
         assert_eq!(a.cache_key("best_match"), b.cache_key("best_match"));
         assert_ne!(a.cache_key("best_match"), a.cache_key("gfs_seamless"));
+    }
+
+    // ---- kept answers, against a stand-in outside service -----------------
+
+    use crate::persistence::upstream_cache::test_support::{
+        age, answer_with, read, requests, size, store,
+    };
+    use wiremock::{MockServer, ResponseTemplate};
+
+    /// Two days of hourly north wind from today's first GMT hour.
+    fn upstream(kmh: f64) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(upstream_points(kmh))
+    }
+
+    fn upstream_points(kmh: f64) -> Vec<serde_json::Value> {
+        let start = chrono::Utc::now().timestamp() / 86_400 * 86_400;
+        let time: Vec<String> = (0..48)
+            .map(|i| {
+                chrono::DateTime::from_timestamp(start + i * 3600, 0)
+                    .unwrap()
+                    .format("%Y-%m-%dT%H:%M")
+                    .to_string()
+            })
+            .collect();
+        let point = json!({"hourly": {
+            "time": time, "wind_speed_10m": vec![kmh; 48], "wind_direction_10m": vec![0; 48]}});
+        vec![point; GRID_N * GRID_N]
+    }
+
+    fn value(body: &serde_json::Value) -> f64 {
+        let v = body[1]["data"].as_array().unwrap();
+        assert_eq!(v.len(), GRID_N * GRID_N);
+        v[0].as_f64().unwrap()
+    }
+
+    fn started(server: &MockServer, kept: &UpstreamCacheStore) -> WindGridState {
+        let mut state = WindGridState::new(None, Some(kept.clone()));
+        state.forecast_url = server.uri();
+        state
+    }
+
+    async fn ask(state: &WindGridState, bbox: &str) -> (u16, Option<i64>, serde_json::Value) {
+        let query = WindGridQuery { bbox: bbox.into() };
+        read(windgrid(State(state.clone()), Query(query)).await).await
+    }
+
+    const VIEW: &str = "-82.0,28.3,-81.3,29.0";
+
+    #[tokio::test]
+    async fn a_restart_inside_the_fresh_time_asks_nothing() {
+        let (server, kept) = (MockServer::start().await, store());
+        answer_with(&server, upstream(36.0)).await;
+        let first = ask(&started(&server, &kept), VIEW).await;
+        assert_eq!(first.0, 200);
+        assert!(first.1.is_some(), "the answer says when it was fetched");
+        assert_eq!(requests(&server).await, 1);
+
+        let restarted = started(&server, &kept);
+        assert_eq!(ask(&restarted, VIEW).await, first);
+        assert_eq!(ask(&restarted, VIEW).await, first);
+        assert_eq!(requests(&server).await, 1);
+        let (rows, bytes) = size(&kept, &WIND).await;
+        assert_eq!(rows, 1);
+        assert!(bytes < 8 * 1024, "{bytes} bytes");
+    }
+
+    #[tokio::test]
+    async fn a_missing_value_stays_missing_through_the_table() {
+        let (server, kept) = (MockServer::start().await, store());
+        let grid = Grid::from_bbox(&parse_bbox(VIEW).unwrap());
+        let key = grid.cache_key(DEFAULT_MODEL);
+        let mut points = upstream_points(36.0);
+        points[0]["hourly"]["wind_speed_10m"] = json!(vec![None::<f64>; 48]);
+        points[1]["hourly"]["wind_speed_10m"] = json!(vec![0.0; 48]);
+        answer_with(&server, ResponseTemplate::new(200).set_body_json(&points)).await;
+
+        // What the version before this one kept, with 0 for the missing value.
+        let hours: Vec<WindHour> = (0..KEPT_HOURS as i64)
+            .map(|h| WindHour {
+                ref_time: (chrono::Utc::now() + chrono::Duration::hours(h))
+                    .format("%Y-%m-%dT%H:00:00Z")
+                    .to_string(),
+                u: vec![Some(0.0); GRID_N * GRID_N],
+                v: vec![Some(0.0); GRID_N * GRID_N],
+            })
+            .collect();
+        let old_key = key.strip_prefix("v2,").unwrap();
+        let old_body = serde_json::to_string(&hours).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        kept.put(&WIND, old_key, now, &old_body).await;
+
+        let first = ask(&started(&server, &kept), VIEW).await;
+        assert_eq!(requests(&server).await, 1, "the old row is not used");
+        for record in 0..2 {
+            assert_eq!(first.2[record]["data"][0], json!(null));
+            assert_eq!(first.2[record]["data"][1].as_f64(), Some(0.0));
+        }
+        assert_eq!(first.2[1]["data"][2], json!(-10.0));
+        assert_eq!(ask(&started(&server, &kept), VIEW).await, first);
+        assert_eq!(requests(&server).await, 1, "the second came from the table");
+    }
+
+    #[tokio::test]
+    async fn past_the_fresh_time_ten_requests_get_the_kept_answer_and_one_refresh_runs() {
+        let (server, kept) = (MockServer::start().await, store());
+        answer_with(&server, upstream(36.0)).await;
+        ask(&started(&server, &kept), VIEW).await;
+        age(&kept, &WIND, WIND.fresh_s + 60).await;
+        let slow = upstream(72.0).set_delay(Duration::from_millis(500));
+        answer_with(&server, slow).await;
+
+        let restarted = started(&server, &kept);
+        let ten = futures::future::join_all((0..10).map(|_| ask(&restarted, VIEW))).await;
+        for answer in &ten {
+            assert_eq!((answer.0, value(&answer.2)), (200, -10.0), "nobody waited");
+            assert_eq!(answer.1, ten[0].1);
+        }
+        let mut latest = ten[0].clone();
+        for _ in 0..200 {
+            if value(&latest.2) != -10.0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            latest = ask(&restarted, VIEW).await;
+        }
+        assert_eq!(
+            value(&latest.2),
+            -20.0,
+            "the next request gets the new answer"
+        );
+        assert!(latest.1 > ten[0].1);
+        assert_eq!(requests(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn an_outage_shows_the_kept_answer_until_the_hard_limit() {
+        let (server, kept) = (MockServer::start().await, store());
+        answer_with(&server, upstream(36.0)).await;
+        ask(&started(&server, &kept), VIEW).await;
+        answer_with(&server, ResponseTemplate::new(503)).await;
+
+        age(&kept, &WIND, WIND.fresh_s + 60).await;
+        let answer = ask(&started(&server, &kept), VIEW).await;
+        assert_eq!((answer.0, value(&answer.2)), (200, -10.0));
+        let elsewhere = ask(&started(&server, &kept), "-80.0,28.3,-79.3,29.0").await;
+        assert_eq!(elsewhere.0, 502, "nothing kept for that view");
+
+        age(&kept, &WIND, WIND.hard_s - WIND.fresh_s).await;
+        assert_eq!(ask(&started(&server, &kept), VIEW).await.0, 502);
+    }
+
+    #[test]
+    fn a_kept_body_answers_with_the_hour_it_is_and_no_other() {
+        let hour = |h: u32| WindHour {
+            ref_time: format!("2026-06-12T{h}:00:00Z"),
+            u: vec![Some(f64::from(h))],
+            v: vec![Some(0.0)],
+        };
+        let body = serde_json::to_string(&[hour(14), hour(15), hour(16)]).unwrap();
+        let at = |clock: &str| {
+            chrono::DateTime::parse_from_rfc3339(clock)
+                .unwrap()
+                .timestamp()
+        };
+        for (clock, expected) in [
+            ("2026-06-12T14:59:59Z", 14.0),
+            ("2026-06-12T15:00:00Z", 15.0),
+            ("2026-06-12T16:59:58Z", 16.0),
+        ] {
+            assert_eq!(current_hour(&body, at(clock)).unwrap().u, [Some(expected)]);
+        }
+        assert!(current_hour(&body, at("2026-06-12T17:00:00Z")).is_none());
+        assert!(current_hour(&body, at("2026-06-12T13:59:59Z")).is_none());
+        assert!(current_hour("[]", 0).is_none());
     }
 }

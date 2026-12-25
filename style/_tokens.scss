@@ -107,50 +107,50 @@
   // Every component reads these. Theme-switching just rewrites them.
 
   // Surfaces.
-  --bg-deep: #091a17;
-  --bg-panel: #17332d;
-  --bg-panel-soft: #234238;
+  --bg-deep: #0d1413;
+  --bg-panel: #182320;
+  --bg-panel-soft: #222e2a;
   // Theme-aware top-of-page radial wash. MUST be remapped per theme
   // (light/hc redefine it): a hardcoded navy here is what made light
   // mode read as dark.
-  --bg-wash: #091a17;
+  --bg-wash: #0d1413;
 
   // Text.
-  --text: #edf3e9;
-  --text-bright: #fffdf2;
+  --text: #e4e8e1;
+  --text-bright: #f5f4ed;
   // Soft: reading text one step quieter than --text but clearly above
   // --text-dim (report lines, verdict reasons). Was referenced in four
   // places without ever being defined, so those spots silently inherited
   // the parent color; defined here (and per-theme below) it resolves.
-  --text-soft: #c9d4c9;
-  --text-dim: #bdcec2;
+  --text-soft: #cbd3cb;
+  --text-dim: #b5c1b9;
   // Faint but still AA: the old #6f7c95 fell to 3.69:1 on elev-3, where
   // it colors real reading text (placeholders, hints, empty states,
   // gate explanations). #828ea8 clears 4.5:1 on every elev surface
   // (4.72:1 on elev-3, 5.19:1 on elev-2, 5.51:1 on elev-1) while
   // staying visibly dimmer than --text-dim.
-  --text-faint: #9aaa9f;
+  --text-faint: #97a29a;
 
   // Borders.
-  --border: #48695d;
-  --border-strong: #709583;
+  --border: #3b4943;
+  --border-strong: #6e7f76;
 
   // Accents: brand-aligned. The dark warm/hot/lightning accents stay
   // saturated because they read against the navy backdrop; the cool +
   // good + rain + danger accents all pull from the brand scale.
-  --accent: #69c8ff;
+  --accent: #7fbfe6;
   // The accent as running text on a surface. A fill can be 3:1; text
   // needs 4.5:1, which blue-500 misses on the dark elevations.
-  --accent-text: #9bdcff;
-  --accent-cool: #9bdcff;
-  --accent-rain: #4edbc4;
-  --accent-good: #a0df8d;
-  --accent-warm: #ffc478;
-  --accent-warn: #ffc478;            // also used by skip-check banners
+  --accent-text: #a6d4ed;
+  --accent-cool: #a6d4ed;
+  --accent-rain: #77d5c3;
+  --accent-good: #acda9e;
+  --accent-warm: #f6c78c;
+  --accent-warn: #f6c78c;            // also used by skip-check banners
   --accent-hot:  #ff5a5a;
   --accent-danger: #ff6b6b;
   --accent-lightning: #ffe066;
-  --accent-water: #69c8ff;
+  --accent-water: #7fbfe6;
   // UV index band colors (between warm-orange and hot-red, plus an extreme
   // violet). Not derivable from the brand ramp, so they live as their own
   // semantic tokens rather than bare hex at the call site.
@@ -353,10 +353,10 @@
   --elev-0: var(--bg-deep);
   --elev-1: var(--bg-panel);
   --elev-2: var(--bg-panel-soft);
-  --elev-3: #254139;
-  --elev-line: #38594e;          // hairline divider
-  --elev-border: #48695d;         // panel border
-  --elev-border-strong: #709583;  // focused/active
+  --elev-3: #293431;
+  --elev-line: #2f3d38;          // hairline divider
+  --elev-border: #3b4943;         // panel border
+  --elev-border-strong: #6e7f76;  // focused/active
 
   // One shadow ramp tied to elevation (supersedes --shadow/-lg + clay).
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.12);
@@ -431,10 +431,10 @@
   // Fields read as RECESSED: a fill one step darker than the surface
   // holding them, and a border that clears 3:1 against every surface it
   // can sit on. The binding case is this border on --elev-3, 3.42:1.
-  --input-bg: #091a17;
-  --input-bg-disabled: #234238;
-  --input-border: #81988c;
-  --input-border-hover: #bdcec2;
+  --input-bg: #0d1413;
+  --input-bg-disabled: #222e2a;
+  --input-border: #8a958f;
+  --input-border-hover: #b5c1b9;
   // Defined once here on purpose: var() resolves per theme, so light and
   // high-contrast pick up their own accent without redeclaring these.
   --input-border-focus: var(--accent);

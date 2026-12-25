@@ -4,7 +4,7 @@ LocalSky combines enabled forecast providers into the forecast used by the app a
 
 ## Choose the main forecast
 
-Open **Settings > Devices** and the forecast selection under **Which source provides each reading**. Automatic selection keeps available fallback providers in play. Choosing a preferred provider makes it the first choice; another eligible source can supply data when it is unavailable.
+Open **Settings > Devices > Reading priority** and choose the **Forecast provider**. Automatic selection keeps available fallback providers in play. Choosing a preferred provider makes it the first choice; another eligible source can supply data when it is unavailable.
 
 Fallback requires usable data. If every source is stale or missing, LocalSky cannot manufacture a current forecast. Automatic watering holds when required forecast evidence is incomplete.
 
@@ -12,7 +12,7 @@ Bias correction learns from available local observations over time. It can adjus
 
 ## Extra forecast models
 
-Under **Settings > Devices > Cloud weather**, add an **Extra forecast model**. Use a short ID and choose a model covering your location. Up to four tracks can be configured.
+Under **Settings > Devices > Weather services**, add an **Extra forecast model**. Use a short ID and choose a model covering your location. Up to four tracks can be configured.
 
 Tracks refresh about every 30 minutes and retain their last successful data across restarts. A failed refresh leaves the original age visible. Changes take effect within about 15 seconds.
 

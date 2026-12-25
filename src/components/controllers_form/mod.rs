@@ -687,7 +687,7 @@ pub fn ControllerEditorPanel(
                         {bindable.then(|| view! {
                             <div class="settings-form-actions">
                                 <Button
-                                    variant="primary"
+                                    variant="secondary"
                                     aria_label="Bind the chosen zones to this controller".to_string()
                                     on_click=Callback::new(move |_| {
                                         let binds: Vec<ZoneBind> = scanned
@@ -725,17 +725,10 @@ pub fn ControllerEditorPanel(
                 })
             }}
 
-            // ADVANCED: the raw config JSON escape hatch, demoted into a fold so
-            // the labeled Connection form reads as the primary editor. Still
-            // two-way synced; "Scan zones" populates the zone map in here, and a
-            // successful merge auto-opens this fold and scrolls the JSON into
-            // view (the ids below are the scan follow-through's DOM handles).
-            <details class="settings-section-fold" id="controller-advanced-fold">
-                <summary class="settings-section-fold__summary">
-                    "Advanced: raw config JSON"
-                    <span class="settings-section-fold__hint">"per-zone maps and other keys; for cloud controllers, Scan zones fills the zone map"</span>
-                </summary>
-                <div class="settings-section-fold__body">
+            // The raw config JSON, below the labeled Connection form it is synced
+            // with. "Scan zones" fills the zone map in here.
+            <div id="controller-advanced">
+                <Panel title="Advanced">
                     <FormField
                         label="Config (JSON)".to_string()
                         helptext="For keys the Connection form has no field for, mainly the per-zone maps. On a cloud controller, Scan zones fills them; other kinds bind on the Zones page.".to_string()
@@ -749,8 +742,8 @@ pub fn ControllerEditorPanel(
                             on:input=move |ev| config_text.set(event_target_value(&ev))
                         ></textarea>
                     </FormField>
-                </div>
-            </details>
+                </Panel>
+            </div>
 
             {move || {
                 let m = scan_msg.get();

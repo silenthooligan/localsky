@@ -1281,26 +1281,31 @@ fn url_carries_secret(url: &str) -> bool {
         }
     }
     if let Some((_, query)) = url.split_once('?') {
-        let q = query.to_ascii_lowercase();
-        const SECRET_PARAMS: &[&str] = &[
-            "api_key",
-            "apikey",
-            "app_key",
-            "appid",
-            "access_token",
-            "token",
-            "auth",
-            "secret",
-            "password",
-            "passwd",
-            "pwd",
-            "sig",
-            "signature",
-            "key=",
-        ];
-        return SECRET_PARAMS.iter().any(|p| q.contains(p));
+        return query_carries_secret(query);
     }
     false
+}
+
+/// Whether the query of an address names a parameter that holds a key.
+pub(crate) fn query_carries_secret(query: &str) -> bool {
+    let q = query.to_ascii_lowercase();
+    const SECRET_PARAMS: &[&str] = &[
+        "api_key",
+        "apikey",
+        "app_key",
+        "appid",
+        "access_token",
+        "token",
+        "auth",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "sig",
+        "signature",
+        "key=",
+    ];
+    SECRET_PARAMS.iter().any(|p| q.contains(p))
 }
 
 /// A request-header name whose VALUE should be treated as secret (Authorization,
@@ -2645,6 +2650,7 @@ mod tests {
                 bearer_token: "supersecret_ha_token_xyz".into(),
                 field_map: Default::default(),
                 soil_zone_map: Default::default(),
+                rain_resets_at: None,
             }),
         });
         cfg.controllers.push(ControllerEntry {
@@ -2864,6 +2870,7 @@ mod tests {
                 bearer_token: "supersecret_ha_token_xyz".into(),
                 field_map: Default::default(),
                 soil_zone_map: Default::default(),
+                rain_resets_at: None,
             }),
         });
         store.save(&cfg).await.unwrap();
@@ -2975,6 +2982,7 @@ mod tests {
                 bearer_token: format!("{M}_ha_bearer"),
                 field_map: Default::default(),
                 soil_zone_map: Default::default(),
+                rain_resets_at: None,
             }),
         });
         cfg.sources.push(SourceEntry {
@@ -3388,6 +3396,7 @@ mod tests {
             source_reachable: source_reachable.clone(),
             source_last_seen: Some(source_last_seen.clone()),
             push: None,
+            history: None,
         };
         (handles, source_reachable, source_last_seen)
     }

@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use crate::components::settings::zones::ZoneForm;
 use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
-use crate::components::ui::{Button, Panel, Sheet, SheetVariant};
+use crate::components::ui::{Button, Disclosure, Panel, Sheet, SheetVariant};
 
 #[component]
 pub fn ZonesStep() -> impl IntoView {
@@ -212,7 +212,7 @@ pub fn ZonesStep() -> impl IntoView {
                 }}
                 <Show when=move || !add_open.get()>
                     <Button
-                        variant="primary"
+                        variant="secondary"
                         on_click=Callback::new(move |_| add_open.set(true))
                     >
                         {move || {
@@ -338,9 +338,7 @@ pub fn ZonesStep() -> impl IntoView {
                 }}
             </Panel>
 
-            <details class="setup-reference">
-                <summary>"Grass and ground-cover guide"</summary>
-            <Panel title="".to_string()>
+            <Disclosure label="Grass and ground-cover guide" class="setup-reference">
                 <p class="setup-step__body" class:u-mb3-only=true>
                     "Compare species to find the closest match for your yard. You can adjust root depth and soil thresholds in Settings."
                 </p>
@@ -355,12 +353,9 @@ pub fn ZonesStep() -> impl IntoView {
                         </div>
                     </section>
                 }.into_any()).collect::<Vec<_>>()}
-            </Panel>
-            </details>
+            </Disclosure>
 
-            <details class="setup-reference">
-                <summary>"Help with zone details"</summary>
-            <Panel title="".to_string()>
+            <Disclosure label="Help with zone details" class="setup-reference">
                 <ul class="setup-source-list">
                     <li>
                         <strong>"Soil texture"</strong>
@@ -379,8 +374,7 @@ pub fn ZonesStep() -> impl IntoView {
                         ": add an image to make the zone easier to recognize."
                     </li>
                 </ul>
-            </Panel>
-            </details>
+            </Disclosure>
 
             <p class="setup-step__body">"Weather only? Skip this step and add zones later in Settings."</p>
 

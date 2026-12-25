@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { installClock } from "./fixtures/fake-clock";
 
 test.use({ serviceWorkers: "block" });
 
@@ -26,6 +27,73 @@ test("the base map follows every theme without recoloring weather overlays", asy
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
   await page.locator(".radar-map-shell").screenshot({ path: "test-results/radar-light.png" });
 });
+
+// What the user sees, read from a picture of the map. Every other radar test
+// reads the page structure (which tiles are attached, complete, at what
+// opacity), and the structure was right all the while the base map was
+// painted over every radar frame.
+test("rain is painted over the base map in the dark and the light theme", async ({ page }) => {
+  test.setTimeout(60_000);
+  const tile = (base64: string) => ({ contentType: "image/png", body: Buffer.from(base64, "base64") });
+  // The radar picture is solid magenta and the base map solid gray, 64 x 64
+  // pixels each (a 2 x 2 tile stretched to 512 fades toward its edges). The
+  // regional imagery is transparent, so it mixes no color of its own in.
+  const magenta = tile("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAY0lEQVR42u3QAQEAMAgDoN3+nfceChF4TZvDJscJECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgIANPlO4A33qz6MrAAAAAElFTkSuQmCC");
+  const gray = tile("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAZElEQVR42u3QAQEAMAgDIH3yNdceFyLQSaYOe3WcAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAj4wQKzVAL/SdKFhgAAAABJRU5ErkJggg==");
+  const clear = tile("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII=");
+  await page.route("https://api.librewxr.net/**", route => route.fulfill({ status: 403, body: "Denied" }));
+  await page.route("https://api.rainviewer.com/public/weather-maps.json", route => route.fulfill({ json: {
+    host: "https://tilecache.rainviewer.com", radar: { past: [{ time: Math.floor(Date.now() / 1000), path: "/v2/radar/solid" }], nowcast: [] },
+  } }));
+  await page.route("https://tilecache.rainviewer.com/**", route => route.fulfill(magenta));
+  await page.route("https://tile.openstreetmap.org/**", route => route.fulfill(gray));
+  await page.route("https://mesonet.agron.iastate.edu/**", route => route.fulfill(clear));
+  await page.route("https://nowcoast.noaa.gov/**", route => route.fulfill(clear));
+  await openRadar(page);
+  const map = page.locator("#radar-map");
+  // The whole base map is in and has finished fading in: on the old order a
+  // picture taken while it was still filling could show rain through the gaps.
+  await expect.poll(() => map.evaluate(element => {
+    const tiles = Array.from(element.querySelectorAll<HTMLImageElement>(".radar-basemap img.leaflet-tile"));
+    return tiles.length > 0 && tiles.every(image => image.classList.contains("leaflet-tile-loaded") && getComputedStyle(image).opacity === "1");
+  }), { message: "every base map tile is loaded and fully faded in" }).toBe(true);
+  await expect.poll(() => map.evaluate(element => Array.from(element.querySelectorAll<HTMLElement>(".leaflet-layer.radar-frame"))
+    .filter(layer => parseFloat(layer.style.opacity || "1") > 0)
+    .flatMap(layer => Array.from(layer.querySelectorAll<HTMLImageElement>("img.leaflet-tile")))
+    .filter(image => image.complete && image.naturalWidth > 1).length), { message: "the frame on screen has drawn tiles" }).toBeGreaterThan(0);
+  for (const theme of ["dark", "light"]) {
+    await page.evaluate(value => document.documentElement.setAttribute("data-theme", value), theme);
+    await expect.poll(async () => rainShare(page, await map.screenshot()), {
+      message: `the radar color shows across the map in the ${theme} theme`,
+    }).toBeGreaterThan(0.8);
+  }
+});
+
+// The share of 25 sample points, spread over the middle of a picture of the
+// map, that carry the radar tile's magenta: red and blue well above green.
+// The base map's gray has the three equal, whatever the theme does to it.
+async function rainShare(page: Page, picture: Buffer): Promise<number> {
+  return page.evaluate(async base64 => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + base64;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    let rain = 0;
+    for (let row = 1; row <= 5; row++) {
+      for (let column = 1; column <= 5; column++) {
+        const [red, green, blue] = context.getImageData(
+          Math.floor(canvas.width * (0.2 + 0.1 * column)), Math.floor(canvas.height * (0.2 + 0.1 * row)), 1, 1,
+        ).data;
+        if (red - green > 40 && blue - green > 40) rain++;
+      }
+    }
+    return rain / 25;
+  }, picture.toString("base64"));
+}
 
 test("a denied preferred radar falls back with truthful attribution", async ({ page }) => {
   await page.route("https://api.librewxr.net/**", route => route.fulfill({ status: 403, body: "Denied" }));
@@ -57,4 +125,673 @@ test("unavailable animated radar is reported while regional imagery remains", as
   await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
   await expect(page.locator("#radar-time")).toHaveText("Radar unavailable");
   await expect(page.locator("img.leaflet-tile[src*='mesonet.agron.iastate.edu']").first()).toBeAttached();
+});
+
+// RainViewer's public tile host allows 300 requests in a burst and 500 in 60
+// seconds for one address, counts a refused request too, and answers the
+// rest with HTTP 429. A map that asks for every animation frame at once on
+// each view change runs through that in a few zooms, and the layer goes
+// blank with no word to the user.
+test("the radar loop stays within the provider's request limit", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const now = Math.floor(Date.now() / 1000);
+  const past = Array.from({ length: 13 }, (_, i) => ({ time: now - (12 - i) * 600, path: `/v2/radar/frame-${i}` }));
+  const stamps: number[] = [];
+  let served = 0;
+  let refused = 0;
+  await page.route("https://api.librewxr.net/**", route => route.fulfill({ status: 403, body: "Denied" }));
+  await page.route("https://api.rainviewer.com/public/weather-maps.json", route => route.fulfill({ json: {
+    host: "https://tilecache.rainviewer.com", radar: { past, nowcast: [] },
+  } }));
+  await page.route("https://tilecache.rainviewer.com/**", route => {
+    const at = Date.now();
+    stamps.push(at);
+    const inWindow = stamps.filter(stamp => at - stamp < 60_000).length;
+    const inBurst = stamps.filter(stamp => at - stamp < 10_000).length;
+    if (inWindow > 500 || inBurst > 300) {
+      refused += 1;
+      return route.fulfill({ status: 429, contentType: "text/plain", headers: { "retry-after": "10" }, body: "Burst limit exceeded\n" });
+    }
+    served += 1;
+    return route.fulfill({
+      contentType: "image/png",
+      headers: { "cache-control": "max-age=172800" },
+      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mPwWvx/AQgzwBgAWQYKMdOpsacAAAAASUVORK5CYII=", "base64"),
+    });
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+  await expect(page.locator("#radar-time")).toHaveAttribute("data-provider", "rainviewer");
+  // Four zoom-outs in a few seconds, the way someone looks for the rain.
+  for (let step = 0; step < 4; step += 1) {
+    await page.locator("#radar-map .leaflet-control-zoom-out").click();
+    await page.waitForTimeout(900);
+  }
+  // The loop plays the frames that have arrived, and more arrive as the
+  // budget frees: the time under the map moves on to a second frame.
+  const firstLabel = (await page.locator("#radar-time").textContent()) ?? "";
+  await expect.poll(async () => (await page.locator("#radar-time").textContent()) ?? "", {
+    message: "the loop advances through loaded frames",
+    timeout: 20_000,
+    intervals: [250],
+  }).not.toBe(firstLabel);
+  // The timeline marks the frame on screen and the frames that have arrived.
+  await expect(page.locator(".radar-timeline .radar-timeline__seg")).toHaveCount(13);
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-current")).toHaveCount(1);
+  expect(await page.locator(".radar-timeline .radar-timeline__seg.is-ready").count(),
+    "more than one frame of the loop has arrived").toBeGreaterThan(1);
+  const shown = await page.evaluate(() => {
+    const layers = Array.from(document.querySelectorAll<HTMLElement>("#radar-map .leaflet-tile-pane .leaflet-layer"))
+      .filter(layer => parseFloat(layer.style.opacity || "1") > 0);
+    const tiles = layers.flatMap(layer => Array.from(layer.querySelectorAll<HTMLImageElement>("img.leaflet-tile")));
+    return {
+      drawn: tiles.filter(tile => tile.src.startsWith("https://tilecache.rainviewer.com/") && tile.complete && tile.naturalWidth > 1).length,
+      blank: tiles.filter(tile => tile.src.startsWith("data:image/png")).length,
+    };
+  });
+  await page.locator(".radar-panel").screenshot({ path: "test-results/radar-request-limit.png" });
+  expect(refused, `the tile host refused ${refused} of ${served + refused} requests`).toBe(0);
+  expect(shown.blank, "no tile of the visible frame is a blank stand-in").toBe(0);
+  expect(shown.drawn, "the visible frame is drawn").toBeGreaterThan(0);
+});
+
+// A stand-in for RainViewer: a catalog of 13 frames and a tile host that
+// keeps the provider's rule (300 requests in 10 seconds, 500 in 60, a
+// refused request counted too). `refuseAll` refuses everything, `refuseOnly`
+// refuses the tiles whose address matches, `refuseFirstTiles` refuses that
+// many tile positions (the first ones asked for) in every frame, `hang`
+// leaves those positions without any answer, `delayMs` holds each answer
+// back.
+type RadarTileHost = {
+  served: number; refused: number; refuseAll: boolean; refuseOnly: RegExp | null;
+  refuseFirstTiles: number; deadTiles: string[]; hang: boolean; delayMs: number;
+};
+async function radarTileHost(page: Page): Promise<RadarTileHost> {
+  const host: RadarTileHost = {
+    served: 0, refused: 0, refuseAll: false, refuseOnly: null, refuseFirstTiles: 0, deadTiles: [], hang: false, delayMs: 0,
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const past = Array.from({ length: 13 }, (_, i) => ({ time: now - (12 - i) * 600, path: `/v2/radar/frame-${i}` }));
+  const stamps: number[] = [];
+  await page.route("https://api.librewxr.net/**", route => route.fulfill({ status: 403, body: "Denied" }));
+  await page.route("https://api.rainviewer.com/public/weather-maps.json", route => route.fulfill({ json: {
+    host: "https://tilecache.rainviewer.com", radar: { past, nowcast: [] },
+  } }));
+  await page.route("https://tilecache.rainviewer.com/**", async route => {
+    const at = Date.now();
+    stamps.push(at);
+    const inWindow = stamps.filter(stamp => at - stamp < 60_000).length;
+    const inBurst = stamps.filter(stamp => at - stamp < 10_000).length;
+    const url = route.request().url();
+    // The tile position: what follows the frame's own path.
+    const position = url.slice(url.indexOf("/512/"));
+    if (host.deadTiles.length < host.refuseFirstTiles && !host.deadTiles.includes(position)) host.deadTiles.push(position);
+    const refuse = host.refuseAll || (host.refuseOnly?.test(url) ?? false) || host.deadTiles.includes(position)
+      || inWindow > 500 || inBurst > 300;
+    if (host.delayMs) await new Promise(resolve => setTimeout(resolve, host.delayMs));
+    // No answer at all: the request stays open until the page gives it up.
+    if (host.hang && host.deadTiles.includes(position)) return;
+    try {
+      if (refuse) {
+        host.refused += 1;
+        await route.fulfill({ status: 429, contentType: "text/plain", headers: { "retry-after": "10" }, body: "Burst limit exceeded\n" });
+      } else {
+        host.served += 1;
+        await route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mPwWvx/AQgzwBgAWQYKMdOpsacAAAAASUVORK5CYII=", "base64"),
+        });
+      }
+    } catch {
+      // The page cancelled this tile (a zoom, or the frame left the map).
+    }
+  });
+  return host;
+}
+
+async function openRadar(page: Page) {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+  await expect(page.locator("#radar-time")).toHaveAttribute("data-provider", "rainviewer");
+}
+
+test("the notice of failing tiles stays inside the page on a phone and inside its card on a wide screen", async ({ page }) => {
+  test.setTimeout(60_000);
+  const host = await radarTileHost(page);
+  host.refuseOnly = /\/frame-[0-4]\//;
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await openRadar(page);
+    const line = page.locator("#radar-time");
+    await expect(line).toContainText("some radar tiles did not load, trying again", { timeout: 30_000 });
+    const fit = await page.evaluate(() => {
+      const row = document.querySelector(".radar-controls")!.getBoundingClientRect();
+      const leaves = (id: string) => {
+        const box = document.getElementById(id)!.getBoundingClientRect();
+        return box.left < row.left - 0.5 || box.right > row.right + 0.5;
+      };
+      return {
+        pageWider: document.documentElement.scrollWidth > window.innerWidth,
+        lineLeavesRow: leaves("radar-time"),
+        attributionLeavesRow: leaves("radar-attributions"),
+      };
+    });
+    expect(fit, `at ${width}px`).toEqual({ pageWider: false, lineLeavesRow: false, attributionLeavesRow: false });
+  }
+});
+
+for (const width of [1440, 390]) {
+  test(`the block under the map does not move when the time line gets its first text, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await radarTileHost(page);
+    // The frame list waits here; the answer itself is the tile host's.
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("https://api.rainviewer.com/public/weather-maps.json", async route => {
+      await held;
+      await route.fallback();
+    });
+    const asked = page.waitForRequest("https://api.rainviewer.com/public/weather-maps.json");
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator("#radar-map")).toHaveClass(/leaflet-container/);
+    await asked;
+    const heights = () => page.evaluate(() => ({
+      block: document.querySelector<HTMLElement>(".radar-controls")!.offsetHeight,
+      page: document.documentElement.scrollHeight,
+    }));
+    // The rest of the page is in: the height has held still for a second.
+    let last = -1;
+    await expect.poll(async () => {
+      const now = (await heights()).page;
+      const still = now === last;
+      last = now;
+      return still;
+    }, { intervals: [1000] }).toBe(true);
+    const line = page.locator("#radar-time");
+    await expect(line).toHaveText("");
+    const before = await heights();
+    release();
+    await expect(line).not.toHaveText("");
+    expect(await heights()).toEqual(before);
+  });
+}
+
+test("zooming out and straight back keeps the radar loop", async ({ page }) => {
+  test.setTimeout(90_000);
+  // A phone-size map needs only a few tiles a frame, so every frame stays
+  // on the map through a zoom: the case where a cancelled zoom shows.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const host = await radarTileHost(page);
+  host.delayMs = 900;
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  await expect(ready).toHaveCount(13, { timeout: 30_000 });
+  // The second zoom cancels the tiles the first one asked for before they
+  // arrive, and needs none of its own: no frame may wait for them.
+  await page.evaluate(() => {
+    const out = document.querySelector<HTMLElement>("#radar-map .leaflet-control-zoom-out");
+    const back = document.querySelector<HTMLElement>("#radar-map .leaflet-control-zoom-in");
+    out?.click();
+    window.setTimeout(() => back?.click(), 400);
+  });
+  await page.waitForTimeout(3000);
+  await expect(ready).toHaveCount(13, { timeout: 15_000 });
+  await expect(page.locator("#radar-time")).not.toContainText("did not load");
+  expect(host.refused, "nothing was refused").toBe(0);
+});
+
+test("a refused radar frame is drawn again once the source recovers", async ({ page }) => {
+  test.setTimeout(90_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  const host = await radarTileHost(page);
+  host.refuseAll = true;
+  await openRadar(page);
+  const time = page.locator("#radar-time");
+  await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 10_000 });
+  // The source answers again, and a pan during the pause uncovers new
+  // tiles (the drag is wider than one tile). Those load; the refused ones
+  // must still be asked for again.
+  host.refuseAll = false;
+  const paneAt = () => page.evaluate(() => {
+    const pane = document.querySelector<HTMLElement>("#radar-map .leaflet-map-pane");
+    return pane ? new DOMMatrixReadOnly(getComputedStyle(pane).transform).m41 : 0;
+  });
+  const before = await paneAt();
+  const box = (await page.locator("#radar-map").boundingBox())!;
+  // The map can be taller than the window: drag near its top, three times.
+  const dragY = box.y + Math.min(220, box.height / 2);
+  for (let drag = 0; drag < 3; drag += 1) {
+    await page.mouse.move(box.x + box.width * 0.85, dragY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.15, dragY, { steps: 10 });
+    await page.mouse.up();
+  }
+  expect(Math.abs((await paneAt()) - before), "the drags moved the map by more than one tile").toBeGreaterThan(512);
+  await expect(time).not.toContainText("did not load", { timeout: 40_000 });
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 20_000 });
+  const frames = await page.evaluate(() => {
+    const tiles = Array.from(document.querySelectorAll<HTMLImageElement>("#radar-map .radar-frame img.leaflet-tile"));
+    return {
+      drawn: tiles.filter(tile => tile.src.startsWith("https://tilecache.rainviewer.com/") && tile.complete && tile.naturalWidth > 1).length,
+      blank: tiles.filter(tile => tile.src.startsWith("data:image/png")).length,
+    };
+  });
+  expect(frames.blank, "no radar frame keeps a blank stand-in tile").toBe(0);
+  expect(frames.drawn, "the radar frames are drawn").toBeGreaterThan(0);
+  expect(pageErrors, "no uncaught error while frames failed and came back").toEqual([]);
+});
+
+test("one refused radar frame leaves the rest of the loop alone", async ({ page }) => {
+  test.setTimeout(90_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  const host = await radarTileHost(page);
+  host.refuseOnly = /\/frame-3\//;
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  await expect(page.locator("#radar-time")).toContainText("some radar tiles did not load, trying again", { timeout: 30_000 });
+  expect(pageErrors, "no uncaught error when one frame is refused").toEqual([]);
+  host.refuseOnly = null;
+  await expect(ready).toHaveCount(13, { timeout: 60_000 });
+  await expect(page.locator("#radar-time")).not.toContainText("did not load");
+  expect(pageErrors, "no uncaught error once the frame came back").toEqual([]);
+});
+
+test("a tile that never loads leaves a gap, not a stalled loop", async ({ page }) => {
+  test.setTimeout(90_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  const host = await radarTileHost(page);
+  host.refuseFirstTiles = 1;
+  await openRadar(page);
+  const time = page.locator("#radar-time");
+  // One tile position fails in every frame, for good. The loop still
+  // arrives, with that hole, and the line under the map says so.
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 60_000 });
+  await expect(time).toContainText("some radar tiles did not load");
+  const firstLabel = (await time.textContent()) ?? "";
+  await expect.poll(async () => (await time.textContent()) ?? "", {
+    message: "the loop plays with the gap",
+    timeout: 20_000,
+    intervals: [250],
+  }).not.toBe(firstLabel);
+  expect(pageErrors, "no uncaught error").toEqual([]);
+});
+
+test("a frame the source no longer has does not hold back the others", async ({ page }) => {
+  test.setTimeout(90_000);
+  const host = await radarTileHost(page);
+  host.refuseOnly = /\/frame-3\//;
+  await openRadar(page);
+  // Frame 3 fails every time. It is tried a second time right after the
+  // first pause of the whole loop (12 seconds), and from then on it waits
+  // on a retry time of its own: the other twelve arrive without a second
+  // pause. Pausing the loop for it each time would take over a minute.
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(12, { timeout: 25_000 });
+  await expect(page.locator("#radar-time")).toContainText("some radar tiles did not load, trying again");
+});
+
+test("a frame the source no longer has keeps to its own retry time", async ({ page }) => {
+  test.setTimeout(90_000);
+  // The page's clock is moved ahead by hand, so its long waits take no time.
+  await installClock(page);
+  let frame3 = 0;
+  page.on("request", request => { if (request.url().includes("/v2/radar/frame-3/")) frame3 += 1; });
+  const host = await radarTileHost(page);
+  host.refuseOnly = /\/frame-3\//;
+  await openRadar(page);
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(12, { timeout: 25_000 });
+  // Frame 3 has failed twice by now and waits 30 seconds, then 60, then
+  // 120 for a try of its own. Step over the first two waits.
+  for (const wait of [31_000, 61_000]) {
+    const before = frame3;
+    await page.clock.fastForward(wait);
+    await expect.poll(() => frame3, { message: "frame 3 is tried again when its wait is over" }).toBeGreaterThan(before);
+    await page.waitForTimeout(1_000);
+  }
+  // Every other frame is in, so nothing draws beside frame 3 any more.
+  // It still fails alone: the next try is 120 seconds away, and the loop
+  // is not paused for it. A loop-wide pause would try it again after 12
+  // seconds, and again 24 seconds later.
+  const tries = frame3;
+  for (const wait of [13_000, 25_000]) {
+    await page.clock.fastForward(wait);
+    await page.waitForTimeout(1_000);
+  }
+  expect(frame3, "frame 3 is not tried again before its own retry time").toBe(tries);
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(12);
+});
+
+test("a refusal of everything after a zoom is one shared pause, not thirteen frames failing alone", async ({ page }) => {
+  test.setTimeout(90_000);
+  await installClock(page);
+  // A phone-size map: a zoom fits the request budget, so every frame
+  // stays on the map and asks for its new tiles itself.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const host = await radarTileHost(page);
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  await expect(ready).toHaveCount(13, { timeout: 30_000 });
+  host.refuseAll = true;
+  await page.locator("#radar-map .leaflet-control-zoom-out").click();
+  await page.waitForTimeout(1_500);
+  // The source refuses everything for about two minutes. The frames
+  // fail together, so they share the pauses of the whole loop (12, 24,
+  // 48, then 60 seconds). None of them is failing alone, which would
+  // send each off on a wait of its own of up to five minutes.
+  for (const wait of [13_000, 31_000, 61_000]) {
+    await page.clock.fastForward(wait);
+    await page.waitForTimeout(1_000);
+  }
+  host.refuseAll = false;
+  // The source is back. The longest shared pause is 60 seconds, so the
+  // loop is whole again a little after that.
+  for (let step = 0; step < 6 && (await ready.count()) < 13; step += 1) {
+    await page.clock.fastForward(13_000);
+    await page.waitForTimeout(1_000);
+  }
+  await expect(ready).toHaveCount(13);
+  await expect(page.locator("#radar-time")).not.toContainText("did not load");
+});
+
+test("a gap in the frame on screen is tried again while the loop is paused", async ({ page }) => {
+  test.setTimeout(120_000);
+  await installClock(page);
+  const host = await radarTileHost(page);
+  host.refuseFirstTiles = 1;
+  await openRadar(page);
+  const time = page.locator("#radar-time");
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 60_000 });
+  await expect(time).toContainText("some radar tiles did not load");
+  // The viewer stops the loop on a frame with a hole, and the source
+  // gets the missing tile back.
+  await page.locator("#radar-play").click();
+  host.refuseFirstTiles = 0;
+  host.deadTiles.length = 0;
+  // A frame with a hole is drawn again 30 seconds after it was accepted.
+  // With the loop stopped, that includes the frame on screen: the holes
+  // fill and the notice goes.
+  await page.clock.fastForward(31_000);
+  await expect(time).not.toContainText("did not load", { timeout: 20_000 });
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13);
+});
+
+test("a tile that never answers leaves a gap, not a stalled loop", async ({ page }) => {
+  test.setTimeout(120_000);
+  await installClock(page);
+  const host = await radarTileHost(page);
+  host.refuseFirstTiles = 1;
+  host.hang = true;
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  // One tile position gets no answer in any frame. A frame gives such a
+  // tile 15 seconds, then counts it as failed where it is. Each step
+  // here lets the frames in flight run into that limit.
+  let most = 0;
+  for (let step = 0; step < 14 && most < 9; step += 1) {
+    await page.clock.fastForward(16_000);
+    await page.waitForTimeout(700);
+    most = Math.max(most, await ready.count());
+  }
+  // Not all thirteen at once: a frame with a hole is drawn again from
+  // time to time to see whether the hole has filled, and with a tile
+  // that never answers each of those draws takes its 15 seconds.
+  expect(most, "most of the loop plays, with the hole").toBeGreaterThanOrEqual(9);
+  await expect(page.locator("#radar-time")).toContainText("some radar tiles did not load");
+});
+
+test("a run of frames the source no longer has does not block the ones behind it", async ({ page }) => {
+  test.setTimeout(90_000);
+  // The page's clock is moved ahead by hand, so the pauses take no time.
+  await installClock(page);
+  const host = await radarTileHost(page);
+  host.refuseOnly = /\/frame-[0-4]\//;
+  await openRadar(page);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  // The five oldest frames fail every time. Frames not yet tried load
+  // before failed ones are tried again, so the eight behind them arrive.
+  // Up to three pauses of the whole loop run first (12, 24 and 48
+  // seconds); each step here is a little longer than the first of them.
+  for (let step = 0; step < 14 && (await ready.count()) < 8; step += 1) {
+    await page.clock.fastForward(13_000);
+    await page.waitForTimeout(800);
+  }
+  await expect(ready).toHaveCount(8);
+  await expect(page.locator("#radar-time")).toContainText("some radar tiles did not load, trying again");
+});
+
+test("two tiles that never load on a small map still leave a playing loop", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const host = await radarTileHost(page);
+  host.refuseFirstTiles = 2;
+  await openRadar(page);
+  const time = page.locator("#radar-time");
+  // A phone-size map has only a few tiles a frame. With two of them gone
+  // for good, the frames still arrive, with those holes.
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 60_000 });
+  await expect(time).toContainText("some radar tiles did not load");
+  expect(host.deadTiles.length, "two tile positions were refused throughout").toBe(2);
+  const firstLabel = (await time.textContent()) ?? "";
+  await expect.poll(async () => (await time.textContent()) ?? "", {
+    message: "the loop plays with the gaps",
+    timeout: 20_000,
+    intervals: [250],
+  }).not.toBe(firstLabel);
+});
+
+test("coming back to the page during a retry pause says why the radar is empty", async ({ page }) => {
+  test.setTimeout(120_000);
+  const host = await radarTileHost(page);
+  host.refuseAll = true;
+  await openRadar(page);
+  const time = page.locator("#radar-time");
+  await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 10_000 });
+  // Long enough for a second refusal, so the pause that follows is a long one.
+  await page.waitForTimeout(14_000);
+  await page.locator(".sidebar a[href='/irrigation']").first().click();
+  await expect(page).toHaveURL(/\/irrigation$/);
+  host.refuseAll = false;
+  await page.locator(".sidebar a[href='/']:not(.sidebar-brand)").first().click();
+  await expect(time).toHaveAttribute("data-provider", "rainviewer");
+  // The new map waits out the pause it inherited, and says so meanwhile.
+  await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 3_000 });
+  await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 60_000 });
+  await expect(time).not.toContainText("did not load");
+});
+
+test("switching the radar layer off takes the retry notice with it, and on brings it back", async ({ page }) => {
+  test.setTimeout(60_000);
+  const host = await radarTileHost(page);
+  host.refuseAll = true;
+  await openRadar(page);
+  const time = page.locator("#radar-time");
+  await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 10_000 });
+  await page.locator(".radar-layers-btn").click();
+  const radarSwitch = page.locator("#radar-layers-drawer").getByRole("switch", { name: "Radar + nowcast" });
+  await expect(radarSwitch).toHaveAttribute("aria-checked", "true");
+  await radarSwitch.click();
+  await expect(radarSwitch).toHaveAttribute("aria-checked", "false");
+  await expect(time).not.toContainText("did not load", { timeout: 3_000 });
+  // Switched on again while the pause still runs: nothing can be shown
+  // yet, and the line says why.
+  await radarSwitch.click();
+  await expect(radarSwitch).toHaveAttribute("aria-checked", "true");
+  await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 3_000 });
+});
+
+test("the request budget survives leaving the page and coming back", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const host = await radarTileHost(page);
+  await openRadar(page);
+  for (let step = 0; step < 3; step += 1) {
+    await page.locator("#radar-map .leaflet-control-zoom-out").click();
+    await page.waitForTimeout(900);
+  }
+  // A route change builds a new map. The provider still counts what the
+  // old one asked for, so the new one must count it too.
+  await page.locator(".sidebar a[href='/irrigation']").first().click();
+  await expect(page).toHaveURL(/\/irrigation$/);
+  await page.locator(".sidebar a[href='/']:not(.sidebar-brand)").first().click();
+  await expect(page.locator("#radar-time")).toHaveAttribute("data-provider", "rainviewer");
+  for (let step = 0; step < 2; step += 1) {
+    await page.locator("#radar-map .leaflet-control-zoom-in").click();
+    await page.waitForTimeout(900);
+  }
+  await page.waitForTimeout(3000);
+  expect(host.refused, `the tile host refused ${host.refused} of ${host.served + host.refused} requests`).toBe(0);
+});
+
+// The model has no value for some points of the 8 x 8 grid. `grid` holds
+// the value of every point, null where there is none.
+const gridOf = (fill: number, missing: (column: number, row: number) => boolean, instead: number | null) =>
+  Array.from({ length: 64 }, (_, i) => (missing(i % 8, Math.floor(i / 8)) ? instead : fill));
+const middleBlock = (column: number, row: number) => column >= 2 && column <= 5 && row >= 2 && row <= 5;
+const FORECAST_GAP = "the forecast has no data for part of this view";
+const WIND_GAP = "the wind has no data for part of this view";
+
+// Opens the map with one empty radar frame, a gray base map and nothing
+// else that draws, then switches one layer on.
+async function openWithLayer(page: Page, layer: string) {
+  test.setTimeout(60_000);
+  const tile = (base64: string) => ({ contentType: "image/png", body: Buffer.from(base64, "base64") });
+  const clear = tile("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII=");
+  const gray = tile("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mPwWvx/AQgzwBgAWQYKMdOpsacAAAAASUVORK5CYII=");
+  await page.route("https://api.librewxr.net/**", route => route.fulfill({ status: 403, body: "Denied" }));
+  await page.route("https://api.rainviewer.com/public/weather-maps.json", route => route.fulfill({ json: {
+    host: "https://tilecache.rainviewer.com", radar: { past: [{ time: Math.floor(Date.now() / 1000), path: "/v2/radar/empty" }], nowcast: [] },
+  } }));
+  for (const host of ["tilecache.rainviewer.com", "mesonet.agron.iastate.edu", "nowcoast.noaa.gov"]) {
+    await page.route(`https://${host}/**`, route => route.fulfill(clear));
+  }
+  await page.route("https://tile.openstreetmap.org/**", route => route.fulfill(gray));
+  await page.route("https://api.weather.gov/**", route => route.fulfill({ json: { type: "FeatureCollection", features: [] } }));
+  await openRadar(page);
+  await toggleLayer(page, layer);
+}
+
+async function toggleLayer(page: Page, layer: string) {
+  await page.locator(".radar-layers-btn").click();
+  const drawer = page.locator("#radar-layers-drawer");
+  const toggle = drawer.getByRole("switch", { name: layer, exact: true });
+  const before = await toggle.getAttribute("aria-checked");
+  await toggle.click();
+  await expect(toggle).not.toHaveAttribute("aria-checked", before!);
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+}
+
+// Shows the forecast for the given grid and stops the loop on one of its frames.
+async function openForecast(page: Page, values: (number | null)[]) {
+  await page.route("**/api/v1/radar/precip?**", route => {
+    const [west, south, east, north] = new URL(route.request().url()).searchParams.get("bbox")!.split(",").map(Number);
+    const now = Math.floor(Date.now() / 1000);
+    return route.fulfill({ json: {
+      bounds: { north, south, west, east }, rows: 8, cols: 8, interval_min: 15, max_mm: 10,
+      frames: Array.from({ length: 8 }, (_, i) => ({ time: now + (i + 1) * 900, lead_min: (i + 1) * 15, values })),
+    } });
+  });
+  await openWithLayer(page, "Forecast");
+  const time = page.locator("#radar-time");
+  await expect(time).toContainText("m forecast)");
+  await page.locator("#radar-play").click();
+  await expect(page.locator("#radar-play")).toContainText("play");
+  await expect(time).toContainText("m forecast)");
+}
+
+// Whether the map carries the red of heavy forecast rain at each of the
+// given places, in grid steps from the north-west corner (0 to 7).
+async function heavyRainAt(page: Page, places: number[][]): Promise<boolean[]> {
+  const picture = await page.locator("#radar-map").screenshot();
+  return page.evaluate(async ({ base64, places }) => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + base64;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    return places.map(([column, row]) => {
+      const [red, green, blue] = context.getImageData(
+        Math.round(canvas.width * column / 7), Math.round(canvas.height * row / 7), 1, 1,
+      ).data;
+      return red - green > 60 && red - blue > 60;
+    });
+  }, { base64: picture.toString("base64"), places });
+}
+
+const insideBlock = [[2.3, 2.3], [4.7, 2.3], [2.3, 4.7], [4.7, 4.7], [2.6, 3.5], [4.4, 3.5]];
+const aroundBlock = [[1.8, 3], [1.8, 4], [5.2, 3], [5.2, 4], [3, 1.8], [4, 1.8], [3, 5.2], [4, 5.2]];
+
+test("one forecast point without a value does not thin the rain around it", async ({ page }) => {
+  await openForecast(page, gridOf(10, (column, row) => column === 3 && row === 3, null));
+  await expect.poll(() => heavyRainAt(page, [[3, 3], [2.8, 3], [3.2, 3], [3, 2.8], [3, 3.2], [1.5, 1.5]]), {
+    message: "rain is painted at the missing point and around it",
+  }).toEqual(Array(6).fill(true));
+  await expect(page.locator("#radar-time")).toContainText(FORECAST_GAP);
+});
+
+test("a block of forecast points without a value is a gap with a notice", async ({ page }) => {
+  await openForecast(page, gridOf(10, middleBlock, null));
+  await expect.poll(() => heavyRainAt(page, aroundBlock), { message: "the rain around the gap is painted in full" })
+    .toEqual(aroundBlock.map(() => true));
+  expect(await heavyRainAt(page, insideBlock), "the gap is clear").toEqual(insideBlock.map(() => false));
+  const time = page.locator("#radar-time");
+  await expect(time).toContainText(FORECAST_GAP);
+  await page.locator("section.radar-panel").screenshot({ path: test.info().outputPath("forecast-gap.png") });
+  await toggleLayer(page, "Forecast");
+  await expect(time).not.toContainText(FORECAST_GAP);
+});
+
+test("a dry block in the forecast is clear and carries no notice", async ({ page }) => {
+  await openForecast(page, gridOf(10, middleBlock, 0));
+  await expect.poll(() => heavyRainAt(page, [[1, 1], [6, 1], [1, 6], [1, 3.5]]), { message: "the rain is painted" })
+    .toEqual(Array(4).fill(true));
+  expect(await heavyRainAt(page, insideBlock), "the dry block is clear").toEqual(insideBlock.map(() => false));
+  await expect(page.locator("#radar-time")).not.toContainText("no data");
+});
+
+test("wind points without a value are a gap with a notice", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  page.on("console", message => {
+    const text = message.text();
+    if (text.includes("Windy Error") || (message.type() === "error" && !text.startsWith("Failed to load resource"))) errors.push(text);
+  });
+  await page.route("**/api/v1/radar/windgrid?**", route => {
+    const [west, south, east, north] = new URL(route.request().url()).searchParams.get("bbox")!.split(",").map(Number);
+    const record = (parameterNumber: number, data: (number | null)[]) => ({
+      header: {
+        parameterCategory: 2, parameterNumber, nx: 8, ny: 8, lo1: west, la1: north, lo2: east, la2: south,
+        dx: (east - west) / 7, dy: (north - south) / 7, refTime: new Date().toISOString(), forecastTime: 0,
+      },
+      data,
+    });
+    return route.fulfill({ json: [record(2, gridOf(10, middleBlock, null)), record(3, gridOf(0, middleBlock, null))] });
+  });
+  await openWithLayer(page, "Wind");
+  const time = page.locator("#radar-time");
+  await expect(time).toContainText(WIND_GAP);
+  // The share of drawn pixels in a part of the particle canvas, given in
+  // grid steps. The cells beside the block have a corner without a value.
+  const drawn = (left: number, right: number, top: number, bottom: number) => page.locator("canvas.velocity-overlay").evaluate(
+    (element, [left, right, top, bottom]) => {
+      const canvas = element as HTMLCanvasElement;
+      const x = canvas.width / 7, y = canvas.height / 7;
+      const { data } = canvas.getContext("2d")!.getImageData(left * x, top * y, (right - left) * x, (bottom - top) * y);
+      let count = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i] > 0) count++;
+      return count / (data.length / 4);
+    }, [left, right, top, bottom]);
+  await expect.poll(() => drawn(0, 7, 0, 0.9), { message: "particles flow where there is wind" }).toBeGreaterThan(0.02);
+  expect(await drawn(1.3, 5.7, 1.3, 5.7), "no particle is drawn in the gap").toBe(0);
+  await toggleLayer(page, "Wind");
+  await expect(time).not.toContainText(WIND_GAP);
+  expect(errors).toEqual([]);
 });

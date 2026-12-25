@@ -87,22 +87,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 // ENTITY IDENTITY: source / sensor / controller / zone
 // ═══════════════════════════════════════════════════════════════════════
-// A left stripe (instant category scan) + a labelled badge. Applied to the
-// per-entity cards so the four concepts are never confused for one another.
-
-.entity-stripe {
-  position: relative;
-  // The stripe rides the left edge; cards already have a radius so we clip it.
-  overflow: hidden;
-
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 3px;
-    background: var(--entity-color, transparent);
-  }
-}
+// A labelled badge and a tinted icon name the kind of thing a card is. No
+// colored edge: an edge means a state (a held day, a warning), and on a page
+// where every card is a zone it said nothing.
 
 .entity-stripe--source {
   --entity-color: var(--entity-source);

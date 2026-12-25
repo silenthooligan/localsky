@@ -669,6 +669,7 @@ mod tests {
             bearer_token: String::new(),
             field_map: Default::default(),
             soil_zone_map: Default::default(),
+            rain_resets_at: None,
         }))
         .is_none());
     }

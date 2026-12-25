@@ -143,7 +143,7 @@ fn HaEntityPrefix() -> impl IntoView {
                     helptext="The part after the entity domain and before _enabled. Use lowercase letters, numbers, and underscores."
                     error=Signal::derive(move || (loaded.get() && invalid.get()).then(|| "Enter a prefix using lowercase letters, numbers, and underscores.".to_string()))
                 >
-                    <input type="text" class="settings-input" autocomplete="off"
+                    <input type="text" class="ui-input" autocomplete="off"
                         prop:value=move || prefix.get()
                         prop:disabled=move || !loaded.get() || saving.get()
                         on:input=move |ev| prefix.set(event_target_value(&ev))/>
@@ -156,7 +156,7 @@ fn HaEntityPrefix() -> impl IntoView {
                         <li><code>{move || format!("binary_sensor.{}_{}_station_running", prefix.get(), example_zone.get())}</code></li>
                     </ul>
                 </Show>
-                <Button disabled=Signal::derive(move || !loaded.get() || saving.get() || invalid.get() || prefix.get() == saved_prefix.get())
+                <Button variant="secondary" disabled=Signal::derive(move || !loaded.get() || saving.get() || invalid.get() || prefix.get() == saved_prefix.get())
                     on_click=save>"Save HA entity prefix"</Button>
                 <SettingsResult result_msg result_ok/>
                 <super::data_sources::RestartBanner reasons=restart_reasons dismissed/>
@@ -361,7 +361,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                     " Settings > Devices & services: Home Assistant finds this LocalSky on your network by itself; click through and you're done."
                                 </li>
                             </ol>
-                            <crate::components::ui::Button variant="primary" size="sm"  class="ha-btn ha-btn--primary" href=doc_url("hacs") target="_blank" >"Open the setup guide"</crate::components::ui::Button>
+                            <crate::components::ui::Button variant="primary" size="sm" href=doc_url("hacs") target="_blank" >"Open the setup guide"</crate::components::ui::Button>
                         </div>
                     })}
 
@@ -391,20 +391,17 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                 chip="Mirroring HA (migration)".to_string()
                                 tone="warn".to_string()
                             >
-                                <crate::components::ui::Button variant="primary" size="sm"   class="ha-btn ha-btn--primary"
+                                <crate::components::ui::Button variant={if hacs_streaming { "primary" } else { "secondary" }} size="sm"
                                     disabled=Signal::derive(move || busy.get())
                                     on_click=Callback::new(move |_| switch_native_open.set(true))>"Switch to native engine"</crate::components::ui::Button>
-                                <crate::components::ui::Button class="ha-btn" variant="secondary" size="sm" href=doc_url("migrating-from-ha") target="_blank">"Migration guide"</crate::components::ui::Button>
+                                <crate::components::ui::Button variant="secondary" size="sm" href=doc_url("migrating-from-ha") target="_blank">"Migration guide"</crate::components::ui::Button>
                             </HaCard>
                         </div>
                     })}
 
-                    <details class="ha-advanced">
-                        <summary class="ha-advanced__summary">
-                            <Icon name="advanced" size=15/>
-                            "Advanced: bridges, valves through HA, MQTT"
-                            <span class="ha-advanced__hint">"most people never need these"</span>
-                        </summary>
+                    <section class="ha-advanced" aria-labelledby="ha-advanced-title">
+                        <h2 id="ha-advanced-title" class="ha-advanced__title">"Advanced"</h2>
+                        <p class="settings-page__subtitle">"Bridges, valves through Home Assistant, and MQTT. Most installations need none of these."</p>
                     <div class="ha-cards">
                         {(ha_mode || env_configured).then(|| view! { <HaEntityPrefix/> })}
                         {(!ha_mode && env_configured).then(|| view! {
@@ -415,7 +412,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                 chip="LocalSky engine".to_string()
                                 tone="on".to_string()
                             >
-                                <crate::components::ui::Button variant="secondary" size="sm"   class="ha-btn"
+                                <crate::components::ui::Button variant="secondary" size="sm"
                                     disabled=Signal::derive(move || busy.get())
                                     on_click=Callback::new(move |_| switch_ha_open.set(true))>"Use Home Assistant data instead"</crate::components::ui::Button>
                             </HaCard>
@@ -430,7 +427,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                     chip="Available".to_string()
                                     tone="off".to_string()
                                 >
-                                    <crate::components::ui::Button variant="secondary" size="sm"  class="ha-btn" href="/sensors?add=1">"Bring in HA sensors"</crate::components::ui::Button>
+                                    <crate::components::ui::Button variant="secondary" size="sm" href="/sensors?add=1">"Bring in HA sensors"</crate::components::ui::Button>
                                 </HaCard>
                             }.into_any()
                         } else {
@@ -450,9 +447,9 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                         chip={if feeds > 0 { format!("Feeding {feeds}") } else { "Nothing mapped yet".to_string() }}
                                         tone={if feeds > 0 { "on" } else { "warn" }}
                                     >
-                                        <crate::components::ui::Button variant="primary" size="sm"  class="ha-btn ha-btn--primary" href=format!("/sensors?source={label}")>"Choose sensors"</crate::components::ui::Button>
+                                        <crate::components::ui::Button variant="secondary" size="sm" href=format!("/sensors?source={label}")>"Choose sensors"</crate::components::ui::Button>
                                         {(feeds == 0).then(|| view! {
-                                            <crate::components::ui::Button variant="danger" size="sm"   class="ha-btn ha-btn--danger"
+                                            <crate::components::ui::Button variant="danger" size="sm"
                                                 disabled=Signal::derive(move || busy.get())
                                                 on_click=Callback::new(move |_| {
                                                     pending_remove.set(Some(id_for_remove.clone()));
@@ -475,7 +472,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             chip={if service_controllers.is_empty() { "Direct control".to_string() } else { format!("{} via HA", service_controllers.len()) }}
                             tone="on".to_string()
                         >
-                            <crate::components::ui::Button variant="secondary" size="sm"  class="ha-btn" href="/settings?section=devices">"Controllers"</crate::components::ui::Button>
+                            <crate::components::ui::Button variant="secondary" size="sm" href="/settings?section=devices">"Controllers"</crate::components::ui::Button>
                         </HaCard>
 
                         <HaCard
@@ -485,10 +482,10 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             chip={if mqtt { "Publishing".to_string() } else { "Off".to_string() }}
                             tone={if mqtt { "warn" } else { "off" }}
                         >
-                            <crate::components::ui::Button variant="secondary" size="sm"  class="ha-btn" href="/settings/notifications">"Configure"</crate::components::ui::Button>
+                            <crate::components::ui::Button variant="secondary" size="sm" href="/settings/notifications">"Configure"</crate::components::ui::Button>
                         </HaCard>
                     </div>
-                    </details>
+                    </section>
                 }.into_any()
             }}
 

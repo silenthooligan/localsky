@@ -8,35 +8,16 @@
 // by src/sources/cloud_catalog.rs); this client never duplicates the honesty
 // copy. It only renders the catalog + wires the enable PUTs.
 //
-// THE ONE HONEST RAIN SIGNAL. The single loudest element on a row is ONE rain
-// badge derived from `rain_nature` (NOT the overall `data_nature`): green
-// "Measures rain" for an Observation, green/teal "Radar-measured rain" for a
-// RadarQpe, blue "Nowcast" for a Nowcast, amber "Forecast only" for a Forecast.
-// Always glyph + word + color (the a11y rule: color is never the only signal).
-// This is the live-rain honesty fix at the UI: Pirate and every model source
-// read amber "Forecast only" automatically (their rain is a model output), and
-// only NWS + NOAA MRMS read green. We NEVER print the word "live" on a Forecast.
+// THE HONEST RAIN SIGNAL comes from `rain_nature` (NOT the overall
+// `data_nature`): Pirate and every model source say their rain is an estimate,
+// and only a station gauge or NOAA MRMS says measured. We NEVER print the word
+// "live" on a forecast.
 //
-// LAYOUT: a SCANNABLE LIST, not a wall of dense cards. Each provider is ONE
-// compact ROW that, by DEFAULT, is collapsed and carries exactly: a left
-// entity-stripe, a chevron, the friendly name, the ONE rain badge, the key
-// chip, an optional "On by default here" marker, and the enable control.
-// Everything else (the capability summary, the real-time + localization +
-// watering-risk lines, the key caution, the Met.no synthetic-POP note, and the
-// keyed key form) lives in the expand, revealed only on a chevron / row /
-// "Add key" click. Progressive disclosure: calm by default, the full honest
-// picture one click away.
-//
-// LEAD WITH THE ANSWER. Above the list a single live line names the source that
-// owns the rain reading right now + its honest nature: "Rain on your yard right
-// now: <owner> (<Measured|Radar|Forecast>) - updated <Nm> ago". The section
-// summary counts by rain_nature: "N measure rain - M forecast it".
-//
-// REGION CLUTTER. The list splits into RECOMMENDED (region-recommended keyless
-// authorities, plus Pirate when it carries an upgrade) and a collapsed
-// <details> "More providers (N)" holding the paid + region-inappropriate
-// options. A US user sees Open-Meteo, NWS, NOAA MRMS, and Pirate without opening
-// the fold; Met.no stays tucked away until they ask for it.
+// LAYOUT. A line that names the source that owns the rain reading right now,
+// how it is known and its age; the coverage table; then EVERY provider as a
+// plain row, grouped by what it takes to use it (On, Free in your region, Needs
+// a key, Other regions). Nothing in the list opens or folds. What a row has no
+// room for (cost, limits, attribution, the key field) is in one shared Sheet.
 //
 // ENABLE has two shapes:
 //   * Keyless (open_meteo, nws, met_norway, noaa_mrms): a single Toggle on the
@@ -44,12 +25,11 @@
 //     /api/config; the server's normalize_new_cloud_sources stamps region
 //     priority + max_age (we NEVER compute priority client-side). OFF flips
 //     enabled:false but keeps the entry.
-//   * Keyed (pirate_weather, openweather, weatherkit): an "Add key" affordance
-//     on the row that expands the details to a SecretInput + the provider
-//     get-a-key link and one primary that writes key + enabled:true in a single
-//     PUT. WeatherKit (four pieces) routes to the full SourceEditorPanel
-//     instead. We NEVER synthesize an enabled keyed entry with a placeholder key
-//     (it would 401 and trip the degraded banner).
+//   * Keyed (pirate_weather, openweather): "Add key" opens the sheet, whose one
+//     primary writes key + enabled:true in a single PUT; from then on the row
+//     has the same switch. A kind with more than one key field routes to the
+//     full SourceEditorPanel instead. We NEVER synthesize an enabled keyed entry
+//     with a placeholder key (it would 401 and trip the degraded banner).
 //
 // WIZARD DRAFT MODE (`write_draft`, issue #7). Embedded in the setup wizard the
 // panel edits the WIZARD DRAFT, not the live config: mid-wizard the live config
@@ -67,7 +47,7 @@ use leptos::tachys::view::any_view::IntoAny;
 use serde::Deserialize;
 
 use crate::components::settings::RestartBanner;
-use crate::components::ui::{Button, Icon, SecretInput, Toggle};
+use crate::components::ui::{Button, FormField, Icon, SecretInput, Sheet, Toggle};
 
 /// One cloud weather kind as GET /api/config/source_catalog returns it: the
 /// flattened honesty facts (CloudSourceMeta) plus the live per-deployment
@@ -337,29 +317,6 @@ pub fn homeowner_status_word(
     }
 }
 
-/// The calm status word for a catalog cloud entry, for the Devices hub's
-/// weather-source card. It resolves the same enable / keyless / region flags the
-/// row does off the entry itself, then defers to `homeowner_status_word`. The card
-/// has no live per-field ownership plumbed (that lives in the panel's snapshot
-/// fetch), so ownership reads `false` / `None`: the word reflects the catalog
-/// status ("On, standby", "Watching, no rain", "Not reachable right now") rather
-/// than naming the exact field it feeds. Two same-kind sources therefore share a
-/// word, which is acceptable (a READ-ONLY status cue, not an owner claim). Returns
-/// (semantic slug, word) so the card reuses the same `cloud-word--<slug>` classes.
-pub fn cloud_status_word_for_entry(entry: &CloudEntry) -> (&'static str, String) {
-    let keyless = is_keyless(&entry.kind);
-    let region_gated =
-        matches!(entry.kind.as_str(), "nws" | "noaa_mrms") && !entry.recommended_here;
-    homeowner_status_word(
-        &entry.status,
-        entry.already_configured,
-        keyless,
-        region_gated,
-        false,
-        None,
-    )
-}
-
 /// THE one honest rain badge, derived from `rain_nature` (NOT `data_nature`).
 /// Returns (css-modifier slug, glyph name, word). Color + glyph + word together
 /// (the a11y rule). The word "live" never appears on a Forecast.
@@ -408,21 +365,15 @@ fn rain_badge_meaning(rain_nature: &str) -> &'static str {
     }
 }
 
-/// True when the rain badge is a green (measured) nature, so a caller can pick
-/// the "measure rain" vs "forecast it" bucket for the section summary.
-fn rain_is_measured_nature(rain_nature: &str) -> bool {
-    matches!(rain_nature, "observation" | "radar_qpe")
-}
-
-/// The short honest WORD for a snapshot `rain_nature` value (the live rain owner
-/// nature off the snapshot, serialized "measured" | "radar_qpe" | "model"), for
-/// the lead line. Distinct enum from the catalog's per-kind `rain_nature`.
+/// How the live rain reading is known, for the status line, from the snapshot's
+/// `rain_nature` ("measured" | "radar_qpe" | "model"). Distinct enum from the
+/// catalog's per-kind `rain_nature`.
 fn snapshot_rain_word(nature: &str) -> &'static str {
     match nature {
-        "measured" => "Measured",
-        "radar_qpe" => "Radar",
-        // model (and any unknown value): an honest forecast, never "live".
-        _ => "Forecast",
+        "measured" => "measured",
+        "radar_qpe" => "measured by radar",
+        // model (and any unknown value): an honest estimate, never "live".
+        _ => "estimated by a forecast model",
     }
 }
 
@@ -453,27 +404,13 @@ fn is_keyless(kind: &str) -> bool {
     matches!(kind, "open_meteo" | "nws" | "met_norway" | "noaa_mrms")
 }
 
-/// The shared tooltip behind the "On by default here" marker. Spelled out once
-/// so the row marker, the wizard marker, and the section explainer all use the
-/// same words: a US user understands WHY NWS + NOAA MRMS + Open-Meteo are their
-/// defaults and Met.no is merely optional.
-const REGION_DEFAULT_TOOLTIP: &str = "We turn this on automatically because it is \
-    a best free source for your location, no key needed. (NWS + NOAA MRMS in the \
-    US, Met.no in Europe and the Nordics, Open-Meteo everywhere.)";
-
-/// True when a keyed kind needs the FULL source editor (more than one secret),
-/// so the single-SecretInput one-click flow would synthesize a dead entry.
-///
-/// WeatherKit is the only such kind: its JWT is signed from FOUR pieces (key_id,
-/// team_id, service_id, and the .p8 private key). The one-click flow captures
-/// only the .p8, leaving the three ids empty, which makes Apple return 401 on
-/// the first poll AND the server validator (`validate::weatherkit_ids_incomplete`)
-/// reject the save. So WeatherKit's "Add key to enable" routes to the full
-/// `SourceEditorPanel` (which captures all four fields) instead of one-clicking
-/// an enabled-but-dead entry. Pirate Weather + OpenWeather take a single
-/// `api_key`, so they keep the simple one-click.
+/// True when a keyed kind takes more than one secret or field, so writing one
+/// typed key would store an entry that cannot work: WeatherKit signs with FOUR
+/// pieces (the server refuses it without all of them), and the station clouds
+/// and Synoptic have fields of their own. These open the full
+/// `SourceEditorPanel`. Pirate Weather + OpenWeather take a single `api_key`.
 fn needs_full_editor(kind: &str) -> bool {
-    kind == "weatherkit"
+    !is_keyless(kind) && !matches!(kind, "pirate_weather" | "openweather")
 }
 
 #[cfg(feature = "hydrate")]
@@ -872,12 +809,112 @@ fn keyless_config(kind: &str) -> serde_json::Value {
     }
 }
 
-/// True when this entry belongs in the RECOMMENDED section: a region-recommended
-/// keyless authority, OR a kind carrying an honest upgrade (Pirate in CONUS).
-/// Everything else (paid, region-inappropriate, or a non-recommended keyless
-/// kind) goes into the collapsed "More providers" fold.
-fn is_recommended_section(e: &CloudEntry) -> bool {
-    e.recommended_here || e.upgrade_available || e.upgrade_reason.is_some()
+/// Where a provider stands in the list. Every one of them is shown; the group
+/// says what it takes to use it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProviderGroup {
+    SetUp,
+    Free,
+    NeedsKey,
+    OtherRegions,
+}
+
+impl ProviderGroup {
+    const ALL: [Self; 4] = [Self::SetUp, Self::Free, Self::NeedsKey, Self::OtherRegions];
+
+    fn of(entry: &CloudEntry) -> Self {
+        // On or off: one that is switched off keeps its key and its settings.
+        if entry.already_configured || entry.configured_present {
+            Self::SetUp
+        } else if region_gated(entry) || !entry.region_appropriate {
+            Self::OtherRegions
+        } else if is_keyless(&entry.kind) {
+            Self::Free
+        } else {
+            Self::NeedsKey
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::SetUp => "Set up",
+            Self::Free => "Free in your region",
+            Self::NeedsKey => "Needs a key",
+            Self::OtherRegions => "Other regions",
+        }
+    }
+}
+
+/// NWS and NOAA MRMS cover the US only, so elsewhere they cannot be used.
+fn region_gated(entry: &CloudEntry) -> bool {
+    matches!(entry.kind.as_str(), "nws" | "noaa_mrms") && !entry.recommended_here
+}
+
+/// The one line a row carries: the readings a service has, then how close to
+/// the yard they are (the catalog's own words).
+fn adds_line(entry: &CloudEntry) -> String {
+    let readings: Vec<String> = capability_fields()
+        .into_iter()
+        .filter(|(key, _)| entry.live_current_fields.iter().any(|f| f == key))
+        .map(|(_, label)| match label {
+            "UV" => label.to_string(),
+            _ => label.to_lowercase(),
+        })
+        .collect();
+    let mut line = readings.join(", ");
+    if let Some(first) = line.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    match (line.is_empty(), entry.localization.is_empty()) {
+        (true, _) => entry.localization.clone(),
+        (false, true) => format!("{line}."),
+        (false, false) => format!("{line}. {}", entry.localization),
+    }
+}
+
+/// What a service costs, and what to know about its key.
+fn key_facts(entry: &CloudEntry) -> (&'static str, Option<&'static str>) {
+    match entry.key_tier.as_str() {
+        "no_key" => ("Free, no key needed", None),
+        "free_key" => (
+            "Free key",
+            Some("Heads up: the free key rides in the request URL."),
+        ),
+        // paid (and any unknown): the conservative honest default.
+        _ => (
+            "Paid",
+            Some(match entry.kind.as_str() {
+                "weatherkit" => "An Apple Developer account, 99 dollars a year.",
+                "openweather" => {
+                    "One Call API subscription (OneCall 4.0 at checkout): first 1,000 calls a day \
+                     free."
+                }
+                _ => "A card on file with the provider.",
+            }),
+        ),
+    }
+}
+
+/// Put the focus back on a provider's switch after its row was drawn again,
+/// without moving the page.
+#[cfg(feature = "hydrate")]
+async fn focus_switch(kind: &str) {
+    use wasm_bindgen::JsCast;
+    gloo_timers::future::TimeoutFuture::new(0).await;
+    let Some(switch) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector(&format!("[data-provider=\"{kind}\"] .ui-toggle__switch"))
+                .ok()
+                .flatten()
+        })
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let opts = web_sys::FocusOptions::new();
+    opts.set_prevent_scroll(true);
+    let _ = switch.focus_with_options(&opts);
 }
 
 /// The catalog panel. Owns the catalog fetch + the live chain, renders the
@@ -929,6 +966,13 @@ pub fn CloudWeatherServices(
     /// never a one-click that would save a dead source).
     #[prop(into, optional)]
     on_edit_full: Option<Callback<String>>,
+    /// Open the editor of the entry a kind already has in the config.
+    #[prop(into, optional)]
+    on_edit: Option<Callback<String>>,
+    /// Remove the entry a kind has in the config, its key with it. The host
+    /// asks first and clears what pointed at it.
+    #[prop(into, optional)]
+    on_remove: Option<Callback<String>>,
     /// A monotonic bump the HOST raises after it toggles/removes a source from the
     /// device-card list, so this panel refetches its catalog + chain. Without it,
     /// removing a source from the list would leave it stale in this panel's matrix
@@ -962,6 +1006,9 @@ pub fn CloudWeatherServices(
     // empty. Reset on each restart-required save.
     let restart_reasons: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
     let restart_dismissed = RwSignal::new(false);
+    // The provider whose switch was just used: turning one on moves its row to
+    // another group, and the focus goes with it.
+    let refocus: RwSignal<Option<String>> = RwSignal::new(None);
 
     // reload_trigger is consumed only by the hydrate-gated fetch effect below.
     #[cfg(not(feature = "hydrate"))]
@@ -992,6 +1039,9 @@ pub fn CloudWeatherServices(
                         }
                         catalog.set(c);
                         error.set(String::new());
+                        if let Some(kind) = refocus.try_update(Option::take).flatten() {
+                            focus_switch(&kind).await;
+                        }
                     }
                     Err(e) => error.set(e),
                 }
@@ -1017,8 +1067,30 @@ pub fn CloudWeatherServices(
             live_refresh,
             stations,
             on_changed,
+            refocus,
         );
     }
+
+    // One sheet for every provider: its facts and, for one that takes a key,
+    // the key itself.
+    let sheet_open = RwSignal::new(false);
+    let sheet_kind = RwSignal::new(String::new());
+    let secret = RwSignal::new(String::new());
+    let open_sheet = Callback::new(move |kind: String| {
+        secret.set(String::new());
+        result_msg.set(String::new());
+        sheet_kind.set(kind);
+        sheet_open.set(true);
+    });
+
+    // Why the last save was refused, for the sheet it was made in.
+    let failed = move || {
+        if result_ok.get() {
+            String::new()
+        } else {
+            result_msg.get()
+        }
+    };
 
     // After any PUT: refresh result, raise/clear the restart banner, bump reload,
     // and notify the host. Shared by every row's enable/disable path. Only the
@@ -1031,6 +1103,9 @@ pub fn CloudWeatherServices(
         saving.set(false);
         match outcome {
             Ok(reasons) => {
+                sheet_open.set(false);
+                // The closed sheet stays in the page, so the key goes now.
+                secret.set(String::new());
                 result_ok.set(true);
                 if write_draft {
                     result_msg.set(crate::voice::SAVED_TO_DRAFT.to_string());
@@ -1047,18 +1122,24 @@ pub fn CloudWeatherServices(
             Err(e) => {
                 result_ok.set(false);
                 result_msg.set(e);
+                // Draw the rows again from what is stored, so a switch does
+                // not stand where the save did not follow.
+                catalog.update(|_| {});
             }
         }
     };
 
-    // Enable/disable a KEYLESS kind: splice {id:kind, kind, enabled:flag, config}
-    // (config only on the first add) and PUT. The server stamps region priority.
+    // Turn a kind on or off: flip its entry, or add {id:kind, kind, enabled,
+    // config} the first time a keyless one is turned on. The server stamps the
+    // region priority. A kind with a key keeps it, so turning it back on needs
+    // no retype.
     #[allow(unused_variables)]
-    let set_keyless = Callback::new(move |(kind, on): (String, bool)| {
+    let set_enabled = Callback::new(move |(kind, on): (String, bool)| {
         #[cfg(feature = "hydrate")]
         {
             saving.set(true);
             result_msg.set(String::new());
+            refocus.set(Some(kind.clone()));
             wasm_bindgen_futures::spawn_local(async move {
                 let kind_for_mut = kind.clone();
                 let outcome = patch_sources_via(write_draft, move |arr| {
@@ -1089,24 +1170,35 @@ pub fn CloudWeatherServices(
 
     // Enable a KEYED kind with the secret the customer typed: write key +
     // enabled:true in a SINGLE PUT (never a placeholder-key entry that 401s).
+    // An entry that exists keeps the rest of its config.
     #[allow(unused_variables)]
-    let enable_keyed = Callback::new(move |(kind, secret): (String, String)| {
+    let save_key = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
         {
+            let typed = secret.get_untracked();
+            if typed.trim().is_empty() || saving.get_untracked() {
+                return;
+            }
             saving.set(true);
             result_msg.set(String::new());
+            let kind_for_mut = sheet_kind.get_untracked();
             wasm_bindgen_futures::spawn_local(async move {
-                let kind_for_mut = kind.clone();
-                let secret_for_mut = secret.clone();
                 let outcome = patch_sources_via(write_draft, move |arr| {
-                    let cfg = keyed_config(&kind_for_mut, &secret_for_mut);
+                    let cfg = keyed_config(&kind_for_mut, &typed);
                     if let Some(slot) = arr
                         .iter_mut()
                         .find(|s| s.get("kind").and_then(|v| v.as_str()) == Some(&kind_for_mut))
+                        .and_then(|s| s.as_object_mut())
                     {
-                        if let Some(obj) = slot.as_object_mut() {
-                            obj.insert("enabled".into(), serde_json::Value::Bool(true));
-                            obj.insert("config".into(), cfg);
+                        slot.insert("enabled".into(), serde_json::Value::Bool(true));
+                        match (
+                            slot.get_mut("config").and_then(|c| c.as_object_mut()),
+                            cfg.as_object(),
+                        ) {
+                            (Some(stored), Some(new)) => stored.extend(new.clone()),
+                            _ => {
+                                slot.insert("config".into(), cfg);
+                            }
                         }
                     } else {
                         arr.push(serde_json::json!({
@@ -1123,136 +1215,57 @@ pub fn CloudWeatherServices(
         }
     });
 
-    // Disable a KEYED kind: flip enabled:false but KEEP the entry (and its key)
-    // so re-enabling needs no retype.
-    #[allow(unused_variables)]
-    let disable_keyed = Callback::new(move |kind: String| {
-        #[cfg(feature = "hydrate")]
-        {
-            saving.set(true);
-            result_msg.set(String::new());
-            wasm_bindgen_futures::spawn_local(async move {
-                let kind_for_mut = kind.clone();
-                let outcome = patch_sources_via(write_draft, move |arr| {
-                    if let Some(slot) = arr
-                        .iter_mut()
-                        .find(|s| s.get("kind").and_then(|v| v.as_str()) == Some(&kind_for_mut))
-                    {
-                        if let Some(obj) = slot.as_object_mut() {
-                            obj.insert("enabled".into(), serde_json::Value::Bool(false));
+    // Every provider the server knows, in its group. An empty group has no
+    // heading.
+    let groups = move || {
+        let entries = catalog.with(|c| c.cloud_sources.clone());
+        if entries.is_empty() {
+            return (!loaded.get())
+                .then(|| {
+                    view! { <p class="settings-empty">"Loading weather services\u{2026}"</p> }
+                })
+                .into_any();
+        }
+        ProviderGroup::ALL
+            .into_iter()
+            .filter_map(|group| {
+                let rows: Vec<_> = entries
+                    .iter()
+                    .filter(|e| ProviderGroup::of(e) == group)
+                    .cloned()
+                    .map(|entry| {
+                        view! {
+                            <CloudRow
+                                entry=entry
+                                live_owners=live_owners
+                                set_enabled=set_enabled
+                                open_sheet=open_sheet
+                                on_edit=on_edit
+                                on_remove=on_remove
+                            />
                         }
+                    })
+                    .collect();
+                (!rows.is_empty()).then(|| {
+                    view! {
+                        <section class="cloud-group">
+                            <h3 class="cloud-group__title">{group.title()}</h3>
+                            <ul class="cloud-group__list">{rows}</ul>
+                        </section>
                     }
                 })
-                .await;
-                apply_result(outcome);
-            });
-        }
-    });
-
-    // Render one row from an entry, with all the shared wiring.
-    let render_row = move |entry: CloudEntry| {
-        view! {
-            <CloudRow
-                entry=entry
-                live_owners=live_owners
-                saving=saving
-                set_keyless=set_keyless
-                enable_keyed=enable_keyed
-                disable_keyed=disable_keyed
-                on_edit_full=on_edit_full
-            />
-        }
+            })
+            .collect_view()
+            .into_any()
     };
 
-    // The DISCOVERY list: the cloud providers that are AVAILABLE but not yet
-    // configured, so a user turns on more coverage from here. An already-configured
-    // cloud source is DELIBERATELY excluded: it lives in the "Weather sources"
-    // device-card list now (with its own status word + on/off toggle + remove), so
-    // showing it here too would duplicate the source. Split into RECOMMENDED (region
-    // authorities + Pirate's upgrade) and a collapsed "More providers (N)" fold
-    // (paid + region inappropriate). The fold keeps the default view calm: a US user
-    // sees Open-Meteo, NWS, NOAA MRMS, and Pirate without opening it.
-    let cloud_rows = move || {
-        let entries: Vec<CloudEntry> = catalog.with(|c| {
-            c.cloud_sources
-                .iter()
-                // Presence, not enabled: a configured-but-DISABLED cloud source
-                // lives in the device-card list (with its toggle), so it must not
-                // also show here as "available" (the exactly-once rule).
-                .filter(|e| !e.configured_present)
-                .cloned()
-                .collect()
-        });
-        if entries.is_empty() {
-            // Every available cloud source is already configured (they render in
-            // the device-card list), or none loaded yet.
-            let msg = if loaded.get() {
-                "Every available cloud service is already on. It appears in your weather sources below."
-            } else {
-                "Loading cloud weather services\u{2026}"
-            };
-            return view! { <p class="settings-empty">{msg}</p> }.into_any();
-        }
-        let (recommended, more): (Vec<_>, Vec<_>) =
-            entries.into_iter().partition(is_recommended_section);
-        let recommended_items: Vec<_> = recommended.into_iter().map(render_row).collect();
-        let more_count = more.len();
-        let more_items: Vec<_> = more.into_iter().map(render_row).collect();
-
-        let more_block = (!more_items.is_empty()).then(|| {
-            view! {
-                <details class="cloud-weather__more">
-                    <summary class="cloud-weather__more-summary">
-                        <Icon name="chevron-right" size=18/>
-                        {format!("Show {more_count} more providers")}
-                        <span class="cloud-weather__more-hint">
-                            "paid or built for another region"
-                        </span>
-                    </summary>
-                    <ul class="cloud-weather-list">{more_items}</ul>
-                </details>
-            }
-        });
-
-        view! {
-            <ul class="cloud-weather-list">{recommended_items}</ul>
-            {more_block}
-        }
-        .into_any()
-    };
-
-    // DISCOVERY, "Add weather coverage": the panel is now a SUMMARY (hero +
-    // capability matrix) plus this ADD list of the AVAILABLE-but-unconfigured cloud
-    // providers. The configured sources (local stations AND already-on cloud) live
-    // in the host Devices hub's "Weather sources" device-card list (each with its
-    // own status word + on/off toggle + remove), so the old configured-source bands
-    // are gone: showing a configured source here too would duplicate it. This block
-    // renders ONLY the unconfigured rows (`cloud_rows` filters `already_configured`
-    // out), so a US user sees the free authorities they have not yet turned on. The
-    // heading is persona-aware only in framing, never in content.
-    let discovery_list = move || {
-        let framing = if for_hardware.get() {
-            "Turn on a cloud service to fill readings your station does not cover, \
-             or to back it up if it goes quiet."
-        } else {
-            "Turn on a free service to cover your yard now. No station to buy, and \
-             the default for your region is already on."
-        };
-        // Location gate, surfaced BEFORE the first failed save: every cloud
-        // provider fetches for the configured coordinates, and the config
-        // validator refuses to save while location is 0,0 (issue #6: the
-        // toggle 422'd with an error that never said the word location). The
-        // catalog payload already carries the deployment lat/lon; in wizard
-        // draft mode the coordinates overlay from the DRAFT (see
-        // overlay_draft_onto_catalog), so a location set on the wizard's
-        // location step clears this callout mid-wizard (issue #7). An unset
-        // location renders a callout with the path to fix it; the toggles
-        // stay usable and a refused save now names the rule too.
-        let location_unset = {
-            let c = catalog.get();
-            loaded.get() && c.lat == 0.0 && c.lon == 0.0
-        };
-        let location_callout = location_unset.then(|| {
+    // Location gate, surfaced BEFORE the first failed save: every cloud
+    // provider fetches for the configured coordinates, and the config
+    // validator refuses to save while location is 0,0 (issue #6). In wizard
+    // draft mode the coordinates overlay from the DRAFT (issue #7).
+    let location_callout = move || {
+        let unset = loaded.get() && catalog.with(|c| c.lat == 0.0 && c.lon == 0.0);
+        unset.then(|| {
             // In wizard draft mode the fix lives on the wizard's own location
             // step, not the settings page.
             let href = if write_draft {
@@ -1261,154 +1274,86 @@ pub fn CloudWeatherServices(
                 "/settings/location"
             };
             view! {
-                <p class="cloud-band__sub cloud-band__sub--warn">
+                <p class="cloud-weather__callout">
                     <Icon name="alert-triangle" size=16/>
-                    " Set your location first: cloud services fetch weather for "
-                    "your coordinates, and settings cannot be saved while the "
-                    "location is unset. "
-                    <a href=href>"Set location"</a>
+                    <span>
+                        "Set your location first: weather services fetch for your coordinates, "
+                        "and settings cannot be saved while the location is unset. "
+                        <a href=href>"Set location"</a>
+                    </span>
                 </p>
             }
-        });
-        view! {
-            <div class="cloud-band cloud-band--cloud entity-stripe entity-stripe--source">
-                <h3 class="cloud-band__title">"Add weather coverage"</h3>
-                {location_callout}
-                <p class="cloud-band__sub">{framing}</p>
-                {cloud_rows()}
-            </div>
-        }
+        })
     };
 
-    // FIRST-RUN GATE (persona A): true once ANY source is on, a local station OR
-    // an enabled cloud entry. Until then the hero and the backup chain are
-    // suppressed (they would each render their own "nothing yet" empty state, so
-    // a brand-new user saw the same "nothing is set up" fact three times). The
-    // provider list carries the single first-run invite instead.
+    // True once ANY source is on, a local station OR an enabled cloud entry.
+    // Until then the status line and the table have nothing to say.
     let any_source_on = move || {
         !stations.get().is_empty()
             || catalog.with(|c| c.cloud_sources.iter().any(|e| e.already_configured))
     };
 
-    // LEAD WITH THE DATA: the HERO CARD, the loudest element on the section. It
-    // answers "is it raining on my yard, and how do I know" before any provider
-    // scroll, off the snapshot's live rain owner + honest nature + age:
-    //   line 1  label
-    //   line 2  the active reading source + its ONE trust word + age
-    //   line 3  a single calm rollup chip (covered / on forecast backup), never
-    //           red unless a field has zero possible owner.
-    // The old `summary` count + `explainer` framing demote into the card subtext.
-    let hero = move || {
-        // Framing subtext: same words as the old explainer, now the card's quiet
-        // second voice rather than a competing paragraph.
-        let subtext = if for_hardware.get() {
-            "Your weather station always wins for the readings it covers. Turn on a \
-             cloud service to fill the readings it does not, or to back it up if it \
-             goes quiet. Free options need no account."
-        } else {
-            "Live conditions for your exact spot, pulled from weather services. No \
-             station to buy. Free options need no account, and the default for your \
-             region is already on."
-        };
-
+    // Where the rain reading comes from right now, how it is known, how old.
+    let status_line = move || {
         if !loaded.get() {
-            return view! {
-                <div class="cloud-hero cloud-hero--warming">
-                    <span class="cloud-hero__label">"Rain on your yard right now"</span>
-                    <span class="cloud-hero__reading">"Checking your weather feeds\u{2026}"</span>
-                    <p class="cloud-hero__subtext">{subtext}</p>
-                </div>
-            }
-            .into_any();
+            return view! { "Checking where your rain reading comes from\u{2026}" }.into_any();
         }
-
-        let owners = live_owners.get();
-        let nature = live_rain_nature.get();
-        let owner_label = owners.get(rain_field_key()).cloned();
-        let trust = snapshot_rain_word(&nature);
-        let trust_slug = match nature.as_str() {
-            "measured" => "measures",
-            "radar_qpe" => "radar",
-            _ => "forecast",
-        };
-        let trust_cls = format!("cloud-hero__trust cloud-hero__trust--{trust_slug}");
-
-        match owner_label {
+        match live_owners.with(|o| o.get(rain_field_key()).cloned()) {
             Some(label) => {
-                // The owner value in `field_sources` is already the friendly brand
-                // label (the merge writes the friendly name), so show it verbatim.
                 let owner = crate::components::sources_form::friendly_source_name(&label);
+                let known = snapshot_rain_word(&live_rain_nature.get());
                 let ago = relative_ago(live_refresh.get());
-                // Rollup chip: green "All readings covered" when a measured/radar
-                // source owns the rain reading; calm "Rain on forecast backup" when
-                // a model is covering rain because the live observation/radar source
-                // is quiet. Never red here: a model floor always covers rain.
-                let measured = rain_is_measured_nature(match nature.as_str() {
-                    // Map the snapshot rain-nature enum onto the catalog one so the
-                    // shared "is this measured" test applies to both.
-                    "measured" => "observation",
-                    "radar_qpe" => "radar_qpe",
-                    _ => "forecast",
-                });
-                let (rollup_slug, rollup_word) = if measured {
-                    ("covered", "All readings covered")
-                } else {
-                    ("backup", "Rain on forecast backup")
-                };
-                let rollup_cls = format!("cloud-hero__rollup cloud-hero__rollup--{rollup_slug}");
                 view! {
-                    <div class="cloud-hero">
-                        <span class="cloud-hero__label">"Rain on your yard right now"</span>
-                        <span class="cloud-hero__reading">
-                            <strong class="cloud-hero__owner">{owner}</strong>
-                            <span class=trust_cls>{trust}</span>
-                            <span class="cloud-hero__ago">{format!("updated {ago}")}</span>
-                        </span>
-                        <span class=rollup_cls>{rollup_word}</span>
-                        <p class="cloud-hero__subtext">{subtext}</p>
-                    </div>
+                    "Rain right now comes from " <strong>{owner}</strong>
+                    {format!(": {known}, updated {ago}.")}
                 }
                 .into_any()
             }
-            // Nothing owns rain yet: warming up, never a false "live" claim and
-            // never red (turning on a service below covers it).
+            // Nothing owns rain yet: warming up, never a false "live" claim.
             None => view! {
-                <div class="cloud-hero cloud-hero--warming">
-                    <span class="cloud-hero__label">"Rain on your yard right now"</span>
-                    <span class="cloud-hero__reading">
-                        "Warming up. Turn on a service below to cover your rain reading."
-                    </span>
-                    <p class="cloud-hero__subtext">{subtext}</p>
-                </div>
+                "No rain reading yet. This line names the source once one reports rain."
             }
             .into_any(),
         }
     };
 
+    let sheet_body = move || {
+        let kind = sheet_kind.get();
+        let entry = catalog.with(|c| c.cloud_sources.iter().find(|e| e.kind == kind).cloned())?;
+        let edit_full = Callback::new(move |kind: String| {
+            sheet_open.set(false);
+            if let Some(open) = on_edit_full {
+                open.run(kind);
+            }
+        });
+        Some(view! {
+            <ProviderSheet
+                entry=entry
+                live_owners=live_owners
+                secret=secret
+                saving=saving
+                problem=Signal::derive(failed)
+                save_key=save_key
+                on_edit_full=on_edit_full.map(|_| edit_full)
+            />
+        })
+    };
+
     view! {
-        <section class="cloud-weather settings-prominent-section">
-            <header class="cloud-weather__header">
-                <div class="cloud-weather__heading">
-                    <Icon name="sources" size=20/>
-                    <h2 class="cloud-weather__title">"Weather sources"</h2>
-                </div>
-            </header>
-
-            // The hero is SUPPRESSED at first run (persona A): with no source on
-            // it would only echo the provider list's own "turn one on" invite.
-            {move || any_source_on().then(hero)}
-
-            // The compact at-a-glance capability matrix, rendered IN-APP now that
-            // the pane is wide enough (the SCSS phase widened the settings shell).
-            // The old doc-exile note is gone; the full detail guide link stays for
-            // the per-provider deep dive. Only shown once a source is on (it reads
-            // the enabled providers).
+        <section class="cloud-weather">
+            <h2 class="sr-only">"Weather services"</h2>
+            {location_callout}
             {move || any_source_on().then(|| view! {
-                <CapabilityMatrix catalog=catalog/>
+                <p class="cloud-weather__status" role="status">{status_line}</p>
             })}
+            <p class="cloud-weather__lede">{move || if for_hardware.get() {
+                "Your weather station always wins for the readings it covers; a service fills the \
+                 rest, or takes over if it goes quiet."
+            } else {
+                "Free services need no account, and the default for your region is already on."
+            }}</p>
 
             <RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
-
             {move || {
                 let m = result_msg.get();
                 (!m.is_empty()).then(|| {
@@ -1424,28 +1369,17 @@ pub fn CloudWeatherServices(
                 let e = error.get();
                 (!e.is_empty()).then(|| view! {
                     <p class="setup-result setup-result--err" role="alert">
-                        {format!("Couldn't load the cloud catalog: {e}")}
+                        {format!("Couldn't load the weather services: {e}")}
                     </p>
                 })
             }}
 
-            // DISCOVERY, "Add weather coverage": the AVAILABLE-but-unconfigured
-            // cloud providers a user can turn on, each with its existing enable
-            // toggle / add-key control. The CONFIGURED sources (local stations AND
-            // already-on cloud) are NOT here: they live in the host Devices hub's
-            // "Weather sources" device-card list, so this panel is a SUMMARY (hero +
-            // matrix) plus this ADD list. The capability matrix above carries
-            // provider x reading; the full per-provider detail lives in the guide.
-            {discovery_list}
-            {(!write_draft).then(|| view! { <super::forecast_tracks::ForecastTracks/> })}
+            {move || any_source_on().then(|| view! { <CapabilityMatrix catalog=catalog/> })}
+            <div class="panel">{groups}</div>
 
-            // The read-only backup chain is now OFF in the Devices hub
-            // (`show_chain=false`): the Advanced per-field picker is the ONE home
-            // for source-to-reading ownership, so the chain would be a second
-            // representation of the same fact (persona E). It is kept behind the
-            // opt-in prop (and additionally gated on `any_source_on` so it never
-            // renders its own "no source is on yet" empty state at first run) for
-            // any future host that wants the visualization.
+            // Off everywhere (`show_chain=false`): Reading priority is the one
+            // home for which source provides a reading. Kept for a host that
+            // wants the read-only picture.
             {move || (show_chain && any_source_on()).then(|| view! {
                 <ActiveChain
                     catalog=catalog
@@ -1453,35 +1387,28 @@ pub fn CloudWeatherServices(
                     live_owners=live_owners
                 />
             })}
+            <Sheet open=sheet_open title=Signal::derive(move || cloud_title(&sheet_kind.get()))>
+                {sheet_body}
+            </Sheet>
         </section>
     }
 }
 
-/// The theme token a per-field nature tints its lit matrix cell with, so the
-/// cell truth (measured / radar / nowcast / forecast) reads at a glance in the
-/// SAME palette the rain badge + status words use. An unlit cell is dim. The
-/// nature strings are the shared snake_case CloudDataNature wire values.
-fn nature_color_token(nature: &str) -> &'static str {
+/// The class a lit cell's dot is tinted with, from that reading's own nature
+/// (the shared snake_case CloudDataNature wire values).
+fn nature_class(nature: &str) -> &'static str {
     match nature {
-        // Measured (a real gauge) + radar QPE both read healthy green.
-        "observation" | "radar_qpe" => "var(--accent-good)",
-        // A live nowcast blend reads brand blue.
-        "nowcast" => "var(--accent)",
+        // Measured (a real gauge) and radar QPE both read healthy green.
+        "observation" | "radar_qpe" => "cloud-matrix__dot cloud-matrix__dot--measured",
+        "nowcast" => "cloud-matrix__dot cloud-matrix__dot--nowcast",
         // Forecast (and any unknown) reads the amber "needs judgement" tone.
-        _ => "var(--accent-warn)",
+        _ => "cloud-matrix__dot cloud-matrix__dot--forecast",
     }
 }
 
-/// The COMPACT, at-a-glance capability matrix, rendered IN-APP now that the
-/// settings pane is wide enough (the SCSS phase widened the shell). One row per
-/// ENABLED provider, one column per canonical current-weather field; a lit cell
-/// is a dot tinted by that field's own honest nature (measured / radar / nowcast
-/// / forecast), an unlit cell is a dim dash. This is the calm summary; the full
-/// per-provider detail lives in the guide, linked below. It reads the same
-/// catalog fields the rows do (`live_current_fields` + `field_natures`), so it
-/// can never drift from the running merge. Rendered as a semantic table with
-/// token-driven inline styles (no bespoke stylesheet class), so it stays on
-/// theme without adding SCSS.
+/// Which provider covers which reading: one row per ENABLED provider, one
+/// column per current reading, a dot tinted by that reading's own nature. It
+/// reads the same catalog fields the rows do, so it cannot drift from the merge.
 #[component]
 fn CapabilityMatrix(catalog: RwSignal<CloudCatalog>) -> impl IntoView {
     let table = move || {
@@ -1495,657 +1422,348 @@ fn CapabilityMatrix(catalog: RwSignal<CloudCatalog>) -> impl IntoView {
         });
         if enabled.is_empty() {
             return view! {
-                <p class="settings-empty">"Turn on a cloud source to compare what each reading covers."</p>
+                <p class="settings-empty">"Turn on a weather service to compare what each reading covers."</p>
             }
             .into_any();
         }
-
-        let head_cells: Vec<_> = fields
+        let head_cells = fields
             .iter()
-            .map(|(_, label)| {
-                view! {
-                    <th scope="col" style="padding:0.3rem 0.5rem;font-weight:600;color:var(--text-dim);font-size:var(--text-caption);text-align:center">
-                        {*label}
-                    </th>
-                }
-            })
-            .collect();
-
-        let body_rows: Vec<_> = enabled
+            .map(|(_, label)| view! { <th scope="col">{*label}</th> })
+            .collect_view();
+        let body_rows = enabled
             .iter()
             .map(|e| {
-                let name = cloud_title(&e.kind);
-                // Per-field nature lookup for THIS provider (same keys/order as
-                // live_current_fields), so a lit cell tints by its own truth.
-                let natures: std::collections::BTreeMap<&str, &str> = e
-                    .field_natures
-                    .iter()
-                    .map(|(k, n)| (k.as_str(), n.as_str()))
-                    .collect();
-                let cells: Vec<_> = fields
+                let cells = fields
                     .iter()
                     .map(|(key, label)| {
-                        let lit = e.live_current_fields.iter().any(|f| f == key);
-                        let cell = if lit {
-                            // A lit cell reads as a dot tinted by the field's own
-                            // nature (falls back to the row headline data_nature).
-                            let nature = natures
-                                .get(key)
-                                .copied()
-                                .unwrap_or(e.data_nature.as_str());
-                            let color = nature_color_token(nature);
+                        let cell = if e.live_current_fields.iter().any(|f| f == key) {
+                            // Falls back to the row's headline nature.
+                            let nature = e
+                                .field_natures
+                                .iter()
+                                .find(|(k, _)| k == key)
+                                .map_or(e.data_nature.as_str(), |(_, n)| n.as_str());
                             view! {
-                                <span
-                                    role="img"
-                                    aria-label=format!("{label}: covered")
-                                    style=format!("display:inline-block;width:0.5rem;height:0.5rem;border-radius:50%;background:{color}")
-                                ></span>
+                                <span role="img" aria-label=format!("{label}: covered") class=nature_class(nature)></span>
                             }
                             .into_any()
                         } else {
                             view! {
-                                <span role="img" aria-label=format!("{label}: not covered") class:u-faint=true>"\u{2013}"</span>
+                                <span role="img" aria-label=format!("{label}: not covered") class:u-faint=true>"-"</span>
                             }
                             .into_any()
                         };
-                        view! {
-                            <td style="padding:0.3rem 0.5rem;text-align:center">{cell}</td>
-                        }
+                        view! { <td>{cell}</td> }
                     })
-                    .collect();
-                view! {
-                    <tr>
-                        <th scope="row" style="padding:0.3rem 0.5rem;font-weight:600;color:var(--text);text-align:left;white-space:nowrap">
-                            {name}
-                        </th>
-                        {cells}
-                    </tr>
-                }
+                    .collect_view();
+                view! { <tr><th scope="row">{cloud_title(&e.kind)}</th>{cells}</tr> }
             })
-            .collect();
-
+            .collect_view();
         view! {
-            <table style="width:100%;border-collapse:collapse;font-size:var(--text-caption)">
-                <thead>
-                    <tr>
-                        <th scope="col" style="padding:0.3rem 0.5rem;text-align:left;font-weight:600;color:var(--text-dim);font-size:var(--text-caption)">
-                            "Provider"
-                        </th>
-                        {head_cells}
-                    </tr>
-                </thead>
-                <tbody>{body_rows}</tbody>
-            </table>
+            // On a phone the table is wider than the page: it scrolls by itself,
+            // and a keyboard can reach it to do so.
+            <div class="cloud-matrix__scroll" tabindex="0" role="region" aria-label="What each service covers">
+                <table class="cloud-matrix__table">
+                    <thead><tr><th scope="col">"Provider"</th>{head_cells}</tr></thead>
+                    <tbody>{body_rows}</tbody>
+                </table>
+            </div>
         }
         .into_any()
     };
 
     view! {
-        <div class="settings-shell__pane-body" style="margin:0 0 var(--space-4);overflow-x:auto">
-            <div class="settings-section-head" style="margin-bottom:var(--space-2)">
-                <h3 class="settings-section__title" style="font-size:var(--text-h3)">"What each reading covers"</h3>
-                <p class="settings-section-head__sub">
-                    "A dot marks a covered reading, tinted by how honest that reading is: "
-                    <span style="color:var(--accent-good)">"green measured"</span>", "
-                    <span class:u-accent=true>"blue nowcast"</span>", "
-                    <span style="color:var(--accent-warn)">"amber forecast"</span>"."
-                </p>
-            </div>
+        <section class="panel">
+            <h3 class="cloud-group__title">"What each service covers"</h3>
             {table}
-            <a
-                class="cloud-weather__matrix-link"
-                href=crate::docs::doc_url("provider-matrix")
-                target="_blank"
-                rel="noopener noreferrer"
-            >
-                "See the full per-provider comparison \u{2192}"
-            </a>
-        </div>
+            <p class="cloud-matrix__legend">
+                <span><i class=nature_class("observation")></i>"Measured"</span>
+                <span><i class=nature_class("nowcast")></i>"Nowcast"</span>
+                <span><i class=nature_class("forecast")></i>"Forecast"</span>
+                <a
+                    href=crate::docs::doc_url("provider-matrix")
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    "Full comparison \u{2192}"
+                </a>
+            </p>
+        </section>
     }
 }
 
-/// Relative "Nm ago" for the lead line, from a UTC epoch and the current time.
-/// Plain and short (seconds / minutes / hours). 0 epoch (cold start) reads "just
-/// now" so the lead never shows a nonsense age before the first refresh. Uses
-/// the wall clock only under hydrate (the ssr build never renders the live
-/// lead), so the ssr path returns a stable placeholder.
+/// "2 min ago", from a UTC epoch. 0 (cold start) reads "just now" so nothing
+/// shows a nonsense age before the first refresh. The ssr build never renders
+/// a live age, so it returns a stable placeholder.
 #[cfg(feature = "hydrate")]
-fn relative_ago(epoch: i64) -> String {
+pub(crate) fn relative_ago(epoch: i64) -> String {
     if epoch <= 0 {
         return "just now".to_string();
     }
-    let now = (js_sys::Date::now() / 1000.0) as i64;
-    let secs = (now - epoch).max(0);
-    if secs < 60 {
-        format!("{secs}s ago")
-    } else if secs < 3600 {
-        format!("{}m ago", secs / 60)
-    } else {
-        format!("{}h ago", secs / 3600)
+    let secs = ((js_sys::Date::now() / 1000.0) as i64 - epoch).max(0);
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=172_799 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
     }
 }
 
 #[cfg(not(feature = "hydrate"))]
-fn relative_ago(_epoch: i64) -> String {
+pub(crate) fn relative_ago(_epoch: i64) -> String {
     "just now".to_string()
 }
 
-/// One cloud service ROW in the scannable list. By DEFAULT the row is COLLAPSED
-/// and carries exactly the compact quick hits: a left entity-stripe, the
-/// chevron, the friendly name, THE ONE rain badge (derived from rain_nature),
-/// the key chip, an optional "On by default here" marker, and the enable
-/// control. Clicking the chevron / the identity (or the "Add key" button) flips
-/// `expanded`, revealing the DETAILS: the compact capability summary, the
-/// real-time + localization lines, the italic watering-risk line, the key
-/// caution, the Met.no synthetic-POP note, the Pirate upgrade line, and (for a
-/// keyed kind) the key-entry form. Progressive disclosure, every honesty fact
-/// read VERBATIM from the catalog.
+/// One provider: its name, what it adds, its state, and at the right end the
+/// switch or the key button. Nothing in it opens.
 #[component]
 fn CloudRow(
     entry: CloudEntry,
     live_owners: RwSignal<std::collections::BTreeMap<String, String>>,
-    saving: RwSignal<bool>,
-    set_keyless: Callback<(String, bool)>,
-    enable_keyed: Callback<(String, String)>,
-    disable_keyed: Callback<String>,
-    /// Open the full source editor for a kind (multi-field keyed sources like
-    /// WeatherKit route here instead of the one-click flow). None = unwired.
-    on_edit_full: Option<Callback<String>>,
+    set_enabled: Callback<(String, bool)>,
+    open_sheet: Callback<String>,
+    on_edit: Option<Callback<String>>,
+    on_remove: Option<Callback<String>>,
 ) -> impl IntoView {
     let kind = entry.kind.clone();
     let title = cloud_title(&kind);
     let enabled = entry.already_configured;
+    // In the config, on or off: its key is stored, and its switch can go back on.
+    let present = enabled || entry.configured_present;
     let keyless = is_keyless(&kind);
-    // NWS + NOAA MRMS are the region-gated kinds: both are US-only, so outside
-    // the US the catalog reports recommended_here=false AND the customer cannot
-    // use them. We gate exactly these two; a non-US row disables its control and
-    // explains, rather than reading as broken.
-    let region_gated = matches!(kind.as_str(), "nws" | "noaa_mrms") && !entry.recommended_here;
-    let recommended = entry.recommended_here && !region_gated;
+    let gated = region_gated(&entry);
 
-    // Per-row disclosure state: COLLAPSED BY DEFAULT (the honesty fix for the
-    // old auto-expand). The chevron / identity / "Add key" button flip it open;
-    // nothing forces it open at init, so the list reads calm at a glance.
-    let expanded = RwSignal::new(false);
-
-    // The set of canonical field names this row emits live, for the compact
-    // capability summary line.
-    // The CAPABILITY MATRIX at the top of the section now carries the per-field
-    // capability + rain truth (Measured / Nowcast / Model / Forecast per cell), so
-    // the eyebrow rain badge and the redundant "Covers: ..." summary line are
-    // RETIRED from the row. The row keeps only the default-for-you dot + the one
-    // status word; the rain nature still reads as PLAIN PROSE inside the expand.
-    let rain_nature_prose = rain_badge_meaning(&entry.rain_nature).to_string();
-
-    // Met.no is forecast-precip-ONLY (no current rain scalar); its expand carries
-    // the synthetic-POP note. The badge already reads amber "Forecast only", so
-    // the row needs no extra rain dot.
-    let pop_synthetic = entry.pop_is_synthetic;
-
-    // KEY TIER, now shown only in the EXPAND next to the actionable control (the
-    // eyebrow key chip is retired so color stops being overloaded). One plain line
-    // (the cost word + a short caution) plus a semantic slug for its tint.
-    let (key_tier_slug, key_tier_label, key_caution) = match entry.key_tier.as_str() {
-        "no_key" => ("free", "Free, no key needed", None),
-        "free_key" => (
-            "freekey",
-            "Free key",
-            Some("Heads up: the free key rides in the request URL."),
-        ),
-        // paid (and any unknown): treat as paid, the conservative honest default.
-        _ => {
-            let note = match kind.as_str() {
-                "weatherkit" => "Paid: an Apple Developer account, 99 dollars a year.",
-                "openweather" => "One Call API subscription (OneCall 4.0 at checkout): first 1,000 calls a day free.",
-                _ => "Paid: a card on file with the provider.",
-            };
-            ("paid", "Paid", Some(note))
-        }
-    };
-    let key_tier_cls = format!("cloud-row__keytier cloud-row__keytier--{key_tier_slug}");
-
-    // The Pirate upgrade line (verbatim from the catalog), shown in the expand so
-    // a CONUS user understands its honest value without being misled.
-    let upgrade_reason = entry.upgrade_reason.clone();
-
-    // The catalog status enum for THIS kind, computed server-side from the shared
-    // taxonomy fn (so the row word + /api/health agree). The homeowner word is
-    // derived from it plus live ownership below.
+    // Its state: the calm homeowner word for a service in use, what it costs
+    // for one without a key.
     let status = entry.status.clone();
-    // This kind's FRIENDLY label, the value the merge writes into field_sources.
-    // Ownership is matched against THIS, never the raw kind id (a latent mismatch
-    // the old state_view had), so "Feeding rain now" lights on the real owner.
+    let tier = key_facts(&entry).0;
+    // The FRIENDLY label is the value the merge writes into field_sources, so
+    // ownership is matched against it, never the raw kind id.
     let friendly = crate::components::sources_form::friendly_source_name(&kind);
-
-    // THE ONE STATUS WORD: the single calm homeowner word on the eyebrow, mapped
-    // from the catalog status + which field this kind owns right now + the enable /
-    // key / region flags. Reactive on live_owners so it tracks the chain. Returns
-    // (semantic slug, word); the slug drives the single-color `cloud-word--<slug>`.
-    let status_friendly = friendly.clone();
-    let status_status = status.clone();
-    let status_word_view = move || {
-        let owners = live_owners.get();
-        // Which fields does this source own right now (matched by friendly label)?
-        let owns_rain = owners
-            .get(rain_field_key())
-            .map(|o| o == &status_friendly)
-            .unwrap_or(false);
-        let owned_other = capability_fields()
-            .into_iter()
-            .find(|(field, _)| {
-                *field != rain_field_key()
-                    && owners
-                        .get(*field)
-                        .map(|o| o == &status_friendly)
-                        .unwrap_or(false)
-            })
-            .map(|(field, _)| friendly_field_word(field));
-        let (slug, word) = homeowner_status_word(
-            &status_status,
-            enabled,
-            keyless,
-            region_gated,
-            owns_rain,
-            owned_other,
-        );
+    let state = move || {
+        let (slug, word) = if !keyless && !present {
+            ("dim", tier.to_string())
+        } else {
+            let owns = |field: &str| {
+                live_owners.with(|o| o.get(field).is_some_and(|owner| *owner == friendly))
+            };
+            let other = capability_fields()
+                .into_iter()
+                .find(|(field, _)| *field != rain_field_key() && owns(field))
+                .map(|(field, _)| friendly_field_word(field));
+            // A stored key that is switched off reads "Off", not "Add key".
+            homeowner_status_word(
+                &status,
+                enabled,
+                keyless || present,
+                gated,
+                owns(rain_field_key()),
+                other,
+            )
+        };
         view! { <span class=format!("cloud-word cloud-word--{slug}")>{word}</span> }
     };
 
-    // The CALM "who is covering" line for a standby / falling_through / watching
-    // source: name the source that owns the rain reading right now so a quiet
-    // backup reads as handled, never as the user's problem (the Rachio pattern).
-    // Only meaningful when this source is enabled and NOT itself the rain owner.
-    let cover_friendly = friendly.clone();
-    let cover_status = status.clone();
-    let cover_kind = kind.clone();
-    // ENABLE control (lives on the row).
-    let control = build_enable_control(
-        &kind,
-        keyless,
-        enabled,
-        region_gated,
-        expanded,
-        saving,
-        set_keyless,
-        enable_keyed,
-        disable_keyed,
-        on_edit_full,
-    );
-
-    let toggle_open = move |_| expanded.update(|v| *v = !*v);
-
-    view! {
-        <li
-            class="cloud-row entity-stripe entity-stripe--source"
-            class:cloud-row--enabled=enabled
-            class:cloud-row--gated=region_gated
-            class:cloud-row--open=move || expanded.get()
-        >
-            // The always-visible COMPACT row: stripe (css), chevron, identity
-            // (name + tiny default dot + ONE rain badge + ONE status word),
-            // control. Just two markers compete now: the rain badge (the one data
-            // fact) and the status word (the one calm state), down from ~5 tinted
-            // chips.
-            <div class="cloud-row__main">
-                <button
-                    type="button"
-                    class="cloud-row__chevron"
-                    aria-expanded=move || if expanded.get() { "true" } else { "false" }
-                    aria-label=format!("Show {title} details")
-                    on:click=toggle_open
-                >
-                    <Icon name="chevron-right" size=16/>
-                </button>
-
-                <div
-                    class="cloud-row__identity is-interactive"
-                    role="button"
-                    tabindex="0"
-                    aria-expanded=move || if expanded.get() { "true" } else { "false" }
-                    on:click=toggle_open
-                    // role="button" on a div gives button semantics but NOT the
-                    // native Enter/Space activation, so a focusable row that
-                    // ignores the keyboard is a dead control; synthesize it.
-                    on:keydown=move |ev| {
-                        let k = ev.key();
-                        if k == "Enter" || k == " " {
-                            // Space would otherwise scroll the page.
-                            ev.prevent_default();
-                            expanded.update(|v| *v = !*v);
-                        }
-                    }
-                >
-                    <span class="cloud-row__title">{title.clone()}</span>
-                    // The "Default for you" 6px dot, tooltip-only, replaces the
-                    // wordy "On by default here" pill so the eyebrow stays calm.
-                    {recommended.then(|| view! {
-                        <span
-                            class="cloud-row__default-dot"
-                            title=REGION_DEFAULT_TOOLTIP
-                            aria-label="Default for your region"
-                        ></span>
-                    })}
-                    // The eyebrow rain badge is RETIRED: the capability matrix at
-                    // the top of the section now carries the per-cell rain truth.
-                    // Only the one status word remains on the row eyebrow.
-                    <span class="cloud-row__status">{status_word_view}</span>
-                </div>
-
-                <div class="cloud-row__control">{control}</div>
-            </div>
-
-            // The expanded DETAILS body: only rendered when expanded. In order:
-            // the rain nature as prose, the calm "who is covering" line for a
-            // quiet/backup source, the real-time / localization / watering-risk
-            // honesty lines, the Met.no caveat, the Pirate upgrade line, the key
-            // tier next to the actionable control, and the keyed key-entry form.
-            // The "Covers: ..." summary line is RETIRED (the matrix carries it).
-            <Show when=move || expanded.get()>
-                <div class="cloud-row__details">
-                    // The rain nature as PLAIN PROSE (the per-row honest meaning).
-                    <p class="cloud-row__nature">{rain_nature_prose.clone()}</p>
-
-                    {
-                        // Built fresh each time the expand renders (keeps the Show
-                        // children Fn). Names who is covering rain for a calm
-                        // standby/watching/falling-through source so the user sees
-                        // the fall-through working, not a fault.
-                        let owners = live_owners.get();
-                        let rain_owner = owners.get(rain_field_key()).cloned();
-                        let show = enabled
-                            && !region_gated
-                            && matches!(
-                                cover_status.as_str(),
-                                "standby" | "watching" | "falling_through"
-                            )
-                            && rain_owner.as_deref() != Some(cover_friendly.as_str());
-                        show.then(|| {
-                            let this_name = cloud_title(&cover_kind);
-                            let line = match rain_owner {
-                                Some(owner) => format!(
-                                    "Right now {owner} owns your rain reading. {this_name} is ready to take over if it drops."
-                                ),
-                                None => format!(
-                                    "{this_name} is on and ready. Turn on a rain source above so it has something to back up."
-                                ),
-                            };
-                            view! { <p class="cloud-row__cover">{line}</p> }
-                        })
-                    }
-
-                    {upgrade_reason.clone().map(|u| view! {
-                        <p class="cloud-row__upgrade">{u}</p>
-                    })}
-
-                    <dl class="cloud-row__meta">
-                        <div class="cloud-row__meta-row">
-                            <dt>"Real-time"</dt>
-                            <dd>{entry.real_time.clone()}</dd>
-                        </div>
-                        <div class="cloud-row__meta-row">
-                            <dt>"Localization"</dt>
-                            <dd>{entry.localization.clone()}</dd>
-                        </div>
-                    </dl>
-
-                    <p class="cloud-row__risk"><em>{entry.watering_risk.clone()}</em></p>
-
-                    {pop_synthetic.then(|| view! {
-                        <p class="cloud-row__note">
-                            "Its rain probability is a heuristic, not a measured forecast probability."
-                        </p>
-                    })}
-
-                    // The key tier sits next to the actionable control, with its
-                    // short caution (the eyebrow key chip is retired).
-                    <p class=key_tier_cls.clone()>
-                        <span class="cloud-row__keytier-label">"Key: "</span>
-                        {key_tier_label}
-                        {key_caution.map(|c| view! {
-                            <span class="cloud-row__keytier-note">{c}</span>
-                        })}
-                    </p>
-
-                    // The keyed key-entry form lives in the details (the row's
-                    // "Add key" control flips `expanded` to reveal it).
-                    <KeyedDetails
-                        kind=kind.clone()
-                        keyless=keyless
-                        enabled=enabled
-                        region_gated=region_gated
-                        saving=saving
-                        enable_keyed=enable_keyed
-                        on_edit_full=on_edit_full
-                    />
-                </div>
-            </Show>
-        </li>
-    }
-}
-
-/// Build the per-row enable affordance shown on the always-visible row: a single
-/// Toggle for a keyless kind, or an "Add key" button (that flips the row open to
-/// the key form) for a keyed kind. Region-gated NWS / NOAA MRMS gets a disabled
-/// toggle. Extracted so the row's monomorphized view tree stays flat.
-#[allow(clippy::too_many_arguments)]
-fn build_enable_control(
-    kind: &str,
-    keyless: bool,
-    enabled: bool,
-    region_gated: bool,
-    expanded: RwSignal<bool>,
-    saving: RwSignal<bool>,
-    set_keyless: Callback<(String, bool)>,
-    enable_keyed: Callback<(String, String)>,
-    disable_keyed: Callback<String>,
-    on_edit_full: Option<Callback<String>>,
-) -> impl IntoView {
-    if keyless {
-        // A keyless single toggle. Its checked state seeds from the catalog's
-        // already_configured; on flip it splices/flips the source entry. A
-        // region-gated kind outside the US is disabled with no checked state.
-        let checked = RwSignal::new(enabled && !region_gated);
-        let kind_owned = kind.to_string();
-        // Mirror an external change (e.g. a reload) back onto the toggle, and
-        // drive the PUT when the user flips it. We fire the callback only when
-        // the toggle's value diverges from the persisted `enabled`, so a
-        // reload-driven sync does not re-PUT.
-        Effect::new(move |_| {
-            let on = checked.get();
-            if region_gated {
-                return;
-            }
-            if on != enabled {
-                set_keyless.run((kind_owned.clone(), on));
-            }
-        });
-        let label = if region_gated {
-            "US only, not available here".to_string()
-        } else if enabled {
-            "On".to_string()
-        } else {
-            "Turn on".to_string()
-        };
+    let run = |cb: Callback<String>| {
+        let kind = kind.clone();
+        Callback::new(move |_: leptos::ev::MouseEvent| cb.run(kind.clone()))
+    };
+    let control = if keyless || present {
+        let kind = kind.clone();
         view! {
             <Toggle
-                checked=checked
-                label=label
-                disabled=region_gated
+                checked=RwSignal::new(enabled)
+                label=format!("Use {title}")
+                disabled=gated && !enabled
+                on_change=Callback::new(move |on| set_enabled.run((kind.clone(), on)))
             />
         }
         .into_any()
     } else {
         view! {
-            <KeyedControl
-                kind=kind.to_string()
-                enabled=enabled
-                expanded=expanded
-                saving=saving
-                enable_keyed=enable_keyed
-                disable_keyed=disable_keyed
-                on_edit_full=on_edit_full
-            />
+            <Button
+                variant="secondary"
+                size="sm"
+                aria_label=format!("Add key for {title}")
+                on_click=run(open_sheet)
+            >
+                "Add key"
+            </Button>
         }
         .into_any()
+    };
+    let quiet = |label: &'static str,
+                 spoken: String,
+                 on_click: Callback<leptos::ev::MouseEvent>| {
+        view! { <Button variant="ghost" size="sm" aria_label=spoken on_click=on_click>{label}</Button> }
+    };
+    let about = keyless.then(|| quiet("About", format!("About {title}"), run(open_sheet)));
+    // A key that is not one field is changed in the full editor.
+    let change_key = (!keyless && present)
+        .then(|| {
+            if needs_full_editor(&kind) {
+                on_edit
+            } else {
+                Some(open_sheet)
+            }
+        })
+        .flatten()
+        .map(|cb| quiet("Change key", format!("Change key for {title}"), run(cb)));
+    let remove = on_remove.filter(|_| present).map(|cb| {
+        let label = if keyless { "Remove" } else { "Remove key" };
+        let spoken = if keyless {
+            format!("Remove {title}")
+        } else {
+            format!("Remove key for {title}")
+        };
+        quiet(label, spoken, run(cb))
+    });
+    let edit = on_edit
+        .filter(|_| present)
+        .map(|cb| quiet("Edit", format!("Edit {title}"), run(cb)));
+
+    view! {
+        <li class="cloud-row" data-provider=kind.clone()>
+            <div class="cloud-row__text">
+                <span class="cloud-row__title">{title.clone()}</span>
+                <span class="cloud-row__adds">{adds_line(&entry)}</span>
+            </div>
+            <span class="cloud-row__state">{state}</span>
+            <div class="cloud-row__actions">{about}{edit}{change_key}{remove}</div>
+            <div class="cloud-row__control">{control}</div>
+        </li>
     }
 }
 
-/// The on-row control for a keyed kind. When enabled, a live toggle that
-/// disables the source (keeping the stored key). When not enabled, an "Add key"
-/// button that flips the row open to the key form (the form lives in the details
-/// via `KeyedDetails`). A `needs_full_editor` kind (WeatherKit) routes its "Set
-/// up" action to the host's full editor. We NEVER synthesize an enabled keyed
-/// entry with a placeholder key.
+/// What the shared sheet shows for one provider: the key field first when it
+/// takes a key, then the facts the catalog has about it.
 #[component]
-fn KeyedControl(
-    kind: String,
-    enabled: bool,
-    expanded: RwSignal<bool>,
+fn ProviderSheet(
+    entry: CloudEntry,
+    live_owners: RwSignal<std::collections::BTreeMap<String, String>>,
+    secret: RwSignal<String>,
     saving: RwSignal<bool>,
-    enable_keyed: Callback<(String, String)>,
-    disable_keyed: Callback<String>,
+    #[prop(into)] problem: Signal<String>,
+    save_key: Callback<()>,
     on_edit_full: Option<Callback<String>>,
 ) -> impl IntoView {
-    let _ = (saving, enable_keyed);
-    // Enabled path: a live toggle that, when switched off, disables the source
-    // (keeps the key). When already on, flipping off calls disable_keyed.
-    if enabled {
-        let on_for_toggle = RwSignal::new(true);
-        let kind_for_off = kind.clone();
-        Effect::new(move |_| {
-            let on = on_for_toggle.get();
-            // Only react to a user turning a CURRENTLY-enabled keyed source OFF;
-            // the ON direction needs a key, handled by the details form, so we
-            // never let the bare toggle synthesize a keyless-on PUT.
-            if !on {
-                disable_keyed.run(kind_for_off.clone());
-            }
-        });
-        return view! {
-            <Toggle checked=on_for_toggle label="On".to_string()/>
+    let kind = entry.kind.clone();
+    let title = cloud_title(&kind);
+    let present = entry.already_configured || entry.configured_present;
+    let (tier, tier_note) = key_facts(&entry);
+    let get_a_key = get_a_key_url(&kind).map(|u| {
+        view! {
+            <a class="cloud-key__link" href=u target="_blank" rel="noopener noreferrer external">
+                "Get a key \u{2192}"
+            </a>
         }
-        .into_any();
-    }
+    });
 
-    // Not enabled. WeatherKit needs the full editor; route there.
-    if needs_full_editor(&kind) {
-        let kind_for_full = kind.clone();
-        return match on_edit_full {
-            Some(open_full) => view! {
+    let key_form = if is_keyless(&kind) {
+        ().into_any()
+    } else if needs_full_editor(&kind) {
+        let action = match on_edit_full {
+            Some(open) => {
+                let kind = kind.clone();
+                view! {
+                    <Button variant="primary" on_click=Callback::new(move |_| open.run(kind.clone()))>
+                        "Open its form"
+                    </Button>
+                }
+                .into_any()
+            }
+            None => {
+                view! { <p class="cloud-key__note">"Add it in Settings, Devices after setup."</p> }
+                    .into_any()
+            }
+        };
+        view! {
+            <div class="cloud-key">
+                <p class="cloud-key__note">
+                    {if kind == "weatherkit" {
+                        "WeatherKit needs a key id, team id, service id, and the .p8 key, entered together."
+                    } else {
+                        "It needs more than one key field, so it has its own form."
+                    }}
+                </p>
+                {get_a_key}
+                {action}
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <form
+                class="cloud-key"
+                on:submit=move |ev: leptos::ev::SubmitEvent| {
+                    ev.prevent_default();
+                    save_key.run(());
+                }
+            >
+                <FormField
+                    label=if present { "New API key" } else { "API key" }
+                    error=Signal::derive(move || Some(problem.get()).filter(|p| !p.is_empty()))
+                >
+                    <SecretInput
+                        value=secret
+                        on_input=Callback::new(move |v: String| secret.set(v))
+                        autocomplete="off"
+                    />
+                </FormField>
+                {get_a_key}
                 <Button
                     variant="primary"
-                    on_click=Callback::new(move |_| open_full.run(kind_for_full.clone()))
+                    loading=Signal::derive(move || saving.get())
+                    disabled=Signal::derive(move || secret.with(|s| s.trim().is_empty()))
+                    on_click=Callback::new(move |_| save_key.run(()))
                 >
-                    "Set up"
+                    "Save key and turn on"
                 </Button>
-            }
-            .into_any(),
-            None => view! {
-                <span class="cloud-row__control-note">"Set up in Devices"</span>
-            }
-            .into_any(),
-        };
-    }
-
-    // Single-secret keyed kind: an "Add key" button that opens the row details
-    // (where the SecretInput + Save lives).
-    view! {
-        <Button
-            variant="primary"
-            on_click=Callback::new(move |_| expanded.set(true))
-        >
-            "Add key"
-        </Button>
-    }
-    .into_any()
-}
-
-/// The keyed key-entry form, rendered in the row DETAILS (revealed when the row
-/// is expanded). For a single-secret kind (Pirate, OpenWeather) it shows the
-/// SecretInput + the get-a-key link + one primary that writes key + enabled:true
-/// in a single PUT. For a `needs_full_editor` kind (WeatherKit) it explains the
-/// four-piece setup and points to the full editor (the on-row "Set up" button
-/// opens it). Renders nothing for a keyless kind, an already-enabled keyed kind,
-/// or a region-gated kind.
-#[component]
-fn KeyedDetails(
-    kind: String,
-    keyless: bool,
-    enabled: bool,
-    region_gated: bool,
-    saving: RwSignal<bool>,
-    enable_keyed: Callback<(String, String)>,
-    on_edit_full: Option<Callback<String>>,
-) -> impl IntoView {
-    // Nothing to add for a keyless / already-on / gated row.
-    if keyless || enabled || region_gated {
-        return ().into_any();
-    }
-
-    // WeatherKit: explain the multi-field setup (the on-row "Set up" button is
-    // the action). Falls back to a "use the full editor" note when unwired.
-    if needs_full_editor(&kind) {
-        return match on_edit_full {
-            Some(_) => view! {
-                <p class="cloud-row__note">
-                    "WeatherKit needs a key id, team id, service id, and the .p8 key. "
-                    "Set up opens the full editor so all four are entered together."
-                </p>
-            }
-            .into_any(),
-            None => view! {
-                <p class="cloud-row__note">
-                    "WeatherKit needs a key id, team id, service id, and the .p8 key. "
-                    "Add it from the full weather-source editor under Devices."
-                </p>
-            }
-            .into_any(),
-        };
-    }
-
-    let secret = RwSignal::new(String::new());
-    let key_url = get_a_key_url(&kind);
-    let kind_for_enable = kind.clone();
-    let on_enable: Callback<()> = Callback::new(move |()| {
-        let s = secret.get_untracked();
-        if s.trim().is_empty() {
-            return;
+            </form>
         }
-        enable_keyed.run((kind_for_enable.clone(), s));
-    });
-    let secret_label = "API key";
+        .into_any()
+    };
+
+    // The calm "who is covering" line for a source that is on but not feeding
+    // rain, so a quiet backup reads as handled.
+    let covering = entry.already_configured
+        && !region_gated(&entry)
+        && matches!(
+            entry.status.as_str(),
+            "standby" | "watching" | "falling_through"
+        );
+    let friendly = crate::components::sources_form::friendly_source_name(&kind);
+    let cover = move || {
+        let owner = live_owners.with(|o| o.get(rain_field_key()).cloned())?;
+        (covering && owner != friendly).then(|| {
+            view! {
+                <p>{format!("Right now {owner} owns your rain reading. {title} is ready to take over if it drops.")}</p>
+            }
+        })
+    };
 
     view! {
-        <div class="cloud-keyed__form">
-            <label class="cloud-keyed__label">{secret_label}</label>
-            <SecretInput
-                value=secret
-                on_input=Callback::new(move |v: String| secret.set(v))
-                placeholder=secret_label
-                autocomplete="off"
-            />
-            {key_url.map(|u| view! {
-                <a
-                    class="cloud-keyed__getkey"
-                    href=u
-                    target="_blank"
-                    rel="noopener noreferrer external"
-                >
-                    "Get a key \u{2192}"
-                </a>
-            })}
-            <Button
-                variant="primary"
-                disabled=Signal::derive(move || {
-                    saving.get() || secret.get().trim().is_empty()
-                })
-                on_click=Callback::new(move |_| on_enable.run(()))
-            >
-                {move || if saving.get() { "Saving\u{2026}" } else { "Save key and enable" }}
-            </Button>
+        {key_form}
+        <div class="cloud-facts">
+            {cover}
+            {entry.upgrade_reason.clone().map(|u| view! { <p>{u}</p> })}
+            <dl>
+                <dt>"Cost"</dt>
+                <dd>{tier}{tier_note.map(|n| format!(". {n}"))}</dd>
+                <dt>"Rain"</dt>
+                <dd>{rain_badge_meaning(&entry.rain_nature)}</dd>
+                <dt>"How current"</dt>
+                <dd>{entry.real_time.clone()}</dd>
+                <dt>"How local"</dt>
+                <dd>{entry.localization.clone()}</dd>
+                <dt>"For watering"</dt>
+                <dd>
+                    {entry.watering_risk.clone()}
+                    {entry.pop_is_synthetic.then_some(" Its rain probability is a heuristic, not a measured forecast probability.")}
+                </dd>
+            </dl>
         </div>
     }
-    .into_any()
 }
 
 /// Read-only per-field BACKUP CHAIN. For each canonical reading it draws a
@@ -2487,58 +2105,60 @@ mod tests {
     }
 
     #[test]
-    fn measured_natures_are_green() {
-        // Only an Observation or a RadarQpe rain reads as measured (green); a
-        // nowcast or a forecast does not.
-        assert!(rain_is_measured_nature("observation"));
-        assert!(rain_is_measured_nature("radar_qpe"));
-        assert!(!rain_is_measured_nature("nowcast"));
-        assert!(!rain_is_measured_nature("forecast"));
-    }
-
-    #[test]
-    fn recommended_section_holds_authorities_and_pirate_upgrade() {
-        // RECOMMENDED holds the region authorities AND a kind with an upgrade
-        // (Pirate). Paid + region-inappropriate fall to the "More" fold.
-        let mut pirate = mk("pirate_weather", "forecast", false, false);
-        pirate.upgrade_reason = Some("free key sharpens temp and wind".to_string());
-        pirate.upgrade_available = true;
-        pirate.key_tier = "free_key".to_string();
-        assert!(
-            is_recommended_section(&pirate),
-            "Pirate with an upgrade is recommended-section"
-        );
-
-        let nws = mk("nws", "observation", true, true);
-        assert!(
-            is_recommended_section(&nws),
-            "a region authority is recommended"
-        );
-
-        let mut openweather = mk("openweather", "forecast", false, false);
-        openweather.key_tier = "paid".to_string();
-        assert!(
-            !is_recommended_section(&openweather),
-            "a paid non-upgrade source falls to the More fold"
-        );
-
-        // Met.no outside the Nordics: not recommended, no upgrade, region
-        // inappropriate -> the More fold.
+    fn every_provider_has_its_group() {
+        let of = ProviderGroup::of;
+        assert!(of(&mk("nws", "observation", true, true)) == ProviderGroup::SetUp);
+        assert!(of(&mk("noaa_mrms", "radar_qpe", true, false)) == ProviderGroup::Free);
+        // US only, elsewhere; and one that is weak outside its region.
+        assert!(of(&mk("noaa_mrms", "radar_qpe", false, false)) == ProviderGroup::OtherRegions);
         let mut metno = mk("met_norway", "forecast", false, false);
         metno.region_appropriate = false;
-        assert!(!is_recommended_section(&metno));
+        assert!(of(&metno) == ProviderGroup::OtherRegions);
+        // An upgrade offer does not hide that a key is needed.
+        let mut pirate = mk("pirate_weather", "forecast", false, false);
+        pirate.upgrade_available = true;
+        assert!(of(&pirate) == ProviderGroup::NeedsKey);
+        // Its key is stored and it is switched off: it needs no key.
+        pirate.configured_present = true;
+        assert!(of(&pirate) == ProviderGroup::SetUp);
+        // Set up wins over everything: what is in use is at the top.
+        metno.already_configured = true;
+        assert!(of(&metno) == ProviderGroup::SetUp);
     }
 
     #[test]
-    fn only_weatherkit_needs_the_full_editor() {
-        // WeatherKit is the multi-field kind that cannot use the single-secret
-        // one-click; the single-api_key kinds keep it.
-        assert!(needs_full_editor("weatherkit"));
-        assert!(!needs_full_editor("pirate_weather"));
-        assert!(!needs_full_editor("openweather"));
-        assert!(!needs_full_editor("nws"));
-        assert!(!needs_full_editor("open_meteo"));
-        assert!(!needs_full_editor("noaa_mrms"));
+    fn a_row_says_what_the_service_adds() {
+        let mut e = mk("noaa_mrms", "radar_qpe", true, false);
+        e.localization = "A 1 km radar grid.".to_string();
+        assert_eq!(adds_line(&e), "A 1 km radar grid.");
+        e.live_current_fields = ["rain_today_in", "uv_index", "air_temp_f", "pop"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(adds_line(&e), "Temp, rain, UV. A 1 km radar grid.");
+    }
+
+    #[test]
+    fn one_typed_key_is_enough_for_two_kinds_only() {
+        // A one-field save for any other keyed kind would store an entry that
+        // cannot work, so those open the full editor.
+        for kind in [
+            "weatherkit",
+            "synoptic",
+            "ambient_weather",
+            "netatmo",
+            "lacrosse",
+        ] {
+            assert!(needs_full_editor(kind), "{kind}");
+        }
+        for kind in [
+            "pirate_weather",
+            "openweather",
+            "nws",
+            "open_meteo",
+            "noaa_mrms",
+        ] {
+            assert!(!needs_full_editor(kind), "{kind}");
+        }
     }
 
     #[test]
@@ -2556,11 +2176,11 @@ mod tests {
 
     #[test]
     fn snapshot_rain_word_never_says_live() {
-        // The lead line's honest word for the live rain owner nature: Measured /
-        // Radar / Forecast, never "live".
-        assert_eq!(snapshot_rain_word("measured"), "Measured");
-        assert_eq!(snapshot_rain_word("radar_qpe"), "Radar");
-        assert_eq!(snapshot_rain_word("model"), "Forecast");
+        // How the live rain is known: measured, by radar, or an estimate; never
+        // "live".
+        assert_eq!(snapshot_rain_word("measured"), "measured");
+        assert_eq!(snapshot_rain_word("radar_qpe"), "measured by radar");
+        assert_eq!(snapshot_rain_word("model"), "estimated by a forecast model");
         for n in ["measured", "radar_qpe", "model", "unknown"] {
             assert!(!snapshot_rain_word(n).to_lowercase().contains("live"));
         }

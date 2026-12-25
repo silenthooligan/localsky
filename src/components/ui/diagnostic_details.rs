@@ -37,10 +37,9 @@ pub fn DiagnosticDetails(record: serde_json::Value) -> impl IntoView {
         let _ = &clipboard_text;
     });
     view! {
-        <details class="diagnostic-details">
-            <summary>{format!("Technical details · {code}")}</summary>
+        <super::Disclosure label=format!("Technical details · {code}") class="diagnostic-details">
             <super::Button variant="secondary" size="sm" on_click=copy>{move || copy_label.get()}</super::Button>
             <pre tabindex="0">{text}</pre>
-        </details>
+        </super::Disclosure>
     }
 }

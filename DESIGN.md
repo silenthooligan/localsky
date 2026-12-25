@@ -9,10 +9,13 @@ per-component migration is mechanical, not 163 individual judgment calls.
 
 Use warm paper and dark ink in Light, deep green and soft white in Dark. DM Sans
 is the interface family; Instrument Serif is reserved for page titles and the
-daily watering headline. Numbers and controls stay sans or monospace. Keep the
-brand mark prominent, borders clear, and shadows restrained. Colored header
-fields distinguish section identity from semantic decision states. Theme preferences,
-Auto, high contrast, reduced motion, and the radar's scientific scale remain.
+daily watering headline. Words, titles, labels and buttons are DM Sans; monospace
+is for figures, times and identifiers. Keep the brand mark prominent, borders
+clear, and shadows restrained. A colored edge or a tinted title marks a state,
+such as a held day, a warning or the chosen item, never a section's identity:
+every panel has the same plain title. A zone, source, sensor or controller is
+named by its badge and icon. Theme preferences, Auto, high contrast, reduced
+motion, and the radar's scientific scale remain.
 
 Measurement colors have named tokens: `--chart-water` blue, `--chart-rain` teal,
 `--chart-temperature` ochre, `--chart-soil` green, `--chart-pressure` violet and
@@ -31,27 +34,66 @@ beside the state; a saved plan is not proof of completed watering.
 Reach for a primitive before writing a raw element.
 
 ### `<Button>` (`components/ui/button.rs`)
-Props: `variant`, `size` (sm/md/lg), `icon`, `disabled`, `loading`, `block`, `href`
-(renders an `<a>`), `on_click`, `aria_label`, children.
+Props: `variant` (a value or a signal), `size` (sm/md/lg), `icon`, `disabled`,
+`loading`, `block`, `href` (renders an `<a>`), `on_click`, `aria_label`, children.
+
+A screen shows one filled button, the thing the user came to do. When a form with
+its own Save opens in the page, the page's button steps back to `secondary` until
+the form closes. Actions repeated on every row are never filled. There is one
+exception: while a restart is owed after a save, the restart notice shows its own
+filled button on whatever page is open. An offer, such as the install prompt, is
+never filled. Not yet built: Setup's Zones step does not step Next back while its
+zone drawer is open (issue 213).
 
 | variant | use for | examples |
 |---|---|---|
-| `primary` | the ONE main action of a view | Save, Apply, Run zone |
-| `success` | a positive "go / confirm / install" action | Install, Confirm, Enable |
-| `secondary` | a real alternative action | Cancel (when it's a choice), Reset, Add another |
+| `primary` | the ONE main action of a view | Save, Run now, Quick Run, New rule |
+| `secondary` | any other real action | Cancel (when it's a choice), Reset, Add another, Install, Apply on a suggestion |
 | `ghost` | low-emphasis / tertiary / toolbar | Print, Download CSV, dismiss, "show more" |
 | `danger` | destructive / irreversible | Delete, Remove, Revoke token |
 
-Resolved: `success` (solid teal gradient, mirroring `primary`'s prominence) was added
-so the legacy green `.btn-clay-good` "go" actions keep a meaningful affordance instead
-of flattening into the accent-blue `primary`.
+There is no second filled variant. `success` (solid teal) had one user left, the
+install prompt, and went when that button became `secondary`.
 
-### `<Card>` (`components/ui/card.rs`)
-The grouped-content surface: `elev-1` fill, hairline border, specular lit edge,
-`radius-lg`. Props: `compact` (tighter padding), `interactive` (hover lift, for
-clickable cards), `accent` (the grad-flow identity stripe along the top, for hero /
-featured cards). Migrate bespoke card-like divs onto it; keep genuinely one-off
-surfaces (the emergency Stop-All panel) bespoke.
+### `<Disclosure>` (`components/ui/disclosure.rs`)
+Props: `label` (what is inside, in words), `meta` (one short fact beside it, such
+as a count), `open` (a value or a signal), `row` (a row of columns in place of the
+label), `class`, children. A `<details>`: a full-width row at least 44 px tall with
+a chevron at the right end that turns, and the same hover and focus as the other
+controls.
+
+A closed section may hold an explanation, the evidence behind a decision, or one
+day of a log. A setting, an action or a row somebody has to find goes on the page.
+Never write a raw `<details>`. `tests/e2e/in-view.spec.ts` looks at every page
+once, at rest on the demo's data, for both rules: it does not see what is behind a
+click, what the demo has no data for, or a section hidden by other means. A settings card that opens (`SettingsCard`) has the same row and keeps
+its actions outside the part that closes. The small "?" beside a title
+(`HelpHint`) is a tooltip, not a section.
+
+### `<SaveBar>` (`components/ui/save_bar.rs`)
+Props: `visible` (the form has unsaved changes), `saving`, `edits` (a count that
+goes up with every change), `problem` (what the last save did not store, and why;
+clear it when the form changes), `on_save`, `on_discard`. For a form longer than the window:
+Discard and Save changes stay at the bottom of the window, above the phone's tab
+bar, while something is unsaved, and leave the page the rest of the time. Its Save
+is the one filled button, so any other steps back to `secondary` while it shows.
+Put it last in `.settings-page`, outside a fieldset that is disabled while saving.
+It is sticky, so it never covers the end of the form. When it appears it brings
+the field being edited above it; when it leaves, the keyboard focus goes to the
+control edited last, or to the page's heading. One page has one bar, also when it
+saves in more than one request: `problem` then names the part. Settings, Notifications uses
+it; a form that fits the window keeps its Save at its end.
+
+### The card surface (`@include surface`, `style/_mixins.scss`)
+The grouped-content surface: `elev-1` fill, hairline border, `radius-lg`, one
+restrained shadow, and no colored stripe. Use the mixin instead of a bespoke
+card-like rule; keep genuinely one-off surfaces (the emergency Stop-All panel)
+bespoke.
+
+### The chosen option (`@include selected`, `style/_mixins.scss`)
+One look for whatever is chosen in a segmented control, a range picker, a tile or
+a view switch: a tint, an outline and bold type. Never a solid fill, which belongs
+to the main action, and never color alone.
 
 ## What to migrate vs leave specialized
 
@@ -139,9 +181,9 @@ mobile browser chrome doesn't clip the layout.
 
 Incremental, one surface per slice, each visually verified.
 
-Done: `100vh → 100dvh`; the spine (success variant, styled Card, z-scale, Button
+Done: `100vh → 100dvh`; the spine (styled Card, z-scale, Button
 `class` prop); ~79 settings + wizard + form buttons → `<Button>`; **`.btn-clay*` fully
-deleted**; the install CTA → `success`; the CI hard-fail gate.
+deleted**; the install CTA → `secondary`; the CI hard-fail gate.
 
 Remaining: bespoke-class surfaces (login, page header, radar, the irrigation controls'
 own specialized buttons), the breakpoint consolidation (11 → 3 tiers), the z-index

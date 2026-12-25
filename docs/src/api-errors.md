@@ -42,7 +42,8 @@ For HA passthrough, a bulk `/api/states` HTTP 500 triggers bounded individual re
 
 - **GET /api/v1/health:** liveness, with full detail for privileged callers.
 - **GET /api/v1/health?strict=1:** 503 when health is not OK.
-- **GET /api/v1/diagnostics:** privileged diagnostic bundle.
+- **GET /api/v1/diagnostics:** privileged diagnostic bundle. `HEAD` answers `204` when the caller may read it, and collects nothing.
+- **GET /api/v1/diagnostics/summary:** privileged settings summary for a public issue, as `{ lines: [{ label, value }], text }`. Values are versions, yes or no, counts and LocalSky's own identifiers; nothing typed by the owner and no coordinates. Labels can change between versions.
 - **GET /metrics:** operational Prometheus metrics.
 
 Review a support bundle before sharing it. Configuration secrets are scrubbed, but location, names, and operational history can still be personal.

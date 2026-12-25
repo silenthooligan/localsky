@@ -5,6 +5,8 @@
 // Shipped:
 //   icon.rs       - single app-wide inline-SVG registry (currentColor)
 //   button.rs     - primary/secondary/ghost/danger button, sizes, loading
+//   disclosure.rs - the one section that opens: a row, its chevron, the body
+//   save_bar.rs   - Save and Discard, pinned while a form has unsaved changes
 //   panel.rs      - container with optional title + badge
 //   sheet.rs      - viewport-aware bottom-sheet (mobile) / centered modal
 //   toggle.rs     - iOS-style switch with label + helptext
@@ -26,6 +28,7 @@ pub mod button;
 pub mod chart_key;
 pub mod confirm_sheet;
 pub mod diagnostic_details;
+pub mod disclosure;
 pub mod empty_state;
 pub mod field_labels;
 pub mod form_field;
@@ -34,6 +37,7 @@ pub mod icon;
 pub mod line_chart;
 pub mod panel;
 pub mod photo_field;
+pub mod save_bar;
 pub mod secret_input;
 pub mod segmented;
 pub mod sheet;
@@ -49,6 +53,7 @@ pub mod toggle;
 pub use button::Button;
 pub use chart_key::ChartKey;
 pub use confirm_sheet::ConfirmSheet;
+pub use disclosure::Disclosure;
 pub use empty_state::EmptyState;
 pub use form_field::FormField;
 pub use help_hint::HelpHint;
@@ -56,7 +61,8 @@ pub use icon::Icon;
 pub use line_chart::{LineChart, Series};
 pub use panel::Panel;
 pub use photo_field::PhotoField;
-pub use secret_input::SecretInput;
+pub use save_bar::SaveBar;
+pub use secret_input::{ByHand, SecretInput};
 pub use segmented::SegmentedControl;
 pub use sheet::{Sheet, SheetVariant};
 pub use skeleton::{Skeleton, SkeletonRows};

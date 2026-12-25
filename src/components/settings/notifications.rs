@@ -1,11 +1,78 @@
-// SettingsNotifications. Edit cfg.notifications: the Web Push server
-// switch plus this device's own subscription, MQTT broker host, ntfy
-// URL and Slack URL.
+// SettingsNotifications. This device first (its own subscription and choices),
+// then cfg.notifications for the whole installation: one panel per channel, all
+// on the page. The two are stored by two requests; one save bar covers both.
 
 use leptos::prelude::*;
 
-use crate::components::settings_ui::SettingsResult;
-use crate::components::ui::{Button, FormField, Panel, SecretInput, Toggle};
+use super::notification_test::{
+    is_web_address, same_address, token_to_send, NotificationTest, SAVED_SECRET,
+};
+use super::pwa_notifications::DeviceForm;
+use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsResult};
+use crate::components::ui::{
+    Button, ByHand, FormField, HelpHint, Panel, SaveBar, SecretInput, Toggle,
+};
+use crate::notification_preferences::PushPreferences;
+
+/// A channel's state in one word, read from the form as it stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Channel {
+    On,
+    Off,
+    NotSetUp,
+}
+
+/// The state word in a channel's title row. Nothing until the form has loaded.
+fn state_badge(loaded: RwSignal<bool>, state: Signal<Channel>) -> AnyView {
+    (move || {
+        loaded.get().then(|| {
+            let (word, tone) = match state.get() {
+                Channel::On => ("On", BadgeTone::Good),
+                Channel::Off => ("Off", BadgeTone::Muted),
+                Channel::NotSetUp => ("Not set up", BadgeTone::Muted),
+            };
+            view! { <SettingsBadge label=word.to_string() tone=tone/> }
+        })
+    })
+    .into_any()
+}
+
+/// The bar's sentence after a save, None when nothing failed: which part is not
+/// saved and why, and whether the other one is. A part that had nothing to save
+/// is None.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn not_saved(
+    device: Option<Result<(), String>>,
+    channels: Option<Result<(), String>>,
+) -> Option<String> {
+    let why = |e: String| {
+        let e = e.strip_prefix("Not saved: ").unwrap_or(&e).trim();
+        let end = if e.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        format!("{e}{end}")
+    };
+    Some(match (device, channels) {
+        (Some(Err(d)), Some(Err(c))) => format!(
+            "This device's choices were not saved: {} The shared channels were not saved: {}",
+            why(d),
+            why(c)
+        ),
+        (Some(Ok(())), Some(Err(c))) => format!(
+            "This device's choices were saved. The shared channels were not: {}",
+            why(c)
+        ),
+        (Some(Err(d)), Some(Ok(()))) => format!(
+            "The shared channels were saved. This device's choices were not: {}",
+            why(d)
+        ),
+        (Some(Err(d)), None) => format!("This device's choices were not saved: {}", why(d)),
+        (None, Some(Err(c))) => format!("The shared channels were not saved: {}", why(c)),
+        _ => return None,
+    })
+}
 
 #[component]
 pub fn SettingsNotifications() -> impl IntoView {
@@ -19,7 +86,35 @@ pub fn SettingsNotifications() -> impl IntoView {
     let ntfy_base_url = RwSignal::new(String::new());
     let ntfy_topic = RwSignal::new(String::new());
 
+    // The stored token never reaches the browser: the field holds only what
+    // is typed, and these two hold its placeholder and whether it is to go.
+    let ntfy_token = RwSignal::new(String::new());
+    let ntfy_token_saved = RwSignal::new(None::<String>);
+    let ntfy_token_removing = RwSignal::new(false);
+    let ntfy_edits = RwSignal::new(0u32);
+    // The saved token belongs to the address it was saved with. With another
+    // address in the field it is not sent, and Save removes it.
+    let ntfy_saved_url = RwSignal::new(String::new());
+    let ntfy_moved =
+        Signal::derive(move || !same_address(&ntfy_base_url.get(), &ntfy_saved_url.get()));
+    // The last save removed it, until a new one is typed.
+    let ntfy_token_dropped = RwSignal::new(false);
+
     let slack_webhook = RwSignal::new(String::new());
+    let slack_edits = RwSignal::new(0u32);
+
+    // An address is judged when its field loses focus (or on Save), and the
+    // message goes as soon as the user edits it again.
+    let ntfy_url_left = RwSignal::new(false);
+    let slack_url_left = RwSignal::new(false);
+    let ntfy_url_bad = Signal::derive(move || {
+        let url = ntfy_base_url.get();
+        !url.trim().is_empty() && !is_web_address(&url)
+    });
+    let slack_url_bad = Signal::derive(move || {
+        let url = slack_webhook.get();
+        !url.trim().is_empty() && url != SAVED_SECRET && !is_web_address(&url)
+    });
 
     let web_push_enabled = RwSignal::new(true);
     let channels_loaded = RwSignal::new(false);
@@ -27,28 +122,103 @@ pub fn SettingsNotifications() -> impl IntoView {
     let daily_outlook_enabled = RwSignal::new(false);
     let daily_outlook_time = RwSignal::new("09:00".to_string());
 
+    let device = DeviceForm::empty();
     let saving = RwSignal::new(false);
+    // Why the shared channels could not be read; nothing else shows there.
     let result_msg = RwSignal::new(String::new());
     let result_ok = RwSignal::new(false);
+
+    // What a save would store, from the fields as they are.
+    let draft = move || NotificationsDraft {
+        mqtt_host: mqtt_host.get(),
+        mqtt_port: mqtt_port.get(),
+        mqtt_username: mqtt_username.get(),
+        mqtt_password: mqtt_password.get(),
+        mqtt_discovery_prefix: mqtt_discovery_prefix.get(),
+        mqtt_publish_enabled: mqtt_publish_enabled.get(),
+        ntfy_base_url: ntfy_base_url.get().trim().to_string(),
+        ntfy_topic: ntfy_topic.get().trim().to_string(),
+        ntfy_token: token_to_send(
+            &ntfy_token.get(),
+            ntfy_token_saved.get(),
+            ntfy_token_removing.get() || ntfy_moved.get(),
+        ),
+        slack_webhook: slack_webhook.get().trim().to_string(),
+        web_push_enabled: web_push_enabled.get(),
+        daily_outlook_enabled: daily_outlook_enabled.get(),
+        daily_outlook_time: daily_outlook_time.get(),
+    };
+    // Two text fields sit beside a password field, as in a login (`ByHand`).
+    let topic_hand = ByHand::new();
+    let broker_hand = ByHand::new();
+
+    // The form as it was loaded or last saved; None until it has loaded.
+    let saved = RwSignal::new(None::<NotificationsDraft>);
+    let channels_unsaved = Memo::new(move |_| saved.get().is_some_and(|saved| saved != draft()));
+    let unsaved = Memo::new(move |_| channels_unsaved.get() || device.unsaved());
+
+    // Both parts as they stand, and a count of their changes for the bar.
+    let form = Memo::new(move |_| (draft(), device.choices()));
+    let edits = Memo::new(move |n: Option<&u32>| {
+        form.track();
+        n.map_or(0, |n| n.wrapping_add(1))
+    });
+    // The last save's failure, with the form it was about. It goes with the
+    // next change: the sentence no longer describes what is on the page.
+    let failed = RwSignal::new(None::<((NotificationsDraft, PushPreferences), String)>);
+    Effect::new(move |_| {
+        let now = form.get();
+        if failed.with(|f| f.as_ref().is_some_and(|(then, _)| *then != now)) {
+            failed.set(None);
+        }
+    });
+    let problem = Signal::derive(move || failed.get().map(|(_, why)| why).unwrap_or_default());
+    let fill = move |d: NotificationsDraft| {
+        mqtt_host.set(d.mqtt_host);
+        mqtt_port.set(d.mqtt_port);
+        mqtt_username.set(d.mqtt_username);
+        mqtt_password.set(d.mqtt_password);
+        mqtt_discovery_prefix.set(d.mqtt_discovery_prefix);
+        mqtt_publish_enabled.set(d.mqtt_publish_enabled);
+        ntfy_saved_url.set(d.ntfy_base_url.clone());
+        ntfy_base_url.set(d.ntfy_base_url);
+        ntfy_topic.set(d.ntfy_topic);
+        ntfy_token.set(String::new());
+        ntfy_token_saved.set(d.ntfy_token);
+        ntfy_token_removing.set(false);
+        slack_webhook.set(d.slack_webhook);
+        web_push_enabled.set(d.web_push_enabled);
+        daily_outlook_enabled.set(d.daily_outlook_enabled);
+        daily_outlook_time.set(d.daily_outlook_time);
+    };
+    let on_discard = Callback::new(move |()| {
+        failed.set(None);
+        device.discard();
+        let Some(d) = saved.get_untracked() else {
+            return;
+        };
+        fill(d);
+        ntfy_url_left.set(false);
+        slack_url_left.set(false);
+        // A test's result described the values that are gone.
+        ntfy_edits.update(|n| *n += 1);
+        slack_edits.update(|n| *n += 1);
+    });
 
     #[cfg(feature = "hydrate")]
     {
         Effect::new(move |_| {
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_notifications().await {
+                let answer = fetch_notifications().await;
+                // The page may be gone by now, and reading a field of a page
+                // that is gone stops the whole app.
+                if saved.is_disposed() {
+                    return;
+                }
+                match answer {
                     Ok(d) => {
-                        mqtt_host.set(d.mqtt_host);
-                        mqtt_port.set(d.mqtt_port);
-                        mqtt_username.set(d.mqtt_username);
-                        mqtt_password.set(d.mqtt_password);
-                        mqtt_discovery_prefix.set(d.mqtt_discovery_prefix);
-                        mqtt_publish_enabled.set(d.mqtt_publish_enabled);
-                        ntfy_base_url.set(d.ntfy_base_url);
-                        ntfy_topic.set(d.ntfy_topic);
-                        slack_webhook.set(d.slack_webhook);
-                        web_push_enabled.set(d.web_push_enabled);
-                        daily_outlook_enabled.set(d.daily_outlook_enabled);
-                        daily_outlook_time.set(d.daily_outlook_time);
+                        fill(d);
+                        saved.set(Some(untrack(draft)));
                         channels_loaded.set(true);
                     }
                     Err(e) => {
@@ -60,52 +230,138 @@ pub fn SettingsNotifications() -> impl IntoView {
         });
     }
 
-    let on_save = move |_| {
-        if saving.get() {
+    #[cfg(feature = "hydrate")]
+    let toasts = crate::components::ui::use_toast();
+    let on_save = Callback::new(move |()| {
+        if saving.get_untracked() {
             return;
         }
-        saving.set(true);
-        result_msg.set(String::new());
-        let payload = NotificationsDraft {
-            mqtt_host: mqtt_host.get(),
-            mqtt_port: mqtt_port.get(),
-            mqtt_username: mqtt_username.get(),
-            mqtt_password: mqtt_password.get(),
-            mqtt_discovery_prefix: mqtt_discovery_prefix.get(),
-            mqtt_publish_enabled: mqtt_publish_enabled.get(),
-            ntfy_base_url: ntfy_base_url.get(),
-            ntfy_topic: ntfy_topic.get(),
-            slack_webhook: slack_webhook.get(),
-            web_push_enabled: web_push_enabled.get(),
-            daily_outlook_enabled: daily_outlook_enabled.get(),
-            daily_outlook_time: daily_outlook_time.get(),
-        };
+        failed.set(None);
+        let choices = untrack(|| device.unsaved().then(|| device.choices()));
+        let channels = untrack(|| channels_unsaved.get().then(draft));
+        let bad_address =
+            channels.is_some() && (ntfy_url_bad.get_untracked() || slack_url_bad.get_untracked());
+        if bad_address {
+            ntfy_url_left.set(true);
+            slack_url_left.set(true);
+        }
         #[cfg(feature = "hydrate")]
         {
+            saving.set(true);
+            // Without an address and a topic the whole ntfy entry goes.
+            let token_kept = channels.as_ref().is_some_and(|d| {
+                d.ntfy_token.is_some() && !d.ntfy_base_url.is_empty() && !d.ntfy_topic.is_empty()
+            });
+            let dropped = ntfy_moved.get_untracked() && ntfy_token_saved.get_untracked().is_some();
+            let saved_url = channels.as_ref().map(|d| d.ntfy_base_url.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                match save_notifications(payload).await {
-                    Ok(()) => {
-                        server_revision.update(|n| *n += 1);
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            crate::voice::SAVED_LIVE,
-                        );
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
+                // Each part that changed is saved, whatever becomes of the other.
+                let (device_saved, channels_saved) = futures::future::join(
+                    async {
+                        match choices {
+                            Some(c) => Some(super::pwa_notifications::save_device(c).await),
+                            None => None,
+                        }
+                    },
+                    async {
+                        match channels {
+                            Some(_) if bad_address => {
+                                Some(Err("Correct the address marked above.".to_string()))
+                            }
+                            Some(d) => Some(save_notifications(d).await),
+                            None => None,
+                        }
+                    },
+                )
+                .await;
+                // As above: nothing of a page that is gone may be read.
+                if saved.is_disposed() {
+                    return;
+                }
+                let device_saved = device_saved.map(|answer| answer.map(|p| device.stored(p)));
+                if let Some(Ok(())) = channels_saved {
+                    ntfy_token_dropped.set(dropped && !token_kept);
+                    ntfy_saved_url.set(saved_url.unwrap_or_default());
+                    ntfy_token.set(String::new());
+                    ntfy_token_saved.set(token_kept.then(|| SAVED_SECRET.to_string()));
+                    ntfy_token_removing.set(false);
+                    saved.set(Some(untrack(draft)));
+                    server_revision.update(|n| *n += 1);
+                }
+                match not_saved(device_saved, channels_saved) {
+                    Some(why) => failed.set(Some((form.get_untracked(), why))),
+                    None => toasts.success(crate::voice::SAVED_LIVE),
                 }
                 saving.set(false);
             });
         }
         #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = payload;
+        let _ = choices;
+    });
+
+    let on_if = |on: bool| if on { Channel::On } else { Channel::Off };
+    let web_push_state = Signal::derive(move || on_if(web_push_enabled.get()));
+    let outlook_state = Signal::derive(move || on_if(daily_outlook_enabled.get()));
+    let ntfy_state = Signal::derive(move || {
+        if ntfy_base_url.get().trim().is_empty() || ntfy_topic.get().trim().is_empty() {
+            Channel::NotSetUp
+        } else {
+            Channel::On
         }
-    };
+    });
+    let slack_state = Signal::derive(move || {
+        if slack_webhook.get().trim().is_empty() {
+            Channel::NotSetUp
+        } else {
+            Channel::On
+        }
+    });
+    let mqtt_state = Signal::derive(move || {
+        if mqtt_host.get().is_empty() {
+            Channel::NotSetUp
+        } else {
+            on_if(mqtt_publish_enabled.get())
+        }
+    });
+
+    let ntfy_blocked = Signal::derive(move || {
+        if ntfy_base_url.get().trim().is_empty() || ntfy_topic.get().trim().is_empty() {
+            Some("Enter a base URL and a topic to send a test.")
+        } else if ntfy_url_bad.get() {
+            Some("Correct the base URL to send a test.")
+        } else {
+            None
+        }
+    });
+    let slack_blocked = Signal::derive(move || {
+        if slack_webhook.get().trim().is_empty() {
+            Some("Enter a webhook URL to send a test.")
+        } else if slack_url_bad.get() {
+            Some("Correct the webhook URL to send a test.")
+        } else {
+            None
+        }
+    });
+    let ntfy_test = Callback::new(move |()| {
+        serde_json::json!({
+            "channel": "ntfy",
+            "ntfy": {
+                "base_url": ntfy_base_url.get_untracked().trim(),
+                "topic": ntfy_topic.get_untracked().trim(),
+                "auth_token": token_to_send(
+                    &ntfy_token.get_untracked(),
+                    ntfy_token_saved.get_untracked(),
+                    ntfy_token_removing.get_untracked() || ntfy_moved.get_untracked(),
+                ),
+            },
+        })
+    });
+    let slack_test = Callback::new(move |()| {
+        serde_json::json!({
+            "channel": "slack",
+            "slack": { "webhook_url": slack_webhook.get_untracked().trim() },
+        })
+    });
 
     view! {
         <div class="settings-page">
@@ -117,43 +373,159 @@ pub fn SettingsNotifications() -> impl IntoView {
                 </p>
             </header>
 
-            <super::pwa_notifications::PwaNotifications server_revision=server_revision/>
-            <details class="pwa-shared-channels">
-                <summary>"Server and shared channels"</summary>
-                <p class="settings-page__subtitle">"These settings apply to the whole LocalSky installation. Device choices above apply only to Web Push."</p>
-                <fieldset class="pwa-preferences__fields" disabled=move || !channels_loaded.get() || saving.get()>
-                <legend class="sr-only">"Shared channel settings"</legend>
-            <Panel title="Shared channel outlook".to_string() help_topic="notifications">
-                <Toggle
-                    checked=daily_outlook_enabled
-                    label="Daily outlook for ntfy and Slack".to_string()
-                    helptext="Optional. One summary per day; forecast changes stay in the app.".to_string()
-                />
-                <div class="grid settings-field-grid">
-                    <FormField
-                        label="Summary time".to_string()
-                        helptext="Uses the timezone in Settings > Location. Missed summaries are skipped.".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
-                        <input type="time" class="ui-input" aria-label="Summary time"
-                            prop:value=move || daily_outlook_time.get()
-                            disabled=move || !daily_outlook_enabled.get()
-                            on:input=move |ev| daily_outlook_time.set(event_target_value(&ev))
-                        />
-                    </FormField>
-                </div>
-                <p class="settings-page__subtitle">"Applies to ntfy and Slack. Each PWA device chooses its own outlook above."</p>
-            </Panel>
+            <super::pwa_notifications::PwaNotifications
+                server_revision=server_revision
+                form=device
+                unsaved=unsaved
+                saving=saving
+            />
 
-            <Panel title="Web Push".to_string() help_topic="notifications">
+            <header class="notify-shared__head">
+                <h2>"The whole installation"<HelpHint topic="notifications"/></h2>
+                <p class="settings-page__subtitle">"These channels serve everyone who uses this LocalSky. Your choices above apply only to this device."</p>
+            </header>
+            <fieldset class="notify-shared pwa-preferences__fields" disabled=move || !channels_loaded.get() || saving.get()>
+            <legend class="sr-only">"Shared channel settings"</legend>
+            <Panel title="Push to phones and browsers".to_string() badge=state_badge(channels_loaded, web_push_state)>
                 <Toggle
                     checked=web_push_enabled
                     label="Send push alerts".to_string()
-                    helptext="Enable or pause delivery to all PWA devices. Your server keys and device choices are kept.".to_string()
+                    helptext="Enable or pause delivery to every connected device. Your server keys and device choices are kept.".to_string()
                 />
             </Panel>
 
-            <Panel title="MQTT (HA discovery)".to_string() help_topic="notifications">
+            <Panel title="ntfy".to_string() badge=state_badge(channels_loaded, ntfy_state)>
+                <div class="grid settings-field-grid">
+                    <FormField
+                        label="Base URL".to_string()
+                        helptext="e.g. https://ntfy.sh, or your self-hosted instance.".to_string()
+                        error=Signal::derive(move || (ntfy_url_left.get() && ntfy_url_bad.get())
+                            .then(|| "Enter the full address, starting with http:// or https://.".to_string()))
+                    >
+                        <input
+                            type="url"
+                            class="ui-input"
+                            placeholder="https://ntfy.sh"
+                            prop:value=move || ntfy_base_url.get()
+                            on:input=move |ev| {
+                                ntfy_url_left.set(false);
+                                ntfy_base_url.set(event_target_value(&ev));
+                                ntfy_edits.update(|n| *n += 1);
+                            }
+                            on:blur=move |_| ntfy_url_left.set(true)
+                        />
+                    </FormField>
+                    <FormField
+                        label="Topic".to_string()
+                        helptext="Pick something unique; ntfy topics are public by default.".to_string()
+                        error=Signal::derive(|| None::<String>)
+                    >
+                        <input
+                            type="text"
+                            class="ui-input"
+                            name="ntfy-topic"
+                            autocomplete="off"
+                            prop:value=move || ntfy_topic.get()
+                            on:pointerdown=move |ev| topic_hand.used(&ev)
+                            on:keydown=move |ev| { if ev.key() != "Tab" { topic_hand.used(&ev) } }
+                            on:input=move |ev| {
+                                if let Some(v) = topic_hand.entered(&ev, &ntfy_topic.get_untracked()) {
+                                    ntfy_topic.set(v);
+                                    ntfy_edits.update(|n| *n += 1);
+                                }
+                            }
+                        />
+                    </FormField>
+                </div>
+                // A grid of its own: the rows of one grid share a height, and
+                // this field is taller while a token is saved.
+                <div class="grid settings-field-grid">
+                    <FormField
+                        label="Access token (optional)".to_string()
+                        helptext="Only if your ntfy server asks for one.".to_string()
+                        error=Signal::derive(|| None::<String>)
+                    >
+                        <SecretInput
+                            value=ntfy_token
+                            autocomplete="new-password"
+                            by_hand=true
+                            on_input=Callback::new(move |v: String| {
+                                ntfy_token.set(v);
+                                ntfy_edits.update(|n| *n += 1);
+                            })
+                        />
+                        <Show when=move || {
+                            (ntfy_token_saved.get().is_some() || ntfy_token_dropped.get())
+                                && ntfy_token.get().is_empty()
+                        }>
+                            <div class="notify-token">
+                                <p class="ui-form-field__helptext" aria-live="polite">
+                                    {move || if ntfy_token_saved.get().is_none() {
+                                        "The saved token was removed because the address changed. Enter it again for the new server."
+                                    } else if ntfy_moved.get() {
+                                        "The saved token is removed when you save, because the address changed. Enter it again for the new server."
+                                    } else if ntfy_token_removing.get() {
+                                        "The saved token is removed when you save."
+                                    } else {
+                                        "A token is saved. Type a new one to replace it."
+                                    }}
+                                </p>
+                                <Show when=move || ntfy_token_saved.get().is_some() && !ntfy_moved.get()>
+                                    <Button
+                                        variant="ghost"
+                                        on_click=Callback::new(move |_| {
+                                            ntfy_token_removing.update(|r| *r = !*r);
+                                            ntfy_edits.update(|n| *n += 1);
+                                        })
+                                    >
+                                        {move || if ntfy_token_removing.get() { "Keep token" } else { "Remove token" }}
+                                    </Button>
+                                </Show>
+                            </div>
+                        </Show>
+                    </FormField>
+                </div>
+                <NotificationTest
+                    channel="ntfy"
+                    app="ntfy"
+                    blocked=ntfy_blocked
+                    edits=ntfy_edits
+                    payload=ntfy_test
+                />
+            </Panel>
+
+            <Panel title="Slack".to_string() badge=state_badge(channels_loaded, slack_state)>
+                <div class="grid settings-field-grid">
+                    <FormField
+                        label="Incoming webhook URL".to_string()
+                        helptext="Generate from Slack > Apps > Incoming Webhooks. Leave blank to disable.".to_string()
+                        error=Signal::derive(move || (slack_url_left.get() && slack_url_bad.get())
+                            .then(|| "Paste the whole URL, starting with https://.".to_string()))
+                    >
+                        <input
+                            type="url"
+                            class="ui-input"
+                            placeholder="https://hooks.slack.com/services/..."
+                            prop:value=move || slack_webhook.get()
+                            on:input=move |ev| {
+                                slack_url_left.set(false);
+                                slack_webhook.set(event_target_value(&ev));
+                                slack_edits.update(|n| *n += 1);
+                            }
+                            on:blur=move |_| slack_url_left.set(true)
+                        />
+                    </FormField>
+                </div>
+                <NotificationTest
+                    channel="slack"
+                    app="Slack"
+                    blocked=slack_blocked
+                    edits=slack_edits
+                    payload=slack_test
+                />
+            </Panel>
+
+            <Panel title="Home Assistant over MQTT".to_string() badge=state_badge(channels_loaded, mqtt_state)>
                 <div class="grid settings-field-grid">
                     <FormField
                         label="Broker host".to_string()
@@ -196,8 +568,16 @@ pub fn SettingsNotifications() -> impl IntoView {
                         <input
                             type="text"
                             class="ui-input"
+                            name="mqtt-connect-as"
+                            autocomplete="off"
                             prop:value=move || mqtt_username.get()
-                            on:input=move |ev| mqtt_username.set(event_target_value(&ev))
+                            on:pointerdown=move |ev| broker_hand.used(&ev)
+                            on:keydown=move |ev| { if ev.key() != "Tab" { broker_hand.used(&ev) } }
+                            on:input=move |ev| {
+                                if let Some(v) = broker_hand.entered(&ev, &mqtt_username.get_untracked()) {
+                                    mqtt_username.set(v);
+                                }
+                            }
                         />
                     </FormField>
 
@@ -208,6 +588,9 @@ pub fn SettingsNotifications() -> impl IntoView {
                     >
                         <SecretInput
                             value=mqtt_password
+                            autocomplete="new-password"
+                            name="mqtt-connect-secret"
+                            by_hand=true
                             on_input=Callback::new(move |v: String| mqtt_password.set(v))
                         />
                     </FormField>
@@ -233,72 +616,36 @@ pub fn SettingsNotifications() -> impl IntoView {
                 />
             </Panel>
 
-            <Panel title="ntfy".to_string() help_topic="notifications">
+            <Panel title="Daily outlook for ntfy and Slack".to_string() badge=state_badge(channels_loaded, outlook_state)>
+                <Toggle
+                    checked=daily_outlook_enabled
+                    label="Daily outlook for ntfy and Slack".to_string()
+                    helptext="Optional. One summary per day; forecast changes stay in the app.".to_string()
+                />
                 <div class="grid settings-field-grid">
                     <FormField
-                        label="Base URL".to_string()
-                        helptext="e.g. https://ntfy.sh, or your self-hosted instance.".to_string()
+                        label="Summary time".to_string()
+                        helptext="Uses the timezone in Settings > Location. Missed summaries are skipped.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
-                        <input
-                            type="url"
-                            class="ui-input"
-                            placeholder="https://ntfy.sh"
-                            prop:value=move || ntfy_base_url.get()
-                            on:input=move |ev| ntfy_base_url.set(event_target_value(&ev))
-                        />
-                    </FormField>
-                    <FormField
-                        label="Topic".to_string()
-                        helptext="Pick something unique; ntfy topics are public by default.".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
-                        <input
-                            type="text"
-                            class="ui-input"
-                            prop:value=move || ntfy_topic.get()
-                            on:input=move |ev| ntfy_topic.set(event_target_value(&ev))
+                        <input type="time" class="ui-input" aria-label="Summary time"
+                            prop:value=move || daily_outlook_time.get()
+                            disabled=move || !daily_outlook_enabled.get()
+                            on:input=move |ev| daily_outlook_time.set(event_target_value(&ev))
                         />
                     </FormField>
                 </div>
+                <p class="settings-page__subtitle">"Each connected device chooses its own outlook under This device."</p>
             </Panel>
-
-            <Panel title="Slack".to_string() help_topic="notifications">
-                <div class="grid settings-field-grid">
-                    <FormField
-                        label="Incoming webhook URL".to_string()
-                        helptext="Generate from Slack > Apps > Incoming Webhooks. Leave blank to disable.".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
-                        <input
-                            type="url"
-                            class="ui-input"
-                            placeholder="https://hooks.slack.com/services/..."
-                            prop:value=move || slack_webhook.get()
-                            on:input=move |ev| slack_webhook.set(event_target_value(&ev))
-                        />
-                    </FormField>
-                </div>
-            </Panel>
-
-            <div class="settings-actions">
-                <Button
-                    variant="primary"
-                    disabled=Signal::derive(move || saving.get() || !channels_loaded.get())
-                    on_click=Callback::new(on_save)
-                >
-                    {move || if saving.get() { "Saving…" } else { "Save changes" }}
-                </Button>
-            </div>
-
             </fieldset>
+            // A load that failed shows here; what stopped a save, in the bar.
             <SettingsResult result_msg=result_msg result_ok=result_ok/>
-            </details>
+            <SaveBar visible=unsaved saving=saving edits=edits problem=problem on_save=on_save on_discard=on_discard/>
         </div>
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct NotificationsDraft {
     mqtt_host: String,
@@ -309,6 +656,8 @@ struct NotificationsDraft {
     mqtt_publish_enabled: bool,
     ntfy_base_url: String,
     ntfy_topic: String,
+    /// The placeholder for a stored token, a typed one, or none.
+    ntfy_token: Option<String>,
     slack_webhook: String,
     web_push_enabled: bool,
     daily_outlook_enabled: bool,
@@ -343,6 +692,7 @@ async fn fetch_notifications() -> Result<NotificationsDraft, String> {
             .unwrap_or(true),
         ntfy_base_url: get_str(&ntfy, "base_url").to_string(),
         ntfy_topic: get_str(&ntfy, "topic").to_string(),
+        ntfy_token: Some(get_str(&ntfy, "auth_token").to_string()).filter(|t| !t.is_empty()),
         slack_webhook: get_str(&slack, "webhook_url").to_string(),
         web_push_enabled: n
             .get("web_push_enabled")
@@ -377,6 +727,17 @@ async fn save_notifications(d: NotificationsDraft) -> Result<(), String> {
         return Err("Choose a valid summary time.".into());
     }
     let mut cfg = crate::components::config_client::get_config().await?;
+    // The placeholder stands for whatever token the server holds now. If the
+    // address was changed in another window since this page loaded, that token
+    // belongs to the other address.
+    let stored_url = cfg
+        .pointer("/notifications/ntfy/base_url")
+        .and_then(|url| url.as_str())
+        .unwrap_or_default();
+    if d.ntfy_token.as_deref() == Some(SAVED_SECRET) && !same_address(stored_url, &d.ntfy_base_url)
+    {
+        return Err("The ntfy settings were changed in another window. Reload this page, then make your change again.".into());
+    }
 
     let mqtt = if d.mqtt_host.is_empty() {
         serde_json::Value::Null
@@ -398,7 +759,7 @@ async fn save_notifications(d: NotificationsDraft) -> Result<(), String> {
         serde_json::json!({
             "base_url": d.ntfy_base_url,
             "topic": d.ntfy_topic,
-            "auth_token": cfg.pointer("/notifications/ntfy/auth_token").cloned().unwrap_or(serde_json::Value::Null),
+            "auth_token": d.ntfy_token,
         })
     };
 
@@ -423,4 +784,33 @@ async fn save_notifications(d: NotificationsDraft) -> Result<(), String> {
     crate::components::config_client::put_config(&cfg)
         .await
         .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_saved;
+
+    #[test]
+    fn the_bar_names_the_part_that_failed_and_why() {
+        let failed = |why: &str| Some(Err(why.to_string()));
+        assert_eq!(not_saved(None, None), None);
+        assert_eq!(not_saved(Some(Ok(())), Some(Ok(()))), None);
+        assert_eq!(not_saved(None, Some(Ok(()))), None);
+        assert_eq!(
+            not_saved(Some(Ok(())), failed("Not saved: the broker port is 0")).as_deref(),
+            Some("This device's choices were saved. The shared channels were not: the broker port is 0.")
+        );
+        assert_eq!(
+            not_saved(failed("Storage is unavailable."), Some(Ok(()))).as_deref(),
+            Some("The shared channels were saved. This device's choices were not: Storage is unavailable.")
+        );
+        assert_eq!(
+            not_saved(None, failed("Correct the address marked above.")).as_deref(),
+            Some("The shared channels were not saved: Correct the address marked above.")
+        );
+        assert_eq!(
+            not_saved(failed("One"), failed("Two")).as_deref(),
+            Some("This device's choices were not saved: One. The shared channels were not saved: Two.")
+        );
+    }
 }

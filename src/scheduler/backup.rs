@@ -126,8 +126,10 @@ async fn run_once(
             let conn = db.blocking_lock();
             let _ = std::fs::remove_file(&tmp);
             conn.execute("VACUUM INTO ?1", rusqlite::params![tmp])
-                .map_err(|e| e.to_string())
-                .map(|_| ())
+                .map_err(|e| e.to_string())?;
+            drop(conn);
+            crate::persistence::upstream_cache::clear_backup_copy(&tmp);
+            Ok(())
         })
         .await
         .map_err(|e| format!("join: {e}"))??;
@@ -229,5 +231,57 @@ async fn prune(dir: &Path, keep: usize) {
         if let Err(e) = tokio::fs::remove_file(&path).await {
             tracing::warn!(path = %path.display(), error = %e, "scheduled backup prune: could not remove old bundle");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_scheduled_bundle_holds_the_history_and_no_kept_answer() {
+        use std::io::Read;
+
+        let dir = std::env::temp_dir().join(format!(
+            "localsky-sched-backup-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("irrigation.db");
+        let mut conn = Connection::open(&db_path).unwrap();
+        crate::persistence::run_migrations(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO upstream_cache VALUES ('wind', 'a viewed area', 1, 'answer');
+             INSERT INTO runs(zone_slug, start_epoch) VALUES ('fixture_yard', 123);",
+        )
+        .unwrap();
+
+        let bundle = run_once(
+            &FileConfigStore::new(dir.join("localsky.toml")),
+            Some(&Arc::new(Mutex::new(conn))),
+            &db_path.to_string_lossy(),
+            &dir.join("backups"),
+            1,
+        )
+        .await
+        .unwrap();
+
+        let gz = flate2::read::GzDecoder::new(std::fs::File::open(bundle).unwrap());
+        let mut db_bytes = Vec::new();
+        for entry in tar::Archive::new(gz).entries().unwrap() {
+            let mut entry = entry.unwrap();
+            if entry.path().unwrap().to_string_lossy() == "irrigation.db" {
+                entry.read_to_end(&mut db_bytes).unwrap();
+            }
+        }
+        let holds = |text: &str| {
+            db_bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        };
+        assert!(holds("fixture_yard"), "the history is in the bundle");
+        assert!(!holds("a viewed area"), "the cache is not");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

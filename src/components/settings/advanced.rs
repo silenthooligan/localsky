@@ -282,7 +282,7 @@ pub fn SettingsAdvanced() -> impl IntoView {
                     "Download your configuration and history. Restoring replaces existing data and requires a restart. Instance identity and push keys are not included."
                 </p>
                 <div class="settings-form-actions" style="justify-content:flex-start; gap: var(--space-2)">
-                    <crate::components::ui::Button variant="primary" size="sm"  class="setup-footer__btn setup-footer__btn--primary" href="/api/v1/backup" download=true>
+                    <crate::components::ui::Button variant="secondary" size="sm"  class="setup-footer__btn" href="/api/v1/backup" download=true>
                         "Download backup"
                     </crate::components::ui::Button>
                     <crate::components::ui::Button variant="secondary" size="sm"

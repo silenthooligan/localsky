@@ -609,7 +609,7 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
 
                 <div class="settings-add-btn">
                 <Button
-                    variant="primary"
+                    variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string())
                     on_click=Callback::new(move |_| {
                         // Toggle: open the (blank) add form, or close what's
                         // open. The seeding Effect blanks the draft on ?add=1, so
@@ -1851,8 +1851,9 @@ pub fn ZoneForm(
 
             // Everything below is fine-tuning with a sensible default; a
             // beginner can add a working zone with just the fields above.
-            <details class="zone-form-advanced">
-                <summary class="zone-form-advanced__summary">"Advanced options"</summary>
+            <section class="zone-form__advanced" aria-labelledby="zone-form-advanced-title">
+                <h3 id="zone-form-advanced-title">"Advanced"</h3>
+                <p>"The defaults work for most zones. Change these once you have measured the sprinklers, or when a soil probe is in the ground."</p>
 
                 <FormField
                     label="Internal id (slug)".to_string()
@@ -1974,7 +1975,7 @@ pub fn ZoneForm(
                     }
                 />
             </FormField>
-            </details>
+            </section>
 
             <div class="settings-form-actions">
                 <Button variant="secondary" disabled=saving on_click=Callback::new(move |_| {
@@ -3133,7 +3134,7 @@ fn ZoneCard(
                 }.into_any())
                 actions=Box::new(move || view! {
                     <Button
-                        variant="primary"
+                        variant="secondary"
                         aria_label="Run this zone for 30 seconds to confirm water comes out".to_string()
                         disabled=Signal::derive(move || testing.get())
                         on_click=Callback::new(on_test)

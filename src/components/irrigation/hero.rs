@@ -436,7 +436,7 @@ fn DecisionExplainer(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let has_trace = move || snap.get().decision_trace.is_some();
 
     // Reactive explanation content (re-renders on each snapshot). Pulled out so
-    // it can live inside the stable <details> shell.
+    // it can live inside the stable Disclosure.
     let explanation = move || {
         let s = snap.get();
         let Some(trace) = s.decision_trace.clone() else {
@@ -477,17 +477,16 @@ fn DecisionExplainer(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         .into_any()
     };
 
-    // Stable shell: the <details> and the nested Advisor mount ONCE. When there
+    // Stable shell: the Disclosure and the nested Advisor mount ONCE. When there
     // is no trace yet, the whole expander is hidden via a reactive display style
     // (an attribute toggle, not a remount), preserving the original "render
     // nothing until a decision exists" behaviour without churning the advisor.
     view! {
-        <details
+        <div
             class="decision-explainer"
             style=move || if has_trace() { "" } else { "display:none" }
         >
-            <summary class="decision-explainer__summary"><span>"System checks & calculations"</span><crate::components::ui::Icon name="chevron-down" size=20/></summary>
-            <div class="decision-explainer__body">
+            <crate::components::ui::Disclosure label="System checks & calculations">
                 {explanation}
                 <HeroStats snap/>
                 <SkipBreakdown snap/>
@@ -500,8 +499,8 @@ fn DecisionExplainer(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 <AdvisorExplanation
                     verdict=Signal::derive(move || snap.get().skip_check.verdict.clone())
                 />
-            </div>
-        </details>
+            </crate::components::ui::Disclosure>
+        </div>
     }
 }
 

@@ -175,6 +175,30 @@ async fn preferences_response(
     }
 }
 
+#[derive(Deserialize)]
+struct UnsubscribeBody {
+    endpoint: String,
+}
+
+async fn unsubscribe(
+    State(state): State<PushState>,
+    Json(body): Json<UnsubscribeBody>,
+) -> impl IntoResponse {
+    let Some(conn) = state.history_conn else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "history db not configured" })),
+        );
+    };
+    match store::delete_endpoint(conn, body.endpoint).await {
+        Ok(n) => (StatusCode::OK, Json(json!({ "ok": true, "removed": n }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,29 +286,5 @@ mod tests {
             value.get("endpoint").is_none(),
             "preferences responses must not list subscriptions"
         );
-    }
-}
-
-#[derive(Deserialize)]
-struct UnsubscribeBody {
-    endpoint: String,
-}
-
-async fn unsubscribe(
-    State(state): State<PushState>,
-    Json(body): Json<UnsubscribeBody>,
-) -> impl IntoResponse {
-    let Some(conn) = state.history_conn else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "history db not configured" })),
-        );
-    };
-    match store::delete_endpoint(conn, body.endpoint).await {
-        Ok(n) => (StatusCode::OK, Json(json!({ "ok": true, "removed": n }))),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
     }
 }

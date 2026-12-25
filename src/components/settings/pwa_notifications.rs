@@ -1,7 +1,56 @@
-use crate::components::settings_ui::StatusHero;
+use crate::components::settings_ui::{BadgeTone, SettingsBadge};
 use crate::components::ui::{Button, Panel, Toggle};
 use crate::notification_preferences::{EventKind, PushPreferences};
 use leptos::prelude::*;
+
+/// This device's choices, as they stand and as they were loaded or last saved.
+/// The page holds them, so its one save bar covers them.
+#[derive(Clone, Copy)]
+pub struct DeviceForm {
+    prefs: RwSignal<PushPreferences>,
+    /// None until they have loaded, and while this device is not connected.
+    saved: RwSignal<Option<PushPreferences>>,
+}
+
+impl DeviceForm {
+    pub fn empty() -> Self {
+        Self {
+            prefs: RwSignal::new(PushPreferences::default()),
+            saved: RwSignal::new(None),
+        }
+    }
+
+    pub fn choices(self) -> PushPreferences {
+        self.prefs.get()
+    }
+
+    pub fn unsaved(self) -> bool {
+        self.saved
+            .get()
+            .is_some_and(|saved| saved != self.prefs.get())
+    }
+
+    /// The choices as the server holds them.
+    pub fn stored(self, prefs: PushPreferences) {
+        self.prefs.set(prefs.clone());
+        self.saved.set(Some(prefs));
+    }
+
+    pub fn discard(self) {
+        if let Some(saved) = self.saved.get_untracked() {
+            self.prefs.set(saved);
+        }
+    }
+}
+
+/// Save this device's choices; the answer is what the server then holds.
+#[cfg(feature = "hydrate")]
+pub async fn save_device(choices: PushPreferences) -> Result<PushPreferences, String> {
+    choices.validate()?;
+    crate::push_client::preferences(Some(&choices))
+        .await?
+        .ok_or_else(|| "Reconnect this device, then save again.".to_string())
+}
 
 #[component]
 fn PreferenceSwitch(
@@ -20,20 +69,28 @@ fn PreferenceSwitch(
 }
 
 #[component]
-pub fn PwaNotifications(server_revision: RwSignal<u32>) -> impl IntoView {
+pub fn PwaNotifications(
+    server_revision: RwSignal<u32>,
+    /// Saved and discarded by the page.
+    form: DeviceForm,
+    /// The page has unsaved changes: its Save is then the filled button, and
+    /// Connect steps back.
+    #[prop(into)]
+    unsaved: Signal<bool>,
+    #[prop(into)] saving: Signal<bool>,
+) -> impl IntoView {
     #[cfg(not(feature = "hydrate"))]
     let _ = server_revision;
-    let prefs = RwSignal::new(PushPreferences::default());
-    let loaded = RwSignal::new(false);
+    let prefs = form.prefs;
+    let loaded = Signal::derive(move || form.saved.with(Option::is_some));
     let subscribed = RwSignal::new(false);
     let available = RwSignal::new(false);
     let server_ready = RwSignal::new(false);
     let server_enabled = RwSignal::new(false);
     let timezone = RwSignal::new(String::new());
     let state = RwSignal::new("Checking this device…".to_string());
-    let busy = RwSignal::new(false);
-    let dirty = RwSignal::new(false);
-    let message = RwSignal::new(String::new());
+    let connecting = RwSignal::new(false);
+    let busy = Signal::derive(move || connecting.get() || saving.get());
     let error = RwSignal::new(String::new());
     let retry = RwSignal::new(0u32);
 
@@ -56,7 +113,7 @@ pub fn PwaNotifications(server_revision: RwSignal<u32>) -> impl IntoView {
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         let _ = retry.get();
-        loaded.set(false);
+        form.saved.set(None);
         available.set(false);
         error.set(String::new());
         leptos::task::spawn_local(async move {
@@ -85,10 +142,8 @@ pub fn PwaNotifications(server_revision: RwSignal<u32>) -> impl IntoView {
             }
             match crate::push_client::preferences(None).await {
                 Ok(Some(p)) => {
-                    prefs.set(p);
                     subscribed.set(true);
-                    loaded.set(true);
-                    dirty.set(false);
+                    form.stored(p);
                     state.set("Connected".into());
                 }
                 Ok(None) => {
@@ -104,130 +159,118 @@ pub fn PwaNotifications(server_revision: RwSignal<u32>) -> impl IntoView {
     });
 
     let connect = move |_| {
-        busy.set(true);
+        connecting.set(true);
         error.set(String::new());
-        message.set(String::new());
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
             match crate::push_client::subscribe().await {
                 Ok(()) => retry.update(|n| *n += 1),
                 Err(e) => error.set(e),
             }
-            busy.set(false);
+            connecting.set(false);
         });
         #[cfg(not(feature = "hydrate"))]
-        busy.set(false);
+        connecting.set(false);
     };
     let disconnect = move |_| {
-        busy.set(true);
+        connecting.set(true);
         error.set(String::new());
-        message.set(String::new());
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
             match crate::push_client::unsubscribe().await {
                 Ok(()) => {
                     subscribed.set(false);
-                    loaded.set(false);
+                    form.saved.set(None);
                     retry.update(|n| *n += 1);
                 }
                 Err(e) => error.set(e),
             }
-            busy.set(false);
+            connecting.set(false);
         });
         #[cfg(not(feature = "hydrate"))]
-        busy.set(false);
+        connecting.set(false);
     };
-    let save = move |_| {
-        let next = prefs.get_untracked();
-        if let Err(e) = next.validate() {
-            error.set(e.into());
-            return;
-        }
-        busy.set(true);
-        error.set(String::new());
-        message.set(String::new());
-        #[cfg(feature = "hydrate")]
-        leptos::task::spawn_local(async move {
-            match crate::push_client::preferences(Some(&next)).await {
-                Ok(Some(saved)) => {
-                    prefs.set(saved);
-                    dirty.set(false);
-                    message.set("Saved for this device.".into());
-                }
-                Ok(None) => error.set("Reconnect this device before saving.".into()),
-                Err(e) => error.set(e),
+    // One word, once it is known. The sentence in the panel says the rest.
+    let badge = (move || {
+        let (word, tone) = if !loaded.get() {
+            if !available.get() {
+                return None;
             }
-            busy.set(false);
-        });
-        #[cfg(not(feature = "hydrate"))]
-        busy.set(false);
-    };
+            ("Not connected", BadgeTone::Muted)
+        } else if !server_ready.get() {
+            ("Setup needed", BadgeTone::Warm)
+        } else if !server_enabled.get() {
+            ("Server delivery off", BadgeTone::Muted)
+        } else if !prefs.get().enabled {
+            ("Paused", BadgeTone::Muted)
+        } else {
+            ("Connected", BadgeTone::Good)
+        };
+        Some(view! { <SettingsBadge label=word.to_string() tone=tone/> })
+    })
+    .into_any();
 
     view! {
         <section class="pwa-preferences" aria-label="This device's notifications">
-            <StatusHero icon="bell" title="This device"
-                ok=Signal::derive(move || loaded.get() && prefs.get().enabled && server_ready.get() && server_enabled.get())
-                chip=Signal::derive(move || if !loaded.get() { state.get() } else if !server_ready.get() { "Setup needed".into() } else if !server_enabled.get() { "Server delivery off".into() } else if !prefs.get().enabled { "Paused".into() } else { "Connected".into() })
-                meaning=Signal::derive(move || if !loaded.get() { "Connect this phone or browser to choose its alerts.".to_string() } else { "Your choices apply to this device, even with LocalSky closed.".to_string() })
-            />
-            <div class="pwa-preferences__connection">
+            <Panel title="This device".to_string() badge=badge>
+                <p class="pwa-preferences__state">{move || if loaded.get() { "Your choices apply to this device, even with LocalSky closed.".to_string() } else { state.get() }}</p>
                 <Show when=move || available.get() && !loaded.get()>
-                    <Button disabled=Signal::derive(move || busy.get() || !server_ready.get() || !server_enabled.get()) on_click=Callback::new(connect)>"Connect this device"</Button>
+                    <p class="settings-page__subtitle">"Connect this phone or browser to choose its alerts."</p>
                 </Show>
-                <Show when=move || subscribed.get()>
-                    <Button variant="secondary" disabled=Signal::derive(move || busy.get()) on_click=Callback::new(disconnect)>"Disconnect"</Button>
+                <div class="pwa-preferences__connection">
+                    <Show when=move || available.get() && !loaded.get()>
+                        <Button variant=Signal::derive(move || if unsaved.get() { "secondary" } else { "primary" }.to_string()) disabled=Signal::derive(move || busy.get() || !server_ready.get() || !server_enabled.get()) on_click=Callback::new(connect)>"Connect this device"</Button>
+                    </Show>
+                    <Show when=move || subscribed.get()>
+                        <Button variant="secondary" disabled=busy on_click=Callback::new(disconnect)>"Disconnect"</Button>
+                    </Show>
+                    <Button variant="ghost" disabled=Signal::derive(move || busy.get() || form.unsaved()) on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Check again"</Button>
+                </div>
+                <Show when=move || !server_ready.get() && !timezone.get().is_empty()>
+                    <p class="pwa-preferences__note">"Web Push needs a server key. Enable Web Push in "<a href=crate::base::url("/setup")>"Setup"</a>" to create it."</p>
                 </Show>
-                <Button variant="ghost" disabled=Signal::derive(move || busy.get() || dirty.get()) on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Check again"</Button>
-            </div>
-            <Show when=move || !server_ready.get() && !timezone.get().is_empty()>
-                <p class="pwa-preferences__note">"Web Push needs a server key. Enable Web Push in "<a href=crate::base::url("/setup")>"Setup"</a>" to create it."</p>
-            </Show>
-            <Show when=move || server_ready.get() && !server_enabled.get()>
-                <p class="pwa-preferences__note">"Server delivery is off. Turn on Send push alerts under Server and shared channels below."</p>
-            </Show>
+                <Show when=move || server_ready.get() && !server_enabled.get()>
+                    <p class="pwa-preferences__note">"Server delivery is off. Turn on Send push alerts under Push to phones and browsers below."</p>
+                </Show>
+            </Panel>
             <Show when=move || loaded.get()>
                 <fieldset class="pwa-preferences__fields" disabled=move || busy.get()>
                     <legend class="sr-only">"Device preferences"</legend>
                     <Panel title="Delivery".to_string()>
                         <PreferenceSwitch value=Signal::derive(move || prefs.get().enabled) label="Notifications on this device" help="Pause all alerts here without changing your other devices."
-                            on_change=Callback::new(move |v| { prefs.update(|p| p.enabled = v); dirty.set(true); })/>
+                            on_change=Callback::new(move |v| { prefs.update(|p| p.enabled = v); })/>
                         <PreferenceSwitch value=Signal::derive(move || prefs.get().quiet_hours.enabled) label="Quiet hours" help="Skip routine alerts during these hours. They will not arrive later."
-                            on_change=Callback::new(move |v| { prefs.update(|p| p.quiet_hours.enabled = v); dirty.set(true); })/>
+                            on_change=Callback::new(move |v| { prefs.update(|p| p.quiet_hours.enabled = v); })/>
                         <div class="pwa-preferences__times">
                             <label>"From"<input class="ui-input" type="time" aria-label="Quiet hours start" disabled=move || !prefs.get().quiet_hours.enabled
-                                prop:value=move || prefs.get().quiet_hours.start on:input=move |ev| { prefs.update(|p| p.quiet_hours.start = event_target_value(&ev)); dirty.set(true); }/></label>
+                                prop:value=move || prefs.get().quiet_hours.start on:input=move |ev| { prefs.update(|p| p.quiet_hours.start = event_target_value(&ev)); }/></label>
                             <label>"Until"<input class="ui-input" type="time" aria-label="Quiet hours end" disabled=move || !prefs.get().quiet_hours.enabled
-                                prop:value=move || prefs.get().quiet_hours.end on:input=move |ev| { prefs.update(|p| p.quiet_hours.end = event_target_value(&ev)); dirty.set(true); }/></label>
+                                prop:value=move || prefs.get().quiet_hours.end on:input=move |ev| { prefs.update(|p| p.quiet_hours.end = event_target_value(&ev)); }/></label>
                         </div>
                         <p class="settings-page__subtitle">{move || format!("Times use the LocalSky location timezone ({}).", timezone.get())}</p>
                         <PreferenceSwitch value=Signal::derive(move || prefs.get().quiet_hours.allow_urgent) label="Urgent alerts during quiet hours" help="Let enabled urgent equipment alerts through. Pausing this device still silences everything."
-                            on_change=Callback::new(move |v| { prefs.update(|p| p.quiet_hours.allow_urgent = v); dirty.set(true); })/>
+                            on_change=Callback::new(move |v| { prefs.update(|p| p.quiet_hours.allow_urgent = v); })/>
                     </Panel>
                     { ["Irrigation", "Equipment and sensors", "Weather", "Updates"].into_iter().map(move |group| view! {
                         <Panel title=group.to_string()>
                             {(group == "Weather").then(|| view! { <p class="pwa-preferences__note">"Optional alerts from fresh station measurements. These are not official weather warnings."</p> })}
                             {EventKind::ALL.into_iter().filter(move |kind| kind.group() == group).map(move |kind| view! {
                                 <PreferenceSwitch value=Signal::derive(move || prefs.get().events.contains(&kind)) label=kind.label() help=kind.trigger()
-                                    on_change=Callback::new(move |v| { prefs.update(|p| { if v { p.events.insert(kind); } else { p.events.remove(&kind); } }); dirty.set(true); })/>
+                                    on_change=Callback::new(move |v| { prefs.update(|p| { if v { p.events.insert(kind); } else { p.events.remove(&kind); } }); })/>
                             }).collect_view()}
                             {(group == "Weather").then(|| view! {
-                                <details class="pwa-preferences__details"><summary>"When weather alerts repeat"</summary>
-                                    <p>"An alert fires when a measured condition crosses its threshold. It must clear before another alert, with at least an hour between alerts of the same kind. Existing conditions at first setup establish a baseline; nearby lightning can alert immediately."</p>
-                                </details>
+                                <h3 class="pwa-preferences__subhead">"When weather alerts repeat"</h3>
+                                <p class="pwa-preferences__note">"An alert fires when a measured condition crosses its threshold. It must clear before another alert, with at least an hour between alerts of the same kind. Existing conditions at first setup establish a baseline; nearby lightning can alert immediately."</p>
                             })}
                         </Panel>
                     }).collect_view() }
                     <Panel title="Daily outlook".to_string()>
                         <PreferenceSwitch value=Signal::derive(move || prefs.get().daily_outlook.enabled) label="Daily watering outlook on this device" help="One optional summary per day. Forecast updates stay in the app."
-                            on_change=Callback::new(move |v| { prefs.update(|p| p.daily_outlook.enabled = v); dirty.set(true); })/>
+                            on_change=Callback::new(move |v| { prefs.update(|p| p.daily_outlook.enabled = v); })/>
                         <label class="pwa-preferences__summary-time">"Delivery time"<input class="ui-input" type="time" aria-label="Device outlook time" disabled=move || !prefs.get().daily_outlook.enabled
-                            prop:value=move || prefs.get().daily_outlook.time on:input=move |ev| { prefs.update(|p| p.daily_outlook.time = event_target_value(&ev)); dirty.set(true); }/></label>
+                            prop:value=move || prefs.get().daily_outlook.time on:input=move |ev| { prefs.update(|p| p.daily_outlook.time = event_target_value(&ev)); }/></label>
                         <p class="settings-page__subtitle">"Choose a time outside quiet hours. Missed outlooks are skipped."</p>
                     </Panel>
-                    <div class="settings-actions">
-                        <Button disabled=Signal::derive(move || busy.get() || !dirty.get()) on_click=Callback::new(save)>{move || if busy.get() { "Saving…" } else { "Save device settings" }}</Button>
-                        <span role="status">{move || if dirty.get() { "Unsaved changes".to_string() } else { message.get() }}</span>
-                    </div>
                     <p class="settings-page__subtitle">"Offline devices do not receive a backlog. Your browser controls notification sound and delivery."</p>
                 </fieldset>
             </Show>

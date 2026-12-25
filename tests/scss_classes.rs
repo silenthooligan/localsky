@@ -15,9 +15,6 @@ use std::path::{Path, PathBuf};
 /// A class starting with one of these counts as referenced.
 const DYNAMIC_PREFIXES: &[&str] = &[
     "btn--",
-    "cloud-hero__rollup--",
-    "cloud-hero__trust--",
-    "cloud-row__keytier--",
     "cloud-word--",
     "daily-card-rainchar--",
     "entity-badge--",

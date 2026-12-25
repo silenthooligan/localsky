@@ -49,6 +49,7 @@ codes! {
     Dns => ("LS_NET_DNS", "source hostname did not resolve", "Check name resolution inside the LocalSky container; inspect the reported resolver error kind/code."),
     BlockedTarget => ("LS_NET_TARGET_BLOCKED", "source address is not a permitted device endpoint", "Use a normal LAN or public address; loopback, link-local, metadata and multicast targets are rejected."),
     ClientBuild => ("LS_NET_CLIENT_INIT", "HTTP client initialization failed", "Check the LocalSky runtime TLS trust configuration."),
+    ExtraCaCerts => ("LS_CONFIG_EXTRA_CA", "extra certificate authorities file cannot be used", "Check that LOCALSKY_EXTRA_CA_CERTS names a readable, mounted PEM file with certificates only, then restart LocalSky. The system's trusted roots stay in use."),
     BodyTooLarge => ("LS_DATA_SIZE_LIMIT", "response exceeded the permitted byte limit", "Check the API response size and the reported limit; the response was not ingested."),
     HaEntityState => ("LS_HA_ENTITY_STATE", "HA response was not the requested state", "Check the mapped entity endpoint and HA/proxy routing; no partial readings were published."),
     HaNoMappings => ("LS_HA_NO_MAPPINGS", "no mapped entities are available for HA recovery", "Configure weather or soil entity mappings and inspect the bulk API failure in HA logs."),

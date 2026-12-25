@@ -11,7 +11,6 @@
 .setup-shell {
   width: 100%; min-width: 0; max-width: 960px; padding: 0; margin: 0 auto;
   overflow-wrap: anywhere;
-  > .panel { border-top: 3px solid var(--accent); }
   .panel { min-width: 0; }
   .panel__header { align-items: flex-start; margin-bottom: 0; }
   .panel__title { flex: 1; margin: 0; min-width: 0; font-size: 1.05rem; white-space: normal; line-height: 1.4; }
@@ -76,15 +75,7 @@
 .setup-step__title { line-height: 1.4; text-wrap: balance; }
 .setup-step__body { max-width: 70ch; }
 .setup-shell .setup-step__hint { opacity: 1; color: var(--text-dim); }
-.setup-reference {
-  margin: var(--space-4) 0; border: 1px solid var(--elev-border);
-  border-radius: var(--radius-md); background: var(--elev-2);
-  > summary {
-    padding: var(--space-4); min-height: 44px; color: var(--text-bright);
-    cursor: pointer; font-weight: 600; line-height: 1.5;
-  }
-  > .panel { margin: 0; border: 0; box-shadow: none; background: transparent; }
-}
+.setup-reference { margin: var(--space-4) 0; }
 .setup-hero { text-align: left; padding: 0 0 var(--space-3); }
 .setup-hero__title { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.18; max-width: 24ch; text-wrap: balance; }
 .setup-hero__sub { margin: 0; max-width: none; text-wrap: pretty; }
@@ -93,32 +84,24 @@
   gap: var(--space-4); margin: var(--space-5) 0;
   > section {
     min-width: 0; padding: var(--space-4); border: 1px solid var(--elev-border);
-    border-top: 3px solid var(--accent); border-radius: var(--radius-md); background: var(--elev-2);
+    border-radius: var(--radius-md); background: var(--elev-2);
     display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3);
-    &:nth-child(2) { border-top-color: var(--chart-rain); }
     h3, p { margin: 0; }
     h3 { font-size: var(--text-body); color: var(--text-bright); }
     .btn { margin-top: auto; }
   }
 }
-.setup-entry-fresh { padding: 0 var(--space-4) var(--space-4); }
 .setup-pillars { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .setup-pillar {
-  border-top: 3px solid var(--accent); background: var(--elev-2);
+  background: var(--elev-2);
   span { color: var(--text-dim); }
-  &:nth-child(2) { border-top-color: var(--chart-rain); }
-  &:nth-child(3) { border-top-color: var(--chart-soil); }
 }
-.setup-needs { border-left: 3px solid var(--chart-rain); }
 .setup-license { color: var(--text-dim); font-size: var(--text-meta); line-height: 1.6; }
 .setup-sources-block.entity-stripe {
-  // The decorative stripe previously painted over the first letters.
   padding: var(--space-4); border: 1px solid var(--elev-border);
-  border-radius: var(--radius-md); background: var(--elev-2); overflow: visible;
-  &::before { border-radius: var(--radius-sm); }
-  .cloud-weather.settings-prominent-section {
-    margin-bottom: 0; padding: 0; border: 0; box-shadow: none; background: transparent;
-  }
+  border-radius: var(--radius-md); background: var(--elev-2);
+  // The step is a box already: the lists in it are not boxes too.
+  .cloud-weather .panel { padding: 0; border: 0; box-shadow: none; background: none; backdrop-filter: none; }
 }
 .setup-shell .setup-footer {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: start;

@@ -347,7 +347,8 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
         <section class="rulelab-conditions">
             <div class="rulelab-conditions__head">
                 <h2 class="rulelab__section-title">"Your watering rules"</h2>
-                <Button variant="primary" disabled=Signal::derive(move || busy.get() || loading.get() || config.get().is_null() || editing.get().is_some())
+                <Button variant=Signal::derive(move || if editing.get().is_some() { "secondary" } else { "primary" }.to_string())
+                    disabled=Signal::derive(move || busy.get() || loading.get() || config.get().is_null() || editing.get().is_some())
                     on_click=Callback::new(move |_| editing.set(Some(usize::MAX)))>"+ New rule"</Button>
             </div>
             <p class="sensors-section__hint">
@@ -363,8 +364,8 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
             </Show>
             <Show when=move || !loading.get() && !config.get().is_null()><ul class="cond-list">{rules_view}</ul></Show>
 
-            <details class="rule-templates">
-                <summary class="rule-templates__summary">"Example rules"</summary>
+            <section class="rule-templates" aria-labelledby="rule-templates-title">
+                <h3 id="rule-templates-title" class="rule-templates__title">"Example rules"</h3>
                 <div class="rule-templates__grid">
                     {RULE_TEMPLATES.iter().map(|t| {
                         let tpl = *t;
@@ -385,12 +386,12 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                                     <span class="rule-template__name">{t.name}</span>
                                     <span class="rule-template__desc">{t.desc}</span>
                                 </div>
-                                <Button variant="primary" disabled=Signal::derive(move || busy.get() || loading.get() || config.get().is_null() || editing.get().is_some()) on_click=Callback::new(add)>"Add"</Button>
+                                <Button variant="secondary" disabled=Signal::derive(move || busy.get() || loading.get() || config.get().is_null() || editing.get().is_some()) on_click=Callback::new(add)>"Add"</Button>
                             </div>
                         }
                     }).collect_view()}
                 </div>
-            </details>
+            </section>
 
             {move || editing.get().map(|idx| {
                 let existing = if idx == usize::MAX {

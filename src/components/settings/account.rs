@@ -334,7 +334,7 @@ pub fn SettingsAccount() -> impl IntoView {
                         prop:value=move || token_name.get()
                         on:input=move |ev| token_name.set(event_target_value(&ev))
                     />
-                    <Button variant="primary" on_click=Callback::new(on_create_token)>"Create token"</Button>
+                    <Button variant="secondary" on_click=Callback::new(on_create_token)>"Create token"</Button>
                 </div>
 
                 <ul class="token-list">

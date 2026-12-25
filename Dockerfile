@@ -75,12 +75,22 @@ COPY docs ./docs
 # fmt + clippy + the ssr test suite + the hydrate/wasm check, all against the
 # same cache mounts the release build uses, so the whole gate runs warm. One
 # RUN so a failure stops the build with that step's output.
+#
+# The `touch` comes first for a reason. Every pull request and `main` compile
+# in this one target mount, and cargo decides from file times whether its
+# build output is current. Unchanged sources come out of the layer cache with
+# the file times of the day that layer was built, so after another branch
+# compiled here, cargo would take that branch's library as current for this
+# tree: a gate could then fail for correct code, or pass without testing its
+# own. With new file times the crate is always rebuilt from the tree in front
+# of it. Dependencies stay cached.
 FROM src AS gate
 COPY tests ./tests
 COPY README.md ./
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target,sharing=locked \
-    cargo fmt --check \
+    find /build -path /build/target -prune -o -type f -exec touch {} + \
+    && cargo fmt --check \
     && cargo clippy --no-default-features --features ssr --all-targets -- -D warnings \
     && INSTA_UPDATE=no cargo test --no-default-features --features ssr --tests \
     && cargo check --no-default-features --features hydrate --target wasm32-unknown-unknown \
@@ -121,9 +131,18 @@ ENV GIT_SHA=${GIT_SHA}
 # panic here) and the survivor shipped an image whose HTML named a file
 # it did not contain (hydration never happened in the candidate's e2e).
 # Locked pauses the second writer until the first RUN releases the mount.
+#
+# The `touch` is here for the same reason as in the gate stage. This target
+# mount keeps the output of earlier builds, and the sources can come out of
+# the layer cache with file times older than that output: a pull request's
+# gate may have built this very layer before the previous commit was
+# compiled. cargo would then keep the previous commit's browser bundle and
+# ship it beside the new server. The server half is rebuilt on every commit
+# anyway (it reads GIT_SHA), so the cost is one compile of the browser bundle.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target,sharing=locked \
     rm -rf target/site \
+    && find /build -path /build/target -prune -o -type f -exec touch {} + \
     && cargo leptos build --release \
     && mkdir -p /build/out \
     && cp target/release/localsky /build/out/localsky \

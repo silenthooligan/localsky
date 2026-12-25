@@ -149,6 +149,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "push_preferences",
         sql: include_str!("migrations/M0026_push_preferences.sql"),
     },
+    Migration {
+        version: "M0027",
+        name: "upstream_cache",
+        sql: include_str!("migrations/M0027_upstream_cache.sql"),
+    },
 ];
 
 #[derive(Debug, Error)]
@@ -333,6 +338,7 @@ mod tests {
                 "M0024".to_string(),
                 "M0025".to_string(),
                 "M0026".to_string(),
+                "M0027".to_string(),
             ]
         );
     }

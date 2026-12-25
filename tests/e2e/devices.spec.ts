@@ -1,0 +1,366 @@
+import AxeBuilder from "@axe-core/playwright";
+import { test, expect, Page } from "@playwright/test";
+
+// Settings, Devices: three views chosen with one control. The demo's own
+// answers are used where they can be, with two gauges added whose rain total
+// has a reset time, and every write is kept here.
+test.use({ serviceWorkers: "block", contextOptions: { reducedMotion: "reduce" } });
+// The page keeps reading while a test ends, and an answer cut off then is no fault.
+// Only what comes after the last check is covered; an error before it still fails.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
+
+const rain = (more: object) => ({ field: "rain_today_in", json_path: null, zone_slug: null, scale: 1, offset: 0, ...more });
+const GAUGES = [
+  { id: "paddock", kind: "mqtt", enabled: true, priority: 80, config: { broker_host: "192.0.2.10", broker_port: 1883, subscriptions: [
+    { topic: "paddock/temperature", field: "air_temp_f", json_path: null, zone_slug: null, scale: 1, offset: 0 },
+    { topic: "paddock/rain", ...rain({ resets_at: "09:00" }) },
+  ] } },
+  { id: "shed", kind: "rest_poll", enabled: true, priority: 70, config: { url: "http://192.0.2.11/now", method: "GET", fields: [rain({ json_path: "rain" })] } },
+];
+const NAMES: Record<string, string> = { paddock: "Paddock gauge", shed: "Shed gauge" };
+
+async function fixture(page: Page, more: any[] = []) {
+  let stored: any;
+  let catalog: any;
+  const writes: any[] = [];
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1/", "/api/");
+    const own = async () => (await route.fetch()).json();
+    // The server's config with the gauges, until something is saved.
+    const config = async () => {
+      if (!stored) {
+        const seed = await (await route.fetch({ url: new URL("/api/config", request.url()).href })).json();
+        seed.sources.push(...structuredClone([...GAUGES, ...more]));
+        stored ??= seed;
+      }
+      return stored;
+    };
+    if (path === "/api/config" && request.method() === "PUT") {
+      stored = request.postDataJSON();
+      writes.push(stored);
+      return route.fulfill({ json: { saved: 1, restart_required: false, restart_reasons: [] } });
+    }
+    if (!["GET", "HEAD"].includes(request.method())) return route.fulfill({ status: 409, json: { error: "Unexpected fixture write" } });
+    if (path === "/api/config") return route.fulfill({ json: await config() });
+    if (path === "/api/devices") {
+      const gauges = GAUGES.map((g) => ({ id: `source:${g.id}`, source_id: g.id, source_kind: g.kind, name: NAMES[g.id],
+        model: g.kind === "mqtt" ? "MQTT" : "REST API", kind: g.kind === "mqtt" ? "virtual" : "weather_cloud", origin: "native",
+        online: null, enabled: true, children: [{ id: `source:${g.id}:rain_today_in`, label: "Rain today", type: "sensor", role: "rain" }] }));
+      return route.fulfill({ json: [...await own(), ...gauges] });
+    }
+    if (path === "/api/config/source_catalog") {
+      catalog = await own();
+      // As the server says it: whether a service has an entry, and whether that is on.
+      const { sources } = await config();
+      for (const service of catalog.cloud_sources) {
+        const entries = sources.filter((s: any) => s.kind === service.kind);
+        service.configured_present = entries.length > 0;
+        service.already_configured = entries.some((s: any) => s.enabled);
+      }
+      return route.fulfill({ json: catalog });
+    }
+    if (path === "/api/health") {
+      const health = await own();
+      const now = Math.floor(Date.now() / 1000);
+      return route.fulfill({ json: { ...health, sources: [
+        ...(health.sources ?? []).map((s: any) => ({ ...s, last_seen_epoch: now - 130 })),
+        ...GAUGES.map((g) => ({ id: g.id, kind: g.kind, enabled: true, last_seen_epoch: now - 250, stale_for_s: 250, status: "watching" })),
+      ] } });
+    }
+    return route.continue();
+  });
+  return { writes, errors, catalog: () => catalog };
+}
+
+async function open(page: Page, path: string) {
+  await page.goto(path, { waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+  await page.evaluate(() => document.fonts.ready);
+}
+// The same promise as `readable` in stable-ux.spec.ts: it fits, and it can be read.
+async function readable(page: Page) {
+  await page.evaluate(async () => {
+    await Promise.all(document.getAnimations()
+      .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+      .map((a) => a.finished.catch(() => {})));
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), "horizontal overflow").toBe(false);
+  const axe = await new AxeBuilder({ page }).include("#main-content").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+  expect(axe.violations.filter((v) => ["serious", "critical"].includes(v.impact ?? ""))).toEqual([]);
+}
+// The page's own column, without what the app pins to the window.
+async function shot(page: Page, name: string) {
+  const style = await page.addStyleTag({ content: "html::before, html::after, .mobile-app-bar, .mobile-tab-bar, .sidebar, .beta-fb { display: none !important }" });
+  await page.locator(".settings-shell__detail").screenshot({ path: test.info().outputPath(`${name}.png`) });
+  await style.evaluate((e) => (e as Element).remove());
+}
+const theme = (page: Page, value: string) => page.addInitScript((t) => localStorage.setItem("theme", t), value);
+
+const DEVICES = "/settings?section=devices";
+const view = (page: Page, name: string) => page.getByRole("radiogroup", { name: "Devices view" }).getByRole("radio", { name, exact: true });
+const row = (page: Page, name: string) => page.locator(".device-row").filter({ has: page.getByText(name, { exact: true }) });
+const provider = (page: Page, name: string | RegExp) => page.locator(".cloud-row").filter({ has: page.locator(".cloud-row__title", { hasText: name }) });
+const filled = (page: Page) => page.locator("#main-content .btn--primary:visible, #main-content .ui-empty__cta:visible");
+
+for (const width of [1440, 390]) {
+  test.describe(`Devices at ${width}px`, () => {
+    test.beforeEach(async ({ page }) => { await page.setViewportSize({ width, height: 900 }); });
+
+    test("the control changes the view, the address carries it and old addresses land on it", async ({ page }) => {
+      test.setTimeout(60_000);
+      const f = await fixture(page);
+      await open(page, DEVICES);
+      await expect(view(page, "Your devices")).toHaveAttribute("aria-checked", "true");
+      // One line, also on a phone.
+      const tops = await page.getByRole("radiogroup", { name: "Devices view" }).getByRole("radio")
+        .evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().top)));
+      expect(new Set(tops).size).toBe(1);
+      await view(page, "Weather services").click();
+      await expect(page).toHaveURL(/section=devices&view=services$/);
+      await expect(page.locator(".cloud-row").first()).toBeVisible();
+      await expect(page.locator(".device-row")).toHaveCount(0);
+      // By keyboard too: the choice moves and keeps the focus.
+      await view(page, "Weather services").focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(page).toHaveURL(/section=devices&view=priority$/);
+      await expect(view(page, "Reading priority")).toBeFocused();
+      await expect(page.getByLabel("Forecast provider")).toBeVisible();
+      await page.goBack();
+      await expect(view(page, "Weather services")).toHaveAttribute("aria-checked", "true");
+      for (const [path, name] of [
+        ["/settings/sources", "Your devices"], ["/settings/controllers", "Your devices"], ["/settings/devices", "Your devices"],
+        ["/settings/data-sources", "Reading priority"], ["/settings?section=data-sources", "Reading priority"],
+        ["/settings/devices?view=services", "Weather services"], ["/settings/devices?view=priority", "Reading priority"],
+      ]) {
+        await open(page, path);
+        await expect(view(page, name), path).toHaveAttribute("aria-checked", "true");
+      }
+      expect(f.errors).toEqual([]);
+    });
+
+    test("your devices: each row has its switch and Edit, and one button is filled", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, DEVICES);
+      await expect(row(page, "Shed gauge")).toBeVisible();
+      const rows = page.locator(".device-row");
+      const count = await rows.count();
+      expect(count).toBeGreaterThanOrEqual(5); // two stations, two gauges, one controller
+      for (let i = 0; i < count; i++) {
+        await expect(rows.nth(i).getByRole("switch")).toBeVisible();
+        await expect(rows.nth(i).getByRole("button", { name: /^Edit/ })).toBeVisible();
+      }
+      await expect(filled(page)).toHaveText(["Add a device"]);
+      // The word for its state, and how old its last report is.
+      await expect(row(page, "Tempest").locator(".device-row__status")).toHaveText(/^\w+ · 2 min ago$/);
+      // Every sensor is named: no "+N more".
+      await expect(row(page, "Tempest")).toContainText("Lightning distance");
+      await expect(page.getByText(/^\+\d+ more$/)).toHaveCount(0);
+      // The three ways to add one, and Escape goes back to the button.
+      const add = page.getByRole("button", { name: "Add a device", exact: true });
+      await add.click();
+      const sheet = page.getByRole("dialog", { name: "Add a device" });
+      for (const name of [/^Weather source/, /^Controller/, /^Scan the network/]) await expect(sheet.getByRole("button", { name })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(add).toBeFocused();
+      // The editor opens from the row and Cancel comes back to the list.
+      await row(page, "Tempest").getByRole("button", { name: /^Edit/ }).click();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(row(page, "Tempest")).toBeVisible();
+      await row(page, "Tempest").getByRole("switch").click();
+      await expect.poll(() => f.writes.length).toBe(1);
+      expect(f.writes[0].sources.find((s: any) => s.id === "tempest").enabled).toBe(false);
+      await readable(page);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("weather services: every provider is a row, none of it folded away", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, `${DEVICES}&view=services`);
+      await expect(page.locator(".cloud-row").first()).toBeVisible();
+      const known = f.catalog().cloud_sources.length;
+      expect(known).toBeGreaterThan(8);
+      await expect(page.locator(".cloud-row:visible")).toHaveCount(known);
+      await expect(page.getByText(/Show \d+ more/)).toHaveCount(0);
+      expect(await page.locator("#main-content details:not(.help-hint)").count(), "nothing is inside a closed section").toBe(0);
+      await expect(filled(page)).toHaveCount(0);
+      await expect(page.locator(".cloud-group > .cloud-group__title")).toHaveText(["Set up", "Free in your region", "Needs a key", "Other regions"]);
+      const key = provider(page, "Pirate Weather").getByRole("button", { name: /^Add key/ });
+      await key.click();
+      const sheet = page.getByRole("dialog", { name: "Pirate Weather" });
+      await expect(sheet.getByRole("link", { name: /Get a key/ })).toBeVisible();
+      await expect(sheet.getByRole("button", { name: "Save key and turn on", exact: true })).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(sheet).not.toBeVisible();
+      await expect(key).toBeFocused();
+      await key.click();
+      await sheet.locator("input").fill("fixture-key");
+      await sheet.getByRole("button", { name: "Save key and turn on", exact: true }).click();
+      await expect.poll(() => f.writes.length).toBe(1);
+      expect(f.writes[0].sources.find((s: any) => s.kind === "pirate_weather")).toMatchObject({ enabled: true, config: { api_key: "fixture-key" } });
+      await expect(sheet).not.toBeVisible();
+      // The closed sheet is still in the page, without the key.
+      await expect(page.locator(".cloud-key input")).toHaveValue("");
+      // A free one is one switch.
+      await provider(page, "MRMS").getByRole("switch").click();
+      await expect.poll(() => f.writes.length).toBe(2);
+      expect(f.writes[1].sources.find((s: any) => s.kind === "noaa_mrms").enabled).toBe(true);
+      // The form says why its button is off.
+      const models = page.getByRole("region", { name: "Extra forecast models" });
+      await expect(models.getByRole("button", { name: "Add model" })).toBeDisabled();
+      await expect(models.getByText("Enter a short name to add a model.")).toBeVisible();
+      await readable(page);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("links that name the reading order or the rain services open that view", async ({ page }) => {
+      test.setTimeout(60_000);
+      const f = await fixture(page);
+      // A wind reading with its source, which the Wind panel's link sits beside.
+      await page.route(/\/api\/(v1\/)?irrigation\/(snapshot|stream)$/, async (route) => {
+        const url = new URL("/api/irrigation/snapshot", route.request().url()).href;
+        const snap = await (await route.fetch({ url, headers: { accept: "application/json" } })).json();
+        snap.current_weather = { ...snap.current_weather, wind_mph: { value: 4.6, source_id: "nws",
+          observed_epoch: snap.last_refresh_epoch, max_age_s: 2100, measured: true, selection_reason: "Preferred source" } };
+        return route.request().url().endsWith("stream")
+          ? route.fulfill({ contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n` })
+          : route.fulfill({ json: snap });
+      });
+      const wind = page.locator("details.wind-evidence");
+      const search = page.getByRole("searchbox", { name: "Find a setting" });
+      for (const [path, link, before, key, name] of [
+        ["/", page.getByRole("link", { name: /^Temperature via/ }), null, "priority", "Reading priority"],
+        ["/", wind.getByRole("link", { name: "Change wind sources" }), () => wind.locator("summary").click(), "priority", "Reading priority"],
+        ["/irrigation", page.getByRole("link", { name: /^Configure rain sources/ }), null, "services", "Weather services"],
+        ["/settings", page.getByRole("link", { name: /^Source priority/ }), () => search.fill("source priority"), "priority", "Reading priority"],
+      ] as const) {
+        await open(page, path);
+        await before?.();
+        await expect.soft(link).toHaveAttribute("href", `/settings?section=devices&view=${key}`);
+        await link.click();
+        await expect(page).toHaveURL(new RegExp(`/settings\\?section=devices&view=${key}$`));
+        await expect(view(page, name), `${path} to ${name}`).toHaveAttribute("aria-checked", "true");
+      }
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a saved reading order survives a switch on Your devices", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, DEVICES);
+      await expect(row(page, "Shed gauge")).toBeVisible();
+      await view(page, "Reading priority").click();
+      await page.getByRole("button", { name: /^Move .* down, position 1 of/ }).first().click();
+      await expect.poll(() => f.writes.length).toBe(1);
+      const order = f.writes[0].field_source_chains;
+      expect(Object.keys(order).length).toBeGreaterThan(0);
+      // The change of view reads the stored config again, and the switch saves on top of it.
+      const read = page.waitForResponse((r) => /\/api\/(v1\/)?config$/.test(new URL(r.url()).pathname) && r.request().method() === "GET");
+      await view(page, "Your devices").click();
+      await read;
+      await row(page, "Tempest").getByRole("switch").click();
+      await expect.poll(() => f.writes.length).toBe(2);
+      expect(f.writes[1].sources.find((s: any) => s.id === "tempest").enabled).toBe(false);
+      expect(f.writes[1].field_source_chains).toEqual(order);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("the Weather services link opens that view at its top", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, DEVICES);
+      const link = page.locator(".device-list__services").getByRole("button", { name: "Weather services", exact: true });
+      await link.evaluate((e) => e.scrollIntoView({ block: "center" }));
+      const control = page.getByRole("radiogroup", { name: "Devices view" });
+      if (width === 390) await expect(control).not.toBeInViewport();
+      await link.click();
+      await expect(page.locator(".cloud-row").first()).toBeVisible();
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a service with a stored key that is switched off does not ask for one", async ({ page }) => {
+      const f = await fixture(page, [{ id: "pirate_weather", kind: "pirate_weather", enabled: false, priority: 40, config: { api_key: "***redacted***" } }]);
+      await open(page, `${DEVICES}&view=services`);
+      const group = (title: string) => page.locator(".cloud-group").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+      const pirate = group("Set up").locator('[data-provider="pirate_weather"]');
+      await expect(pirate.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+      await expect(pirate.locator(".cloud-row__state")).toHaveText("Off");
+      await expect(group("Needs a key").locator(".cloud-row").first()).toBeVisible();
+      await expect(group("Needs a key").locator('[data-provider="pirate_weather"]')).toHaveCount(0);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a rain gauge shows when its total resets, and Change lands on the field", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, DEVICES);
+      await expect(row(page, "Paddock gauge").getByText(/^Rain total resets at (09:00|9:00 AM)$/)).toBeVisible();
+      await expect(row(page, "Shed gauge").getByText("Rain total resets at midnight", { exact: true })).toBeVisible();
+      // The Tempest counts rain by the minute, so the setting does not apply.
+      await expect(row(page, "Tempest")).toBeVisible();
+      await expect(row(page, "Tempest").getByText(/Rain total resets/)).toHaveCount(0);
+      await row(page, "Shed gauge").getByRole("button", { name: /^Change/ }).click();
+      await expect(page.getByRole("combobox", { name: "Resets at", exact: true })).toBeFocused();
+      await expect(page.getByRole("combobox", { name: "Resets at", exact: true })).toHaveValue("midnight");
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await row(page, "Paddock gauge").getByRole("button", { name: /^Change/ }).click();
+      const time = page.getByRole("textbox", { name: "Reset time", exact: true });
+      await expect(time).toBeFocused();
+      await expect(time).toHaveValue("09:00");
+      await expect(page.getByRole("heading", { name: "Daily rain total", exact: true })).toBeVisible();
+      await readable(page);
+      await shot(page, `editor-${width}-dark`);
+      // Nothing in the form is inside a closed section. With a change, Save is
+      // in the window beside the field, and Discard puts the stored time back.
+      await expect(page.locator(".source-editor details:not(.help-hint)")).toHaveCount(0);
+      const bar = page.getByRole("region", { name: "Unsaved changes" });
+      await expect(bar).toHaveCount(0);
+      await expect(filled(page)).toHaveCount(0);
+      await time.fill("08:30");
+      await expect(bar).toBeInViewport({ ratio: 1 });
+      await expect(filled(page)).toHaveText(["Save changes"]);
+      await page.screenshot({ path: test.info().outputPath(`editor-save-${width}-dark.png`) });
+      await bar.getByRole("button", { name: "Discard", exact: true }).click();
+      await expect(bar).toHaveCount(0);
+      await expect(time).toHaveValue("09:00");
+      expect(f.writes).toHaveLength(0);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("reading priority says how it works once", async ({ page }) => {
+      const f = await fixture(page);
+      await open(page, `${DEVICES}&view=priority`);
+      await expect(page.locator(".data-source-chain").first()).toBeVisible();
+      await expect(page.getByText(/if it goes quiet the next takes over/)).toHaveCount(1);
+      await expect(filled(page)).toHaveText(["Save changes"]);
+      // An order changes with the arrows, and goes back.
+      await page.getByRole("button", { name: /^Move .* down, position 1 of/ }).first().click();
+      await expect.poll(() => f.writes.length).toBe(1);
+      await readable(page);
+      expect(f.errors).toEqual([]);
+    });
+
+    for (const mode of width === 1440 ? ["dark", "light"] : ["dark"]) test(`pictures of the three views in ${mode}`, async ({ page }) => {
+      test.setTimeout(60_000);
+      await theme(page, mode);
+      await fixture(page);
+      for (const [name, settled] of [["devices", ".device-row"], ["services", ".cloud-row"], ["priority", ".data-source-chain"]]) {
+        await open(page, `${DEVICES}&view=${name}`);
+        await expect(page.locator(settled).first()).toBeVisible();
+        await readable(page);
+        await shot(page, `${name}-${width}-${mode}`);
+      }
+    });
+  });
+}
+
+test("with no device yet, the page offers the one thing to do", async ({ page }) => {
+  await fixture(page);
+  await page.route(/\/api\/(v1\/)?devices$/, (route) => route.fulfill({ json: [] }));
+  await open(page, DEVICES);
+  await expect(filled(page)).toHaveText(["Add a device"]);
+  await filled(page).click();
+  await expect(page.getByRole("dialog", { name: "Add a device" })).toBeVisible();
+  await expect(page).toHaveURL(/section=devices$/);
+});

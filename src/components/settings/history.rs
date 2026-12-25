@@ -148,10 +148,7 @@ pub fn SettingsHistory() -> impl IntoView {
                             <input class="ui-input" type="number" min="0" max="4294967295" step="1" required
                                 prop:value=move || run_days.get() on:input=move |ev| run_days.set(event_target_value(&ev))/>
                         </FormField>
-                        <details class="retention-details">
-                            <summary>"When does cleanup happen?"</summary>
-                            <p>"Sensor cleanup runs hourly as readings arrive; watering cleanup runs daily. Changes need no restart. Deleted records cannot be recovered without a backup."</p>
-                        </details>
+                        <p class="settings-page__subtitle">"Sensor cleanup runs hourly as readings arrive; watering cleanup runs daily. Changes need no restart. Deleted records cannot be recovered without a backup."</p>
                         <a href="/api/v1/backup" download>"Download a backup"</a>
                     </Panel>
                     <div class="settings-actions">

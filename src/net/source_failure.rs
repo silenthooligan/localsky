@@ -40,8 +40,18 @@ pub fn from_reqwest(error: &reqwest::Error, operation: &'static str) -> SourceFa
         SourceFailure::new(code, operation)
     };
     append_causes(&mut failure, error);
+    // Only here, not in `from_tls`: the variable reaches the HTTP clients,
+    // not the MQTT and WebSocket connections that share those causes.
+    for cause in &mut failure.causes {
+        if cause.tls_reason == Some("unknown_issuer") {
+            cause.next_step = UNKNOWN_ISSUER_NEXT_STEP;
+        }
+    }
     failure
 }
+
+/// What to do about a server certificate no trusted root signs.
+const UNKNOWN_ISSUER_NEXT_STEP: &str = "If you run your own certificate authority, mount its root certificate and set LOCALSKY_EXTRA_CA_CERTS. Otherwise check that the server sends its full certificate chain. Keep certificate verification enabled.";
 
 pub(crate) fn append_causes(
     failure: &mut SourceFailure,

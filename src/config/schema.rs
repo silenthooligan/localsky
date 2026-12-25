@@ -1379,6 +1379,10 @@ pub struct HaPassthroughConfig {
     /// Additive to field_map.
     #[serde(default)]
     pub soil_zone_map: BTreeMap<String, String>,
+    /// When the entity mapped to rain today resets its daily total, "HH:MM"
+    /// on the deployment's clock. Absent means midnight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rain_resets_at: Option<String>,
 }
 
 /// MQTT sensor subscription. Each topic maps to a (WeatherField, optional
@@ -1428,6 +1432,11 @@ pub struct MqttSubscription {
     pub scale: f64,
     #[serde(default)]
     pub offset: f64,
+    /// When this gauge resets its daily total, "HH:MM" on the deployment's
+    /// clock. Only for a mapping to rain today. Absent means midnight; at any
+    /// other time LocalSky rebuilds the calendar-day total from the gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
 }
 
 fn default_scale() -> f64 {
@@ -1470,6 +1479,11 @@ pub struct HttpWebhookField {
     pub scale: f64,
     #[serde(default)]
     pub offset: f64,
+    /// When this gauge resets its daily total, "HH:MM" on the deployment's
+    /// clock. Only for a mapping to rain today. Absent means midnight; at any
+    /// other time LocalSky rebuilds the calendar-day total from the gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
 }
 
 /// Generic outbound REST poller. Fetches a JSON HTTP API on an interval and maps
@@ -2446,7 +2460,7 @@ impl Default for Notifications {
 }
 
 /// Routine forecasts are opt-in; watering and equipment alerts are independent.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(JsonSchema))]
 #[serde(default)]
 pub struct DailyOutlook {
@@ -2465,18 +2479,7 @@ impl Default for DailyOutlook {
 
 impl DailyOutlook {
     pub fn minute_of_day(&self) -> Option<u32> {
-        let bytes = self.time.as_bytes();
-        if bytes.len() != 5
-            || bytes[2] != b':'
-            || ![bytes[0], bytes[1], bytes[3], bytes[4]]
-                .iter()
-                .all(u8::is_ascii_digit)
-        {
-            return None;
-        }
-        let hour = u32::from(bytes[0] - b'0') * 10 + u32::from(bytes[1] - b'0');
-        let minute = u32::from(bytes[3] - b'0') * 10 + u32::from(bytes[4] - b'0');
-        (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+        crate::timefmt::hhmm_minute(&self.time)
     }
 
     /// No late catch-up after downtime, and no spill into another local date.

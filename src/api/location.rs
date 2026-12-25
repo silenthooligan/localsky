@@ -55,10 +55,8 @@ async fn elevation(
         "https://api.open-meteo.com/v1/elevation?latitude={}&longitude={}",
         q.lat, q.lon
     );
-    let client = reqwest::Client::new();
-    let res = client
+    let res = crate::net::client(std::time::Duration::from_secs(8))
         .get(&url)
-        .timeout(std::time::Duration::from_secs(8))
         .send()
         .await;
     match res {

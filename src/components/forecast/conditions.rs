@@ -337,14 +337,13 @@ pub fn ConditionCards(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
                                             .collect::<Vec<_>>()}
                                     </dl>
                                     {(!c.details.is_empty()).then(|| view! {
-                                        <details class="condition-card__details">
-                                            <summary>"Forecast details"</summary>
+                                        <crate::components::ui::Disclosure label="Forecast details" class="condition-card__details">
                                             <dl class="condition-card__rows">
                                                 {c.details.into_iter().map(|(k, v)| view! {
                                                     <div class="kv"><dt class="k">{k}</dt><dd class="v">{v}</dd></div>
                                                 }).collect::<Vec<_>>()}
                                             </dl>
-                                        </details>
+                                        </crate::components::ui::Disclosure>
                                     })}
                                 </article>
                             }

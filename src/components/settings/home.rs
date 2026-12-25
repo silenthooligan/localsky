@@ -14,10 +14,10 @@ use leptos_router::hooks::{use_location, use_navigate};
 
 use super::help::SettingsHelp;
 use super::{
-    SettingsAccount, SettingsAdvanced, SettingsDataSources, SettingsDevices, SettingsEngine,
-    SettingsHistory, SettingsHomeAssistant, SettingsLlm, SettingsLocation, SettingsNotifications,
-    SettingsRadar, SettingsRestrictions, SettingsSchedules, SettingsSensors, SettingsSkipRules,
-    SettingsTheme, SettingsUnits, SettingsZones,
+    SettingsAccount, SettingsAdvanced, SettingsDevices, SettingsEngine, SettingsHistory,
+    SettingsHomeAssistant, SettingsLlm, SettingsLocation, SettingsNotifications, SettingsRadar,
+    SettingsRestrictions, SettingsSchedules, SettingsSensors, SettingsSkipRules, SettingsTheme,
+    SettingsUnits, SettingsZones,
 };
 use crate::components::ui::Icon;
 
@@ -53,10 +53,8 @@ pub(super) const GROUPS: &[SectionGroup] = &[
                 icon: "controllers",
                 entity: None,
             },
-            // "Data sources" is no longer its own rail door: the per-field source
-            // picker is folded into the Devices hub (design #4), so there is one
-            // home for it. The /settings/data-sources route + ?section=data-sources
-            // still resolve (redirect / shell pane) for any stale deep-link.
+            // "Data sources" is a view of Devices (Reading priority), so it has no
+            // rail door; ?section=data-sources still lands there.
             SectionLink {
                 key: "zones",
                 label: "Zones",
@@ -149,7 +147,7 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "radar",
                 label: "Radar",
-                helptext: "Imagery providers + default map layers",
+                helptext: "Layers at start and radar sources",
                 icon: "sources",
                 entity: None,
             },
@@ -190,7 +188,6 @@ pub(super) const GROUPS: &[SectionGroup] = &[
 fn section_key(s: &str) -> Option<&'static str> {
     const KEYS: &[&str] = &[
         "devices",
-        "data-sources",
         "sensors",
         "home-assistant",
         "zones",
@@ -209,6 +206,8 @@ fn section_key(s: &str) -> Option<&'static str> {
         "advanced",
         "history",
     ];
+    // The old Data sources section is a view of Devices, which reads the address.
+    let s = if s == "data-sources" { "devices" } else { s };
     KEYS.iter().copied().find(|&k| k == s)
 }
 
@@ -227,6 +226,14 @@ pub fn SettingsHome() -> impl IntoView {
             .split('&')
             .find_map(|kv| kv.strip_prefix("section=").map(str::to_string))
             .and_then(|v| section_key(&v))
+    });
+    // What the open section is drawn for: its key and, for every section but
+    // Devices, the rest of the address. Devices keeps a view in the address and
+    // follows it by itself, so changing the view must not build it anew.
+    let pane = Memo::new(move |_| {
+        let key = selected.get();
+        let rest = (key != Some("devices")).then(|| loc.search.get());
+        (key, rest)
     });
     let nav_go = use_navigate();
     let go: Callback<&'static str> = Callback::new(move |key: &'static str| {
@@ -323,7 +330,7 @@ pub fn SettingsHome() -> impl IntoView {
                     </p>
                 </div>
 
-                {move || match selected.get() {
+                {move || match pane.get().0 {
                     None => view! { <SettingsOverview go=go/> }.into_any(),
                     Some(key) => view! {
                         <div class="settings-shell__pane">
@@ -645,7 +652,6 @@ fn soil_fault_rows(health: &serde_json::Value) -> Vec<(String, String)> {
 fn section_view(key: &str) -> leptos::prelude::AnyView {
     match key {
         "devices" => view! { <SettingsDevices/> }.into_any(),
-        "data-sources" => view! { <SettingsDataSources/> }.into_any(),
         "sensors" => view! { <SettingsSensors/> }.into_any(),
         "home-assistant" => view! { <SettingsHomeAssistant/> }.into_any(),
         "help" => view! { <SettingsHelp/> }.into_any(),

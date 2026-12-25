@@ -13,7 +13,16 @@ curl -i http://localhost:8090/api/v1/info
 
 Use `GET /api/v1/health` for health detail; anonymous responses are reduced. `?strict=1` returns 503 when overall status is not healthy. Supply a bearer token for privileged diagnostics.
 
-For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID. The diagnostics endpoint collects health, recent logs, redacted configuration, and decision context. Review the bundle for personal addresses and identifiers before sharing it.
+For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID.
+
+## Report a problem
+
+**Feedback**, the last row of every page, opens a GitHub issue with your words and the version, build, page, window size and browser already filled in. Nothing is sent until you submit the issue on GitHub. Two more things are there if you want them:
+
+- **Include a settings summary** adds the kinds of sources, controllers and services you use, what is switched on, and the state of the health checks. It has no names, addresses, keys, coordinates or log text, and the sheet shows the exact lines first. The UTC offset and the regional services in it show your country or region. If your own text is long, the end of the summary is cut and its last line says so.
+- **Download full diagnostics** saves `localsky-diagnostics-<date>.json`: health, the configuration, the current watering decision and the last 300 log lines. Passwords, keys, the ntfy topic and the sign-in allow list are removed. Names, contact and network addresses, identifiers and your location are in it. LocalSky does not send it anywhere. Read it before you attach it to a public issue, or keep it for a maintainer who asks.
+
+Both need the same access as changing settings. With sign-in off, anyone on your own network has that access and sees both. The same data is at `GET /api/v1/diagnostics/summary` and `GET /api/v1/diagnostics`.
 
 [API error reference](api-errors.md) · [Source error codes](source-errors.md)
 
@@ -50,6 +59,15 @@ A cloud Tempest connection is a separate path with its own credentials and inter
 ## Ecowitt discovery finds nothing
 
 Local discovery needs broadcast reachability to the gateway. Enter the gateway IP manually for a polling source if discovery cannot cross your network. For custom uploads, verify the destination host, port, protocol, and path against [sensor setup](sensors.md).
+
+## Rain today went down within the same day
+
+The log says `rain today went DOWN within the same day; keeping the higher total`, and the source's row under **Settings → Devices** shows the time it happened. A daily total should only rise until midnight, so LocalSky keeps the higher figure. There are two usual causes:
+
+- The gauge resets its daily total at a set time, such as 09:00. [Set that time](sources.md#a-gauge-that-resets-at-a-set-time) on the source.
+- The mapped value is rain per minute or rain in the last hour, not a daily total. Map a daily total instead.
+
+The log line `rain today went DOWN away from the reset time set for this source` means a reset time is set and the total fell at another time. Check the time in the gauge's own settings, and the time zone under **Settings → Location**.
 
 ## Watering did not run
 

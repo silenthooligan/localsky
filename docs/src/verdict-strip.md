@@ -1,6 +1,6 @@
 # The week ahead
 
-The Irrigation outlook shows how the current plan develops over the coming days. Select a day or **View zones** to open its zone details.
+The Irrigation outlook shows how the current plan develops over the coming days. Select a day to open its zone details.
 
 ## Read a day
 

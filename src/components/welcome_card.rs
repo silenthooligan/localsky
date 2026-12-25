@@ -125,15 +125,14 @@ pub fn WelcomeCard() -> impl IntoView {
                                     {e.why}
                                 </p>
                                 {has_checks.then(|| view! {
-                                    <details class="welcome-card__why">
-                                        <summary>"Show me why"</summary>
+                                    <crate::components::ui::Disclosure label="Show me why" class="welcome-card__why">
                                         <ul class="decision-explainer__checks">
                                             {considered
                                                 .into_iter()
                                                 .map(|c| view! { <li>{c}</li> })
                                                 .collect_view()}
                                         </ul>
-                                    </details>
+                                    </crate::components::ui::Disclosure>
                                 })}
                             </div>
                         }

@@ -87,7 +87,11 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> S
 
     if !storage.demo_mode {
         if let Some(cfg) = config.cfg.as_ref() {
-            let polling = crate::runtime::build_sources(cfg, Some(config.store.clone()));
+            let polling = crate::runtime::build_sources(
+                cfg,
+                Some(config.store.clone()),
+                storage.upstream_cache(),
+            );
             // Which bus-publishing sources may claim station liveness: a
             // real live station yes, a forecast source (display only) no.
             let mut live_current: HashMap<String, bool> = HashMap::new();

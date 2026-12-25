@@ -81,6 +81,8 @@ pub fn build_sources(
     // UI releases the hub's broadcast port without a restart. `None` in
     // tests, where the boot copy of the config stands.
     config_store: Option<Arc<dyn crate::ports::config_store::ConfigStore>>,
+    // Where the NWS source keeps its address lookups across a restart.
+    kept: Option<crate::persistence::UpstreamCacheStore>,
 ) -> Vec<Arc<dyn WeatherSource>> {
     let mut out: Vec<Arc<dyn WeatherSource>> = Vec::new();
     // No location, no forecast fetch. Every location-bound source is left
@@ -102,11 +104,10 @@ pub fn build_sources(
                 Some(Arc::new(DemoReplay::new(entry.id.clone(), c.clone())))
             }
             SourceKind::Mqtt(c) => Some(Arc::new(MqttSubscribe::new(entry.id.clone(), c.clone()))),
-            SourceKind::Nws(c) => Some(Arc::new(Nws::new(
-                entry.id.clone(),
-                c.clone(),
-                cfg.deployment.location.clone(),
-            ))),
+            SourceKind::Nws(c) => Some(Arc::new(
+                Nws::new(entry.id.clone(), c.clone(), cfg.deployment.location.clone())
+                    .with_kept_lookups(kept.clone()),
+            )),
             SourceKind::MetNorway(c) => Some(Arc::new(MetNorway::new(
                 entry.id.clone(),
                 c.clone(),
@@ -252,13 +253,13 @@ mod unlocated_tests {
         ];
         assert!(!cfg.deployment.location.is_set());
         assert!(
-            build_sources(&cfg, None).is_empty(),
+            build_sources(&cfg, None, None).is_empty(),
             "unlocated: no fetcher gets built"
         );
 
         cfg.deployment.location.lat = 29.65;
         cfg.deployment.location.lon = -82.32;
-        assert_eq!(build_sources(&cfg, None).len(), 2);
+        assert_eq!(build_sources(&cfg, None, None).len(), 2);
     }
 }
 
@@ -289,7 +290,7 @@ pub fn source_field_names(cfg: &Config, entry: &SourceEntry) -> Vec<&'static str
     let from_caps = || -> Vec<F> {
         let mut single = cfg.clone();
         single.sources = vec![entry.clone()];
-        build_sources(&single, None)
+        build_sources(&single, None, None)
             .first()
             .map(|s| s.capabilities().fields.into_iter().collect())
             .unwrap_or_default()
@@ -427,6 +428,56 @@ pub fn writer_label(entry: &SourceEntry) -> String {
 pub fn site_location(cfg: &Config) -> Option<(f64, f64)> {
     let loc = &cfg.deployment.location;
     loc.is_set().then_some((loc.lat, loc.lon))
+}
+
+/// The sources whose rain-today reading comes from a gauge that resets its
+/// daily total at a set time, as minutes after local midnight. A source with
+/// no reset time is absent and its total is taken as given. Read at boot and
+/// on every config save; `validate` has refused a malformed time by then.
+pub fn rain_reset_map(cfg: &Config) -> std::collections::HashMap<String, u32> {
+    use crate::weather::rain_reset::is_rain_today;
+    fn first<'a>(
+        mut maps: impl Iterator<Item = (&'a str, Option<&'a str>, Option<&'a str>)>,
+    ) -> Option<&'a str> {
+        // A row bound to a zone is a soil probe, whatever its field says.
+        maps.find(|(field, zone, _)| {
+            is_rain_today(field) && zone.is_none_or(|z| z.trim().is_empty())
+        })
+        .and_then(|(_, _, resets_at)| resets_at)
+    }
+    let web = |fields: &[crate::config::schema::HttpWebhookField]| {
+        first(fields.iter().map(|f| {
+            (
+                f.field.as_str(),
+                f.zone_slug.as_deref(),
+                f.resets_at.as_deref(),
+            )
+        }))
+        .and_then(crate::timefmt::hhmm_minute)
+    };
+    cfg.sources
+        .iter()
+        .filter_map(|entry| {
+            let minute = match &entry.source {
+                SourceKind::Mqtt(c) => first(c.subscriptions.iter().map(|s| {
+                    (
+                        s.field.as_str(),
+                        s.zone_slug.as_deref(),
+                        s.resets_at.as_deref(),
+                    )
+                }))
+                .and_then(crate::timefmt::hhmm_minute),
+                SourceKind::HttpWebhook(c) => web(&c.fields),
+                SourceKind::RestPoll(c) => web(&c.fields),
+                SourceKind::HaPassthrough(c) if c.field_map.keys().any(|k| is_rain_today(k)) => c
+                    .rain_resets_at
+                    .as_deref()
+                    .and_then(crate::timefmt::hhmm_minute),
+                _ => None,
+            }?;
+            Some((entry.id.clone(), minute))
+        })
+        .collect()
 }
 
 /// Build the CURRENT-conditions arbitration priority map for the merge layer:
@@ -606,6 +657,10 @@ pub struct RuntimeHandles {
     /// tests and postures with no dispatcher (demo/native without push):
     /// the save proceeds identically, only the notice is skipped.
     pub push: Option<crate::push::PushDispatcher>,
+    /// The history database, to rebuild a gauge's day when its reset time
+    /// changes. `None` without persistence: the day then counts from the next
+    /// reading.
+    pub history: Option<Arc<tokio::sync::Mutex<rusqlite::Connection>>>,
 }
 
 /// Outcome of a config hot-reload: which tunables were re-applied live, and
@@ -647,8 +702,26 @@ pub async fn apply_runtime_config(
     // Finish already-entered commands before changing live wiring assumptions.
     // New commands wait here, then see the latched hold before hardware I/O.
     let order = handles.dispatch_context.command_order();
-    let _guard = order.write().await;
-    apply_runtime_config_locked(handles, prev, new_cfg)
+    let outcome = {
+        let _guard = order.write().await;
+        apply_runtime_config_locked(handles, prev, new_cfg)
+    };
+    // A gauge's reset time applies at once: the day so far is rebuilt from the
+    // readings on record.
+    let gauges = handles
+        .tempest_store
+        .set_rain_resets(rain_reset_map(new_cfg));
+    if let Some(history) = handles.history.clone().filter(|_| !gauges.is_empty()) {
+        let now = chrono::Utc::now().timestamp();
+        crate::weather::rain_replay::replay_gauge_days(
+            history,
+            &handles.tempest_store,
+            &gauges,
+            now,
+        )
+        .await;
+    }
+    outcome
 }
 
 fn apply_runtime_config_locked(
@@ -915,8 +988,10 @@ pub fn run_cap_raises(prev: &Config, new_cfg: &Config) -> Vec<(String, String, u
 /// restart_required: source adapters hold their config MOVED-IN at spawn() and
 /// do NOT hot-reload it (only `priority` and the per-field override/chain maps
 /// hot-reload, and those live on the SourceEntry / Config, not inside
-/// `e.source`, so they are excluded here). serde_json is deterministic for a
-/// given config (struct field order + sorted BTreeMaps).
+/// `e.source`, so they are excluded here). A gauge's reset time does live
+/// there, but no adapter reads it (`rain_reset_map` does), so it is left out:
+/// setting it must not hold watering for a restart. serde_json is
+/// deterministic for a given config (struct field order + sorted BTreeMaps).
 fn source_wiring_fingerprint(cfg: &Config) -> Vec<(String, &'static str, bool, String)> {
     let mut v: Vec<(String, &'static str, bool, String)> = cfg
         .sources
@@ -926,12 +1001,24 @@ fn source_wiring_fingerprint(cfg: &Config) -> Vec<(String, &'static str, bool, S
                 e.id.clone(),
                 crate::config::kind_labels::source_kind_label(&e.source),
                 e.enabled,
-                serde_json::to_string(&e.source).unwrap_or_default(),
+                serde_json::to_string(&without_reset_times(&e.source)).unwrap_or_default(),
             )
         })
         .collect();
     v.sort();
     v
+}
+
+fn without_reset_times(source: &SourceKind) -> SourceKind {
+    let mut source = source.clone();
+    match &mut source {
+        SourceKind::Mqtt(c) => c.subscriptions.iter_mut().for_each(|s| s.resets_at = None),
+        SourceKind::HttpWebhook(c) => c.fields.iter_mut().for_each(|f| f.resets_at = None),
+        SourceKind::RestPoll(c) => c.fields.iter_mut().for_each(|f| f.resets_at = None),
+        SourceKind::HaPassthrough(c) => c.rain_resets_at = None,
+        _ => {}
+    }
+    source
 }
 
 /// Identity of the controller wiring: (id, kind tag, enabled, default, inner
@@ -1768,11 +1855,102 @@ mod tests {
             source_reachable: crate::sources::SourceReachability::default(),
             source_last_seen: Some(crate::sources::SourceLastSeen::default()),
             push: None,
+            history: None,
         };
         // Seed the boot state, as main.rs does, so the test starts from a
         // realistic "booted" baseline before the hot-reload.
         apply_runtime_config(&h, Some(cfg), cfg);
         h
+    }
+
+    fn cfg_with_rain_gauges(resets_at: Option<&str>) -> Config {
+        let mut cfg = cfg_two_live_sources(60, 90, &[]);
+        let mapping = serde_json::json!({
+            "field": "rain_today_in", "json_path": "rain", "resets_at": resets_at
+        });
+        for (id, kind, config) in [
+            (
+                "mqtt",
+                "mqtt",
+                serde_json::json!({
+                    "broker_host": "192.0.2.10",
+                    "subscriptions": [
+                        {"topic": "a/t", "field": "AirTempF"},
+                        {"topic": "a/r", "field": "rain_today_in", "resets_at": resets_at}
+                    ]
+                }),
+            ),
+            (
+                "hook",
+                "http_webhook",
+                serde_json::json!({"path": "/ingest/gauge", "fields": [mapping]}),
+            ),
+            (
+                "poll",
+                "rest_poll",
+                serde_json::json!({"url": "http://192.0.2.11/now", "fields": [mapping]}),
+            ),
+            (
+                "ha",
+                "ha_passthrough",
+                serde_json::json!({
+                    "base_url": "http://192.0.2.12:8123",
+                    "bearer_token": "fixture",
+                    "field_map": {"rain_today_in": "sensor.rain"},
+                    "rain_resets_at": resets_at
+                }),
+            ),
+        ] {
+            cfg.sources.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "kind": kind, "enabled": true, "priority": 50, "config": config
+                }))
+                .unwrap(),
+            );
+        }
+        cfg
+    }
+
+    #[test]
+    fn reset_times_are_read_from_every_kind_that_maps_rain_today() {
+        assert!(rain_reset_map(&cfg_with_rain_gauges(None)).is_empty());
+        let map = rain_reset_map(&cfg_with_rain_gauges(Some("09:00")));
+        let expected = ["ha", "hook", "mqtt", "poll"].map(|id| (id.to_string(), 540));
+        assert_eq!(map, std::collections::HashMap::from(expected));
+    }
+
+    /// A config without a reset time is written back as it was read: no new
+    /// key, so an older LocalSky reads it too.
+    #[test]
+    fn an_unset_reset_time_is_not_stored() {
+        let text = serde_json::to_string(&cfg_with_rain_gauges(None)).unwrap();
+        assert!(!text.contains("resets_at"), "{text}");
+    }
+
+    /// Setting a reset time takes effect on Save. It must not ask for a
+    /// restart, because a pending restart holds watering.
+    #[tokio::test]
+    async fn a_reset_time_applies_on_save_without_a_restart() {
+        let before = cfg_with_rain_gauges(None);
+        let h = handles_with(&before);
+        let outcome =
+            super::apply_runtime_config(&h, Some(&before), &cfg_with_rain_gauges(Some("09:00")))
+                .await;
+        assert!(!outcome.restart_required, "{:?}", outcome.restart_reasons);
+        let now = chrono::Utc::now().timestamp();
+        for (at, value) in [(now - 120, 0.40), (now - 60, 0.45)] {
+            h.tempest_store.apply_source_fields(
+                &[(WeatherField::RainTodayIn, value)],
+                at,
+                true,
+                "mqtt",
+            );
+        }
+        // The store judges by the new time: already told, it has no change.
+        assert!(h
+            .tempest_store
+            .set_rain_resets(rain_reset_map(&cfg_with_rain_gauges(Some("09:00"))))
+            .is_empty());
     }
 
     #[test]

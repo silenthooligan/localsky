@@ -11,7 +11,7 @@ pub fn Panel(
     title: String,
     /// Optional right-aligned badge slot (e.g. status pill).
     #[prop(optional)]
-    badge: Option<View<()>>,
+    badge: Option<AnyView>,
     /// Whole-card help: renders the ? hint in the title row (right
     /// side) instead of leaving callers to float it in the body.
     #[prop(into, optional)]

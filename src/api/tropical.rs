@@ -4,8 +4,8 @@
 // "hurricanes" feature (radar_catalog::tropical_basins). The browser
 // consumes exactly ONE uniform endpoint regardless of basin; this
 // handler fetches every verified agency feed, normalizes them all
-// into one GeoJSON FeatureCollection, and caches the result for 10
-// minutes with windgrid-style single-flight so concurrent cold-cache
+// into one GeoJSON FeatureCollection, and keeps the result for 10
+// minutes, across a restart too, with windgrid-style single-flight so concurrent cold-cache
 // requests cannot stampede the upstreams.
 //
 // Verified sources normalized here (2026-06-12 recon; key-free, valid
@@ -43,22 +43,18 @@
 
 use axum::{
     extract::State,
+    http::header,
     response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::persistence::upstream_cache::{KeptAnswers, UpstreamCacheStore, STORMS};
 use crate::radar_catalog::tropical_basin_by_id;
 
-/// Cache TTL. Advisory cadence is hours (NHC 6h, JMA 3-6h, JTWC
-/// 6-12h); 10 minutes keeps the layer fresh across advisory drops
-/// while a dashboard full of clients costs at most one upstream sweep
-/// per interval.
-const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 /// Per-request upstream timeout.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// Per-agency active-storm fan-out ceiling (the per-storm JMA/JTWC
@@ -74,36 +70,36 @@ const JMA_TARGET_TC: &str = "https://www.jma.go.jp/bosai/typhoon/data/targetTc.j
 const JMA_PAST_TRACKS: &str = "https://www.jma.go.jp/bosai/typhoon/data/pastTracks.json";
 const JTWC_RSS: &str = "https://www.metoc.navy.mil/jtwc/rss/jtwc.rss";
 
-type Cache = Mutex<Option<(Instant, Arc<Value>)>>;
+/// How the agencies are asked: the client, and in a test the local server
+/// that stands in for every agency.
+#[derive(Clone)]
+struct Agencies {
+    client: reqwest::Client,
+    stand_in: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct TropicalState {
-    client: reqwest::Client,
-    /// Single global entry: the endpoint is bbox-free (all active
-    /// storms worldwide), so there is exactly one cacheable body.
-    cache: Arc<Cache>,
-    /// Single-flight for cold-cache fills, same pattern as windgrid:
-    /// losers of the race re-check the cache after acquiring and find
-    /// the winner's entry instead of re-sweeping three agencies.
-    fetch_lock: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl Default for TropicalState {
-    fn default() -> Self {
-        Self::new()
-    }
+    agencies: Agencies,
+    /// One entry: the endpoint is bbox-free (all active storms worldwide).
+    /// Advisory cadence is hours (NHC 6h, JMA 3-6h, JTWC 6-12h), so ten
+    /// minutes keeps the layer fresh across advisory drops. Never served
+    /// past that: an old position is not where the storm is.
+    answers: KeptAnswers,
 }
 
 impl TropicalState {
-    pub fn new() -> Self {
+    pub fn new(kept: Option<UpstreamCacheStore>) -> Self {
         // Explicit UA (not the derived per-install identity): the header
         // above commits this handler to a project-URL-only string toward
         // the agencies, so `client_with` rather than `client`.
         let client = crate::net::client_with(FETCH_TIMEOUT, USER_AGENT);
         Self {
-            client,
-            cache: Arc::new(Mutex::new(None)),
-            fetch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            agencies: Agencies {
+                client,
+                stand_in: None,
+            },
+            answers: KeptAnswers::new(STORMS, |_, _| true, kept),
         }
     }
 }
@@ -114,33 +110,28 @@ pub fn router(state: TropicalState) -> Router {
         .with_state(state)
 }
 
-/// Fresh-entry lookup; the std mutex is only held for the Option
-/// access itself, never across an await.
-fn cache_get(cache: &Cache) -> Option<Arc<Value>> {
-    let cache = cache.lock().ok()?;
-    let (at, body) = cache.as_ref()?;
-    (at.elapsed() < CACHE_TTL).then(|| body.clone())
-}
-
 async fn tropical(State(st): State<TropicalState>) -> Response {
-    if let Some(body) = cache_get(&st.cache) {
-        return Json((*body).clone()).into_response();
+    let agencies = st.agencies.clone();
+    let answer = st
+        .answers
+        .answer("all", move || async move {
+            match build_collection(&agencies).await {
+                (body, true) => Ok(body.to_string()),
+                (body, false) => Err(body),
+            }
+        })
+        .await;
+    match answer {
+        Ok(kept) => (
+            [(header::CONTENT_TYPE, "application/json")],
+            kept.body.to_string(),
+        )
+            .into_response(),
+        // An all-agencies-down sweep is served (the frontend reads the
+        // per-source health) but NOT kept, so the next request retries
+        // instead of pinning an outage for ten minutes.
+        Err(body) => Json(body).into_response(),
     }
-    let _fetch_guard = st.fetch_lock.lock().await;
-    if let Some(body) = cache_get(&st.cache) {
-        return Json((*body).clone()).into_response();
-    }
-
-    let (body, any_ok) = build_collection(&st.client).await;
-    // An all-agencies-down sweep is served (the frontend reads the
-    // per-source health) but NOT cached, so the next request retries
-    // instead of pinning an outage for the full TTL.
-    if any_ok {
-        if let Ok(mut cache) = st.cache.lock() {
-            *cache = Some((Instant::now(), Arc::new(body.clone())));
-        }
-    }
-    Json(body).into_response()
 }
 
 // ---- Normalized output types ----------------------------------------------
@@ -225,8 +216,12 @@ fn position_count(features: &[Feature]) -> usize {
 /// to an ok:false source entry instead of failing the response.
 /// Returns the collection plus whether ANY agency succeeded (the
 /// cacheability signal).
-async fn build_collection(client: &reqwest::Client) -> (Value, bool) {
-    let (nhc, jma, jtwc) = tokio::join!(fetch_nhc(client), fetch_jma(client), fetch_jtwc(client));
+async fn build_collection(agencies: &Agencies) -> (Value, bool) {
+    let (nhc, jma, jtwc) = tokio::join!(
+        fetch_nhc(agencies),
+        fetch_jma(agencies),
+        fetch_jtwc(agencies)
+    );
     let mut features: Vec<Feature> = Vec::new();
     let mut sources: Vec<SourceStatus> = Vec::new();
     let mut any_ok = false;
@@ -259,9 +254,14 @@ async fn build_collection(client: &reqwest::Client) -> (Value, bool) {
     (collection_value(&features, &sources, &generated_at), any_ok)
 }
 
-async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    client
-        .get(url)
+async fn fetch_text(agencies: &Agencies, url: &str) -> Result<String, String> {
+    let at = match &agencies.stand_in {
+        Some(server) => format!("{server}/{url}"),
+        None => url.to_string(),
+    };
+    agencies
+        .client
+        .get(at)
         .send()
         .await
         .map_err(|e| format!("GET {url}: {e}"))?
@@ -489,8 +489,8 @@ fn nhc_overlay_features(body: &str, kind: &'static str, storms: &[NhcStorm]) -> 
     out
 }
 
-async fn fetch_nhc(client: &reqwest::Client) -> Result<Vec<Feature>, String> {
-    let body = fetch_text(client, NHC_CURRENT_STORMS).await?;
+async fn fetch_nhc(agencies: &Agencies) -> Result<Vec<Feature>, String> {
+    let body = fetch_text(agencies, NHC_CURRENT_STORMS).await?;
     let storms = parse_nhc_current(&body)?;
     let mut feats = nhc_position_features(&storms);
     // Quiet basins: skip the MapServer queries entirely (zero extra
@@ -502,7 +502,7 @@ async fn fetch_nhc(client: &reqwest::Client) -> Result<Vec<Feature>, String> {
         (NHC_TRACK_QUERY, "forecast_track"),
         (NHC_CONE_QUERY, "cone"),
     ] {
-        match fetch_text(client, url).await {
+        match fetch_text(agencies, url).await {
             Ok(body) => feats.extend(nhc_overlay_features(&body, kind, &storms)),
             // Track/cone are enrichment; positions alone still render.
             Err(e) => tracing::warn!(error = %e, kind, "tropical: NHC overlay fetch failed"),
@@ -733,14 +733,14 @@ fn convex_hull(mut pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     lower
 }
 
-async fn fetch_jma(client: &reqwest::Client) -> Result<Vec<Feature>, String> {
-    let target = fetch_text(client, JMA_TARGET_TC).await?;
+async fn fetch_jma(agencies: &Agencies) -> Result<Vec<Feature>, String> {
+    let target = fetch_text(agencies, JMA_TARGET_TC).await?;
     let ids = parse_jma_target_tc(&target)?;
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     // Past tracks are one shared file; enrichment only.
-    let past_tracks = match fetch_text(client, JMA_PAST_TRACKS).await {
+    let past_tracks = match fetch_text(agencies, JMA_PAST_TRACKS).await {
         Ok(body) => serde_json::from_str::<Value>(&body).ok(),
         Err(e) => {
             tracing::warn!(error = %e, "tropical: JMA pastTracks fetch failed");
@@ -750,7 +750,7 @@ async fn fetch_jma(client: &reqwest::Client) -> Result<Vec<Feature>, String> {
     let mut feats = Vec::new();
     for id in ids.iter().take(MAX_STORMS_PER_AGENCY) {
         let url = format!("https://www.jma.go.jp/bosai/typhoon/data/{id}/forecast.json");
-        match fetch_text(client, &url).await {
+        match fetch_text(agencies, &url).await {
             Ok(body) => match serde_json::from_str::<Value>(&body) {
                 Ok(v) => feats.extend(normalize_jma_storm(id, &v, past_tracks.as_ref())),
                 Err(e) => {
@@ -956,13 +956,13 @@ fn normalize_jtwc_storm(id: &str, name: Option<&str>, tcw: &str) -> Vec<Feature>
     out
 }
 
-async fn fetch_jtwc(client: &reqwest::Client) -> Result<Vec<Feature>, String> {
-    let rss = fetch_text(client, JTWC_RSS).await?;
+async fn fetch_jtwc(agencies: &Agencies) -> Result<Vec<Feature>, String> {
+    let rss = fetch_text(agencies, JTWC_RSS).await?;
     let ids = jtwc_sector_ids(&rss);
     let mut feats = Vec::new();
     for id in ids.iter().take(MAX_STORMS_PER_AGENCY) {
         let url = format!("https://www.metoc.navy.mil/jtwc/products/{id}.tcw");
-        match fetch_text(client, &url).await {
+        match fetch_text(agencies, &url).await {
             Ok(body) => {
                 feats.extend(normalize_jtwc_storm(
                     id,
@@ -1518,16 +1518,67 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cache_entry_expires_after_ttl() {
-        let cache: Cache = Mutex::new(None);
-        assert!(cache_get(&cache).is_none());
-        *cache.lock().unwrap() = Some((Instant::now(), Arc::new(Value::Null)));
-        assert!(cache_get(&cache).is_some());
-        // checked_sub: a young monotonic clock cannot underflow.
-        if let Some(expired) = Instant::now().checked_sub(CACHE_TTL + Duration::from_secs(1)) {
-            *cache.lock().unwrap() = Some((expired, Arc::new(Value::Null)));
-            assert!(cache_get(&cache).is_none());
+    // ---- kept answers, against a stand-in for the agencies ----------------
+
+    use crate::persistence::upstream_cache::test_support::{age, read, requests, size, store};
+    use wiremock::{matchers::path_regex, Mock, MockServer, ResponseTemplate};
+
+    fn started(server: &MockServer, kept: &UpstreamCacheStore) -> TropicalState {
+        let mut state = TropicalState::new(Some(kept.clone()));
+        state.agencies.stand_in = Some(server.uri());
+        state
+    }
+
+    async fn ask(state: TropicalState) -> Value {
+        let (status, _, body) = read(tropical(State(state)).await).await;
+        assert_eq!(status, 200);
+        body
+    }
+
+    fn agencies_up(body: &Value) -> usize {
+        let sources = body["sources"].as_array().unwrap();
+        sources.iter().filter(|s| s["ok"] == true).count()
+    }
+
+    #[tokio::test]
+    async fn storms_survive_a_restart_and_are_never_served_past_ten_minutes() {
+        let (server, kept) = (MockServer::start().await, store());
+        for (address, body) in [
+            ("CurrentStorms.json$", fixtures::NHC_CURRENT_STORMS),
+            ("MapServer/6/query$", fixtures::NHC_TRACK_GEOJSON),
+            ("MapServer/7/query$", fixtures::NHC_CONE_GEOJSON),
+            ("targetTc.json$", fixtures::JMA_TARGET_TC_ACTIVE),
+            ("pastTracks.json$", fixtures::JMA_PAST_TRACKS),
+            ("forecast.json$", fixtures::JMA_FORECAST),
+            ("jtwc.rss$", fixtures::JTWC_RSS),
+            (".tcw$", fixtures::JTWC_TCW),
+        ] {
+            Mock::given(path_regex(address))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+        }
+        let first = ask(started(&server, &kept)).await;
+        assert_eq!(agencies_up(&first), 3);
+        assert!(!first["features"].as_array().unwrap().is_empty());
+        let asked = requests(&server).await;
+        assert!(asked >= 3);
+
+        age(&kept, &STORMS, STORMS.fresh_s - 60).await;
+        assert_eq!(ask(started(&server, &kept)).await, first);
+        assert_eq!(requests(&server).await, asked, "a restart asks no agency");
+        assert_eq!(size(&kept, &STORMS).await.0, 1);
+
+        // Ten minutes old and every agency down: the storms are gone, and the
+        // outage itself is not kept.
+        age(&kept, &STORMS, 60).await;
+        server.reset().await;
+        for _ in 0..2 {
+            let before = requests(&server).await;
+            let down = ask(started(&server, &kept)).await;
+            assert_eq!(agencies_up(&down), 0);
+            assert!(down["features"].as_array().unwrap().is_empty());
+            assert!(requests(&server).await > before);
         }
     }
 }

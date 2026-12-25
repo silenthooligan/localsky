@@ -11,6 +11,8 @@ Choose which channels should receive run, decision, and device alerts in **Setti
 
 Three channels deliver them: **Web Push** to a subscribed browser or the installed app, **ntfy** to any topic on any ntfy server, and **Slack** through an incoming webhook. Enable any or all under Settings, then Notifications; the wizard asks for the ntfy and Slack URLs on a new install. The Home Assistant MQTT block on the same page is a different feature, the discovery publisher for entities and sensor states; see the [HACS integration](hacs.md) page. The dashboard-only nudges (a tuning report is ready, a run cap was raised) go to Web Push alone.
 
+The page has two parts. **This device** holds the choices for the phone or browser you are using. **The whole installation** holds the channels everyone shares: push, ntfy, Slack, Home Assistant over MQTT, and the daily outlook for ntfy and Slack. As soon as something is unsaved in either part, **Save changes** and **Discard** appear at the bottom of the window, and they cover the whole page. If one part cannot be saved, the bar stays and says which part and why; the other part is saved.
+
 ## Device choices and quiet hours
 
 Open **Settings > Notifications** in each phone or browser and select **Connect this device**. Choices are saved on your LocalSky server for that subscription, so they apply while the PWA is closed and survive server restarts. Reconnecting an existing subscription keeps its choices. Disconnecting removes that subscription; use **Notifications on this device** to pause delivery and retain your preferences.
@@ -41,11 +43,45 @@ Conditions must clear before another alert, with at least one hour between alert
 
 Each device gets at most one outlook per local day. This limit survives restarts and forecast changes. LocalSky skips a missed 15-minute delivery window rather than sending an old outlook later. Zone plans may change before watering starts.
 
-**Server and shared channels > Shared channel outlook** separately controls the optional summary for ntfy and Slack. PWA preferences and quiet hours do not change those channels.
+**Daily outlook for ntfy and Slack**, under **The whole installation** on the same page, separately controls the optional summary for those two channels. PWA preferences and quiet hours do not change those channels.
 
 ## ntfy and Slack
 
-ntfy wants a server (the public `https://ntfy.sh` or your own) and a topic; an access token is optional. LocalSky posts one message per event with the headline as the title. Slack wants an incoming webhook URL; LocalSky posts the headline in bold and the detail on the next line. A sink that fails is logged and never blocks the others. Email delivery is not supported.
+ntfy wants a server (the public `https://ntfy.sh` or your own) and a topic. Set an **access token** only if your server asks for one. A saved token is never shown again: type a new one to replace it, or select **Remove token** and save. LocalSky posts one message per event with the headline as the title. Slack wants an incoming webhook URL; LocalSky posts the headline in bold and the detail on the next line. A sink that fails is logged and never blocks the others. Email delivery is not supported.
+
+### Send a test notification
+
+Open **Settings > Notifications** and select **Send test notification** under **ntfy** or **Slack**. LocalSky sends one message, titled **LocalSky test**, with the values in the form. You do not need to save first, and the test saves nothing. The result appears below the button: what to look for, or what went wrong and what to change.
+
+A test sends to servers on your network and on the LocalSky host as well as on the internet. It does not send to link-local, unspecified, multicast or broadcast addresses or to the metadata addresses of Alibaba Cloud, AWS and Google Cloud, and it does not follow a redirect: if the server answers with one, the result names the address to enter instead. Only one test per channel runs at a time; a second one is told to wait.
+
+The saved access token belongs to the saved base URL. If you change the address, a test does not send the token and **Save changes** removes it, so enter it again for the new server. The same happens in the setup wizard when you leave the step with another address. Changing only the topic keeps the token.
+
+This holds for the Settings form, the setup wizard and the test only. If you change the base URL in the raw configuration editor (**Settings > Advanced**) or through the API and leave the token as `***redacted***`, LocalSky keeps the saved token and sends it to the new server with the next notification. Enter the new server's token there in the same change, or remove the token.
+
+A code such as `LS_HTTP_401` below a failed test is a diagnostic code; [Connection error codes](source-errors.md) explains each one. For ntfy and Slack messages that fail later, during normal use, check the container logs.
+
+### Your own certificate authority
+
+If your ntfy server, or another server LocalSky reads over HTTPS, uses a certificate from an authority you run yourself, LocalSky does not trust it at first, and a test answers `LS_TLS_CERTIFICATE (unknown_issuer)`. Give LocalSky the authority's root certificate:
+
+1. Save the root certificate as a PEM file, for example `my-ca.pem`. The file may hold several certificates. Leave private keys out: LocalSky refuses a file that contains one.
+2. Mount the file and name its path inside the container in `LOCALSKY_EXTRA_CA_CERTS`:
+
+    ```yaml
+    environment:
+      - LOCALSKY_EXTRA_CA_CERTS=/certs/my-ca.pem
+    volumes:
+      - ./my-ca.pem:/certs/my-ca.pem:ro
+    ```
+
+3. Recreate the container (`docker compose up -d`), then send the test again.
+
+LocalSky reads the file once, at startup, and trusts these authorities in addition to the system's own, for its HTTPS requests. MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use the file. The app runs as uid 10001, which must be able to read the file. If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The diagnostics bundle shows the path and the number of certificates, never their contents.
+
+If the file is loaded and the server is still not trusted, the failed test names the file and the number of certificates in it. Check that the file holds the authority that issued the server's certificate, and that the server sends its intermediate certificates along with its own.
+
+A self-signed server certificate is not an authority and is usually still refused when added this way. Issue the server a certificate from your own authority, with the server's name or address in it.
 
 ## Web Push
 
@@ -53,7 +89,7 @@ Subscribe each browser or installed web app that should receive notifications. D
 
 Web Push needs a VAPID keypair so the push service can verify that notifications are signed by your LocalSky instance. The keypair is generated once and reused for the life of the deployment.
 
-If the page says setup is needed, enable Web Push in **Setup** to generate the server keypair. Under **Settings > Notifications > Server and shared channels**, **Send push alerts** enables or pauses server delivery without removing keys. Then **Connect this device** on each phone or browser and allow notifications when asked. Runtime readiness includes keys supplied through environment variables.
+If the page says setup is needed, enable Web Push in **Setup** to generate the server keypair. In **Settings > Notifications**, **Send push alerts** under **Push to phones and browsers** enables or pauses server delivery without removing keys. Then **Connect this device** on each phone or browser and allow notifications when asked. Runtime readiness includes keys supplied through environment variables.
 
 Watering notifications offer **Stop watering** on supported browsers. This stops the current run and cancels the remaining Quick Run queue. An ordinary tap opens the app. If the alert is old, the connection is lost, or sign-in has expired, LocalSky reports that Stop was not confirmed and opens the watering controls. The phone must be able to reach your instance; a notification is not an offline remote control.
 

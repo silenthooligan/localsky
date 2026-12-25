@@ -20,7 +20,9 @@
 
 use leptos::prelude::*;
 
+use super::rain_reset::{RainReset, RainResetField};
 use crate::components::ui::{Button, FormField};
+use crate::weather::rain_reset::is_rain_today;
 
 // ===================================================================
 // Pure logic: MQTT soil subscription round-trip
@@ -91,6 +93,8 @@ pub struct MqttSubRow {
     /// The row is a soil probe. Form state only, never serialized: a stored
     /// row is soil when it is `rh_pct` bound to a zone.
     pub soil: bool,
+    /// When the gauge starts its daily total over. Only for rain today.
+    pub reset: RainReset,
 }
 
 impl MqttSubRow {
@@ -105,6 +109,7 @@ impl MqttSubRow {
             scale: 1.0,
             offset: 0.0,
             soil: true,
+            reset: RainReset::default(),
         }
     }
 }
@@ -143,6 +148,7 @@ pub fn parse_mqtt_subscriptions(config: &serde_json::Value) -> Vec<MqttSubRow> {
                         zone_slug,
                         scale: s.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
                         offset: s.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        reset: RainReset::from_json(s, "resets_at"),
                     })
                 })
                 .collect()
@@ -163,14 +169,20 @@ fn mqtt_sub_to_json(row: &MqttSubRow) -> serde_json::Value {
             serde_json::Value::String(t.to_string())
         }
     };
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "topic": row.topic.trim(),
         "field": row.field.trim(),
         "json_path": opt(&row.json_path),
         "zone_slug": opt(&row.zone_slug),
         "scale": row.scale,
         "offset": row.offset,
-    })
+    });
+    row.reset.write(
+        &mut json,
+        "resets_at",
+        !row.soil && is_rain_today(&row.field),
+    );
+    json
 }
 
 /// Write rows back into an MqttSourceConfig JSON object's `subscriptions` key,
@@ -443,6 +455,11 @@ pub fn MqttSoilSubscriptions(
                         flush();
                     };
                     let soil = row.soil;
+                    let reset = (!soil && is_rain_today(&row.field)).then(|| row.reset.clone());
+                    let set_reset = Callback::new(move |reset: RainReset| {
+                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.reset = reset; } });
+                        flush();
+                    });
                     let set_path = move |ev: leptos::ev::Event| {
                         let v = event_target_value(&ev);
                         rows.update(|r| { if let Some(row) = r.get_mut(i) { row.json_path = v; } });
@@ -498,6 +515,7 @@ pub fn MqttSoilSubscriptions(
                                     }).collect_view()}
                                 </select>
                             </FormField>
+                            {reset.map(|value| view! { <RainResetField value=value on_change=set_reset/> })}
                             <FormField
                                 label="JSON field (optional)".to_string()
                                 helptext="If the payload is JSON, the field to read (e.g. soil_moisture, 0.value). Leave blank if the payload is a bare number.".to_string()

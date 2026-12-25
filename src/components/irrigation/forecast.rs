@@ -356,7 +356,7 @@ fn RainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <div class="rain-card-hint">"Expected today (full day)"</div>
                 </div>
             </div>
-            <a class="rain-block-config-link" href="/settings?section=devices">
+            <a class="rain-block-config-link" href="/settings?section=devices&view=services">
                 "Configure rain sources \u{2192}"
             </a>
             <div class="rain-row">

@@ -11,11 +11,16 @@
 //   GET {observationStations}                                -> nearest station collection
 //   GET /stations/{stationId}/observations/latest            -> REAL current observation
 //
-// We cache the (gridId, gridX, gridY) since it's stable for a given
-// location, then poll the forecast endpoints every 30 min. The free
-// daily-forecast call returns probabilityOfPrecipitation per period,
-// temperature high/low (Fahrenheit), wind speed (mph as a string like
-// "10 mph" / "5 to 10 mph"), and a long text shortForecast.
+// We keep the (gridId, gridX, gridY) and the station list since they are
+// stable for a given location: in memory, and for 30 days in the database,
+// so a restart does not need /points to answer. A 404 from the address they
+// name drops them, because NWS does redraw its grids, and so does an hour of
+// failed forecasts for the grid cell; the station list is dropped at most
+// once a day, for the places where no station ever reports. The forecast
+// endpoints are polled every 30 min. The free daily-forecast call
+// returns probabilityOfPrecipitation per period, temperature high/low
+// (Fahrenheit), wind speed (mph as a string like "10 mph" / "5 to 10 mph"),
+// and a long text shortForecast.
 //
 // CURRENT OBSERVATIONS: separately from the forecast, NWS exposes the
 // latest METAR-style observation from the nearest ASOS/AWOS station. We
@@ -55,20 +60,24 @@
 
 use futures::{FutureExt, StreamExt};
 use std::sync::{
-    atomic::{AtomicI64, Ordering},
+    atomic::{AtomicI64, AtomicU32, Ordering},
     Arc,
 };
 use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashSet;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use crate::config::schema::{Location, NwsConfig};
 use crate::forecast::snapshot::{DailyEntry, ForecastSnapshot, HourlyEntry};
+use crate::metrics::{upstream_cache as count_kept, UpstreamCacheResult};
+use crate::persistence::upstream_cache::{
+    now_epoch, CacheKind, UpstreamCacheStore, NWS_GRID, NWS_STATIONS,
+};
 use crate::ports::weather_source::{
     ShutdownSignal, SourceBus, SourceCaps, SourceEvent, WeatherField, WeatherSource,
 };
@@ -77,6 +86,13 @@ use crate::sources::poll::{run_polling, Poll};
 const API_BASE: &str = "https://api.weather.gov";
 const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const FORECAST_INTERVAL_S: i64 = 30 * 60;
+/// Where no nearby station ever reports, a new lookup finds the same list.
+const STATIONS_DROP_INTERVAL_S: i64 = 24 * 60 * 60;
+/// Forecast failures in a row that end a kept grid cell, whatever the status.
+/// A failed forecast is asked for again at the next poll, so twelve are an
+/// hour: a short outage keeps the lookup, and a cell NWS retired with
+/// something other than a 404 does not last its 30 days.
+const GRID_FAILURE_LIMIT: u32 = 12;
 // Bound API work while allowing a nearby station to fill a missing field.
 const OBSERVATION_STATION_LIMIT: usize = 6;
 
@@ -97,11 +113,17 @@ pub struct Nws {
     /// /observations/latest is empty (a station that reports no scalars this
     /// hour), we fall through to the next-nearest instead of going silent.
     station_cache: Arc<Mutex<Option<Vec<String>>>>,
+    /// Both lookups across restarts; None without a database.
+    kept: Option<UpstreamCacheStore>,
     last_forecast_epoch: AtomicI64,
+    /// When the station list was last dropped because every station was gone.
+    stations_dropped_epoch: AtomicI64,
+    /// Forecast failures in a row for the grid cell in use.
+    grid_failures: AtomicU32,
     forecast_diagnostic: Mutex<Option<crate::failure::Failure>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct GridPoint {
     grid_id: String,
     grid_x: u32,
@@ -339,15 +361,73 @@ impl Nws {
             api_base: API_BASE.into(),
             grid_cache: Arc::new(Mutex::new(None)),
             station_cache: Arc::new(Mutex::new(None)),
+            kept: None,
             last_forecast_epoch: AtomicI64::new(0),
+            stations_dropped_epoch: AtomicI64::new(0),
+            grid_failures: AtomicU32::new(0),
             forecast_diagnostic: Mutex::new(None),
+        }
+    }
+
+    /// Keep the grid and station lookups in `kept` across restarts.
+    pub fn with_kept_lookups(mut self, kept: Option<UpstreamCacheStore>) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    /// The location as /points is asked for it: what a kept lookup belongs to.
+    fn location_key(&self) -> String {
+        format!("{},{}", self.location.lat, self.location.lon)
+    }
+
+    /// A lookup kept for this location. One kept for another location is
+    /// dropped: it can never be right again.
+    async fn kept_lookup<T: DeserializeOwned>(&self, kind: &CacheKind) -> Option<T> {
+        let kept = self.kept.as_ref()?;
+        let key = self.location_key();
+        let found = kept
+            .get(kind, &key, now_epoch())
+            .await
+            .and_then(|row| serde_json::from_str(&row.body).ok());
+        match found {
+            Some(_) => count_kept(kind.name, UpstreamCacheResult::Kept),
+            None => kept.forget_others(kind, &key).await,
+        }
+        found
+    }
+
+    async fn keep_lookup<T: Serialize>(&self, kind: &CacheKind, value: &T) {
+        if let (Some(kept), Ok(body)) = (&self.kept, serde_json::to_string(value)) {
+            kept.put(kind, &self.location_key(), now_epoch(), &body)
+                .await;
+        }
+    }
+
+    async fn forget_lookup<T>(&self, kind: &CacheKind, memory: &Mutex<Option<T>>) {
+        *memory.lock().await = None;
+        if let Some(kept) = &self.kept {
+            kept.forget(kind, &self.location_key()).await;
         }
     }
 
     async fn resolve_grid(&self) -> anyhow::Result<GridPoint> {
         if let Some(cached) = self.grid_cache.lock().await.clone() {
+            count_kept(NWS_GRID.name, UpstreamCacheResult::Memory);
             return Ok(cached);
         }
+        if let Some(grid) = self.kept_lookup::<GridPoint>(&NWS_GRID).await {
+            *self.grid_cache.lock().await = Some(grid.clone());
+            return Ok(grid);
+        }
+        let looked_up = self.look_up_grid().await;
+        count_lookup(&NWS_GRID, &looked_up);
+        let grid = looked_up?;
+        *self.grid_cache.lock().await = Some(grid.clone());
+        self.keep_lookup(&NWS_GRID, &grid).await;
+        Ok(grid)
+    }
+
+    async fn look_up_grid(&self) -> anyhow::Result<GridPoint> {
         let url = format!(
             "{}/points/{lat},{lon}",
             self.api_base,
@@ -363,13 +443,11 @@ impl Nws {
             .error_for_status()?
             .json()
             .await?;
-        let grid = GridPoint {
+        Ok(GridPoint {
             grid_id: resp.properties.grid_id,
             grid_x: resp.properties.grid_x,
             grid_y: resp.properties.grid_y,
-        };
-        *self.grid_cache.lock().await = Some(grid.clone());
-        Ok(grid)
+        })
     }
 
     async fn fetch_forecast(&self, grid: &GridPoint) -> anyhow::Result<ForecastResponse> {
@@ -434,8 +512,24 @@ impl Nws {
     /// layer, which the caller treats as "no current", never a panic.
     async fn resolve_stations(&self) -> anyhow::Result<Vec<String>> {
         if let Some(cached) = self.station_cache.lock().await.clone() {
+            count_kept(NWS_STATIONS.name, UpstreamCacheResult::Memory);
             return Ok(cached);
         }
+        if let Some(ids) = self.kept_lookup::<Vec<String>>(&NWS_STATIONS).await {
+            *self.station_cache.lock().await = Some(ids.clone());
+            return Ok(ids);
+        }
+        let looked_up = self.look_up_stations().await;
+        count_lookup(&NWS_STATIONS, &looked_up);
+        let ids = looked_up?;
+        if !ids.is_empty() {
+            *self.station_cache.lock().await = Some(ids.clone());
+            self.keep_lookup(&NWS_STATIONS, &ids).await;
+        }
+        Ok(ids)
+    }
+
+    async fn look_up_stations(&self) -> anyhow::Result<Vec<String>> {
         // The points payload carries the stations-collection URL. Reuse the
         // same /points endpoint resolve_grid hits, but read observationStations.
         let url = format!(
@@ -465,11 +559,7 @@ impl Nws {
             .error_for_status()?
             .json()
             .await?;
-        let ids = station_ids(&stations);
-        if !ids.is_empty() {
-            *self.station_cache.lock().await = Some(ids.clone());
-        }
-        Ok(ids)
+        Ok(station_ids(&stations))
     }
 
     /// Fetch a bounded nearby set concurrently. Preserve provider report times
@@ -492,6 +582,7 @@ impl Nws {
                 .boxed()
             })
             .collect();
+        let asked = requests.len();
         let responses = futures::stream::iter(requests)
             .buffer_unordered(3)
             .collect::<Vec<_>>()
@@ -519,6 +610,14 @@ impl Nws {
             }
         }
         poll.events = merge_current_observations(&self.id, &reports, now);
+        let all_gone =
+            !failures.is_empty() && failures.len() == asked && failures.iter().all(not_found);
+        let dropped = self.stations_dropped_epoch.load(Ordering::Relaxed);
+        if all_gone && due(dropped, now, STATIONS_DROP_INTERVAL_S) {
+            // Every station is gone from its address: look them up again.
+            self.stations_dropped_epoch.store(now, Ordering::Relaxed);
+            self.forget_lookup(&NWS_STATIONS, &self.station_cache).await;
+        }
         if !failures.is_empty() {
             poll.failure = Some(crate::failure::Failure::batch(
                 "NWS observation stations",
@@ -579,10 +678,23 @@ impl Nws {
             .resolve_grid()
             .await
             .map_err(|e| crate::diagnostics::from_anyhow(&e, "NWS resolve forecast grid"))?;
-        let forecast = self
-            .fetch_forecast(&grid)
-            .await
-            .map_err(|e| crate::diagnostics::from_anyhow(&e, "NWS fetch daily forecast"))?;
+        let forecast = match self.fetch_forecast(&grid).await {
+            Ok(forecast) => {
+                self.grid_failures.store(0, Ordering::Relaxed);
+                forecast
+            }
+            Err(error) => {
+                let failure = crate::diagnostics::from_anyhow(&error, "NWS fetch daily forecast");
+                let failed = self.grid_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                if not_found(&failure) || failed >= GRID_FAILURE_LIMIT {
+                    // The grid cell is gone, or has answered nothing for an
+                    // hour: look the location up again.
+                    self.grid_failures.store(0, Ordering::Relaxed);
+                    self.forget_lookup(&NWS_GRID, &self.grid_cache).await;
+                }
+                return Err(failure.into());
+            }
+        };
         let mut failures = Vec::new();
         let hourly = match self.fetch_hourly(&grid).await {
             Ok(value) => Some(value),
@@ -633,10 +745,30 @@ impl Nws {
     }
 }
 
+/// The outside service does not know the address a lookup gave.
+fn not_found(failure: &crate::failure::Failure) -> bool {
+    failure.http_status == Some(404)
+}
+
+fn count_lookup<T>(kind: &CacheKind, result: &anyhow::Result<T>) {
+    count_kept(
+        kind.name,
+        if result.is_ok() {
+            UpstreamCacheResult::Fetched
+        } else {
+            UpstreamCacheResult::Error
+        },
+    );
+}
+
 fn forecast_due(last_success: i64, now: i64) -> bool {
-    last_success <= 0
-        || last_success > now
-        || now.saturating_sub(last_success) >= FORECAST_INTERVAL_S
+    due(last_success, now, FORECAST_INTERVAL_S)
+}
+
+/// True when `last` is at least `every_s` ago, never happened (0) or lies
+/// ahead of a clock that was set back.
+fn due(last: i64, now: i64, every_s: i64) -> bool {
+    last <= 0 || last > now || now.saturating_sub(last) >= every_s
 }
 
 fn merge_current_observations(
@@ -1398,6 +1530,205 @@ mod tests {
             .causes
             .iter()
             .all(|cause| cause.http_status == Some(404)));
+    }
+
+    /// A stand-in for api.weather.gov that answers the lookups for any
+    /// location, a forecast for grid cell TEST/1,1 and nothing else.
+    async fn nws_server() -> wiremock::MockServer {
+        use wiremock::{
+            matchers::{method, path, path_regex},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let answers = [
+            (
+                "/collection",
+                serde_json::json!({"features":[
+                    {"properties":{"stationIdentifier":"NEAR"}},
+                    {"properties":{"stationIdentifier":"FAR"}}]}),
+            ),
+            (
+                "/gridpoints/TEST/1,1/forecast",
+                serde_json::json!({"properties":{"periods":[]}}),
+            ),
+            (
+                "/stations/NEAR/observations/latest",
+                serde_json::json!({"properties":{}}),
+            ),
+        ];
+        for (at, body) in answers {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let points = serde_json::json!({"properties":{
+            "gridId":"TEST","gridX":1,"gridY":1,
+            "observationStations": format!("{}/collection", server.uri())}});
+        Mock::given(method("GET"))
+            .and(path_regex("^/points/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(points))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn nws_at(server: &wiremock::MockServer, lat: f64, kept: &UpstreamCacheStore) -> Nws {
+        let location = Location {
+            lat,
+            lon: -74.0,
+            elevation_m: None,
+        };
+        let mut source = Nws::new("nws", serde_json::from_str("{}").unwrap(), location)
+            .with_kept_lookups(Some(kept.clone()));
+        source.api_base = server.uri();
+        source
+    }
+
+    /// The lookup requests (points and station list) the server has seen.
+    async fn lookups(server: &wiremock::MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.url.path().to_string())
+            .filter(|p| p.starts_with("/points/") || p == "/collection")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn lookups_survive_a_restart_and_a_moved_location_drops_them() {
+        use crate::persistence::upstream_cache::test_support;
+        let server = nws_server().await;
+        let kept = test_support::store();
+        let first = nws_at(&server, 40.5, &kept);
+        first.poll_once().await;
+        assert_eq!(
+            lookups(&server).await,
+            ["/points/40.5,-74", "/collection", "/points/40.5,-74"]
+        );
+
+        let restarted = nws_at(&server, 40.5, &kept);
+        let poll = restarted.poll_once().await;
+        assert_eq!(poll.reachable, Some(true));
+        assert!(poll
+            .events
+            .iter()
+            .any(|e| matches!(e, SourceEvent::Forecast { .. })));
+        assert_eq!(
+            lookups(&server).await.len(),
+            3,
+            "a restart looks up nothing"
+        );
+        assert_eq!(
+            restarted.station_cache.lock().await.as_deref(),
+            Some(&["NEAR".to_string(), "FAR".to_string()][..])
+        );
+
+        let moved = nws_at(&server, 41.5, &kept);
+        moved.poll_once().await;
+        assert_eq!(
+            lookups(&server).await[3..],
+            ["/points/41.5,-74", "/collection", "/points/41.5,-74"]
+        );
+        for kind in [NWS_GRID, NWS_STATIONS] {
+            assert!(kept.get(&kind, "40.5,-74", now_epoch()).await.is_none());
+            assert!(kept.get(&kind, "41.5,-74", now_epoch()).await.is_some());
+            test_support::age(&kept, &kind, 30 * 86_400).await;
+        }
+
+        nws_at(&server, 41.5, &kept).poll_once().await;
+        assert_eq!(lookups(&server).await.len(), 9, "thirty days end them");
+    }
+
+    #[tokio::test]
+    async fn a_lookup_whose_address_is_gone_is_looked_up_again() {
+        let server = nws_server().await;
+        let kept = crate::persistence::upstream_cache::test_support::store();
+        let stale = GridPoint {
+            grid_id: "GONE".into(),
+            grid_x: 9,
+            grid_y: 9,
+        };
+        let source = nws_at(&server, 40.5, &kept);
+        source.keep_lookup(&NWS_GRID, &stale).await;
+        source
+            .keep_lookup(&NWS_STATIONS, &vec!["GONE".to_string()])
+            .await;
+        let first = source.poll_once().await;
+        assert!(first.events.is_empty());
+        assert!(lookups(&server).await.is_empty());
+        let second = source.poll_once().await;
+        assert!(second
+            .events
+            .iter()
+            .any(|e| matches!(e, SourceEvent::Forecast { .. })));
+        assert_eq!(second.reachable, Some(true));
+        assert_eq!(lookups(&server).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_hour_of_failed_forecasts_ends_a_kept_grid_and_a_shorter_outage_does_not() {
+        use wiremock::{matchers::path_regex, Mock, ResponseTemplate};
+        let server = nws_server().await;
+        let kept = crate::persistence::upstream_cache::test_support::store();
+        let source = nws_at(&server, 40.5, &kept);
+        let outage = |status: u16, polls: u32| {
+            Mock::given(path_regex("/forecast$"))
+                .respond_with(ResponseTemplate::new(status))
+                .up_to_n_times(u64::from(polls))
+                .with_priority(1)
+                .mount(&server)
+        };
+        // Two outages one poll short of the limit, a good forecast between.
+        for status in [500, 503] {
+            outage(status, GRID_FAILURE_LIMIT - 1).await;
+            for _ in 1..GRID_FAILURE_LIMIT {
+                assert!(source.poll_forecast().await.is_err());
+            }
+            assert!(source.poll_forecast().await.is_ok());
+        }
+        assert_eq!(lookups(&server).await.len(), 1, "the lookup was kept");
+
+        outage(503, GRID_FAILURE_LIMIT).await;
+        for _ in 0..GRID_FAILURE_LIMIT {
+            assert!(source.poll_forecast().await.is_err());
+        }
+        let row = kept.get(&NWS_GRID, "40.5,-74", now_epoch()).await;
+        assert!(row.is_none(), "a restart does not bring it back");
+        assert!(source.poll_forecast().await.is_ok());
+        assert_eq!(lookups(&server).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn stations_that_never_report_are_looked_up_again_once_a_day() {
+        use wiremock::{matchers::path_regex, Mock, ResponseTemplate};
+        let server = nws_server().await;
+        Mock::given(path_regex("^/stations/"))
+            .respond_with(ResponseTemplate::new(404))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let kept = crate::persistence::upstream_cache::test_support::store();
+        let source = nws_at(&server, 40.5, &kept);
+        let lists = || async {
+            let seen = lookups(&server).await;
+            seen.iter().filter(|p| *p == "/collection").count()
+        };
+        for _ in 0..4 {
+            source.poll_once().await;
+        }
+        assert_eq!(lists().await, 2, "dropped once, then left alone");
+
+        source
+            .stations_dropped_epoch
+            .fetch_sub(STATIONS_DROP_INTERVAL_S, Ordering::Relaxed);
+        for _ in 0..3 {
+            source.poll_once().await;
+        }
+        assert_eq!(lists().await, 3, "a day later it is dropped again");
     }
 
     #[test]

@@ -191,7 +191,6 @@
 }
 
 .hero-condition {
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   letter-spacing: var(--tracking-eyebrow);
   text-transform: uppercase;
@@ -199,28 +198,8 @@
   font-weight: 600;
 }
 
-.hero-sky-evidence {
-  color: var(--text-soft);
-  font-size: var(--text-meta);
-  line-height: var(--leading-normal);
-  max-width: 38ch;
-  summary {
-    cursor: pointer;
-    padding-block: var(--space-2);
-    color: var(--accent);
-    text-decoration: underline;
-    text-underline-offset: 0.2em;
-    &:focus-visible { @include focus-ring(2px); }
-  }
-  p {
-    margin: 0;
-    padding: var(--space-2) var(--space-3);
-    border-inline-start: 2px solid var(--accent);
-    background: var(--bg-panel-soft);
-    border-radius: var(--radius-sm);
-    overflow-wrap: anywhere;
-  }
-}
+.hero-sky-evidence { margin-block: var(--space-2); }
+
 
 // Provenance chip on the hero headline: "via {source}". A SOURCE-identity
 // micro-link that deep-links to the data-sources page so the reading's origin
@@ -267,6 +246,7 @@
   align-items: baseline;
   gap: var(--space-2);
   &__k {
+    font-family: var(--font-sans);
     color: var(--text-faint);
     text-transform: uppercase;
     font-size: var(--text-micro);
@@ -370,22 +350,6 @@
   .panel {
     background: var(--bg-panel);
   }
-}
-
-// Brand anchor on the weather metric cards: a small gradient tick before the
-// title. Scoped to .weather-grid so it never reaches other .panel-title uses.
-.weather-grid .panel-title {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-}
-.weather-grid .panel-title::before {
-  content: "";
-  flex: 0 0 auto;
-  width: 3px;
-  height: 0.85em;
-  border-radius: 999px;
-  background: var(--panel-accent, var(--accent));
 }
 
 .big-number {
