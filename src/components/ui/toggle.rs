@@ -1,8 +1,43 @@
 // <Toggle/> iOS-style switch. Two states; clickable label region;
 // keyboard-accessible via Space/Enter. Used in settings for boolean
-// preferences.
+// preferences. <Switch/> is the switch alone, for a row that draws its own
+// name.
+//
+// Where the switch stands is the stylesheet's: at the end of the line on a
+// phone, right before its name on a wider screen, so the two never drift apart.
 
 use leptos::prelude::*;
+
+/// It shows `on` and says when it is pressed; what follows is the caller's
+/// (a watering rule asks before it goes off).
+#[component]
+pub fn Switch(
+    #[prop(into)] on: Signal<bool>,
+    /// For a label's `for`.
+    #[prop(into, optional)]
+    id: String,
+    /// The accessible name, when no label element names the switch.
+    #[prop(into, optional)]
+    name: String,
+    #[prop(into, optional)] disabled: Signal<bool>,
+    on_press: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <button
+            id=(!id.is_empty()).then_some(id)
+            type="button"
+            role="switch"
+            aria-label=(!name.is_empty()).then_some(name)
+            aria-checked=move || if on.get() { "true" } else { "false" }
+            class="ui-toggle__switch"
+            class:ui-toggle__switch--on=move || on.get()
+            disabled=move || disabled.get()
+            on:click=move |_| on_press.run(())
+        >
+            <span class="ui-toggle__thumb"></span>
+        </button>
+    }
+}
 
 #[component]
 pub fn Toggle(
@@ -10,7 +45,7 @@ pub fn Toggle(
     /// Stable DOM ID for client-only controls alongside server-rendered toggles.
     #[prop(optional, into)]
     id: String,
-    /// Visible label rendered to the left of the switch.
+    /// Visible label, beside the switch.
     #[prop(into)]
     label: String,
     /// Optional helptext rendered under the label in --text-dim.
@@ -40,26 +75,18 @@ pub fn Toggle(
                     })}
                 </div>
             </label>
-            <button
-                id=id.clone()
-                type="button"
-                role="switch"
-                aria-checked=move || if checked.get() { "true" } else { "false" }
-                class="ui-toggle__switch"
-                class:ui-toggle__switch--on=move || checked.get()
-                disabled=disabled
-                on:click=move |_| {
-                    if !disabled {
-                        let next = !checked.get_untracked();
-                        checked.set(next);
-                        if let Some(on_change) = on_change {
-                            on_change.run(next);
-                        }
+            <Switch
+                id=id
+                on=checked
+                disabled=Signal::stored(disabled)
+                on_press=Callback::new(move |()| {
+                    let next = !checked.get_untracked();
+                    checked.set(next);
+                    if let Some(on_change) = on_change {
+                        on_change.run(next);
                     }
-                }
-            >
-                <span class="ui-toggle__thumb"></span>
-            </button>
+                })
+            />
         </div>
     }
 }

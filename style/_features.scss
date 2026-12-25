@@ -8,7 +8,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // Rule Lab (marquee feature 2)
 // ═══════════════════════════════════════════════════════════════════════
-.rulelab-page { display: flex; flex-direction: column; gap: var(--space-5); max-width: 1280px; width: 100%; margin-inline: auto; }
+.rulelab-page { display: flex; flex-direction: column; gap: var(--space-5); max-width: 1280px; width: 100%; }
 .rulelab-tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--elev-border); }
 .rulelab-tab {
   appearance: none; background: none; border: none; cursor: pointer;
@@ -35,11 +35,10 @@
 
 // ── Condition builder ──
 .rulelab-conditions { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5); background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-1); }
-.rulelab-conditions__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
-.cond-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.rulelab-conditions__head { display: flex; align-items: center; gap: var(--space-3) var(--space-5); flex-wrap: wrap; }
+.cond-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); max-width: 48rem; }
 .cond-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); background: var(--elev-2); border: 1px solid var(--elev-border); border-radius: var(--radius-md); }
 .cond-row__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-online); flex: none; }
-.cond-row__dot.is-off { background: var(--verdict-off); }
 .cond-row__text { display: flex; flex-direction: column; gap: 1px; margin-right: auto; min-width: 0; }
 .cond-row__name { font-weight: 700; color: var(--text-bright); }
 .cond-row__sum { font-size: var(--text-meta); color: var(--text-faint); font-family: var(--font-mono); }
@@ -168,7 +167,7 @@
 
 // P3-8: Watering Week calendar.
 .wk-page {
-  max-width: 64rem; margin: 0 auto; padding: var(--space-5);
+  max-width: 64rem; width: 100%;
   display: flex; flex-direction: column; gap: var(--space-4);
 }
 .wk-page__sub { margin: 0; color: var(--text-dim); max-width: 70ch; line-height: 1.55; }
@@ -284,7 +283,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // Simulator (marquee feature 1)
 // ═══════════════════════════════════════════════════════════════════════
-.sim-page { display: flex; flex-direction: column; gap: var(--space-6); max-width: 1280px; width: 100%; margin-inline: auto; }
+.sim-page { display: flex; flex-direction: column; gap: var(--space-6); max-width: 1280px; width: 100%; }
 .sim-page__sub { margin: 0; color: var(--text-dim); }
 
 .sim-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-6); align-items: start; }
@@ -386,11 +385,23 @@
 // History (marquee feature 4)
 // ═══════════════════════════════════════════════════════════════════════
 .hist-page {
-  display: flex; flex-direction: column; gap: var(--space-6); max-width: 1280px; width: 100%; margin-inline: auto;
-  // Older days are added above the end line. The browser would hold that line
-  // still and move the page instead, so the new days would slip past unseen.
-  overflow-anchor: none;
+  display: flex; flex-direction: column; gap: var(--space-6); width: 100%; max-width: 60rem;
 }
+// Older days are added above the end line. The browser would hold that line, or
+// the foot of the page, still and move the page instead, so the new days would
+// slip past unseen. The whole page, because the foot is outside of `.hist-page`.
+body:has(.hist-page) { overflow-anchor: none; }
+// Wide enough for two: the log on the left, what it adds up to beside it.
+.hist-columns, .hist-log, .hist-insights { display: grid; gap: var(--space-6); grid-template-columns: minmax(0, 1fr); align-content: start; }
+.hist-insights { gap: var(--space-5); }
+@media (min-width: 1400px) {
+  .hist-page { max-width: 90rem; }
+  .hist-columns { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .hist-insights .hist-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+// Nothing recorded yet: the header and what will appear here, and no more.
+.hist-page--empty > :not(.hist-page__header, .hist-nothing),
+.hist-page--empty .hist-page__tools { display: none; }
 .hist-page__header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 // flex-wrap lets the 5-button toolbar (30d / 90d / 1yr + Print + Download CSV)
 // drop to a second row instead of forcing a nowrap min-content width that
@@ -407,9 +418,9 @@
   &.is-on { @include selected; border-color: transparent; }
 }
 .hist-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); }
-.hist-insights-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); }
+.hist-insights-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .daily-log__list { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
-.daily-log__row { flex: 1; min-width: 0; display: grid; grid-template-columns: 11rem 1fr auto; gap: var(--space-3); padding-block: var(--space-1); align-items: baseline; }
+.daily-log__row { flex: 1; min-width: 0; display: grid; grid-template-columns: 9.5rem minmax(0, 24rem) auto; justify-content: start; gap: var(--space-3); padding-block: var(--space-1); align-items: baseline; }
 .daily-log__row time, .daily-log__row > span { font-weight: 400; color: var(--text-muted); font-size: var(--text-body-sm); }
 .daily-log__body { display: grid; gap: var(--space-3); }
 .daily-log__body p { margin: 0; }
@@ -503,6 +514,8 @@
 .hist-cal__cell.is-today { @include focus-ring(1px); }
 
 // "Why it skipped" horizontal bars.
+// One column wide: a bar and its number, not a line across the page.
+.hist-breakdown, .hist-zone-row, .scoreboard__list { max-width: 44rem; }
 .hist-breakdown { display: flex; flex-direction: column; gap: var(--space-3); }
 .hist-bar {
   display: grid; grid-template-columns: 8rem 1fr auto; align-items: center; gap: var(--space-3);
@@ -596,11 +609,11 @@
 .settings-overview__status.is-ok { color: var(--status-online); }
 .settings-overview__status.is-warn { color: var(--verdict-wind); }
 .settings-overview__section { display: flex; flex-direction: column; gap: var(--space-2); }
-.settings-overview__section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.settings-overview__section-head { display: flex; align-items: center; gap: var(--space-2); }
 .settings-overview__section-head h3 { margin: 0; font-size: var(--text-body); color: var(--text-bright); }
 .settings-overview__jump { border: none; background: none; color: var(--accent); font-size: var(--text-meta); font-weight: 600; cursor: pointer; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); }
 .settings-overview__jump:hover { background: var(--elev-2); }
-.settings-overview__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.settings-overview__list { list-style: none; margin: 0; padding: 0; @include row-columns(16rem, var(--space-1) var(--space-2)); }
 .settings-overview__row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--elev-2); border-radius: var(--radius-sm); font-size: var(--text-body-sm); }
 .settings-overview__row-name { color: var(--text); font-weight: 600; margin-right: auto; }
 .settings-overview__row-meta { color: var(--text-faint); font-size: var(--text-meta); }
@@ -757,7 +770,7 @@ html[data-kiosk="true"] .beta-fb,
 .runlog-days { display: flex; flex-direction: column; gap: var(--space-4); }
 .runlog-day { margin-bottom: var(--space-4); }
 .runlog-day__head {
-  display: flex; justify-content: space-between; align-items: baseline;
+  display: flex; flex-wrap: wrap; gap: 0 var(--space-3); align-items: baseline;
   // A scannable date anchor: a soft band, so the eye lands on each day in a
   // long log. No edge and no accent, which mean "selected" elsewhere.
   padding: var(--space-2) var(--space-3);
@@ -769,7 +782,8 @@ html[data-kiosk="true"] .beta-fb,
 .runlog-day__total { font-family: var(--font-mono); font-size: var(--text-meta); color: var(--accent); }
 .runlog-row {
   display: grid;
-  grid-template-columns: 84px minmax(120px, 1fr) 76px 2fr;
+  // Fixed columns, close together: the time, the zone, what happened, why.
+  grid-template-columns: 3.5rem minmax(7rem, 11rem) 5.5rem minmax(0, 1fr);
   gap: var(--space-3);
   align-items: baseline;
   padding: 6px var(--space-2);
@@ -819,28 +833,10 @@ html[data-kiosk="true"] .beta-fb,
 .cond-row__arrow:disabled { opacity: 0.3; cursor: default; }
 .cond-row--rule .cond-row__text { flex: 1; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .cond-row--rule { display: grid; grid-template-columns: 44px 8px minmax(0, 1fr); gap: var(--space-2); }
+  .cond-row--rule { display: grid; grid-template-columns: 44px auto minmax(0, 1fr); gap: var(--space-2) var(--space-3); }
   .cond-row--rule .cond-row__arrow { width: 44px; height: 44px; }
   .cond-row--rule .cond-row__actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
-// Segmented On|Off pill: both states visible so it reads as togglable
-// at a glance, active side lit in the verdict color.
-.toggle-pill {
-  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-  border: 1px solid var(--elev-border-strong); border-radius: 999px;
-  background: var(--elev-1); cursor: pointer;
-}
-.toggle-pill:hover { border-color: var(--accent); }
-.toggle-pill__opt {
-  border-radius: 999px; padding: 2px 10px;
-  font-size: var(--text-micro); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
-  color: var(--text-faint);
-}
-// The outline says which side is chosen where the color cannot.
-.toggle-pill__opt.is-active { box-shadow: inset 0 0 0 1.5px currentColor; }
-.toggle-pill__opt--on.is-active { color: var(--status-online); background: color-mix(in oklab, var(--status-online) 16%, transparent); }
-.toggle-pill__opt--off.is-active { color: var(--verdict-skip); background: color-mix(in oklab, var(--verdict-skip) 16%, transparent); }
-
 .rule-templates { margin-top: var(--space-5); }
 .rule-templates__title { margin: 0 0 var(--space-3); color: var(--text-bright); font-size: var(--text-body); }
 .rule-templates__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--space-3); }
@@ -889,7 +885,6 @@ html[data-kiosk="true"] .beta-fb,
   }
   .mode-toggle__seg,
   .override-seg__btn,
-  .toggle-pill__opt,
   .runlog-range__btn,
   .log-end .btn,
   .ui-segmented__option {
@@ -918,27 +913,23 @@ html[data-kiosk="true"] .beta-fb,
 // Built-in gate manager: per-gate rows with switch or always-on lock.
 .gate-list { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
 .gate-meanings {
-  display: grid; gap: var(--space-3); margin: 0;
+  @include row-columns(20rem, var(--space-4) var(--space-6)); margin: 0;
   dt { color: var(--text); font-weight: 600; }
   dd { margin: 0; max-width: 85ch; }
 }
 .gate-group {
-  display: flex; flex-direction: column; gap: var(--space-2);
+  @include row-columns(16rem, 0 var(--space-6));
+  > :is(h3, .ui-disclosure, .gate-meanings) { grid-column: 1 / -1; }
+  > .ui-disclosure { margin-top: var(--space-2); }
   h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-h3); }
 }
 .gate-row {
   display: flex; align-items: center; gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  // Read-only: this row reports what a gate decided, it is not a control.
-  background: var(--surface-static-bg); border-radius: var(--radius-sm);
+  padding-block: var(--space-2);
+  @include desk { flex-direction: row-reverse; justify-content: flex-end; > .gate-row__label { flex: 0 1 auto; } }
 }
 .gate-row--off .gate-row__label { color: var(--text-faint); text-decoration: line-through; }
-.gate-row__label { flex: 1; min-width: 0; font-weight: 600; color: var(--text); font-size: var(--text-body-sm); }
-.gate-row__lock {
-  font-size: var(--text-micro); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
-  color: var(--text-faint); border: 1px dashed var(--elev-border-strong);
-  border-radius: 999px; padding: 3px 10px; white-space: nowrap;
-}
+.gate-row__label { flex: 1; min-width: 0; cursor: pointer; font-weight: 600; color: var(--text); font-size: var(--text-body-sm); }
 // ------------------------------------------------------------------
 // Radar settings: two lists built from the shared switch. "When the map
 // opens" comes first, because it is what an owner comes to change; "Radar

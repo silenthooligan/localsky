@@ -74,7 +74,7 @@ pub use stat_tile::StatTile;
 pub use stepper::Stepper;
 pub use temperature_value::TemperatureValue;
 pub use toast::{use_toast, ToastHub, ToastKind, ToastViewport};
-pub use toggle::Toggle;
+pub use toggle::{Switch, Toggle};
 pub use transition::{row_style, with_move, Move};
 
 pub use diagnostic_details::DiagnosticDetails;

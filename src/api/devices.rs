@@ -14,10 +14,15 @@
 
 use crate::config::FileConfigStore;
 use crate::devices::{Device, DeviceChild, DeviceRegistry};
-use crate::discovery::{discover_ecowitt, DiscoveredGateway};
+use crate::discovery::{DiscoveredGateway, Reach};
 use crate::persistence::sensor_history::{Reading, SensorHistoryStore};
 use crate::ports::config_store::ConfigStore;
-use axum::{extract::State, response::Json, routing::get, Router};
+use axum::{
+    extract::{Request, State},
+    response::Json,
+    routing::get,
+    Router,
+};
 use rusqlite::Connection;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,11 +43,16 @@ pub fn router(registry: DeviceRegistry, db: Db, cfg_store: Cfg) -> Router {
         .with_state((registry, db, cfg_store))
 }
 
-/// GET /api/v1/devices. Every known device, with each source's real recorded
-/// soil channels attached as sensor children.
+/// GET /api/v1/devices.
 async fn list(
     State((registry, db, cfg_store)): State<(DeviceRegistry, Db, Cfg)>,
 ) -> Json<Vec<Device>> {
+    Json(read_devices(registry, db, cfg_store).await)
+}
+
+/// Every known device, with each source's real recorded soil channels attached
+/// as sensor children. The Devices page is drawn from the same (`first_frame`).
+pub(crate) async fn read_devices(registry: DeviceRegistry, db: Db, cfg_store: Cfg) -> Vec<Device> {
     let cfg = match cfg_store.as_ref() {
         Some(store) => store.load().await.ok(),
         None => None,
@@ -61,7 +71,7 @@ async fn list(
             .unwrap_or_default();
         attach_soil_children(&mut devices, &live_soil_channels(cfg.as_ref(), soil));
     }
-    Json(devices)
+    devices
 }
 
 /// Drop the retired zone readings. Before 1.1.0 every mapped probe bound to a
@@ -85,11 +95,40 @@ fn live_soil_channels(cfg: Option<&crate::config::Config>, soil: Vec<Reading>) -
         .collect()
 }
 
-/// GET /api/v1/devices/discover, broadcast LAN discovery (Ecowitt for now)
-/// and return the gateways found, each with a suggested host the UI's "Add"
-/// button pre-fills into an ecowitt_gw_poll source. ~3s while it listens.
-async fn discover() -> Json<Vec<DiscoveredGateway>> {
-    Json(discover_ecowitt(Duration::from_secs(3)).await)
+/// GET /api/v1/devices/discover, LAN discovery (Ecowitt for now): the gateways
+/// that answer a broadcast and those found address by address, each with a
+/// suggested host the UI's "Add" button pre-fills into an ecowitt_gw_poll
+/// source. A few seconds.
+async fn discover(req: Request) -> Json<Vec<DiscoveredGateway>> {
+    let nets = if may_search(&req, crate::auth::demo_guard::is_demo()) {
+        let client = crate::auth::middleware::client_ip(&req, &[]);
+        Reach::for_request(req.headers(), client).nets
+    } else {
+        Vec::new()
+    };
+    let (heard, swept) = tokio::join!(
+        crate::discovery::ecowitt::discover_ecowitt(Duration::from_secs(3)),
+        crate::discovery::sweep::sweep(&nets, Duration::from_secs(6)),
+    );
+    Json(crate::discovery::all_gateways(heard, swept.gateways))
+}
+
+/// This route is open to everyone who may see the devices, and asking every
+/// address of a network is work a stranger must not be able to start: only a
+/// signed-in person, a trusted network, or a browser that is directly on the
+/// home network does. Behind a proxy the socket's address is the proxy's, so
+/// it proves nothing. Everyone else gets the broadcast alone.
+fn may_search(req: &Request, demo: bool) -> bool {
+    use crate::auth::middleware::{
+        came_through_a_proxy, client_ip, is_private_or_loopback, RequestIdentity,
+    };
+    let known = matches!(
+        req.extensions().get::<RequestIdentity>(),
+        Some(RequestIdentity::User(_) | RequestIdentity::TrustedNetwork)
+    );
+    let direct = !came_through_a_proxy(req.headers())
+        && client_ip(req, &[]).is_some_and(|ip| is_private_or_loopback(&ip));
+    !demo && (known || direct)
 }
 
 /// Add each recorded soil reading as a sensor child of its source device, so the
@@ -144,6 +183,33 @@ fn soil_label(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stranger_cannot_start_a_search_of_the_house() {
+        use crate::auth::middleware::RequestIdentity;
+        let from = |addr: &str, header: Option<&'static str>| {
+            let mut req = Request::new(axum::body::Body::empty());
+            let peer: std::net::SocketAddr = addr.parse().unwrap();
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            if let Some(name) = header {
+                let ip = axum::http::HeaderValue::from_static("for=203.0.113.7");
+                req.headers_mut().insert(name, ip);
+            }
+            req
+        };
+        assert!(may_search(&from("10.0.0.77:5000", None), false));
+        assert!(!may_search(&from("203.0.113.7:5000", None), false));
+        for proxy in ["x-forwarded-for", "forwarded"] {
+            assert!(!may_search(&from("172.18.0.2:5000", Some(proxy)), false));
+        }
+        let mut known = from("172.18.0.2:5000", Some("forwarded"));
+        known
+            .extensions_mut()
+            .insert(RequestIdentity::TrustedNetwork);
+        assert!(may_search(&known, false));
+        assert!(!may_search(&known, true), "never on the public demo");
+    }
     use crate::devices::{DeviceKind, DeviceOrigin};
 
     fn src_dev(id: &str, source_id: &str) -> Device {

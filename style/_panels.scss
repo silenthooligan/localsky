@@ -38,11 +38,13 @@
 .panel__header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-3);
   margin-bottom: var(--space-2);
 }
+// A status or a hint belongs to the title and stands right after it. Only a
+// button keeps the end of the row, above the actions of the rows below.
 .panel__tools { display: flex; align-items: center; gap: var(--space-2); }
+.panel__tools:has(> .btn) { margin-left: auto; }
 .panel__tools:empty { display: none; }
 
 .kv {
@@ -50,6 +52,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
+  max-width: 22rem;
   font-family: var(--font-mono);
   .k {
     font-family: var(--font-sans);
@@ -67,43 +70,17 @@
   }
 }
 
-// Cloud-only empty state (Wave 2). A weather-only / cloud-forecast deployment
-// has no physical station, so the station-only panels (Sun illuminance,
-// Lightning, the live "now" wind sample) render a DELIBERATE empty state
-// instead of a permanently-zeroed reading. The treatment reads as "by design,
-// add hardware to unlock", never "broken / missing": a quiet centered message
-// with a source-tinted link to the data-sources page. Components inline-style
-// the copy color today; this rule owns the layout + the on-brand link so the
-// empty state matches the rest of the design language.
-.panel-empty {
-  margin: auto;
-  max-width: 24ch;
-  text-align: center;
-  font-size: 0.8rem;
-  line-height: 1.45;
-  letter-spacing: 0.02em;
+// The last card of a home without a station: what one would add.
+.station-offer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
   color: var(--text-dim);
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
 
-  a {
-    color: var(--entity-source);
-    text-decoration: none;
-    border-bottom: 1px dashed transparent;
-    transition: color var(--motion-fast) var(--ease-out),
-      border-color var(--motion-fast) var(--ease-out);
-    &:hover,
-    &:focus-visible {
-      color: var(--text-bright);
-      border-bottom-color: color-mix(in oklab, var(--entity-source) 55%, transparent);
-    }
-  }
-}
-
-// The "illuminance: station only" placeholder in the Sun panel: a muted kv row
-// whose value reads as an intentional not-applicable, not a missing number.
-.kv--muted .v {
-  color: var(--text-dim);
-  font-size: 0.8em;
-  font-weight: 500;
+  p { margin: 0; }
 }
 
 // ---------------- Wind ----------------
@@ -309,17 +286,6 @@
   grid-template-columns: 180px 1fr;
   gap: 1rem;
   align-items: center;
-}
-
-// Cloud-only Lightning panel (Wave 2): no station -> no strike buffer, so the
-// radar grid is replaced by a single centered empty state. Collapse the
-// two-column radar layout to one centered cell and hold the radar's height so
-// the panel doesn't jump between the live and empty states.
-.lightning-row.lightning-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 180px;
 }
 
 .strike-radar {
@@ -840,7 +806,6 @@ html { scroll-behavior: smooth; }
 }
 
 .verdict-strip-freshness {
-  margin-left: auto;
   font-size: 0.7rem;
   letter-spacing: 0.04em;
   color: var(--text-faint);

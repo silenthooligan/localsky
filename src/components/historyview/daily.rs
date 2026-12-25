@@ -3,7 +3,7 @@ use crate::reason_render::plain_watering_reason;
 use crate::timefmt::day_key_in_tz;
 use leptos::prelude::*;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct DayLog {
     date: String,
     runs: Vec<RunRecord>,
@@ -38,6 +38,18 @@ fn days(window: &HistoryWindow, tz: &str, month: Option<(i32, u32)>) -> Vec<DayL
         }
     }
     days.into_values().rev().collect()
+}
+
+/// The rows of each day, by when they began, newest day first.
+#[cfg(feature = "ssr")]
+pub(super) fn epochs(window: &HistoryWindow, tz: &str, month: Option<(i32, u32)>) -> Vec<Vec<i64>> {
+    days(window, tz, month)
+        .iter()
+        .map(|day| {
+            let runs = day.runs.iter().map(|r| r.start_epoch);
+            runs.chain(day.decisions.iter().map(|d| d.epoch)).collect()
+        })
+        .collect()
 }
 
 /// The same words for a day as the run log's headings.
@@ -118,6 +130,7 @@ pub(super) fn DailyLog(
     window: RwSignal<HistoryWindow>,
     loaded: RwSignal<bool>,
     error: RwSignal<bool>,
+    rest: RwSignal<super::pages::Rest>,
     tz: RwSignal<String>,
     month: Signal<Option<(i32, u32)>>,
     query: RwSignal<String>,
@@ -130,20 +143,33 @@ pub(super) fn DailyLog(
             {move || {
                 if !loaded.get() { return view! { <crate::components::ui::SkeletonRows count=3/> }.into_any(); }
                 if error.get() { return view! { <p role="alert">"Daily records could not be loaded."</p> }.into_any(); }
-                let tz = tz.get();
-                let mut logs = days(&window.get(), &tz, month.get());
                 let query = query.get().trim().to_lowercase().replace('_', " ");
-                if !query.is_empty() {
-                    logs.retain(|d| d.date.contains(&query) || day_title(d, &tz).to_lowercase().contains(&query) || d.runs.iter().any(|r| r.zone.replace('_', " ").to_lowercase().contains(&query)
-                        || r.skip_reason.as_deref().is_some_and(|reason| plain_watering_reason(reason).to_lowercase().contains(&query)))
-                        || d.decisions.iter().flat_map(|d| &d.zones).any(|z| z.name.to_lowercase().contains(&query) || plain_watering_reason(&z.reason).to_lowercase().contains(&query)));
-                }
-                if logs.is_empty() { return view! { <p>"No daily decisions or watering events recorded in this range."</p> }.into_any(); }
-                let total = logs.len();
-                let day: super::pages::DrawDay =
-                    std::sync::Arc::new(move |i| render_day(logs[i].clone(), tz.clone()));
+                if let Some(waiting) = super::pages::waits_for_the_rest(&query, rest) { return waiting; }
+                let tz = tz.get();
+                let zone = tz.clone();
+                let month = month.get();
+                // As in the run log: the window is read when `rest` changes.
+                let logs = Memo::new(move |_| {
+                    let drawable = rest.get().drawable();
+                    let mut logs = window.with_untracked(|w| days(w, &zone, month));
+                    if !query.is_empty() {
+                        logs.retain(|d| d.date.contains(&query) || day_title(d, &zone).to_lowercase().contains(&query) || d.runs.iter().any(|r| r.zone.replace('_', " ").to_lowercase().contains(&query)
+                            || r.skip_reason.as_deref().is_some_and(|reason| plain_watering_reason(reason).to_lowercase().contains(&query)))
+                            || d.decisions.iter().flat_map(|d| &d.zones).any(|z| z.name.to_lowercase().contains(&query) || plain_watering_reason(&z.reason).to_lowercase().contains(&query)));
+                    }
+                    logs.truncate(drawable);
+                    logs
+                });
+                if logs.with_untracked(Vec::is_empty) { return view! { <p>"No daily decisions or watering events recorded in this range."</p> }.into_any(); }
+                let here = Signal::derive(move || logs.with(Vec::len));
+                let day: super::pages::DrawDay = std::sync::Arc::new(move |i| {
+                    match logs.with_untracked(|logs| logs.get(i).cloned()) {
+                        Some(day) => render_day(day, tz.clone()),
+                        None => ().into_any(),
+                    }
+                });
                 view! {
-                    <super::pages::LogPages total day class="daily-log__list" whole=month.get().is_some() log=place.get_untracked() printing/>
+                    <super::pages::LogPages here rest day class="daily-log__list" whole=month.is_some() log=place.get_untracked() printing/>
                 }.into_any()
             }}
         </div>

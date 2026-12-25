@@ -7,6 +7,7 @@
 // discovery), and HA-imported devices in Phase F. All devices here are
 // origin = Native.
 
+use crate::config::kind_labels::{friendly_source_name, humanize_id};
 use crate::config::schema::{Config, ControllerKind, SourceKind};
 use crate::ports::weather_source::WeatherField;
 
@@ -138,7 +139,7 @@ fn classify_source(kind: &SourceKind, id: &str) -> (DeviceKind, Option<String>, 
             "Synoptic (MesoWest)",
             "Synoptic Data",
         ),
-        K::NoaaMrms(_) => (DeviceKind::WeatherCloud, "NOAA MRMS", "NOAA MRMS"),
+        K::NoaaMrms(_) => (DeviceKind::WeatherCloud, "NOAA MRMS", "NOAA radar rain"),
         K::WeatherKit(_) => (DeviceKind::WeatherCloud, "Apple WeatherKit", "WeatherKit"),
         K::AmbientWeather(_) => (
             DeviceKind::WeatherCloud,
@@ -160,12 +161,11 @@ fn classify_source(kind: &SourceKind, id: &str) -> (DeviceKind, Option<String>, 
         K::InfluxDb(_) => (DeviceKind::Virtual, "InfluxDB", "InfluxDB source"),
         K::DemoReplay(_) => (DeviceKind::Virtual, "Demo", "Demo feed"),
     };
-    // Use the operator's source id as the display name when it carries more
-    // meaning than the generic kind name (it usually does, e.g. "tempest_lan").
+    // The id carries more meaning than the kind: it can be the person's own words.
     let name = if id.is_empty() {
         name.to_string()
     } else {
-        humanize_id(id)
+        friendly_source_name(id)
     };
     (dk, Some(model.to_string()), name)
 }
@@ -340,22 +340,6 @@ fn source_identity(kind: &SourceKind) -> Option<String> {
         SourceKind::EcowittGwPoll(c) => Some(crate::net::address::public(&c.host)),
         _ => None,
     }
-}
-
-/// Turn a snake/kebab id into a Title Case label ("tempest_lan" -> "Tempest
-/// Lan", "back-yard" -> "Back Yard").
-fn humanize_id(id: &str) -> String {
-    id.split(['_', '-'])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut chars = w.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]

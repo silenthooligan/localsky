@@ -39,8 +39,11 @@
 // against GET/PUT /api/wizard/draft (echoing the draft's last_updated_epoch so
 // a stale write 409s instead of clobbering), the rows' on/off state and the
 // location callout overlay from the draft (see overlay_draft_onto_catalog),
-// the restart banner + host notify are skipped (nothing live consumes a draft
-// change), and the saved choice goes live at the wizard's final Apply.
+// the catalog is asked for the place in the draft, and the saved choice goes
+// live at the wizard's final Apply. The list is shorter there: what is free at
+// this place, the host's own block for a weather station, what takes a key.
+// What cannot be used at this place, the coverage table and the state of a
+// running engine are for Settings.
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
@@ -377,13 +380,8 @@ fn snapshot_rain_word(nature: &str) -> &'static str {
     }
 }
 
-/// Friendly title for a cloud kind (reuses the shared resolver so a kind reads
-/// as a brand). NOAA MRMS is named locally so the row reads as a brand even if
-/// the shared resolver has not yet learned the kind.
+/// The name of a weather service, the same on every page.
 fn cloud_title(kind: &str) -> String {
-    if kind == "noaa_mrms" {
-        return "NOAA MRMS (US radar rain)".to_string();
-    }
     crate::components::sources_form::cloud_service_name(kind).to_string()
 }
 
@@ -413,13 +411,15 @@ fn needs_full_editor(kind: &str) -> bool {
     !is_keyless(kind) && !matches!(kind, "pirate_weather" | "openweather")
 }
 
+/// The catalog for a place, or for the configured one.
 #[cfg(feature = "hydrate")]
-async fn fetch_catalog() -> Result<CloudCatalog, String> {
+async fn fetch_catalog(place: Option<(f64, f64)>) -> Result<CloudCatalog, String> {
     use gloo_net::http::Request;
-    let resp = Request::get("/api/config/source_catalog")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let url = match place {
+        Some((lat, lon)) => format!("/api/config/source_catalog?lat={lat}&lon={lon}"),
+        None => "/api/config/source_catalog".to_string(),
+    };
+    let resp = Request::get(&url).send().await.map_err(|e| e.to_string())?;
     if !resp.ok() {
         let body = resp.text().await.unwrap_or_default();
         return Err(crate::components::settings_ui::load_error_message(
@@ -430,23 +430,32 @@ async fn fetch_catalog() -> Result<CloudCatalog, String> {
     resp.json::<CloudCatalog>().await.map_err(|e| e.to_string())
 }
 
-/// WIZARD DRAFT overlay for the catalog (issue #7). The server computes
-/// `already_configured` / `configured_present` and the deployment lat/lon from
-/// the LIVE config, which mid-wizard is NOT the config the user is building: a
-/// location set on the wizard's location step and a source enabled on this step
-/// both live in the DRAFT until the final Apply. In draft mode the catalog is
-/// overlaid client-side from GET /api/wizard/draft before render (the server
-/// handler is untouched):
+/// The place the wizard's draft names, once it is picked.
+#[cfg(any(feature = "hydrate", test))]
+fn draft_place(draft: &serde_json::Value) -> Option<(f64, f64)> {
+    let of = |key: &str| {
+        draft
+            .pointer("/config/deployment/location")?
+            .get(key)?
+            .as_f64()
+    };
+    Some((of("lat")?, of("lon")?)).filter(|place| *place != (0.0, 0.0))
+}
+
+/// WIZARD DRAFT overlay for the catalog (issue #7). The server reads what is
+/// set up from the LIVE config, which mid-wizard is NOT the config the user is
+/// building: a location set on the wizard's location step and a source enabled
+/// on this step both live in the DRAFT until the final Apply. In draft mode the
+/// catalog, asked for the draft's place, is overlaid from GET
+/// /api/wizard/draft before render:
 ///   * lat/lon read the draft's deployment.location, so a user who set their
 ///     location on the wizard step never sees a stale "set your location
 ///     first" callout;
 ///   * `already_configured` reads "a draft source of this kind exists AND is
 ///     enabled" (enabled defaults true, the config schema default), so the
 ///     toggles reflect the draft state;
-///   * `configured_present` is cleared: the wizard has no separate device-card
-///     list to hand a configured row to, so a draft-configured kind must STAY
-///     in this list with its toggle on, never vanish under the exactly-once
-///     rule the Devices hub applies.
+///   * `configured_present` reads "the draft has it, on or off": a service with
+///     a key that is switched off keeps its switch.
 #[cfg(any(feature = "hydrate", test))]
 fn overlay_draft_onto_catalog(catalog: &mut CloudCatalog, draft: &serde_json::Value) {
     if let Some(loc) = draft.pointer("/config/deployment/location") {
@@ -464,12 +473,13 @@ fn overlay_draft_onto_catalog(catalog: &mut CloudCatalog, draft: &serde_json::Va
         .and_then(|s| s.as_array())
         .unwrap_or(&empty);
     for entry in catalog.cloud_sources.iter_mut() {
-        let enabled = sources.iter().any(|s| {
-            s.get("kind").and_then(|k| k.as_str()) == Some(entry.kind.as_str())
-                && s.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true)
-        });
-        entry.already_configured = enabled;
-        entry.configured_present = false;
+        let mut own = sources
+            .iter()
+            .filter(|s| s.get("kind").and_then(|k| k.as_str()) == Some(entry.kind.as_str()))
+            .map(|s| s.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true))
+            .peekable();
+        entry.configured_present = own.peek().is_some();
+        entry.already_configured = own.any(|enabled| enabled);
     }
 }
 
@@ -835,6 +845,20 @@ impl ProviderGroup {
         }
     }
 
+    /// Its group in the setup wizard, where a service stays in its place when
+    /// it is turned on or off. None for one that cannot be used at this place.
+    fn in_setup(entry: &CloudEntry) -> Option<Self> {
+        let used = entry.already_configured || entry.configured_present;
+        let usable = !region_gated(entry) && entry.region_appropriate;
+        (used || usable).then(|| {
+            if is_keyless(&entry.kind) {
+                Self::Free
+            } else {
+                Self::NeedsKey
+            }
+        })
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::SetUp => "Set up",
@@ -947,11 +971,11 @@ pub fn CloudWeatherServices(
     /// live config typically still has NO location, so a live PUT would 422 on
     /// the location_unset validation rule before the user ever reaches Apply
     /// (issue #7). In draft mode every enable/disable runs the same sources
-    /// splice against GET/PUT /api/wizard/draft, the rows' on/off state + the
-    /// location callout overlay from the draft, the restart banner + host
-    /// notify are skipped (nothing live consumed the change), and the result
-    /// line says the choice lands at the end of setup. Default false: the
-    /// Settings/Devices posture PUTs the live config exactly as before.
+    /// splice against GET/PUT /api/wizard/draft, and the rows' on/off state +
+    /// the location callout overlay from the draft. Nothing live consumes the
+    /// change, so there is no restart banner, and the switch itself says what
+    /// was saved. Default false: the Settings/Devices posture PUTs the live
+    /// config exactly as before.
     #[prop(default = false)]
     write_draft: bool,
     /// Fired after a successful enable/disable PUT so the host can refresh.
@@ -979,6 +1003,9 @@ pub fn CloudWeatherServices(
     /// + discovery (the two own separate catalog signals).
     #[prop(into, default = Signal::derive(|| 0u32))]
     reload_trigger: Signal<u32>,
+    /// Setup only: the block between the free services and the ones with a key.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let catalog: RwSignal<CloudCatalog> = RwSignal::new(CloudCatalog::default());
     let loaded = RwSignal::new(false);
@@ -1022,20 +1049,18 @@ pub fn CloudWeatherServices(
             // toggle/remove), so this panel's matrix + discovery never go stale.
             let _ = reload_trigger.get();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_catalog().await {
+                // Mid-wizard the live config is not what the user is building:
+                // the draft says where the home is and what is on. A draft that
+                // does not load leaves the catalog as the server computed it.
+                let draft = if write_draft {
+                    crate::components::setup::draft::fetch().await
+                } else {
+                    None
+                };
+                match fetch_catalog(draft.as_ref().and_then(draft_place)).await {
                     Ok(mut c) => {
-                        // Draft mode: the catalog's configured/enabled flags +
-                        // lat/lon reflect the LIVE config, which the mid-wizard
-                        // user is not editing; overlay the DRAFT's state so
-                        // the rows and the location callout read what the
-                        // user actually built so far.
-                        if write_draft {
-                            // Best-effort: any failure reads as "no draft",
-                            // leaving the catalog exactly as the server
-                            // computed it.
-                            if let Some(d) = crate::components::setup::draft::fetch().await {
-                                overlay_draft_onto_catalog(&mut c, &d);
-                            }
+                        if let Some(draft) = &draft {
+                            overlay_draft_onto_catalog(&mut c, draft);
                         }
                         catalog.set(c);
                         error.set(String::new());
@@ -1045,14 +1070,16 @@ pub fn CloudWeatherServices(
                     }
                     Err(e) => error.set(e),
                 }
-                let live = fetch_live_chain().await;
-                live_owners.set(live.owners);
-                live_rain_nature.set(live.rain_nature);
-                live_refresh.set(live.refresh_epoch);
-                // The LOCAL station entries for the position-aware chain. Read off
-                // the same /api/config the PUTs round-trip, so the station's TRUE
-                // priority drives its chain rank.
-                stations.set(fetch_station_entries().await);
+                if !write_draft {
+                    let live = fetch_live_chain().await;
+                    live_owners.set(live.owners);
+                    live_rain_nature.set(live.rain_nature);
+                    live_refresh.set(live.refresh_epoch);
+                    // The LOCAL station entries for the position-aware chain. Read
+                    // off the same /api/config the PUTs round-trip, so the station's
+                    // TRUE priority drives its chain rank.
+                    stations.set(fetch_station_entries().await);
+                }
                 loaded.set(true);
             });
         });
@@ -1094,10 +1121,9 @@ pub fn CloudWeatherServices(
 
     // After any PUT: refresh result, raise/clear the restart banner, bump reload,
     // and notify the host. Shared by every row's enable/disable path. Only the
-    // hydrate build drives a PUT, so the ssr build never calls it. In wizard
-    // draft mode the restart banner + host notify are skipped: nothing live is
-    // consuming a draft change (no engine to hot-reload, no device list to
-    // refresh), and the change applies at the wizard's final Apply.
+    // hydrate build drives a PUT, so the ssr build never calls it. A change to
+    // the wizard draft waits for the final Apply, so there is no restart to
+    // speak of, and the switch that moved is the confirmation.
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
     let apply_result = move |outcome: Result<Vec<String>, String>| {
         saving.set(false);
@@ -1107,15 +1133,13 @@ pub fn CloudWeatherServices(
                 // The closed sheet stays in the page, so the key goes now.
                 secret.set(String::new());
                 result_ok.set(true);
-                if write_draft {
-                    result_msg.set(crate::voice::SAVED_TO_DRAFT.to_string());
-                } else {
+                if !write_draft {
                     result_msg.set(crate::voice::SAVED_LIVE.to_string());
                     restart_dismissed.set(false);
                     restart_reasons.set(reasons);
-                    if let Some(cb) = on_changed {
-                        cb.run(());
-                    }
+                }
+                if let Some(cb) = on_changed {
+                    cb.run(());
                 }
                 reload.update(|n| *n += 1);
             }
@@ -1215,37 +1239,46 @@ pub fn CloudWeatherServices(
         }
     });
 
+    let rows_of = move |group: ProviderGroup| {
+        catalog
+            .with(|c| c.cloud_sources.clone())
+            .into_iter()
+            .filter(|entry| {
+                if write_draft {
+                    ProviderGroup::in_setup(entry) == Some(group)
+                } else {
+                    ProviderGroup::of(entry) == group
+                }
+            })
+            .map(|entry| {
+                view! {
+                    <CloudRow
+                        entry=entry
+                        live_owners=live_owners
+                        set_enabled=set_enabled
+                        open_sheet=open_sheet
+                        on_edit=on_edit
+                        on_remove=on_remove
+                        in_setup=write_draft
+                    />
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let none_yet = move || catalog.with(|c| c.cloud_sources.is_empty());
+    let loading = move || {
+        (none_yet() && !loaded.get()).then(|| {
+            view! { <p class="settings-empty">"Loading weather services\u{2026}"</p> }
+        })
+    };
+
     // Every provider the server knows, in its group. An empty group has no
     // heading.
     let groups = move || {
-        let entries = catalog.with(|c| c.cloud_sources.clone());
-        if entries.is_empty() {
-            return (!loaded.get())
-                .then(|| {
-                    view! { <p class="settings-empty">"Loading weather services\u{2026}"</p> }
-                })
-                .into_any();
-        }
         ProviderGroup::ALL
             .into_iter()
             .filter_map(|group| {
-                let rows: Vec<_> = entries
-                    .iter()
-                    .filter(|e| ProviderGroup::of(e) == group)
-                    .cloned()
-                    .map(|entry| {
-                        view! {
-                            <CloudRow
-                                entry=entry
-                                live_owners=live_owners
-                                set_enabled=set_enabled
-                                open_sheet=open_sheet
-                                on_edit=on_edit
-                                on_remove=on_remove
-                            />
-                        }
-                    })
-                    .collect();
+                let rows = rows_of(group);
                 (!rows.is_empty()).then(|| {
                     view! {
                         <section class="cloud-group">
@@ -1256,7 +1289,6 @@ pub fn CloudWeatherServices(
                 })
             })
             .collect_view()
-            .into_any()
     };
 
     // Location gate, surfaced BEFORE the first failed save: every cloud
@@ -1268,17 +1300,23 @@ pub fn CloudWeatherServices(
         unset.then(|| {
             // In wizard draft mode the fix lives on the wizard's own location
             // step, not the settings page.
-            let href = if write_draft {
-                "/setup/location"
+            let (href, why) = if write_draft {
+                (
+                    "/setup/location",
+                    "What is free depends on where you are. Pick your place first. ",
+                )
             } else {
-                "/settings/location"
+                (
+                    "/settings/location",
+                    "Set your location first: weather services fetch for your coordinates, \
+                     and settings cannot be saved while the location is unset. ",
+                )
             };
             view! {
                 <p class="cloud-weather__callout">
                     <Icon name="alert-triangle" size=16/>
                     <span>
-                        "Set your location first: weather services fetch for your coordinates, "
-                        "and settings cannot be saved while the location is unset. "
+                        {why}
                         <a href=href>"Set location"</a>
                     </span>
                 </p>
@@ -1339,6 +1377,69 @@ pub fn CloudWeatherServices(
         })
     };
 
+    let load_error = move || {
+        let e = error.get();
+        (!e.is_empty()).then(|| {
+            view! {
+                <p class="setup-result setup-result--err" role="alert">
+                    {format!("Couldn't load the weather services: {e}")}
+                </p>
+            }
+        })
+    };
+    let save_result = move || {
+        let m = result_msg.get();
+        (!m.is_empty()).then(|| {
+            let cls = if result_ok.get() {
+                "setup-result setup-result--ok"
+            } else {
+                "setup-result setup-result--err"
+            };
+            view! { <p class=cls role="status">{m}</p> }
+        })
+    };
+    let sheet = view! {
+        <Sheet open=sheet_open title=Signal::derive(move || cloud_title(&sheet_kind.get()))>
+            {sheet_body}
+        </Sheet>
+    };
+
+    if write_draft {
+        let block = move |group: ProviderGroup, lede: &'static str| {
+            let rows = rows_of(group);
+            (!rows.is_empty()).then(|| {
+                view! {
+                    <section class="setup-sources-block entity-stripe entity-stripe--source">
+                        <div class="setup-sources-block__head">
+                            <h3 class="setup-sources-block__title">{group.title()}</h3>
+                            <p class="setup-sources-block__lede">{lede}</p>
+                        </div>
+                        <ul class="cloud-group__list">{rows}</ul>
+                    </section>
+                }
+            })
+        };
+        return view! {
+            <div>
+                {location_callout}
+                {load_error}
+                {save_result}
+                {loading}
+                {move || block(
+                    ProviderGroup::Free,
+                    "No account needed. Turn off what you do not want.",
+                )}
+                {children.map(|station| station())}
+                {move || block(
+                    ProviderGroup::NeedsKey,
+                    "Only if you have an account with one of them.",
+                )}
+                {sheet}
+            </div>
+        }
+        .into_any();
+    }
+
     view! {
         <section class="cloud-weather">
             <h2 class="sr-only">"Weather services"</h2>
@@ -1354,28 +1455,11 @@ pub fn CloudWeatherServices(
             }}</p>
 
             <RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
-            {move || {
-                let m = result_msg.get();
-                (!m.is_empty()).then(|| {
-                    let cls = if result_ok.get() {
-                        "setup-result setup-result--ok"
-                    } else {
-                        "setup-result setup-result--err"
-                    };
-                    view! { <p class=cls role="status">{m}</p> }
-                })
-            }}
-            {move || {
-                let e = error.get();
-                (!e.is_empty()).then(|| view! {
-                    <p class="setup-result setup-result--err" role="alert">
-                        {format!("Couldn't load the weather services: {e}")}
-                    </p>
-                })
-            }}
+            {save_result}
+            {load_error}
 
             {move || any_source_on().then(|| view! { <CapabilityMatrix catalog=catalog/> })}
-            <div class="panel">{groups}</div>
+            <div class="panel">{loading}{groups}</div>
 
             // Off everywhere (`show_chain=false`): Reading priority is the one
             // home for which source provides a reading. Kept for a host that
@@ -1387,11 +1471,10 @@ pub fn CloudWeatherServices(
                     live_owners=live_owners
                 />
             })}
-            <Sheet open=sheet_open title=Signal::derive(move || cloud_title(&sheet_kind.get()))>
-                {sheet_body}
-            </Sheet>
+            {sheet}
         </section>
     }
+    .into_any()
 }
 
 /// The class a lit cell's dot is tinted with, from that reading's own nature
@@ -1524,6 +1607,9 @@ fn CloudRow(
     open_sheet: Callback<String>,
     on_edit: Option<Callback<String>>,
     on_remove: Option<Callback<String>>,
+    /// In the wizard nothing runs yet: on or off is all there is to say, and
+    /// what there is to know about a service is in Settings.
+    in_setup: bool,
 ) -> impl IntoView {
     let kind = entry.kind.clone();
     let title = cloud_title(&kind);
@@ -1537,15 +1623,24 @@ fn CloudRow(
     // for one without a key.
     let status = entry.status.clone();
     let tier = key_facts(&entry).0;
-    // The FRIENDLY label is the value the merge writes into field_sources, so
-    // ownership is matched against it, never the raw kind id.
+    // `live_owners` holds source ids; ids and kinds meet in the name.
     let friendly = crate::components::sources_form::friendly_source_name(&kind);
     let state = move || {
         let (slug, word) = if !keyless && !present {
             ("dim", tier.to_string())
+        } else if in_setup {
+            if enabled {
+                ("owner", "On".to_string())
+            } else {
+                ("dim", "Off".to_string())
+            }
         } else {
             let owns = |field: &str| {
-                live_owners.with(|o| o.get(field).is_some_and(|owner| *owner == friendly))
+                live_owners.with(|o| {
+                    o.get(field).is_some_and(|owner| {
+                        crate::components::sources_form::friendly_source_name(owner) == friendly
+                    })
+                })
             };
             let other = capability_fields()
                 .into_iter()
@@ -1597,7 +1692,8 @@ fn CloudRow(
                  on_click: Callback<leptos::ev::MouseEvent>| {
         view! { <Button variant="ghost" size="sm" aria_label=spoken on_click=on_click>{label}</Button> }
     };
-    let about = keyless.then(|| quiet("About", format!("About {title}"), run(open_sheet)));
+    let about =
+        (keyless && !in_setup).then(|| quiet("About", format!("About {title}"), run(open_sheet)));
     // A key that is not one field is changed in the full editor.
     let change_key = (!keyless && present)
         .then(|| {
@@ -1622,11 +1718,17 @@ fn CloudRow(
         .filter(|_| present)
         .map(|cb| quiet("Edit", format!("Edit {title}"), run(cb)));
 
+    // In setup, a service that waits for a key is one line: its name, what it
+    // costs, and the button to what there is to know about it.
+    let one_line = in_setup && !keyless && !present;
+
     view! {
-        <li class="cloud-row" data-provider=kind.clone()>
+        <li class="cloud-row" class:cloud-row--line=one_line data-provider=kind.clone()>
             <div class="cloud-row__text">
                 <span class="cloud-row__title">{title.clone()}</span>
-                <span class="cloud-row__adds">{adds_line(&entry)}</span>
+                {(!one_line).then(|| view! {
+                    <span class="cloud-row__adds">{adds_line(&entry)}</span>
+                })}
             </div>
             <span class="cloud-row__state">{state}</span>
             <div class="cloud-row__actions">{about}{edit}{change_key}{remove}</div>
@@ -1734,10 +1836,13 @@ fn ProviderSheet(
         );
     let friendly = crate::components::sources_form::friendly_source_name(&kind);
     let cover = move || {
-        let owner = live_owners.with(|o| o.get(rain_field_key()).cloned())?;
+        let owner = live_owners.with(|o| {
+            o.get(rain_field_key())
+                .map(|id| crate::components::sources_form::friendly_source_name(id))
+        })?;
         (covering && owner != friendly).then(|| {
             view! {
-                <p>{format!("Right now {owner} owns your rain reading. {title} is ready to take over if it drops.")}</p>
+                <p>{format!("Your rain reading comes from {owner} now. {title} takes over if that stops.")}</p>
             }
         })
     };
@@ -1955,43 +2060,6 @@ fn render_chain(links: &[ChainLink]) -> impl IntoView {
         })
         .collect();
     view! { <span class="cloud-chain__links">{parts}</span> }.into_any()
-}
-
-/// The wizard weather step's cloud section. First-class for EVERY user: it
-/// renders the SAME interactive provider LIST as the Devices hub (the
-/// `CloudWeatherServices` panel), so a no-hardware user lands with their region
-/// default already on and a hardware user can turn a cloud provider on as a
-/// complement or backup, both with the full honest data picture. It is NOT a
-/// watered-down preview: it drives the same sources splice, against the WIZARD
-/// DRAFT (`write_draft=true`, issue #7), so what the user sets here is exactly
-/// what goes live at the final Apply. Toggling the LIVE config from here used
-/// to 422 on every flip: the live config still had location 0,0 mid-wizard,
-/// and the validator makes location_unset an error.
-///
-/// `for_hardware` only reframes the explainer copy (local sensors outrank cloud,
-/// cloud fills/backs up); the list is identical. The wizard's finalize step
-/// still seeds the region keyless authority for a user who changes nothing, so
-/// the default path stays "your region default is already on, click Next".
-#[component]
-pub fn CloudWeatherWizardSection(
-    /// True when the user has (or is adding) a local weather station in this same
-    /// step, so the cloud copy frames cloud as a complement/backup.
-    #[prop(into, default = Signal::derive(|| false))]
-    for_hardware: Signal<bool>,
-) -> impl IntoView {
-    view! {
-        // The wizard hides the operational backup-chain visualization: at setup
-        // there is no running engine with live owners to show, and the hero +
-        // matrix + toggles already carry the capability truth. The chain lives
-        // only in Settings/Devices (where a live engine has owners to display).
-        // write_draft routes every toggle to the wizard draft, never the live
-        // config, and overlays the rows + location callout from the draft.
-        <crate::components::settings::CloudWeatherServices
-            for_hardware=for_hardware
-            show_chain=false
-            write_draft=true
-        />
-    }
 }
 
 #[cfg(test)]
@@ -2493,9 +2561,40 @@ mod tests {
             !get("pirate_weather").already_configured,
             "a disabled draft entry reads OFF"
         );
-        // No row may vanish: the wizard has no device-card list to hand a
-        // configured row to, so the exactly-once filter must never hide one.
-        assert!(catalog.cloud_sources.iter().all(|e| !e.configured_present));
+        // Switched off, but its key is in the draft: it keeps its switch.
+        assert!(get("pirate_weather").configured_present);
+        assert!(!get("nws").configured_present);
+    }
+
+    #[test]
+    fn setup_lists_what_can_be_used_at_the_picked_place() {
+        let group = ProviderGroup::in_setup;
+        // Free here, on or off: it stays where it is.
+        assert!(group(&mk("nws", "observation", true, true)) == Some(ProviderGroup::Free));
+        assert!(group(&mk("nws", "observation", true, false)) == Some(ProviderGroup::Free));
+        // US only, elsewhere: not listed.
+        assert!(group(&mk("noaa_mrms", "radar_qpe", false, false)).is_none());
+        let mut metno = mk("met_norway", "forecast", false, false);
+        metno.region_appropriate = false;
+        assert!(group(&metno).is_none());
+        // In use anyway, from a setup made before: it has to be reachable.
+        metno.already_configured = true;
+        assert!(group(&metno) == Some(ProviderGroup::Free));
+        let pirate = mk("pirate_weather", "forecast", false, false);
+        assert!(group(&pirate) == Some(ProviderGroup::NeedsKey));
+    }
+
+    #[test]
+    fn the_place_comes_from_the_draft_once_it_is_picked() {
+        let at = |lat: serde_json::Value, lon: serde_json::Value| {
+            draft_place(&serde_json::json!({ "config": { "deployment": {
+                "location": { "lat": lat, "lon": lon } } } }))
+        };
+        assert_eq!(at(59.9.into(), 10.75.into()), Some((59.9, 10.75)));
+        // Greenwich and the equator are places; a blank draft is not.
+        assert_eq!(at(51.5.into(), 0.0.into()), Some((51.5, 0.0)));
+        assert_eq!(at(0.0.into(), 0.0.into()), None);
+        assert_eq!(draft_place(&serde_json::json!({})), None);
     }
 
     #[test]

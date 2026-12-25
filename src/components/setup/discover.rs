@@ -75,6 +75,36 @@ fn add_controller(draft: RwSignal<serde_json::Value>, entry: serde_json::Value) 
     }
 }
 
+/// What a scan without a find tells the person: where it looked, and what to
+/// do now. `searched` is empty when LocalSky, on Docker's own network, could
+/// not tell which network is the home's.
+fn nothing_found(mode: &str, scan: &serde_json::Value) -> String {
+    let nets: Vec<&str> = scan
+        .get("searched")
+        .and_then(|n| n.as_array())
+        .map(|a| a.iter().filter_map(|n| n.as_str()).collect())
+        .unwrap_or_default();
+    let device = if mode == "sources" {
+        "weather gateway"
+    } else {
+        "OpenSprinkler"
+    };
+    if nets.is_empty() {
+        return format!(
+            "LocalSky could not tell which network is your home's. Open this page by your \
+             server's address, for example http://10.0.0.20:8090, and scan again, or add \
+             your {device} below with its address."
+        );
+    }
+    let below = if mode == "sources" {
+        "If yours is on another network, add it below with its address."
+    } else {
+        "If yours is on another network, add it below with its address. Cloud controllers are \
+         added below with their sign-in."
+    };
+    format!("No {device} answered on {}. {below}", nets.join(" or "))
+}
+
 /// mode: "sources" (Tempest + Ecowitt) | "controllers" (OpenSprinkler).
 #[component]
 pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> impl IntoView {
@@ -185,7 +215,7 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                                 })}
                                 <span>{subtitle}</span>
                                 {has_soil.then(|| view! {
-                                    <span>"soil probes appear in the Sensors step"</span>
+                                    <span>"its soil probes can be matched to your zones"</span>
                                 })}
                             </span>
                             <Button variant="secondary"
@@ -247,13 +277,21 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
         }
 
         if rows.is_empty() && scanned.get() {
+            rows.push(
+                view! {
+                    <p class="sensors-section__hint" class:u-m0=true>{nothing_found(mode, &v)}</p>
+                }
+                .into_any(),
+            );
+        }
+        // A scan that cannot hear a Tempest hub says so, also beside a find.
+        if mode == "sources" && scanned.get() && v.get("hears_broadcasts") == Some(&false.into()) {
             rows.push(view! {
                 <p class="sensors-section__hint" class:u-m0=true>
-                    {if mode == "sources" {
-                        "Nothing answered here. A gateway on another subnet needs its IP entered below."
-                    } else {
-                        "No OpenSprinkler answered here. Cloud controllers are added below with their credentials."
-                    }}
+                    "Have a Tempest? Its hub broadcasts, and that does not reach LocalSky on Docker's own network. "
+                    <a href=crate::docs::doc_url("getting-started#networking-for-local-devices")
+                        target="_blank" rel="noopener">"Use host networking"</a>
+                    " and scan again."
                 </p>
             }.into_any());
         }
@@ -277,5 +315,31 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
             </Button>
             {findings}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nothing_found;
+    use serde_json::json;
+
+    #[test]
+    fn an_empty_scan_says_where_it_looked() {
+        let said = nothing_found("sources", &json!({ "searched": ["10.0.0.x", "10.0.1.x"] }));
+        assert!(
+            said.starts_with("No weather gateway answered on 10.0.0.x or 10.0.1.x."),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_scan_that_could_not_find_the_home_network_says_how_to_help_it() {
+        for scan in [json!({ "searched": [] }), json!({})] {
+            let said = nothing_found("controllers", &scan);
+            assert!(
+                said.contains("Open this page by your server's address"),
+                "{said}"
+            );
+        }
     }
 }

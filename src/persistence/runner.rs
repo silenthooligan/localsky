@@ -154,6 +154,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "upstream_cache",
         sql: include_str!("migrations/M0027_upstream_cache.sql"),
     },
+    Migration {
+        version: "M0028",
+        name: "sensor_readings",
+        sql: include_str!("migrations/M0028_sensor_readings.sql"),
+    },
 ];
 
 #[derive(Debug, Error)]
@@ -339,6 +344,7 @@ mod tests {
                 "M0025".to_string(),
                 "M0026".to_string(),
                 "M0027".to_string(),
+                "M0028".to_string(),
             ]
         );
     }

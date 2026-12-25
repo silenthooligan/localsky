@@ -1,19 +1,57 @@
 // The one way History draws a long log: the newest days first, more as the
-// reader comes near the end. The whole range is already loaded and filtered;
-// only the drawing is paged, because hundreds of days at once blocked the page
-// for seconds and made it a hundred screens tall.
+// reader comes near the end. The whole range is loaded and filtered; only the
+// drawing is paged, because hundreds of days at once blocked the page for
+// seconds and made it a hundred screens tall. A page opened here arrives with
+// its first days in it, and the older ones are loaded behind them (`Rest`).
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use crate::components::ui::Button;
+use crate::components::ui::{Button, SkeletonRows};
 
 /// Days drawn at open, and added each time.
 pub(super) const PAGE: usize = 14;
 
 /// Draws one day of the log by its place in it, newest first.
 pub(super) type DrawDay = Arc<dyn Fn(usize) -> AnyView + Send + Sync>;
+
+/// The days after the first page. While they are not here, the variant says
+/// how many days the log has in all.
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+pub(super) enum Rest {
+    Here,
+    Coming(usize),
+    /// The browser asked and got no answer.
+    Missing(usize),
+}
+
+impl Rest {
+    /// How many days can be drawn.
+    pub(super) fn drawable(self) -> usize {
+        match self {
+            Self::Here => usize::MAX,
+            Self::Coming(_) | Self::Missing(_) => PAGE,
+        }
+    }
+}
+
+/// What stands in the log's place while a search has no answer: it looks
+/// through every day, also those that are not here yet.
+pub(super) fn waits_for_the_rest(search: &str, rest: RwSignal<Rest>) -> Option<AnyView> {
+    if search.is_empty() {
+        return None;
+    }
+    match rest.get() {
+        Rest::Here => None,
+        Rest::Coming(_) => Some(view! { <SkeletonRows count=4/> }.into_any()),
+        Rest::Missing(_) => Some(
+            view! { <p role="alert">"Older days could not be loaded, so they cannot be searched. Reload to try again."</p> }
+                .into_any(),
+        ),
+    }
+}
 
 fn end_line(shown: usize, total: usize) -> String {
     if shown < total {
@@ -32,7 +70,9 @@ fn announcement(added: usize, shown: usize, total: usize) -> String {
 
 #[component]
 pub(super) fn LogPages(
-    total: usize,
+    /// Days here to be drawn. It grows once, when the rest arrives.
+    here: Signal<usize>,
+    rest: RwSignal<Rest>,
     day: DrawDay,
     /// Class of the element that holds the days.
     class: &'static str,
@@ -44,18 +84,30 @@ pub(super) fn LogPages(
     /// True while the page prints: every day is drawn.
     printing: RwSignal<bool>,
 ) -> impl IntoView {
+    let total = Signal::derive(move || match rest.get() {
+        Rest::Here => here.get(),
+        Rest::Coming(days) | Rest::Missing(days) => days,
+    });
+    let all = here.get_untracked();
     #[cfg(feature = "hydrate")]
     let place = browser::recall(&log);
     #[cfg(feature = "hydrate")]
     let start = place.as_ref().map_or(PAGE, |p| p.days.max(PAGE));
     #[cfg(not(feature = "hydrate"))]
     let start = PAGE;
-    let shown = RwSignal::new(if whole { total } else { start.min(total) });
-    let drawn = Memo::new(move |_| if printing.get() { total } else { shown.get() });
+    let shown = RwSignal::new(if whole { all } else { start.min(all) });
+    let drawn = Memo::new(move |_| {
+        if printing.get() {
+            here.get()
+        } else {
+            shown.get()
+        }
+    });
     // A memo, so the button stays the same element, focus included, from one
     // page to the next. The line and the button go by what is on the page, so
     // they are right in print too.
-    let more = Memo::new(move |_| drawn.get() < total);
+    let missing = move || matches!(rest.get(), Rest::Missing(_));
+    let more = Memo::new(move |_| drawn.get() < total.get() && !missing());
     let status = RwSignal::new(String::new());
     let end = NodeRef::<leptos::html::Div>::new();
     let line = NodeRef::<leptos::html::P>::new();
@@ -64,10 +116,11 @@ pub(super) fn LogPages(
     let remembered = log.clone();
     let older = Callback::new(move |()| {
         let before = shown.get_untracked();
-        let next = (before + PAGE).min(total);
+        let next = (before + PAGE).min(here.get_untracked());
         if next == before {
             return;
         }
+        let total = total.get_untracked();
         shown.set(next);
         status.set(announcement(next - before, next, total));
         #[cfg(feature = "hydrate")]
@@ -81,10 +134,26 @@ pub(super) fn LogPages(
 
     #[cfg(feature = "hydrate")]
     {
-        browser::load_near_end(end, shown, total, older);
+        browser::load_near_end(end, shown, here, older);
         browser::remember_on_leaving(log.clone(), shown);
-        if let Some(y) = place.map(|p| p.y).filter(|y| *y > 0.0) {
-            browser::scroll_back(log, shown, y);
+        if let Some(place) = place {
+            if rest.get_untracked() == Rest::Here {
+                place.scroll_back(log, shown);
+            } else {
+                // A reload: the page starts with the days the server drew, and
+                // goes on to the reader's place once those are here.
+                let mut place = Some((place, log));
+                Effect::new(move |_| {
+                    if rest.get() != Rest::Here {
+                        return;
+                    }
+                    if let Some((place, log)) = place.take() {
+                        let here = here.get_untracked();
+                        shown.update(|days| *days = (*days).max(place.days).min(here));
+                        place.scroll_back(log, shown);
+                    }
+                });
+            }
         }
     }
     #[cfg(not(feature = "hydrate"))]
@@ -95,9 +164,13 @@ pub(super) fn LogPages(
             <For each=move || 0..drawn.get() key=|i| *i children=move |i| day(i)/>
         </div>
         <div class="log-end" node_ref=end>
-            <p class="log-end__line" tabindex="-1" node_ref=line>{move || end_line(drawn.get(), total)}</p>
+            <p class="log-end__line" tabindex="-1" node_ref=line>{move || {
+                let line = end_line(drawn.get(), total.get());
+                if missing() { format!("{line}. The older ones could not be loaded. Reload to try again.") } else { line }
+            }}</p>
             {move || more.get().then(|| view! {
-                <Button variant="secondary" size="sm" on_click=Callback::new(move |_| older.run(()))>"Older days"</Button>
+                <Button variant="secondary" size="sm" loading=Signal::derive(move || drawn.get() == here.get())
+                    on_click=Callback::new(move |_| older.run(()))>"Older days"</Button>
             })}
             <span class="sr-only" role="status">{move || status.get()}</span>
         </div>
@@ -206,19 +279,24 @@ mod browser {
             && !same_address
     }
 
-    pub(super) fn scroll_back(log: String, shown: RwSignal<usize>, y: f64) {
-        let _ = request_animation_frame(move || {
-            // The log may have been drawn anew meanwhile; that one scrolls.
-            let Some(days) = shown.try_get_untracked() else {
+    impl Place {
+        pub(super) fn scroll_back(self, log: String, shown: RwSignal<usize>) {
+            if self.y <= 0.0 {
                 return;
-            };
-            // At once: the page's smooth scrolling would run past every day.
-            let options = web_sys::ScrollToOptions::new();
-            options.set_top(y);
-            options.set_behavior(web_sys::ScrollBehavior::Instant);
-            window().scroll_to_with_scroll_to_options(&options);
-            remember(&log, days, 0.0);
-        });
+            }
+            let _ = request_animation_frame(move || {
+                // The log may have been drawn anew meanwhile; that one scrolls.
+                let Some(days) = shown.try_get_untracked() else {
+                    return;
+                };
+                // At once: the page's smooth scrolling would run past every day.
+                let options = web_sys::ScrollToOptions::new();
+                options.set_top(self.y);
+                options.set_behavior(web_sys::ScrollBehavior::Instant);
+                window().scroll_to_with_scroll_to_options(&options);
+                remember(&log, days, 0.0);
+            });
+        }
     }
 
     struct Watch {
@@ -258,14 +336,16 @@ mod browser {
     /// The margin above is endless and a line above the window is left alone:
     /// someone who went past the log (End, the scroll bar) reaches what is below
     /// it, keeps their place on the way up again, and finds the button there.
+    /// So does someone at the end of the page: beside the insights the log is
+    /// the longest thing on it, and the foot of the page would never be reached.
     pub(super) fn load_near_end(
         end: NodeRef<html::Div>,
         shown: RwSignal<usize>,
-        total: usize,
+        here: Signal<usize>,
         older: Callback<()>,
     ) {
         Effect::new(move |_| {
-            if shown.get() >= total {
+            if shown.get() >= here.get() {
                 return;
             }
             let Some(end) = end.get() else { return };
@@ -322,6 +402,9 @@ mod browser {
                 if top < 0.0 || top > 2.0 * screen {
                     return; // passed, or out of reach again
                 }
+                if at_the_foot(screen) {
+                    return;
+                }
                 if (top - before).abs() > screen / 2.0 {
                     load_unless_passing(end, top, shown, older);
                 } else if !read_by_keyboard(&end) {
@@ -330,6 +413,15 @@ mod browser {
             },
             std::time::Duration::from_millis(100),
         );
+    }
+
+    /// Whether the reader has scrolled to where the page ends.
+    fn at_the_foot(screen: f64) -> bool {
+        let y = window().scroll_y().unwrap_or(0.0);
+        let height = document()
+            .document_element()
+            .map_or(0.0, |page| f64::from(page.scroll_height()));
+        y > 0.0 && height - screen - y < 2.0
     }
 
     /// The button leaves with the last page. Whoever was on it stands on the

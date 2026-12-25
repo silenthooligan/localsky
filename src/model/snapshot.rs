@@ -1132,6 +1132,25 @@ impl IrrigationSnapshot {
         self.last_refresh_epoch == 0 && self.refresh_failed
     }
 
+    /// The controllers that have been silent long enough to say so. One
+    /// missed answer is common on a home network and means nothing.
+    pub fn unanswering_controllers(&self) -> Vec<&SilentController> {
+        const WORTH_SAYING_S: i64 = 60;
+        self.silent_controllers
+            .iter()
+            .filter(|c| self.last_refresh_epoch - c.since_epoch >= WORTH_SAYING_S)
+            .collect()
+    }
+
+    /// Carry the time a controller fell silent over from the refresh before.
+    pub fn keep_silence_since(&mut self, before: &IrrigationSnapshot) {
+        for silent in &mut self.silent_controllers {
+            if let Some(known) = before.silent_controllers.iter().find(|c| c.id == silent.id) {
+                silent.since_epoch = silent.since_epoch.min(known.since_epoch);
+            }
+        }
+    }
+
     /// Does this zone actually water at the next dispatch? The ONE
     /// skip-aware predicate for every rollup (hero Tonight minutes and
     /// zone count, the Zones-page KPI strip), so no surface can promise
@@ -1204,6 +1223,10 @@ pub struct IrrigationSnapshot {
     /// `last_refresh_epoch`, or from nowhere when that is 0.
     #[serde(default)]
     pub refresh_failed: bool,
+    /// The sprinkler controllers that do not answer, each with the time
+    /// since when. Empty while they all do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_controllers: Vec<SilentController>,
 
     /// Process-lifetime watering hold while startup configuration is pending.
     /// This is runtime evidence, not an operator override; only restart clears it.
@@ -1733,6 +1756,15 @@ impl Default for ZoneVerdict {
             threshold: None,
         }
     }
+}
+
+/// A configured sprinkler controller that did not answer the last refresh.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SilentController {
+    /// The controller's id in the configuration.
+    pub id: String,
+    /// The first refresh it did not answer.
+    pub since_epoch: i64,
 }
 
 /// One faulted soil probe: configured on a zone but producing no valid

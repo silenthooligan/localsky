@@ -28,11 +28,13 @@
 // into HTML and inline JS. An invalid prefix degrades to "" (no prefix).
 
 /// Validate an ingress prefix: absolute, no traversal, conservative
-/// charset, no trailing slash. Anything else collapses to "".
+/// charset, no trailing slash, and no `//`, which a browser reads as the
+/// start of another host's address. Anything else collapses to "".
 fn sanitize(raw: &str) -> String {
     let trimmed = raw.trim_end_matches('/');
     let ok = trimmed.starts_with('/')
         && !trimmed.contains("..")
+        && !trimmed.contains("//")
         && trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
@@ -155,6 +157,7 @@ mod tests {
         assert_eq!(sanitize("not-absolute"), "");
         assert_eq!(sanitize("/has space"), "");
         assert_eq!(sanitize("/dot/../dot"), "");
+        assert_eq!(sanitize("//elsewhere.example"), "");
         assert_eq!(sanitize("/quote'inject"), "");
         assert_eq!(sanitize("/<script>"), "");
         assert_eq!(sanitize(""), "");

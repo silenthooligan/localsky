@@ -109,3 +109,12 @@
   &:hover { background: var(--elev-3); box-shadow: var(--hover-ring); }
   &:focus-visible { @include focus-ring(-2px); }
 }
+
+// Rows that pair a name with a value or a control, as many side by side as
+// fit. One column on a phone; on a wide screen the rows stay short and the
+// list gets shorter, instead of every row growing to the width of the page.
+@mixin row-columns($min: 20rem, $gap: var(--space-2) var(--space-5)) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, #{$min}), 1fr));
+  gap: $gap;
+}

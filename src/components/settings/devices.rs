@@ -18,13 +18,14 @@ use leptos::tachys::view::any_view::IntoAny;
 use leptos_router::hooks::use_query_map;
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::NavigateOptions;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "hydrate")]
 use crate::components::config_client::{get_config, put_config};
 use crate::components::controllers_form::{
     apply_zone_binds, bind_message, BindOutcome, ControllerEditorPanel, ZoneBind,
 };
+#[cfg(feature = "hydrate")]
 use crate::components::settings::cloud_weather::CloudCatalog;
 use crate::components::settings::SettingsPage;
 #[cfg(feature = "hydrate")]
@@ -36,11 +37,12 @@ use crate::components::sources_form::SourceEditorPanel;
 use crate::components::ui::{
     Button, ConfirmSheet, EmptyState, Icon, SegmentedControl, Sheet, Toggle,
 };
+use crate::first_frame::PageRows;
 
 /// Frontend mirror of `crate::devices::Device`. `kind` and `origin` arrive as
 /// the snake_case strings the API serializes; `source_id` backlinks a native
 /// device to its editable config entry.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Device {
     id: String,
     kind: String,
@@ -69,7 +71,7 @@ struct Device {
 }
 
 /// Mirror of `crate::devices::DeviceChild` with the flattened child-kind tag.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct DeviceChild {
     /// Canonical address (`source:<src>:<key>`), the SAME spec string a
     /// zone's `soil_sensor_id` carries. This is what the inline soil
@@ -79,6 +81,44 @@ struct DeviceChild {
     label: String,
     #[serde(default)]
     role: Option<String>,
+}
+
+/// What Devices opens with (`first_frame`): the answers to its first requests.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DeviceRows {
+    devices: Vec<Device>,
+    /// The kinds of source with a row under Weather services.
+    services: Vec<String>,
+    /// All of it, as `/api/config` gives it, without its secrets: a row that
+    /// is switched or bound here writes the whole document.
+    config: serde_json::Value,
+}
+
+#[cfg(feature = "ssr")]
+impl DeviceRows {
+    /// Whether the page at this address opens with the owner's own devices.
+    pub fn opens_at(path: &str, search: &str) -> bool {
+        let page = match path.trim_end_matches('/') {
+            "/settings/devices" => true,
+            "/settings" => search.split('&').any(|kv| kv == "section=devices"),
+            _ => false,
+        };
+        page && view_of(search) == "devices"
+    }
+
+    /// `config` comes without its secrets (`api::config::as_shown`).
+    pub fn new(devices: &[crate::devices::Device], config: serde_json::Value) -> Option<Self> {
+        let devices = serde_json::to_value(devices).ok()?;
+        Some(Self {
+            devices: serde_json::from_value(devices).ok()?,
+            services: crate::sources::cloud_catalog::cloud_kinds()
+                .iter()
+                .filter_map(crate::sources::cloud_catalog::cloud_meta)
+                .map(|meta| meta.kind.to_string())
+                .collect(),
+            config,
+        })
+    }
 }
 
 /// Frontend mirror of `crate::discovery::DiscoveredGateway`.
@@ -139,11 +179,11 @@ async fn fetch_discover() -> Result<Vec<DiscoveredGateway>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// GET the cloud source catalog, to know which sources are weather services with
-/// a row of their own. A miss reads as an empty catalog: every source is then
-/// shown among the devices.
+/// GET the cloud source catalog, to know which kinds of source are weather
+/// services with a row of their own. A miss reads as an empty catalog: every
+/// source is then shown among the devices.
 #[cfg(feature = "hydrate")]
-async fn fetch_catalog() -> Result<CloudCatalog, String> {
+async fn fetch_services() -> Result<Vec<String>, String> {
     use gloo_net::http::Request;
     let resp = Request::get("/api/config/source_catalog")
         .send()
@@ -156,7 +196,9 @@ async fn fetch_catalog() -> Result<CloudCatalog, String> {
             &body,
         ));
     }
-    resp.json::<CloudCatalog>().await.map_err(|e| e.to_string())
+    let catalog = resp.json::<CloudCatalog>().await;
+    let entries = catalog.map_err(|e| e.to_string())?.cloud_sources;
+    Ok(entries.into_iter().map(|entry| entry.kind).collect())
 }
 
 /// Human label for a device kind (the row's second word).
@@ -241,16 +283,23 @@ struct SaveAnswer {
 
 #[component]
 pub fn SettingsDevices() -> impl IntoView {
-    let devices: RwSignal<Vec<Device>> = RwSignal::new(Vec::new());
-    let config: RwSignal<serde_json::Value> = RwSignal::new(serde_json::Value::Null);
-    // The weather services: a configured one has its row in that view. Refetched
-    // with the devices after every toggle or removal.
-    let catalog: RwSignal<CloudCatalog> = RwSignal::new(CloudCatalog::default());
+    // The list, when the page was opened here.
+    let brought = match PageRows::brought() {
+        Some(PageRows::Devices(rows)) => Some(rows),
+        _ => None,
+    };
+    let opened_with_rows = brought.is_some();
+    let rows = brought.unwrap_or_default();
+    let devices: RwSignal<Vec<Device>> = RwSignal::new(rows.devices);
+    let config: RwSignal<serde_json::Value> = RwSignal::new(rows.config);
+    // The kinds that are weather services: a configured one has its row in that
+    // view. Refetched with the devices after every toggle or removal.
+    let services: RwSignal<Vec<String>> = RwSignal::new(rows.services);
     // Bumped after a device-card toggle/remove so the CloudWeatherServices panel
     // (which owns its OWN catalog signal for the matrix + discovery) refetches;
     // otherwise a removed/disabled source would stay stale in that panel.
     let panel_reload = RwSignal::new(0u32);
-    let loaded = RwSignal::new(false);
+    let loaded = RwSignal::new(opened_with_rows);
     let error = RwSignal::new(String::new());
     let sel: RwSignal<Sel> = RwSignal::new(Sel::List);
     let result_msg = RwSignal::new(String::new());
@@ -303,16 +352,12 @@ pub fn SettingsDevices() -> impl IntoView {
     });
     // The control stays where it is on the screen.
     let go_view = Callback::new(move |view: String| go.run((view, false)));
-    let rain_fall = RainFall {
-        seen: RwSignal::new(None),
-        timezone: RwSignal::new(String::new()),
-        on_set: Callback::new(move |(id, minute): (String, u32)| {
-            if let Some(mut entry) = find_entry(&config.get_untracked(), "sources", &id) {
-                focus_reset_time.set(with_reset_time(&mut entry, minute));
-                sel.set(Sel::EditSource(entry));
-            }
-        }),
-    };
+    let rain_fall = RainFall::new(Callback::new(move |(id, minute): (String, u32)| {
+        if let Some(mut entry) = find_entry(&config.get_untracked(), "sources", &id) {
+            focus_reset_time.set(with_reset_time(&mut entry, minute));
+            sel.set(Sel::EditSource(entry));
+        }
+    }));
 
     // Called only from the hydrate-gated effects below; SSR builds never
     // invoke it.
@@ -322,8 +367,8 @@ pub fn SettingsDevices() -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             // The catalog first: it decides which sources are rows here, so a
             // weather service never shows as a device for a moment.
-            if let Ok(cat) = fetch_catalog().await {
-                catalog.set(cat);
+            if let Ok(kinds) = fetch_services().await {
+                services.set(kinds);
             }
             match fetch_devices().await {
                 Ok(list) => devices.set(list),
@@ -333,14 +378,15 @@ pub fn SettingsDevices() -> impl IntoView {
                 config.set(cfg);
             }
             loaded.set(true);
-            rain_fall.refresh().await;
         });
     };
 
     #[cfg(feature = "hydrate")]
     {
         Effect::new(move |_| {
-            refresh();
+            if !opened_with_rows {
+                refresh();
+            }
         });
         // The word on each row follows the device list.
         Effect::new(move |_| {
@@ -524,7 +570,6 @@ pub fn SettingsDevices() -> impl IntoView {
                         Ok(list) => devices.set(list),
                         Err(e) => error.set(e),
                     }
-                    rain_fall.refresh().await;
                 }
                 Err(e) => {
                     if let Some(e) = form.problem.try_set(e) {
@@ -626,8 +671,8 @@ pub fn SettingsDevices() -> impl IntoView {
             if let Ok(cfg) = get_config().await {
                 config.set(cfg);
             }
-            if let Ok(cat) = fetch_catalog().await {
-                catalog.set(cat);
+            if let Ok(kinds) = fetch_services().await {
+                services.set(kinds);
             }
             match fetch_devices().await {
                 Ok(list) => devices.set(list),
@@ -681,8 +726,8 @@ pub fn SettingsDevices() -> impl IntoView {
                     if let Ok(list) = fetch_devices().await {
                         devices.set(list);
                     }
-                    if let Ok(cat) = fetch_catalog().await {
-                        catalog.set(cat);
+                    if let Ok(kinds) = fetch_services().await {
+                        services.set(kinds);
                     }
                     // Refresh the CloudWeatherServices panel (its own catalog) too.
                     panel_reload.update(|n| *n += 1);
@@ -747,8 +792,8 @@ pub fn SettingsDevices() -> impl IntoView {
                     if let Ok(list) = fetch_devices().await {
                         devices.set(list);
                     }
-                    if let Ok(cat) = fetch_catalog().await {
-                        catalog.set(cat);
+                    if let Ok(kinds) = fetch_services().await {
+                        services.set(kinds);
                     }
                     // Refresh the CloudWeatherServices panel: the removed source
                     // must reappear in its discovery list (and drop from the matrix).
@@ -971,9 +1016,9 @@ pub fn SettingsDevices() -> impl IntoView {
             }
             .into_any();
         }
-        let services: Vec<Device> = catalog.with(|cat| {
+        let services: Vec<Device> = services.with(|kinds| {
             all.iter()
-                .filter(|d| shown_in_services(d, &all, cat))
+                .filter(|d| shown_in_services(d, &all, kinds))
                 .cloned()
                 .collect()
         });
@@ -1526,13 +1571,13 @@ fn first_of_kind(config: &serde_json::Value, kind: &str) -> Option<serde_json::V
 /// station read through its maker's cloud is the owner's own hardware and stays
 /// here too, and so does every source of a kind there is more than one of: the
 /// service's row can only stand for one.
-fn shown_in_services(dev: &Device, all: &[Device], catalog: &CloudCatalog) -> bool {
+fn shown_in_services(dev: &Device, all: &[Device], services: &[String]) -> bool {
     let Some(kind) = dev.source_kind.as_deref() else {
         return false;
     };
     dev.origin == "native"
         && !matches!(kind, "ambient_weather" | "netatmo" | "lacrosse")
-        && catalog.cloud_sources.iter().any(|e| e.kind == kind)
+        && services.iter().any(|service| service == kind)
         && all
             .iter()
             .filter(|d| d.source_kind.as_deref() == Some(kind))
@@ -1675,6 +1720,7 @@ fn DeviceRow(
         let id = dev.id.clone();
         view! {
             <Toggle
+                id=format!("use-{}", dev.id)
                 checked=RwSignal::new(dev.enabled != Some(false))
                 label=format!("Use {name}")
                 on_change=Callback::new(move |on| on_toggle.run((id.clone(), on)))
@@ -1881,16 +1927,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let service = |kind: &str| {
-            serde_json::json!({
-                "kind": kind, "data_nature": "forecast", "real_time": "", "localization": "",
-                "watering_risk": "", "key_tier": "no_key", "emits_current_rain": true,
-                "pop_is_synthetic": false, "honesty_rank": 0
-            })
-        };
-        let services = ["nws", "open_meteo", "ambient_weather"].map(service);
-        let catalog: super::CloudCatalog =
-            serde_json::from_value(serde_json::json!({ "cloud_sources": services })).unwrap();
+        let services = ["nws", "open_meteo", "ambient_weather"].map(String::from);
         let all = [
             device("nws", "nws"),
             device("a", "open_meteo"),
@@ -1900,14 +1937,10 @@ mod tests {
         ];
         let shown: Vec<bool> = all
             .iter()
-            .map(|d| super::shown_in_services(d, &all, &catalog))
+            .map(|d| super::shown_in_services(d, &all, &services))
             .collect();
         assert_eq!(shown, [true, false, false, false, false]);
-        assert!(!super::shown_in_services(
-            &all[0],
-            &all,
-            &Default::default()
-        ));
+        assert!(!super::shown_in_services(&all[0], &all, &[]));
     }
 
     use super::{clear_source_id_refs, migrate_controller_id_refs, migrate_source_id_refs};

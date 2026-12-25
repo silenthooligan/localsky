@@ -1475,61 +1475,80 @@ pub struct HistoryQuery {
     /// chart/accuracy readers retain their own bounded windows.
     #[serde(default = "default_days")]
     days: u32,
+    /// `/history` only: leave out the rows from this second on. A page that
+    /// has the newest rows asks for the older ones with it.
+    before: Option<i64>,
 }
 
 fn default_days() -> u32 {
     30
 }
 
+/// The rows of the last `days` days, 0 for all. `/history` answers with them,
+/// and the first frame of the History page is drawn from them. `decisions`
+/// reads the daily decisions as well, which only the daily log shows. Without
+/// a run they are read too: they decide whether anything was ever recorded.
+pub(crate) async fn read_history(
+    conn: Arc<Mutex<Connection>>,
+    days: u32,
+    decisions: bool,
+) -> Result<crate::history::types::HistoryWindow, Box<crate::failure::Failure>> {
+    let now = chrono::Utc::now().timestamp();
+    let from = if days == 0 {
+        0
+    } else {
+        now.saturating_sub(i64::from(days.min(36_500)) * 86400)
+    };
+    let rows = RunsStore::new(conn.clone())
+        .window(from, now)
+        .await
+        .map_err(|e| {
+            Box::new(crate::diagnostics::from_error(
+                &e,
+                "irrigation history window",
+            ))
+        })?;
+    let daily = if decisions || rows.is_empty() {
+        let daily = crate::persistence::daily_irrigation::DailyIrrigationStore::new(conn.clone())
+            .window(from, now)
+            .await?;
+        let verdicts = crate::persistence::VerdictHistoryStore::new(conn)
+            .window(from, now)
+            .await
+            .map_err(|e| {
+                Box::new(crate::diagnostics::from_error(
+                    &e,
+                    "irrigation history window",
+                ))
+            })?;
+        crate::persistence::daily_irrigation::with_legacy_decisions(daily, verdicts)
+    } else {
+        Vec::new()
+    };
+    Ok(crate::history::types::HistoryWindow {
+        from_epoch: from,
+        to_epoch: now,
+        runs: rows.into_iter().map(Into::into).collect(),
+        daily,
+    })
+}
+
 async fn history_window(
     State(conn): State<Arc<Mutex<Connection>>>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
-    let now = chrono::Utc::now().timestamp();
-    let from = if q.days == 0 {
-        0
-    } else {
-        now.saturating_sub(i64::from(q.days.min(36_500)) * 86400)
-    };
-    let result = async {
-        let rows = RunsStore::new(conn.clone())
-            .window(from, now)
-            .await
-            .map_err(|e| {
-                Box::new(crate::diagnostics::from_error(
-                    &e,
-                    "irrigation history window",
-                ))
-            })?;
-        let daily = crate::persistence::daily_irrigation::DailyIrrigationStore::new(conn.clone())
-            .window(from, now)
-            .await?;
-        let decisions = crate::persistence::VerdictHistoryStore::new(conn)
-            .window(from, now)
-            .await
-            .map_err(|e| {
-                Box::new(crate::diagnostics::from_error(
-                    &e,
-                    "irrigation history window",
-                ))
-            })?;
-        let daily = crate::persistence::daily_irrigation::with_legacy_decisions(daily, decisions);
-        Ok::<_, Box<crate::failure::Failure>>((rows, daily))
-    }
-    .await;
-    match result {
-        Ok((rows, daily)) => (
-            StatusCode::OK,
-            Json(
-                serde_json::to_value(crate::history::types::HistoryWindow {
-                    from_epoch: from,
-                    to_epoch: now,
-                    runs: rows.into_iter().map(Into::into).collect(),
-                    daily,
-                })
-                .unwrap_or_default(),
-            ),
-        ),
+    match read_history(conn, q.days, true).await {
+        Ok(mut window) => {
+            if let Some(before) = q.before {
+                window.to_epoch = window.to_epoch.min(before);
+                window.runs.retain(|r| r.start_epoch < before);
+                window.daily.retain(|d| d.epoch < before);
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::to_value(window).unwrap_or_default()),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(

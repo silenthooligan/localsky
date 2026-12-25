@@ -137,7 +137,6 @@ mod copy_guards {
             crate::voice::SAVED_LIVE,
             crate::voice::SAVED_NEEDS_RESTART,
             crate::voice::SAVED_ON_THIS_DEVICE,
-            crate::voice::SAVED_TO_DRAFT,
         ];
         let mut hits = Vec::new();
         for path in crate::engine::clock::rust_sources(&components_root()) {

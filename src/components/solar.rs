@@ -5,16 +5,6 @@ use crate::components::units_fmt::{fmt_reading, meter_pct};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 
-/// True for a cloud-only (Open-Meteo) deployment. Keys on the canonical
-/// `has_live_station` signal (true for any live station: Tempest / Ecowitt /
-/// Davis / MQTT / ...), NOT the old Tempest-only serial + battery heuristic that
-/// misread a live non-Tempest station as cloud-only. UV + solar irradiance are
-/// populated from Open-Meteo, so they stay live; only the station-exclusive
-/// illuminance (lux) lacks data on a true cloud-only install.
-fn is_cloud_only(s: &Snapshot) -> bool {
-    !s.has_live_station
-}
-
 #[component]
 pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let uv_class = move || {
@@ -40,11 +30,9 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
         }
     };
     let uv_pct = move || meter_pct(snap.get().uv_index, 11.0);
-    // Illuminance (lux) comes only from a physical station's light sensor;
-    // Open-Meteo provides solar irradiance + UV but never lux. For a cloud-only
-    // deployment, show a one-line explainer in that slot instead of a
-    // permanently-zeroed "0 lx", so the panel reads as deliberate.
-    let cloud_only = move || is_cloud_only(&snap.get());
+    // Only a station's light sensor reads lux; a weather service gives UV and
+    // solar radiation.
+    let has_station = move || snap.with(Snapshot::has_station);
 
     view! {
         <section class="panel solar">
@@ -62,17 +50,7 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                         <span class="k">"solar"</span>
                         <span class="v">{move || fmt_reading(snap.get().solar_w_m2, 0, " W/m²")}</span>
                     </div>
-                    <Show
-                        when=move || !cloud_only()
-                        fallback=|| view! {
-                            <div class="kv kv--muted">
-                                <span class="k">"illuminance"</span>
-                                <span class="v" style="color:var(--text-dim);font-size:0.8em;">
-                                    "station only"
-                                </span>
-                            </div>
-                        }
-                    >
+                    <Show when=has_station>
                         <div class="kv">
                             <span class="k">"illuminance"</span>
                             <span class="v">{move || format_lux(snap.get().illuminance_lx)}</span>

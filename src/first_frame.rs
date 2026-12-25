@@ -13,7 +13,16 @@
 //!   (`timefmt::now_epoch`), and so are the viewer's units and clock.
 //! - A page that carries readings is never stored (`Cache-Control: no-store`),
 //!   so going back cannot show old values as current.
+//!
+//! The readings are in memory and the same for every page. A page that lists
+//! stored rows (`PageRows`) needs those its address names, read from the
+//! database or the config. The drawing cannot wait for a store, so
+//! `server::with_rows` reads them in front of it and leaves them with the
+//! request, under the same three rules. When the read takes too long, the page
+//! starts without them and asks by itself.
 
+use crate::components::historyview::LogRows;
+use crate::components::settings::DeviceRows;
 use crate::components::units_fmt::DeviceUnits;
 use crate::forecast::snapshot::ForecastSnapshot;
 use crate::model::IrrigationSnapshot;
@@ -38,6 +47,8 @@ pub struct FirstFrame {
     pub signed_out: bool,
     /// The readings; `None` when the caller may not see them.
     pub live: Option<Box<Live>>,
+    /// The rows of a page that lists stored ones; never without the readings.
+    pub rows: Option<PageRows>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +59,27 @@ pub struct Live {
     /// Where the install is, for the sun over the sky glyphs. `None` when no
     /// place is set.
     pub site: Option<(f64, f64)>,
+}
+
+/// What the first requests of such a page would answer, cut to what it shows
+/// when it opens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PageRows {
+    History(LogRows),
+    Devices(DeviceRows),
+}
+
+impl PageRows {
+    /// The rows of the page being drawn or taken over, for the component that
+    /// shows them. `None` for one the reader comes to later: it asks for what
+    /// is stored by then.
+    pub fn brought() -> Option<Self> {
+        #[cfg(all(feature = "hydrate", not(feature = "ssr")))]
+        if !crate::timefmt::page_is_starting() {
+            return None;
+        }
+        use_context::<Self>()
+    }
 }
 
 /// The clock and the units of the page being drawn, for code without a
@@ -122,14 +154,17 @@ pub fn write_cookie(name: &str, value: &str, max_age_s: u32) {
 }
 
 #[cfg(feature = "ssr")]
-pub use server::{PageConfig, PageStores};
+pub use server::{with_rows, PageConfig, PageStores, RowStores, ROWS_LIMIT};
 
 #[cfg(feature = "ssr")]
 mod server {
     use super::*;
     use crate::auth::middleware::{AuthRequired, RequestIdentity};
+    use crate::components::historyview::LogAsk;
+    use crate::ports::config_store::ConfigStore;
     use axum::http::{header, request::Parts, HeaderMap};
     use std::sync::Arc;
+    use std::time::Duration;
 
     /// The configuration as it was when the page was asked for, read once.
     /// `None` before the first setup.
@@ -181,9 +216,10 @@ mod server {
         /// The frame for one request. `site` is the configured place.
         pub fn frame(&self, parts: &Parts, site: Option<(f64, f64)>) -> FirstFrame {
             let now_epoch = chrono::Utc::now().timestamp();
-            let live = (may_read(parts) && cookie(&parts.headers, PLAIN_COOKIE).is_none())
+            let live = starts_full(parts)
                 .then(|| self.live(now_epoch, site))
                 .flatten();
+            let rows = parts.extensions.get::<PageRows>();
             FirstFrame {
                 now_epoch,
                 phone: is_phone(&parts.headers),
@@ -191,6 +227,7 @@ mod server {
                     .and_then(DeviceUnits::from_cookie)
                     .unwrap_or_default(),
                 signed_out: signed_out(parts),
+                rows: live.as_ref().and(rows).cloned(),
                 live: live.map(Box::new),
             }
         }
@@ -209,16 +246,90 @@ mod server {
                 forecast: self.forecast_today(),
                 site,
             };
-            let read_back = serde_json::to_string(&live)
-                .and_then(|text| serde_json::from_str(&text))
-                .inspect_err(
-                    |error| tracing::warn!(%error, "the page starts without its readings"),
-                );
-            read_back.ok()
+            read_back(&live)
         }
     }
 
-    /// Whoever may read `/api/v1/snapshot` may have it in the page. The gate
+    /// A value as the browser will read it from the page.
+    fn read_back<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> Option<T> {
+        serde_json::to_string(value)
+            .and_then(|text| serde_json::from_str(&text))
+            .inspect_err(|error| tracing::warn!(%error, "the page starts without its readings"))
+            .ok()
+    }
+
+    /// How long a page waits for its rows.
+    pub const ROWS_LIMIT: Duration = Duration::from_millis(300);
+
+    /// Where the rows of a page are read: the same functions its own requests
+    /// are answered by.
+    #[derive(Clone)]
+    pub struct RowStores {
+        /// For the time zone, which decides where a day begins.
+        pub irrigation: Arc<crate::refresher::IrrigationStore>,
+        pub history: Option<Arc<tokio::sync::Mutex<rusqlite::Connection>>>,
+        pub devices: crate::devices::DeviceRegistry,
+        pub config: Arc<crate::config::FileConfigStore>,
+        /// `ROWS_LIMIT`, and more in a test that is about the rows.
+        pub wait: Duration,
+    }
+
+    impl RowStores {
+        /// The rows of the page at this address, if it lists any.
+        async fn read(&self, path: &str, search: &str) -> Option<PageRows> {
+            if path.trim_end_matches('/') == "/history" {
+                let timezone = self.irrigation.snapshot().timezone.clone();
+                let ask = LogAsk::of(search);
+                let days = LogRows::reach(&ask, &timezone, chrono::Utc::now().timestamp());
+                let window =
+                    crate::api::irrigation::read_history(self.history.clone()?, days, ask.daily)
+                        .await
+                        .ok()?;
+                return Some(PageRows::History(LogRows::first_of(window, &ask, timezone)));
+            }
+            if DeviceRows::opens_at(path, search) {
+                let config = self.config.load().await.ok()?;
+                let devices = crate::api::devices::read_devices(
+                    self.devices.clone(),
+                    self.history.clone(),
+                    Some(self.config.clone()),
+                )
+                .await;
+                let config = crate::api::config::as_shown(&config).ok()?;
+                return DeviceRows::new(&devices, config).map(PageRows::Devices);
+            }
+            None
+        }
+    }
+
+    /// Leave the rows of the page with the request for it, in front of the
+    /// drawing. A signed-out visitor's request reads nothing.
+    pub async fn with_rows(
+        axum::extract::State(stores): axum::extract::State<RowStores>,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        let (mut parts, body) = request.into_parts();
+        if starts_full(&parts) {
+            let search = parts.uri.query().unwrap_or_default();
+            let read = stores.read(parts.uri.path(), search);
+            let rows = tokio::time::timeout(stores.wait, read).await.ok().flatten();
+            if let Some(rows) = rows.as_ref().and_then(read_back) {
+                parts.extensions.insert(rows);
+            }
+        }
+        next.run(axum::extract::Request::from_parts(parts, body))
+            .await
+    }
+
+    /// Whether a page starts with values in it: its reader may have them, and
+    /// did not ask for an empty one.
+    fn starts_full(parts: &Parts) -> bool {
+        may_read(parts) && cookie(&parts.headers, PLAIN_COOKIE).is_none()
+    }
+
+    /// Whoever may read `/api/v1/snapshot` may have it in the page; the routes
+    /// of `PageRows` are open to the same callers. The gate
     /// (`auth::middleware`) has marked the request; one it has not marked gets
     /// nothing, and neither does the sign-in page of an install that asks for
     /// a sign-in.

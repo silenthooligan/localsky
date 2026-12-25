@@ -156,7 +156,7 @@ pub(crate) async fn observe(
                     kind: r.kind,
                     body: format!(
                         "{description} Source: {}. Open Weather for current conditions.",
-                        r.source
+                        crate::config::kind_labels::friendly_source_name(&r.source)
                     ),
                 });
             }

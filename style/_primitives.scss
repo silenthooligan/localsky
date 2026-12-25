@@ -77,7 +77,8 @@
 }
 
 .btn--loading {
-  .btn__label, .btn__icon { visibility: hidden; }
+  // Not `visibility`: the button would lose its name for a screen reader.
+  .btn__label, .btn__icon { opacity: 0; }
   .btn__spinner {
     display: block;
     position: absolute;
@@ -250,7 +251,16 @@
   justify-content: space-between;
   padding: 2px 4px;
   pointer-events: none;
-  span { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-faint); }
+  // The line runs under the labels, so they carry their own ground.
+  span {
+    align-self: flex-end;
+    padding-inline: 4px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklab, var(--elev-1) 80%, transparent);
+    font-family: var(--font-mono);
+    font-size: var(--text-micro);
+    color: var(--text-dim);
+  }
 }
 .ui-line-chart__legend { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .ui-line-chart__legend-item {
@@ -521,6 +531,7 @@ button.mobile-tab {
   gap: var(--space-6);
   align-items: start;
 }
+.zones-shell--empty { grid-template-columns: 1fr; }
 .zones-cards { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .zones-detail {
   min-width: 0;

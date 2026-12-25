@@ -274,7 +274,8 @@ pub fn spawn_refresher(
                 .await),
             };
             let sleep_for = match result {
-                Ok(snap) => {
+                Ok(mut snap) => {
+                    snap.keep_silence_since(&store.snapshot());
                     // Read, prefetch, decide, store. Everything a stored
                     // snapshot triggers (push edges, ledger rows, metrics,
                     // the run-edge ingest) happens in the observers.
@@ -484,6 +485,7 @@ pub(crate) async fn overlay_reporting_controllers(
             .get(crate::engine::ZoneSlug::new(&z.slug).as_str())
             .map(|rt| rt.throughput_mm_hr);
     }
+    snap.silent_controllers = cs.silent;
     if let Some(m) = cs.master {
         snap.master_enable = m;
     }
@@ -677,6 +679,7 @@ pub(crate) async fn refresh_once_native(
             .get(crate::engine::ZoneSlug::new(&z.slug).as_str())
             .map(|rt| rt.throughput_mm_hr);
     }
+    snap.silent_controllers = cs.silent;
     // Default to enabled when no controller reports, so a missing readback
     // never silently suppresses watering (a control fail-safe, not a
     // displayed measurement). The water level is the opposite case, a
@@ -723,6 +726,7 @@ pub(crate) async fn native_controller_state(
     // Which controller reported each zone, so the observer can label
     // its rows with the truth instead of a placeholder.
     let mut reporter: HashMap<String, String> = HashMap::new();
+    let mut silent: Vec<crate::model::SilentController> = Vec::new();
     // When each controller took the reading, for the zones it reported.
     let mut observed: HashMap<String, i64> = HashMap::new();
     // The zones LocalSky has commanded on and not yet off, from the
@@ -795,6 +799,10 @@ pub(crate) async fn native_controller_state(
                 // Ok with reachable=false. Preserve its running flag as unknown
                 // for display, but do not promote controls or measurements.
                 if !st.reachable {
+                    silent.push(crate::model::SilentController {
+                        id,
+                        since_epoch: answered_at,
+                    });
                     continue;
                 }
                 if master.is_none() {
@@ -815,7 +823,16 @@ pub(crate) async fn native_controller_state(
             }
             // A controller that can't report is a real ops signal (the
             // status is otherwise silently swallowed). Track it per controller.
-            Err(_) => {
+            Err(e) => {
+                // Not asking (a vendor's request limit), and a kind that
+                // cannot say, are not silence.
+                use crate::ports::irrigation_controller::ControllerError as E;
+                if !matches!(e, E::Unsupported(_) | E::Held(_) | E::RateLimited(_)) {
+                    silent.push(crate::model::SilentController {
+                        id: id.clone(),
+                        since_epoch: answered_at,
+                    });
+                }
                 crate::metrics::inc(
                     "localsky_controller_errors_total",
                     format!(
@@ -839,6 +856,7 @@ pub(crate) async fn native_controller_state(
         water_level_capable,
         ledger,
         reporter,
+        silent,
     }
 }
 
@@ -864,6 +882,8 @@ pub(crate) struct NativeControllerState {
     ledger: std::collections::HashSet<String>,
     /// The controller that reported each zone.
     reporter: HashMap<String, String>,
+    /// The controllers that did not answer.
+    silent: Vec<crate::model::SilentController>,
 }
 
 #[cfg(test)]
@@ -981,6 +1001,9 @@ mod controller_state_tests {
             stale.flow_meter,
             "capability remains separate from presence"
         );
+        assert!(live.silent.is_empty());
+        assert_eq!(stale.silent.len(), 1);
+        assert_eq!(stale.silent[0].id, "readback");
 
         {
             let mut recovered = adapter.status.lock().unwrap();
@@ -989,6 +1012,7 @@ mod controller_state_tests {
             recovered.flow_gpm = None;
         }
         let no_meter = native_controller_state(&registry, None).await;
+        assert!(no_meter.silent.is_empty(), "it answers again");
         assert!(no_meter.flow_meter);
         assert!(!no_meter.flow_connected);
         assert_eq!(no_meter.flow_gpm, None);

@@ -1116,37 +1116,86 @@ async fn post_restart(force: bool) -> Result<(), (u16, String)> {
     }
 }
 
-/// After a restart is accepted: wait for the server to actually go DOWN, then
-/// come back UP, then hard-reload so the client runs the new build's assets.
-/// Bounded so a restart that never completes degrades to a plain reload
-/// attempt instead of an eternal overlay.
+/// The start that answers now, or `None` while nothing does. LocalSky names
+/// each start in `/api/v1/info`.
 #[cfg(feature = "hydrate")]
-async fn wait_for_restart_and_reload() {
-    use gloo_timers::future::TimeoutFuture;
-    async fn alive() -> bool {
-        gloo_net::http::Request::get("/api/v1/info")
-            .send()
-            .await
-            .map(|r| r.ok())
-            .unwrap_or(false)
+async fn current_start() -> Option<i64> {
+    let answer = gloo_net::http::Request::get("/api/v1/info")
+        .send()
+        .await
+        .ok()?;
+    if !answer.ok() {
+        return None;
     }
-    // Phase 1: watch it go down (max ~15s; the Supervisor path can take a beat).
-    for _ in 0..15 {
-        TimeoutFuture::new(1_000).await;
-        if !alive().await {
+    let info: serde_json::Value = answer.json().await.ok()?;
+    info.get("started_ms")?.as_i64()
+}
+
+/// Where a restart asked for on this page stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    No,
+    Away,
+    /// Away for longer than a restart takes.
+    Late,
+}
+
+/// Restart LocalSky and wait for the new start. That takes about a second, so
+/// the page does not wait to see it go: it asks which start answers, and goes
+/// on with the first one that is not the start from before.
+#[cfg(feature = "hydrate")]
+pub async fn restart(force: bool, state: RwSignal<Restart>) -> Result<(), (u16, String)> {
+    let Some(before) = current_start().await else {
+        return Err((0, "LocalSky does not answer".into()));
+    };
+    post_restart(force).await?;
+    let _ = state.try_set(Restart::Away);
+    for asked in 1u32.. {
+        gloo_timers::future::TimeoutFuture::new(300).await;
+        if current_start().await.is_some_and(|start| start != before) {
             break;
         }
-    }
-    // Phase 2: watch it come back (max ~120s: a plain container restart is
-    // seconds; an add-on restart on a slow box can take a while).
-    for _ in 0..60 {
-        TimeoutFuture::new(2_000).await;
-        if alive().await {
-            break;
+        // About a minute.
+        if asked == 200 {
+            let _ = state.try_set(Restart::Late);
         }
     }
+    Ok(())
+}
+
+#[cfg(feature = "hydrate")]
+async fn restart_and_reload(force: bool, state: RwSignal<Restart>) -> Result<(), (u16, String)> {
+    restart(force, state).await?;
     if let Some(win) = web_sys::window() {
-        let _ = win.location().reload();
+        let location = win.location();
+        let path = location.pathname().unwrap_or_default();
+        // The wizard is over with what it saved; loaded again, its last step
+        // would ask how to begin a new one.
+        let _ = if path.ends_with("/setup/review") {
+            location.replace(&crate::base::url("/"))
+        } else {
+            location.reload()
+        };
+    }
+    Ok(())
+}
+
+/// Over the whole page while LocalSky is away.
+#[component]
+pub fn RestartOverlay(title: &'static str, #[prop(into)] state: Signal<Restart>) -> impl IntoView {
+    view! {
+        <Show when=move || state.get() != Restart::No>
+            <div class="restart-overlay" role="alert" aria-busy="true">
+                <div class="restart-overlay__card">
+                    <strong>{title}</strong>
+                    <span>{move || if state.get() == Restart::Late {
+                        "LocalSky is not back yet. Check that it is running. This page goes on by itself."
+                    } else {
+                        "This page goes on by itself."
+                    }}</span>
+                </div>
+            </div>
+        </Show>
     }
 }
 
@@ -1194,36 +1243,9 @@ pub fn RestartBanner(
             && (persistent || !dismissed.get())
             && (persistent || !runtime_pending.is_some_and(|pending| pending.0.get()))
     };
-    // A page's own notice hands over to the app-level one a moment after a
-    // save, and the two sit in different places. A "Go to restart" link
-    // (`#restart-notice`) followed during that handover lost its target
-    // mid-scroll and left the notice just out of view. Whichever notice
-    // appears while the address still names it brings itself into view.
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        if !show() {
-            return;
-        }
-        leptos::task::spawn_local(async move {
-            // One turn of the event loop, so the notice is in the document.
-            gloo_timers::future::TimeoutFuture::new(0).await;
-            let Some(win) = web_sys::window() else {
-                return;
-            };
-            if win.location().hash().ok().as_deref() != Some("#restart-notice") {
-                return;
-            }
-            if let Some(el) = win
-                .document()
-                .and_then(|d| d.get_element_by_id("restart-notice"))
-            {
-                el.scroll_into_view();
-            }
-        });
-    });
-    // Restart lifecycle: idle -> confirm/POST -> overlay until the server
-    // cycles -> hard reload. Error text renders inline in the banner.
-    let restarting = RwSignal::new(false);
+    // Restart lifecycle: idle -> confirm/POST -> overlay until the new start
+    // answers -> hard reload. Error text renders inline in the banner.
+    let restarting = RwSignal::new(Restart::No);
     let restart_err: RwSignal<String> = RwSignal::new(String::new());
     // Both confirmations are the shared two-step ConfirmSheet now (they used
     // to be native confirm()s): the restart itself, and -- when the server
@@ -1243,11 +1265,8 @@ pub fn RestartBanner(
         {
             restart_err.set(String::new());
             leptos::task::spawn_local(async move {
-                match post_restart(false).await {
-                    Ok(()) => {
-                        restarting.set(true);
-                        wait_for_restart_and_reload().await;
-                    }
+                match restart_and_reload(false, restarting).await {
+                    Ok(()) => {}
                     Err((409, body)) => {
                         // Watering in progress: name the zones, offer force.
                         let detail = serde_json::from_str::<serde_json::Value>(&body)
@@ -1272,12 +1291,8 @@ pub fn RestartBanner(
         {
             restart_err.set(String::new());
             leptos::task::spawn_local(async move {
-                match post_restart(true).await {
-                    Ok(()) => {
-                        restarting.set(true);
-                        wait_for_restart_and_reload().await;
-                    }
-                    Err((s, b)) => restart_err.set(format!("Restart failed (HTTP {s}): {b}")),
+                if let Err((s, b)) = restart_and_reload(true, restarting).await {
+                    restart_err.set(format!("Restart failed (HTTP {s}): {b}"));
                 }
             });
         }
@@ -1288,7 +1303,7 @@ pub fn RestartBanner(
             // shows the notice; it previously sat at the top of the page
             // and a bottom-of-form save looked like it silently did not
             // take (issue #8 follow-up).
-            <div id="restart-notice" class="health-banner health-banner--sticky" role="status" tabindex="-1">
+            <div class="health-banner health-banner--sticky" role="status">
                 <span class="health-banner__icon" aria-hidden="true">
                     <Icon name="alert-triangle" size=16/>
                 </span>
@@ -1325,27 +1340,14 @@ pub fn RestartBanner(
                 </Button> })}
             </div>
         </Show>
-        // Full-screen wait state while the process cycles; cleared by the
-        // hard reload when the server answers again.
-        <Show when=move || restarting.get()>
-            <div class="restart-overlay" role="alert" aria-busy="true">
-                <div class="restart-overlay__card">
-                    <strong>"Restarting LocalSky\u{2026}"</strong>
-                    <span>"Hang tight; this page reloads itself when the app is back."</span>
-                </div>
-            </div>
-        </Show>
+        // Cleared by the reload when LocalSky answers again.
+        <RestartOverlay title="Restarting LocalSky\u{2026}" state=restarting/>
         // Always mounted (each sheet hides itself), so the banner's Show and
         // the overlay never take a live confirmation down with them.
         <ConfirmSheet
             visible=restart_open
             title="Restart LocalSky now?"
-            body=Signal::derive(|| {
-                "The app is briefly unavailable while it comes back (under Docker or \
-                 the Home Assistant add-on this is automatic; a bare process needs its \
-                 service manager set to restart on exit)."
-                    .to_string()
-            })
+            body=Signal::derive(|| "It takes a few seconds.".to_string())
             confirm_label=Signal::derive(|| "Restart now".to_string())
             on_confirm=do_restart
         />

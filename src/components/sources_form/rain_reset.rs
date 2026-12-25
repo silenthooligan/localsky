@@ -320,43 +320,35 @@ pub fn RainResetLine(
 #[derive(Clone, Copy)]
 pub struct RainFall {
     /// The source whose total fell, and when (UNIX epoch).
-    pub seen: RwSignal<Option<(String, i64)>>,
+    pub seen: Memo<Option<(String, i64)>>,
     /// The deployment's time zone.
-    pub timezone: RwSignal<String>,
+    pub timezone: Memo<String>,
     /// Open the source's editor with this minute filled in.
     pub on_set: Callback<(String, u32)>,
 }
 
 impl RainFall {
-    /// Read the live snapshot for a fall, after a load or a save.
-    #[cfg(feature = "hydrate")]
-    pub async fn refresh(self) {
-        use gloo_net::http::Request;
-        if let Ok(resp) = Request::get("/api/v1/irrigation/snapshot").send().await {
-            if let Ok(s) = resp.json::<serde_json::Value>().await {
-                if let Some(tz) = s.get("timezone").and_then(|v| v.as_str()) {
-                    self.timezone.set(tz.to_string());
-                }
-            }
-        }
-        if let Ok(resp) = Request::get("/api/v1/snapshot").send().await {
-            if let Ok(s) = resp.json::<serde_json::Value>().await {
-                self.seen.set(fall_in(&s));
-            }
+    /// From the live values the page has anyway, so the notice comes and goes
+    /// by itself.
+    pub fn new(on_set: Callback<(String, u32)>) -> Self {
+        let live = use_context::<crate::app::LiveValues>();
+        Self {
+            seen: Memo::new(move |_| live.and_then(|live| live.weather.with(fall_in))),
+            timezone: Memo::new(move |_| {
+                live.map(|live| live.irrigation.with(|s| s.timezone.clone()))
+                    .unwrap_or_default()
+            }),
+            on_set,
         }
     }
 }
 
 /// The source and time of a fall, out of a live snapshot.
-#[cfg_attr(not(any(feature = "hydrate", test)), allow(dead_code))]
-fn fall_in(snapshot: &serde_json::Value) -> Option<(String, i64)> {
-    Some((
-        snapshot
-            .get("rain_today_suspect_source")?
-            .as_str()?
-            .to_string(),
-        snapshot.get("rain_today_suspect_epoch")?.as_i64()?,
-    ))
+fn fall_in(snapshot: &crate::tempest::state::Snapshot) -> Option<(String, i64)> {
+    snapshot
+        .rain_today_suspect_source
+        .clone()
+        .zip(snapshot.rain_today_suspect_epoch)
 }
 
 /// What the notice says about a fall at `minute`, given the time stored now.
@@ -532,11 +524,13 @@ mod tests {
 
     #[test]
     fn a_fall_needs_its_source_and_its_time() {
-        let mut snap = serde_json::json!({
-            "rain_today_suspect_source": "gauge", "rain_today_suspect_epoch": 1_790_000_000
-        });
+        let mut snap = crate::tempest::state::Snapshot {
+            rain_today_suspect_source: Some("gauge".into()),
+            rain_today_suspect_epoch: Some(1_790_000_000),
+            ..Default::default()
+        };
         assert_eq!(fall_in(&snap), Some(("gauge".into(), 1_790_000_000)));
-        snap["rain_today_suspect_epoch"] = serde_json::Value::Null;
+        snap.rain_today_suspect_epoch = None;
         assert_eq!(fall_in(&snap), None);
     }
 }

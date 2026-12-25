@@ -175,7 +175,7 @@ test('setup keeps the MQTT settings its Notifications step does not show', async
     await ready(page, '/setup/review');
     await expect(page.locator('.review-row').first()).toBeVisible();
     await page.getByRole('button', { name: 'Save and finish', exact: true }).click();
-    await expect(page.getByText('Settings saved. Restart needed.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Restart required to apply.', { exact: true })).toBeVisible();
     return applied;
   };
   expect(await finish(async () => {})).toEqual(broker);

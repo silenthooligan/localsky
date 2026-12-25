@@ -39,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
         app,
         addr,
         announcement,
+        restart,
     } = boot::api::build(&storage, &config, &stores, &control, &sources, logging)?;
 
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -74,6 +75,14 @@ async fn main() -> anyhow::Result<()> {
                 Ok(result) => result.context("HTTP shutdown failed")?,
                 Err(_) => tracing::info!("closing remaining event streams for shutdown"),
             }
+        }
+        () = restart.asked() => {
+            control.registry.restart_hold().latch(vec!["LocalSky is restarting".into()]);
+            let _ = shutdown_tx.send(());
+            // The listener closes at once, and the reply to the restart request
+            // is among those that finish. A page's live stream never does.
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), &mut server).await;
+            localsky::api::system::start_again(storage.history_conn.as_deref()).await;
         }
     }
     Ok(())

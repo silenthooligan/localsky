@@ -113,7 +113,11 @@ mod fanout {
                 at_epoch: now_epoch,
             },
             PushEvent::SourceOffline { source_id, silent_s } => NotificationEvent::SourceOffline {
-                source_id: format!("{source_id} (silent for {} min)", silent_s / 60),
+                source_id: format!(
+                    "{} (silent for {} min)",
+                    crate::config::kind_labels::friendly_source_name(source_id),
+                    silent_s / 60
+                ),
                 at_epoch: now_epoch,
             },
             PushEvent::DispatchFailed {

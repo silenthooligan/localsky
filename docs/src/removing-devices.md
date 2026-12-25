@@ -39,8 +39,8 @@ Soil probes are managed wherever you see them:
   each probe on its row with a bind-to-zone selector and a **Remove** action
   right there. The row also links to the full soil-probe manager.
 - **Sensors** (the main sensors view): click a probe and its detail view
-  carries a **Remove probe** action; the header's **Manage soil probes**
-  button opens the full manager.
+  carries a **Remove probe** action; the **Soil probes** button below the
+  list opens the full manager.
 
 The Remove action is the same everywhere. It
 changes four things on the LocalSky side:

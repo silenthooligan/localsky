@@ -10,6 +10,7 @@ use leptos::prelude::*;
 
 use super::page::SettingsPage;
 use crate::components::ui::{with_move, Button, Move};
+use crate::config::schema::UiStyle;
 
 /// One browser preference shared by the header and Settings. A header choice
 /// must update an already-open Settings card without a reload (and vice versa).
@@ -81,14 +82,16 @@ impl StylePreference {
     }
 }
 
-/// The style of a browser that has not chosen one. A configured installation
-/// predates the theme picker: its blue palette stays until the owner chooses. A
-/// new install gets Field Green, and so does a demo, which isn't an upgrade.
-pub fn default_style(configured: bool, demo: bool) -> &'static str {
-    if configured && !demo {
-        "classic"
-    } else {
-        "field"
+/// The style of a browser that has not chosen one: what setup stamped into the
+/// configuration (`ui.default_style`). A configured installation without the
+/// stamp predates the theme picker, and its blue palette stays until the owner
+/// chooses. A new install gets Field Green, and so does a demo, which isn't an
+/// upgrade.
+pub fn default_style(stamped: Option<UiStyle>, configured: bool, demo: bool) -> UiStyle {
+    match stamped {
+        Some(style) => style,
+        None if configured && !demo => UiStyle::Classic,
+        None => UiStyle::Field,
     }
 }
 
@@ -96,16 +99,16 @@ pub fn default_style(configured: bool, demo: bool) -> &'static str {
 /// the page starts in the style the program would give it.
 #[cfg(feature = "ssr")]
 pub fn page_style() -> &'static str {
-    let configured = use_context::<crate::first_frame::PageConfig>()
-        .and_then(|page| page.0)
-        .is_some_and(|cfg| cfg.deployment.location.is_set());
+    let cfg = use_context::<crate::first_frame::PageConfig>().and_then(|page| page.0);
+    let stamped = cfg.as_ref().and_then(|cfg| cfg.ui.default_style);
+    let configured = cfg.is_some_and(|cfg| cfg.deployment.location.is_set());
     let demo = crate::install_facts::InstallFacts::current().demo;
-    default_style(configured, demo)
+    default_style(stamped, configured, demo).id()
 }
 
 #[cfg(not(feature = "ssr"))]
 pub fn page_style() -> &'static str {
-    default_style(false, false)
+    default_style(None, false, false).id()
 }
 
 impl ThemeUpgrade {
@@ -113,7 +116,13 @@ impl ThemeUpgrade {
     /// choice (including one from the local 0.9.4 preview) always wins.
     /// True when this visit asks the owner to choose, so that nothing else does.
     #[cfg(feature = "hydrate")]
-    pub fn resolve(self, style: StylePreference, configured: bool, demo: bool) -> bool {
+    pub fn resolve(
+        self,
+        style: StylePreference,
+        stamped: Option<UiStyle>,
+        configured: bool,
+        demo: bool,
+    ) -> bool {
         let storage = web_sys::window().and_then(|w| w.local_storage().ok().flatten());
         let saved = storage
             .as_ref()
@@ -121,17 +130,19 @@ impl ThemeUpgrade {
         if matches!(saved.as_deref(), Some("field" | "slate" | "classic")) {
             return false;
         }
-        let default = default_style(configured, demo);
+        let default = default_style(stamped, configured, demo).id();
         style.show(default);
         if !configured {
             remember("style", default);
             return false;
         }
-        // Not stored: nobody chose it.
-        if !demo {
+        // Not stored: nobody chose it. Only an installation from before the
+        // new theme is asked.
+        let asks = stamped.is_none() && !demo;
+        if asks {
             self.0.set(true);
         }
-        !demo
+        asks
     }
 }
 
@@ -379,13 +390,17 @@ pub fn SettingsTheme() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::default_style;
+    use super::{default_style, UiStyle};
 
     #[test]
     fn only_an_upgraded_installation_starts_blue() {
-        assert_eq!(default_style(true, false), "classic");
-        assert_eq!(default_style(true, true), "field", "a demo");
-        assert_eq!(default_style(false, false), "field", "a new install");
-        assert_eq!(default_style(false, true), "field");
+        let of = |configured, demo| default_style(None, configured, demo).id();
+        assert_eq!(of(true, false), "classic");
+        assert_eq!(of(true, true), "field", "a demo");
+        assert_eq!(of(false, false), "field", "a new install");
+        assert_eq!(of(false, true), "field");
+        // Set up by the wizard of this release: the theme setup was drawn in.
+        let stamped = default_style(Some(UiStyle::Field), true, false);
+        assert_eq!(stamped.id(), "field");
     }
 }

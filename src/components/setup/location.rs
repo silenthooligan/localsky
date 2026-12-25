@@ -9,7 +9,7 @@
 use leptos::prelude::*;
 
 use crate::components::geo_search::{GeoPick, GeoSearch};
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{FormField, HelpHint};
 use crate::components::units_fmt::use_unit_prefs;
 
@@ -295,35 +295,25 @@ pub fn LocationStep() -> impl IntoView {
 
     // Location is the single mandatory step: both coordinates must be set (not
     // the empty placeholder, not the null-island 0,0) and in range.
-    let can_advance = move || {
-        let (Some(la), Some(lo)) = (lat.get(), lon.get()) else {
-            return false;
-        };
-        loaded.get()
+    let picked =
+        move || matches!((lat.get(), lon.get()), (Some(la), Some(lo)) if la != 0.0 || lo != 0.0);
+    let held = Signal::derive(move || {
+        !(loaded.get()
+            && picked()
             && !saving.get()
             && !edited.get()
             && save_error.get().is_none()
-            && !(la == 0.0 && lo == 0.0)
             && lat_err.get().is_none()
-            && lon_err.get().is_none()
-    };
-
-    let next_href = move || {
-        if can_advance() {
-            next_step_href("location")
-        } else {
-            None
-        }
-    };
+            && lon_err.get().is_none())
+    });
+    let needs =
+        Signal::derive(move || (loaded.get() && !picked()).then_some("Pick your place first"));
 
     view! {
         <div class="setup-step">
             <h2 class="setup-step__title">"Where are you?"<HelpHint topic="location"/></h2>
             <p class="setup-step__body">
-                "Your location sets the forecast, the radar, sunrise and how "
-                "much water the lawn loses to the sun each day. Search an "
-                "address, use this device's location, or type coordinates; "
-                "the time zone fills itself in."
+                "The forecast, the radar and sunrise are for this place."
             </p>
 
             <GeoSearch
@@ -449,10 +439,7 @@ pub fn LocationStep() -> impl IntoView {
                 />
             </FormField>
 
-            <SetupFooter
-                prev=prev_step_href("location")
-                next=Signal::derive(next_href)
-            />
+            <SetupFooter step="location" held=held needs=needs/>
         </div>
     }
 }

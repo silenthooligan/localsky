@@ -9,5 +9,24 @@
 
 pub mod ecowitt;
 pub mod opensprinkler;
+pub mod reach;
+pub mod sweep;
 
-pub use ecowitt::{discover_ecowitt, DiscoveredGateway};
+pub use ecowitt::DiscoveredGateway;
+pub use reach::Reach;
+
+/// Every Ecowitt gateway a scan can find: the ones that answer a broadcast,
+/// and the ones the sweep reached one address at a time. A gateway found both
+/// ways counts once, by its address.
+pub fn all_gateways(
+    heard: Vec<DiscoveredGateway>,
+    reached: Vec<DiscoveredGateway>,
+) -> Vec<DiscoveredGateway> {
+    let mut all = heard;
+    for gw in reached {
+        if !all.iter().any(|g| g.ip == gw.ip) {
+            all.push(gw);
+        }
+    }
+    all
+}

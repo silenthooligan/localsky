@@ -117,10 +117,8 @@ pub fn WateringWeekPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 <p class="page-eyebrow">"Plan"</p>
                 <h1 class="page-title">"Watering Week"</h1>
                 <p class="wk-page__sub">
-                    "Your next seven days at a glance: what LocalSky plans for each day, and why. "
-                    "The same engine as the morning check, applied to each day's forecast. "
-                    "Read-only -- a preview, not a commitment; the live call is made each morning "
-                    "against that day's actual conditions."
+                    "What LocalSky plans for the next seven days, and why, from each day's forecast. "
+                    "The decision itself is made each morning, on that day's weather."
                 </p>
             </header>
             <WeekLegend/>

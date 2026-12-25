@@ -5,8 +5,9 @@
 //   PUT    /api/wizard/draft           -> save draft
 //   DELETE /api/wizard/draft           -> clear draft (cancel + restart)
 //   POST   /api/wizard/apply           -> validate + write /data/localsky.toml,
-//                                         answering { saved, restart_required,
-//                                         restart_reasons } (see post_apply)
+//                                         answering { saved, first_setup,
+//                                         restart_required, restart_reasons }
+//                                         (see post_apply)
 //   POST   /api/wizard/test_source     -> structural check only (deprecated, see api.md)
 //   POST   /api/wizard/test_controller -> live probe through the controller adapter
 //   POST   /api/wizard/scan_zones      -> controller zone probe
@@ -359,7 +360,7 @@ async fn put_draft(
         )
             .into_response();
     }
-    let draft: WizardDraft = match serde_json::from_value(candidate) {
+    let mut draft: WizardDraft = match serde_json::from_value(candidate) {
         Ok(d) => d,
         Err(e) => {
             return (
@@ -372,6 +373,7 @@ async fn put_draft(
                 .into_response()
         }
     };
+    WizardStore::seed_region_sources(&mut draft);
     let res = tokio::task::spawn_blocking(move || store.save(&draft)).await;
     match res {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
@@ -493,6 +495,7 @@ async fn post_apply(State(s): State<WizardApiState>) -> impl IntoResponse {
             let _ = tokio::task::spawn_blocking(move || ds.clear()).await;
             Json(serde_json::json!({
                 "saved": v,
+                "first_setup": fresh_install,
                 "restart_required": apply_outcome.restart_required,
                 "restart_reasons": apply_outcome.restart_reasons,
             }))
@@ -1261,6 +1264,7 @@ async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse
     }
     let draft = WizardDraft {
         current_step: crate::config::wizard::WizardStep::Location,
+        weather_only: !cfg.has_irrigation(),
         config: cfg,
         license_accepted: true,
         telemetry_choice: Some(false),
@@ -1270,6 +1274,7 @@ async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse
         water_supply: None,
         last_updated_epoch: chrono::Utc::now().timestamp(),
         seeded_source_ids: Vec::new(),
+        sources_seeded_at: None,
     };
     let store = s.draft_store.clone();
     match tokio::task::spawn_blocking(move || store.save(&draft)).await {
@@ -1285,11 +1290,21 @@ async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse
 
 // ---- Network discovery. One aggregated sweep for the wizard. ----
 
-/// GET /api/wizard/discover -> everything findable on the LAN right now:
+/// GET /api/wizard/discover -> everything findable at home right now:
 /// passive Tempest (any hub already broadcasting on UDP 50222), Ecowitt
-/// gateways (UDP broadcast probe), OpenSprinkler controllers (HTTP /24
-/// sweep). User-initiated only; total wall time a few seconds.
-async fn get_discover(_guard: ProbeGuard, State(s): State<WizardApiState>) -> impl IntoResponse {
+/// gateways (UDP broadcast, and the sweep), OpenSprinkler controllers (the
+/// sweep). User-initiated only; total wall time a few seconds. `searched`
+/// names the home networks the sweep looked at, and `hears_broadcasts` is
+/// false when LocalSky sits on Docker's own network.
+async fn get_discover(
+    _guard: ProbeGuard,
+    State(s): State<WizardApiState>,
+    req: Request<Body>,
+) -> impl IntoResponse {
+    let policy = s.auth_rt.as_ref().map(|rt| rt.policy.load_full());
+    let proxies = policy.as_ref().map(|p| p.trusted_proxies.as_slice());
+    let client = crate::auth::middleware::client_ip(&req, proxies.unwrap_or(&[]));
+    let reach = crate::discovery::Reach::for_request(req.headers(), client);
     let tempest = s.tempest_store.as_ref().map(|store| {
         let snap = store.snapshot();
         let now = chrono::Utc::now().timestamp();
@@ -1301,50 +1316,33 @@ async fn get_discover(_guard: ProbeGuard, State(s): State<WizardApiState>) -> im
         })
     });
 
-    // The OpenSprinkler sweep probes every host of every local /24. On a
-    // host-network container that means every network interface + docker bridge the host
-    // sees, and the per-host timeout is NOT a total bound -- so without an
-    // overall deadline the request can run for minutes and the wizard spinner
-    // hangs with no error (the reported bug). Hard-cap the sweep so it always
-    // returns within a few seconds; ecowitt keeps its own 3s UDP window, so
-    // wrapping only the opensprinkler future preserves ecowitt's result even if
-    // the subnet sweep is the slow one.
-    // 8s overall cap with a short 400ms per-host connect: a real controller
-    // answers in well under that, so the timeout only shortens dead-IP probes
-    // and the whole sweep finishes in a few seconds on a typical multi-subnet
-    // host -- fast enough to actually find the controller before the cap, not
-    // just fast enough to stop hanging.
-    const DISCOVER_OPENSPRINKLER_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
-    let (ecowitt, opensprinkler) = tokio::join!(
-        async {
-            // The UDP sweep returns identity only; it cannot tell a soil-
-            // bearing gateway from a weather-only one. Enrich each gateway
-            // with a live soil-channel count so the wizard recognizes it as a
-            // soil gateway at scan time (not only later in the Sensors step).
-            let mut gateways =
-                crate::discovery::ecowitt::discover_ecowitt(std::time::Duration::from_secs(3))
-                    .await;
-            for gw in &mut gateways {
-                gw.soil_channels = ecowitt_soil_channels(&gw.ip).await;
-            }
-            gateways
-        },
-        async {
-            tokio::time::timeout(
-                DISCOVER_OPENSPRINKLER_BUDGET,
-                crate::discovery::opensprinkler::discover_opensprinkler(
-                    std::time::Duration::from_millis(400),
-                ),
-            )
-            .await
-            .unwrap_or_default()
-        },
+    // The sweep has an overall limit: a host-network container sees every
+    // interface and Docker network of the host, and without a limit the
+    // request once ran for minutes with the wizard's spinner turning.
+    const SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+    let (heard, swept) = tokio::join!(
+        crate::discovery::ecowitt::discover_ecowitt(std::time::Duration::from_secs(3)),
+        crate::discovery::sweep::sweep(&reach.nets, SWEEP_BUDGET),
     );
+    // A scan returns identity only; it cannot tell a gateway with soil probes
+    // from one without. Count each gateway's live soil channels so the wizard
+    // says so right away.
+    let ecowitt = futures::future::join_all(
+        crate::discovery::all_gateways(heard, swept.gateways)
+            .into_iter()
+            .map(|mut gw| async move {
+                gw.soil_channels = ecowitt_soil_channels(&gw.ip).await;
+                gw
+            }),
+    )
+    .await;
 
     Json(serde_json::json!({
         "tempest": tempest,
         "ecowitt": ecowitt,
-        "opensprinkler": opensprinkler,
+        "opensprinkler": swept.controllers,
+        "searched": reach.searched(),
+        "hears_broadcasts": !reach.on_docker_network,
     }))
 }
 
@@ -1969,6 +1967,8 @@ mod draft_redaction_tests {
             water_supply: None,
             last_updated_epoch: 0,
             seeded_source_ids: Vec::new(),
+            sources_seeded_at: None,
+            weather_only: false,
         }
     }
 
@@ -2153,6 +2153,26 @@ mod draft_redaction_tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn saving_a_place_puts_its_weather_services_into_the_draft() {
+        let dir =
+            std::env::temp_dir().join(format!("localsky-wizard-test-{}-place", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = state_in(&dir);
+        let mut candidate = serde_json::to_value(WizardDraft::default()).unwrap();
+        candidate["config"]["deployment"]["location"]["lat"] = serde_json::json!(39.78);
+        candidate["config"]["deployment"]["location"]["lon"] = serde_json::json!(-89.65);
+        let put = put_draft(State(s.clone()), Json(candidate))
+            .await
+            .into_response();
+        assert_eq!(put.status(), StatusCode::NO_CONTENT);
+        let draft = s.draft_store.load().unwrap();
+        let on: Vec<&str> = draft.config.sources.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(on, ["open_meteo", "nws", "noaa_mrms"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2425,6 +2445,8 @@ mod first_apply_restart_tests {
         );
 
         let body = put_and_apply(&s, happy_path_draft()).await;
+        // The page restarts LocalSky by itself on this and on nothing else.
+        assert_eq!(body["first_setup"], serde_json::json!(true));
         assert_eq!(
             body["restart_required"],
             serde_json::json!(true),
@@ -2474,6 +2496,7 @@ mod first_apply_restart_tests {
         // The same yard, applied again. The apply consumed the draft, so the
         // re-run PUTs it back the way "Modify current setup" does.
         let second = put_and_apply(&s, happy_path_draft()).await;
+        assert_eq!(second["first_setup"], serde_json::json!(false));
         assert_eq!(
             second["restart_required"],
             serde_json::json!(true),

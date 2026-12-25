@@ -164,6 +164,92 @@ for (const start of [
   });
 });
 
+// Making a date formatter takes a phone far longer than writing with it, and a
+// page writes hundreds of dates. The program keeps the ones it has made, and
+// they write what the browser's own call writes.
+test("dates are written with formatters that are kept", async ({ page }) => {
+  await page.addInitScript(() => {
+    const dates = { made: [] as { args: [string[], Intl.DateTimeFormatOptions]; format: Intl.DateTimeFormat }[], single: 0 };
+    Object.assign(window, { __dates: dates });
+    Intl.DateTimeFormat = new Proxy(Intl.DateTimeFormat, {
+      construct(target, args) {
+        const format = Reflect.construct(target, args);
+        dates.made.push({ args: args as (typeof dates.made)[0]["args"], format });
+        return format;
+      },
+    });
+    for (const name of ["toLocaleDateString", "toLocaleTimeString"] as const) {
+      const own = Date.prototype[name];
+      Date.prototype[name] = function (this: Date, ...args: []) {
+        dates.single += 1;
+        return own.apply(this, args);
+      };
+    }
+  });
+  for (const path of ["/irrigation", "/week", "/history"]) {
+    await page.goto(path, { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await page.waitForTimeout(400);
+    const seen = await page.evaluate(() => {
+      const { made, single } = (window as any).__dates;
+      const own = new Date();
+      const differ: string[] = [];
+      for (const { args: [language, options], format } of made) {
+        const call = options.hour ? "toLocaleTimeString" : "toLocaleDateString";
+        // Two years by the hour and a bit, so every change of the clock is in it.
+        for (let at = 1_767_225_600_000; at < 1_830_297_600_000; at += 25_140_000) {
+          own.setTime(at);
+          const [kept, once] = [format.format(at), own[call as "toLocaleDateString"](language, options)];
+          if (kept !== once) differ.push(`${JSON.stringify(options)} ${at}: ${kept}, not ${once}`);
+        }
+      }
+      return { made: made.map((one: any) => JSON.stringify(one.args)), single, differ: differ.slice(0, 5) };
+    });
+    expect(seen.made.length, `${path} writes dates`).toBeGreaterThan(1);
+    expect(new Set(seen.made).size, `${path} makes each formatter once`).toBe(seen.made.length);
+    expect(seen.single, `${path} writes no date with a formatter of its own`).toBe(0);
+    expect(seen.differ).toEqual([]);
+  }
+});
+
+// Drawing a part again that says the same keeps a phone from answering, and
+// what is drawn again writes its hours again. The stream starts with the
+// forecast the page already has, and the location arrives as it was.
+test("the forecast the server drew is not drawn again", async ({ page }) => {
+  await page.addInitScript(() => {
+    const hours = { now: [] as number[], takenOver: [] as number[] };
+    Object.assign(window, { __hours: hours });
+    const own = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")!;
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+      ...own,
+      get() {
+        const format = own.get!.call(this);
+        return (at: number) => { hours.now.push(at); return format(at); };
+      },
+    });
+    new MutationObserver(() => { hours.takenOver = hours.now.slice(); })
+      .observe(document, { subtree: true, attributeFilter: ["data-hydrated"] });
+  });
+  const read = async (path: string) => (await page.request.get(path)).json();
+  const [forecast, weather] = [await read("/api/forecast/snapshot"), await read("/api/snapshot")];
+  await page.route(LIVE, route => route.fulfill(live({ forecast, weather: { ...weather, uv_index: 14.2 } })));
+  const asked: string[] = [];
+  page.on("request", request => asked.push(new URL(request.url()).pathname));
+  const location = page.waitForResponse("**/api/v1/location");
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await location;
+  await expect(page.locator(".uv-number")).toHaveText("14.2");
+  await page.waitForTimeout(500);
+  const written = await page.evaluate(hour => {
+    const { now, takenOver } = (window as any).__hours;
+    return [takenOver, now].map(all => all.filter((at: number) => at === hour).length);
+  }, forecast.hourly[20].time_epoch * 1000);
+  expect(written[0]).toBeGreaterThan(0);
+  expect(written[1]).toBe(written[0]);
+  // Read for the welcome card, which this browser does not show.
+  expect(asked).not.toContain("/api/v1/irrigation/snapshot");
+});
+
 // The new colors open over a few frames; the choice may not wait for them.
 test("a display mode is kept even when the page is left at once", async ({ page }) => {
   await page.goto("/settings/theme");

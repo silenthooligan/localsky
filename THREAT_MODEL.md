@@ -143,6 +143,14 @@ browser for push can point them at loopback or a metadata address.
 - `POST /api*/wizard/test_llm`: the language model address in the body, or each
   address of its probe order.
 - `POST /api*/wizard/probe_soil`: the gateway host in the body.
+- `GET /api*/wizard/discover` and `GET /api*/v1/devices/discover`: the search for
+  devices. The /24 of the address in the `Host` header and of the caller's own
+  address are searched first, one address at a time on ports 80 and 8080, then
+  LocalSky's own networks. Only private IPv4 networks are searched, and only
+  OpenSprinkler controllers and Ecowitt gateways are named in the answer. A
+  client that makes up its `Host` header can so have another private network
+  searched that LocalSky can reach. Who may ask is who may name an address in the
+  routes above; the second route gives everyone else the answers to a broadcast.
 - `POST /api*/notifications/test`: the ntfy or Slack address in the body.
 - Later, not at once: `POST /api*/push/subscribe` names the push service that
   notifications go to, and every write of the configuration names the addresses

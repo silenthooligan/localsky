@@ -34,6 +34,7 @@ pub mod sidebar;
 pub mod simulator;
 pub mod solar;
 pub mod sources_form;
+pub mod station_offer;
 pub mod time_bucket;
 pub mod ui;
 pub mod units_fmt;

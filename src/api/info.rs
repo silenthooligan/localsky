@@ -10,8 +10,10 @@
 // Bumping requires editing API_VERSION below + adding the migration note
 // to docs/src/api.md.
 
-use axum::{response::Json, routing::get, Router};
+use axum::{extract::State, response::Json, routing::get, Router};
 use serde::{Deserialize, Serialize};
+
+use super::health::Started;
 
 /// Semantic version of the /api/v1 contract. Increment major on any
 /// response-shape break. 1.2.0 adds the `dry_run` and `demo` flags
@@ -392,7 +394,14 @@ use serde::{Deserialize, Serialize};
 /// radar frame list and tiles are served from here (/radar/frames,
 /// /radar/tiles), and /live/stream sends the three snapshots on one
 /// connection.
-pub const API_VERSION: &str = "2.8.0";
+/// 2.9.0 (additive): `/info` has `started_ms`, which changes with every start
+/// of the server, so a client can tell that a restart it asked for is over, and
+/// `default_style`, the theme a browser starts in until somebody picks one.
+/// The weather snapshot has `station_configured`, whether the
+/// configuration has a weather station, reporting or not. The irrigation
+/// snapshot has `silent_controllers`, `id` and `since_epoch` of each controller
+/// that did not answer the last refresh. `/irrigation/history` takes `before`.
+pub const API_VERSION: &str = "2.9.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {
@@ -453,32 +462,43 @@ pub struct Info {
     /// so an older payload still decodes (as false).
     #[serde(default)]
     pub location_configured: bool,
+    /// When this server last started, in Unix milliseconds. A restart takes
+    /// about a second and keeps the process id; a different value here is how
+    /// a page knows that it is over.
+    #[serde(default)]
+    pub started_ms: i64,
+    /// The configured `ui.default_style`; null on an installation that setup
+    /// has not stamped, where the app asks once.
+    #[serde(default)]
+    pub default_style: Option<crate::config::schema::UiStyle>,
 }
 
-pub fn router() -> Router {
-    Router::new().route("/info", get(info))
+pub fn router(started: Started) -> Router {
+    Router::new().route("/info", get(info)).with_state(started)
 }
 
-/// The live configuration, or None on a fresh install. Self-contained (no
-/// router state) so the info router stays stateless: it loads localsky.toml
-/// from the same CONFIG_PATH the boot path uses.
+/// The live configuration, or None on a fresh install, read from the same
+/// CONFIG_PATH the boot path uses.
 async fn config() -> Option<crate::config::Config> {
     use crate::ports::config_store::ConfigStore;
     let path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "/data/localsky.toml".to_string());
     crate::config::FileConfigStore::new(&path).load().await.ok()
 }
 
-async fn info(req: axum::http::Request<axum::body::Body>) -> Json<Info> {
+async fn info(
+    State(started): State<Started>,
+    req: axum::http::Request<axum::body::Body>,
+) -> Json<Info> {
     let auth_required = req
         .extensions()
         .get::<crate::auth::middleware::AuthRequired>()
         .map(|a| a.0)
         .unwrap_or(false);
-    Json(build_info(auth_required).await)
+    Json(build_info(auth_required, started).await)
 }
 
 /// The info answer, shared by the handler and the diagnostics bundle.
-pub async fn build_info(auth_required: bool) -> Info {
+pub async fn build_info(auth_required: bool, started: Started) -> Info {
     let cfg = config().await;
     let facts = crate::install_facts::InstallFacts::read(cfg.as_ref());
     Info {
@@ -495,7 +515,9 @@ pub async fn build_info(auth_required: bool) -> Info {
         uuid: crate::instance::get().map(str::to_string),
         has_irrigation: facts.has_irrigation,
         nerd_mode_default: cfg.as_ref().is_some_and(|c| c.features.nerd_mode_default),
-        location_configured: cfg.is_some_and(|c| c.deployment.location.is_set()),
+        location_configured: cfg.as_ref().is_some_and(|c| c.deployment.location.is_set()),
+        started_ms: started.epoch_ms,
+        default_style: cfg.and_then(|c| c.ui.default_style),
     }
 }
 
@@ -506,7 +528,9 @@ mod tests {
     #[tokio::test]
     async fn info_endpoint_returns_expected_shape() {
         let req = axum::http::Request::new(axum::body::Body::empty());
-        let Json(body) = info(req).await;
+        let started = Started::now();
+        let Json(body) = info(State(started), req).await;
+        assert_eq!(body.started_ms, started.epoch_ms);
         assert_eq!(body.service, "localsky");
         assert_eq!(body.api_prefix, "/api/v1");
         assert_eq!(body.license, "Apache-2.0");

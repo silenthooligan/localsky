@@ -96,7 +96,10 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> FormDraft<T> {
 
     /// The fields hold what the server has: after a load.
     pub fn loaded(self) {
-        self.saved.set(Some(self.now.get_untracked()));
+        // The answer can come after the reader has left the page.
+        if let Some(now) = self.now.try_get_untracked() {
+            self.saved.set(Some(now));
+        }
     }
 
     /// Why the last save did not happen; empty once the form has changed.

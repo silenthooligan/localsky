@@ -15,6 +15,19 @@ Use `GET /api/v1/health` for health detail; anonymous responses are reduced. `?s
 
 For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID.
 
+## A notice at the top of the page
+
+These notices are on every page while the trouble lasts, with the time since when.
+
+| Notice | What it means | What watering does |
+|---|---|---|
+| **This device is offline** | The phone or computer has no network. The page keeps the last values. | LocalSky goes on without it. |
+| **LocalSky is not answering** | This device has a network, but the server does not answer. The page reconnects by itself. | No watering starts while the server is off. |
+| **No weather source has reported since…** | Every source has been silent for an hour, most often because the server has no internet. | The last forecast counts for up to six hours. After that watering is skipped until a source answers. |
+| **The sprinkler controller has not answered since…** | LocalSky cannot reach it: no power, no network, or a changed address. | Its zones cannot be watered until it answers. |
+
+When only the forecast is missing and a station still reports, the header of the 7-day forecast says since when, and the current readings go on.
+
 ## Report a problem
 
 **Feedback**, the last row of every page, opens a GitHub issue with your words and the version, build, page, window size and browser already filled in. Nothing is sent until you submit the issue on GitHub. Two more things are there if you want them:

@@ -20,6 +20,24 @@ Keep a recoverable copy of configuration and history outside the LocalSky host. 
 
 The database runs in WAL mode, so SQLite can recover interrupted database transactions. Replacing the config, ledger, and database is a separate operation: an interrupted restore refuses startup until you recover a complete set.
 
+## The size of the database
+
+Most of `irrigation.db` is sensor readings. Since release 1.2.4 a reading takes about a tenth of the space it took before. Two minutes after the first start of the new release, LocalSky begins to move the readings you have to the new form. That takes minutes on a fast disk and can take hours on an SD card. Watering, pages and backups work as usual meanwhile, and a restart only interrupts the move. The log has one line when it begins and one when it is done, with the number of readings and the sizes.
+
+Backups made after that are small. The file `irrigation.db` itself still has its old size then, with most of it free. The next time LocalSky starts, it gives the free part back to the disk, before it connects to your controllers. The log has a line with the size before and after and the time it took: seconds on a fast disk. LocalSky does this whenever at least half of the file is free and that is 50 MB or more.
+
+If a zone was running when LocalSky stopped, closing the valve comes first, and a later start shrinks the file. If the small copy of the file takes longer than 10 seconds to build, or the disk is too full, LocalSky leaves the file as it is, says so in the log, and tries again at the first start after 30 days. On a slow disk you can do it yourself instead. Wait for the line that says the move is done, stop LocalSky when no zone is running, and rewrite the file:
+
+```bash
+docker stop localsky
+sqlite3 /opt/localsky/data/irrigation.db "VACUUM;"
+docker start localsky
+```
+
+The rewrite needs free disk space of up to twice the size the file ends at: one copy in the system's temporary folder, one beside the database.
+
+An older release does not see the readings that were moved. To go back to one, restore a backup made before the update.
+
 ## Built-in backup (recommended)
 
 LocalSky can produce a consistent backup bundle while running: a `.tar.gz` containing `localsky.toml`, `localsky.ledger.toml` (the server-owned migration and seeding record beside it), a point-in-time copy of `irrigation.db` (made with SQLite's `VACUUM INTO`, safe against concurrent writes), and a small `manifest.json` recording the version and timestamp.

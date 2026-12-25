@@ -404,6 +404,19 @@ pub fn GeoSearch(
                 >
                     {move || if searching.get() { "Searching…" } else { "Search" }}
                 </Button>
+            </div>
+            // Always in the DOM so assistive tech has a live region to watch
+            // before the first message arrives; empty until there is one.
+            <p
+                class="geo-status"
+                class:geo-status--error=move || status.get().is_some_and(|s| s.error)
+                role="status"
+                aria-live="polite"
+            >
+                {move || status.get().map(|s| view! { <span class="geo-status__text">{s.text}</span> })}
+            </p>
+            <div class="geo-results">{results_view}</div>
+            <div class="geo-search">
                 <Button
                     variant="ghost"
                     icon="location"
@@ -422,17 +435,6 @@ pub fn GeoSearch(
                 </Button>
             </div>
         </FormField>
-        // Always in the DOM so assistive tech has a live region to watch
-        // before the first message arrives; empty until there is one.
-        <p
-            class="geo-status"
-            class:geo-status--error=move || status.get().is_some_and(|s| s.error)
-            role="status"
-            aria-live="polite"
-        >
-            {move || status.get().map(|s| view! { <span class="geo-status__text">{s.text}</span> })}
-        </p>
-        <div class="geo-results">{results_view}</div>
         // The pin map (public/geo-picker.js mounts Leaflet on the canvas
         // when it appears and follows data-lat/data-lon). An interactive
         // map, so `application`, not `img`: an image cannot hold controls.

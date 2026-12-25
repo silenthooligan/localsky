@@ -528,6 +528,7 @@ fn synth_tempest(t_sim: f64) -> TempestSnapshot {
         // Demo presents as a real live local station (serial + battery), so the
         // display reads it as a station, not cloud-only.
         has_live_station: true,
+        station_configured: Some(true),
         // The demo accumulator is always today's.
         rain_today_day_ordinal: crate::timeutil::local_day_ordinal(now),
         rain_today_suspect_source: None,

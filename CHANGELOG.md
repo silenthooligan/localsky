@@ -2,6 +2,109 @@
 
 All notable changes to LocalSky are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-25
+
+### Added
+
+- Setup begins with one question: **Weather and watering** or **Weather only**.
+  Weather only is a setup of six steps, without controllers, zones, watering
+  rules, soil probes and the AI advisor. Watering can be added later.
+- A notice on every page while a sprinkler controller does not answer: since
+  when, that its zones cannot be watered until it does, and what to check. The
+  irrigation snapshot has `silent_controllers`.
+- A notice when no weather source has reported for an hour: since when, how long
+  LocalSky still waters by its last forecast, and what to check.
+- A notice when an open page has lost LocalSky for longer than a moment. It tells
+  a device without a network from a server that does not answer, and gives the time
+  of the values on the page.
+
+### Changed
+
+- The end of a first setup: LocalSky starts by itself with your settings and
+  opens the dashboard. It used to stay on the last step until you found the
+  restart notice and restarted it.
+- **Restart now** takes about a second. LocalSky starts again in the same
+  process, so it no longer needs Docker, a service or the Supervisor to bring it
+  back. `POST /api/v1/system/restart` answers `"mode": "in_place"`. The notice
+  that asks for a restart says in plain words what changed.
+- Setup, weather: the free services for the place you picked are on and shown
+  first, then your own weather station, then the services that need a key. What
+  cannot be used at your place is listed only in Settings, Devices.
+- Setup says things in plain words, and its steps are shorter. The welcome card on
+  the Weather page speaks of watering only when there is watering.
+- Weather without a weather station leaves out what only a station measures:
+  lightning, rain in the last minute, daylight brightness, the pressure trend and
+  the gust bars. One card at the end says what a station adds, with a button to
+  connect one. A station that is set up and has not reported yet keeps its cards,
+  and they say so.
+- Sources are shown by the name people know, "National Weather Service" and not
+  "nws", on every page, in the footer and in notifications.
+- Sensors opens with what is being read now and where each reading comes from. The
+  buttons to add a source, a device or a soil probe follow below it.
+- Irrigation, Zones and History have one short text and one button while there are
+  no zones or no recorded watering, in place of zeros and empty charts. The weather
+  snapshot has `station_configured`.
+- The 7-day forecast says since when its source does not answer.
+- On a wide screen, what belongs together stands together. Rule Lab has each rule
+  right beside its switch and says next to every rule that is always on what it is
+  for. History has the log and the insights side by side, and each day's total next
+  to its date. Lists of names and values run in columns instead of growing with the
+  window, and every page begins at the same left edge.
+- The run log says who started a run in words, "automatic" and not "smart_morning".
+- Stored sensor readings take about a tenth of the space they did, in the database
+  and in every backup. After the update LocalSky moves the readings you have to the new
+  form by itself, while it runs: minutes on a fast disk, hours on a slow card.
+  Nothing waits for it, and a restart in between loses nothing. At the next start
+  after that, LocalSky gives the space back to the disk.
+- A page answers a tap sooner after it is drawn, most of all on a phone. It keeps
+  the formatters it writes dates with, where it used to make a new one for every
+  date, and it no longer draws the forecast, the Irrigation page and the zone
+  cards a second time while it starts.
+- History and Settings, Devices arrive with their first rows in them, like the
+  other pages since 1.2.3. On a slow phone they showed placeholders for several
+  seconds first.
+- `GET /api/v1/irrigation/history` takes `before`, which leaves out everything
+  from that second on.
+
+### Fixed
+
+- Zones on a tablet: the numbers of the open zone are no longer cut off, and the
+  page opens on its first zone instead of saying "Zone not found" for a moment.
+- Switches are easier to hit with a finger.
+- A page whose server is gone says "Reconnecting" within half a minute. It used to
+  look live for a minute and a half.
+- The notice on a rain gauge whose total went down appears on Settings, Devices
+  while the page is open, and goes once the reset time is set.
+- A button that is busy keeps its name for a screen reader.
+- Leaving History from the daily log or a chosen range no longer reads the whole
+  log again. Going Back right after a reload opens the right page at once.
+- **Scan my network** finds your devices when LocalSky runs in Docker the way the
+  guide shows first. It searched Docker's own network only; now it looks on the home
+  network you opened LocalSky from. An Ecowitt gateway is found there too, a scan that
+  runs out of time keeps what it found, and an empty one says where it looked.
+- Setup, weather: the list is for the place you picked. It was for no place at
+  all, so the services for your region stood under "Other regions".
+- Setup: a service you turn off stays off. The last step also names the services
+  that are on, where it said that none had been added.
+- Setup, location: the places a search finds stand right under it. **Next** stays
+  in its place and says when a place is missing.
+- A new installation has the Field Green theme in every browser. Browsers that
+  had not been used for setup started in Classic Blue and asked which theme to
+  keep.
+- The page of an installation without a place shows its icon again instead of an
+  empty square.
+- Home Assistant app: a new installation opened from the sidebar now starts at
+  the setup wizard. It used to end on a page that Home Assistant does not have,
+  and setup could only be reached on port 8090.
+- Guide: the example for pinning an image names a tag that exists, `1.2.3` and not
+  `v1.2.3`.
+- The wind dial shows the wind of the weather service in a home without a station.
+  It showed a dash while the card above it named the speed.
+- "No rain source for your area yet" is no longer shown when a rain source is set up
+  and does not answer.
+- A station that has said nothing for an hour is no longer called live on the
+  Sensors page.
+
 ## [1.2.3] - 2026-12-25
 
 ### Added

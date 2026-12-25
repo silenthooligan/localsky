@@ -372,26 +372,7 @@ async fn get_field_sources(
             // directly; matches the adapters' capabilities().live_current. Every
             // cloud weather service (forecast-capable or vendor cloud station)
             // reports false here.
-            let live_current = !e.source.is_forecast()
-                && matches!(
-                    e.source,
-                    crate::config::schema::SourceKind::TempestUdp(_)
-                        | crate::config::schema::SourceKind::TempestWs(_)
-                        | crate::config::schema::SourceKind::EcowittLocal(_)
-                        | crate::config::schema::SourceKind::EcowittGwPoll(_)
-                        | crate::config::schema::SourceKind::DavisWll(_)
-                        | crate::config::schema::SourceKind::AmbientWeather(_)
-                        | crate::config::schema::SourceKind::Netatmo(_)
-                        | crate::config::schema::SourceKind::Yolink(_)
-                        | crate::config::schema::SourceKind::Lacrosse(_)
-                        | crate::config::schema::SourceKind::TuyaCloud(_)
-                        | crate::config::schema::SourceKind::HaPassthrough(_)
-                        | crate::config::schema::SourceKind::Mqtt(_)
-                        | crate::config::schema::SourceKind::HttpWebhook(_)
-                        | crate::config::schema::SourceKind::RestPoll(_)
-                        | crate::config::schema::SourceKind::Prometheus(_)
-                        | crate::config::schema::SourceKind::InfluxDb(_)
-                );
+            let live_current = e.source.reads_own_hardware();
             let fields = crate::runtime::source_field_names(&cfg, e);
             // Tier for THIS source, given it is a current owner for `fields`:
             //   live_current=true  -> "device" (a local physical sensor),
@@ -555,6 +536,13 @@ struct SourceCatalogResponse {
     cloud_sources: Vec<CloudCatalogEntry>,
 }
 
+/// The place the catalog is asked about, when it is not the configured one.
+#[derive(Debug, Default, Deserialize)]
+struct CatalogPlace {
+    lat: Option<f64>,
+    lon: Option<f64>,
+}
+
 /// GET /api/config/source_catalog -> the honest cloud-source catalog for the
 /// no-hardware "cloud weather" onboarding experience.
 ///
@@ -569,12 +557,22 @@ struct SourceCatalogResponse {
 /// enabled. Read-only + config-shaped: no schema change, no save. Cloud sources
 /// are never live_current=true, so this list never implies a cloud option
 /// outranks a real LAN station.
+///
+/// `?lat=&lon=` asks about another place than the configured one: setup knows
+/// where the home is before anything is configured.
 async fn get_source_catalog(
     State(ConfigApiState { store, runtime, .. }): State<ConfigApiState>,
+    Query(at): Query<CatalogPlace>,
 ) -> impl IntoResponse {
     let cfg = store.load().await.unwrap_or_default();
-    let lat = cfg.deployment.location.lat;
-    let lon = cfg.deployment.location.lon;
+    let configured = &cfg.deployment.location;
+    let (lat, lon) = match at {
+        CatalogPlace {
+            lat: Some(lat),
+            lon: Some(lon),
+        } => (lat, lon),
+        _ => (configured.lat, configured.lon),
+    };
 
     // Live per-field ownership for the honest source-status taxonomy. Read off
     // the SAME live `field_sources` surface /api/health uses (here via the shared
@@ -1223,6 +1221,14 @@ fn store_err(e: ConfigStoreError) -> (StatusCode, Json<ApiError>) {
     )
 }
 
+/// The config as a browser gets it, in an answer or in a page: without its
+/// secrets.
+pub(crate) fn as_shown(cfg: &Config) -> Result<serde_json::Value, serde_json::Error> {
+    let mut v = serde_json::to_value(cfg)?;
+    redact_secrets(&mut v);
+    Ok(v)
+}
+
 async fn get_config(
     State(ConfigApiState { store, .. }): State<ConfigApiState>,
 ) -> impl IntoResponse {
@@ -1233,15 +1239,11 @@ async fn get_config(
             // VAPID privates; clients display a sentinel and PUT-side
             // logic on the operator's edit-form preserves the existing
             // value when the sentinel is sent back unchanged.
-            let mut v = match serde_json::to_value(&cfg) {
-                Ok(v) => v,
-                Err(e) => {
-                    return store_err(ConfigStoreError::io(&e, "config.get_config serialize"))
-                        .into_response();
-                }
-            };
-            redact_secrets(&mut v);
-            Json(v).into_response()
+            match as_shown(&cfg) {
+                Ok(v) => Json(v).into_response(),
+                Err(e) => store_err(ConfigStoreError::io(&e, "config.get_config serialize"))
+                    .into_response(),
+            }
         }
         // A fresh install has no config file yet. Serve the DEFAULT config
         // (200) instead of a 404: the settings panes are read-modify-write,
@@ -3445,12 +3447,57 @@ auth_token = "LEAK-token"
         cfg.deployment.location.lon = lon;
         store.save(&cfg).await.unwrap();
 
-        let state = ConfigApiState::store_only(store);
-        let resp = get_source_catalog(State(state)).await.into_response();
+        catalog_json(ConfigApiState::store_only(store), CatalogPlace::default()).await
+    }
+
+    async fn catalog_json(state: ConfigApiState, at: CatalogPlace) -> serde_json::Value {
+        let resp = get_source_catalog(State(state), Query(at))
+            .await
+            .into_response();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// A first setup asks for the place it was just given. Nothing is
+    /// configured yet, and a home in Illinois must not read "Not in your area"
+    /// next to the weather service of its own country.
+    #[tokio::test]
+    async fn the_catalog_answers_for_the_place_setup_asks_about() {
+        let dir =
+            std::env::temp_dir().join(format!("localsky-catalog-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state =
+            ConfigApiState::store_only(Arc::new(FileConfigStore::new(dir.join("localsky.toml"))));
+        for ((lat, lon), free) in [
+            ((39.78, -89.65), &["nws", "noaa_mrms", "open_meteo"][..]),
+            ((59.9, 10.75), &["open_meteo", "met_norway"][..]),
+            ((-33.87, 151.21), &["open_meteo"][..]),
+        ] {
+            let at = CatalogPlace {
+                lat: Some(lat),
+                lon: Some(lon),
+            };
+            let catalog = catalog_json(state.clone(), at).await;
+            assert_eq!(
+                (&catalog["lat"], &catalog["lon"]),
+                (&lat.into(), &lon.into())
+            );
+            let here: Vec<&str> = catalog["cloud_sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["recommended_here"] == true)
+                .map(|e| e["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(here, free, "at {lat}, {lon}");
+        }
+        // Without a place it answers for the configured one: none here.
+        let nowhere = catalog_json(state, CatalogPlace::default()).await;
+        assert_eq!(nowhere["lat"], 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Build a `RuntimeHandles` with empty/default live state plus the two
@@ -3537,7 +3584,7 @@ auth_token = "LEAK-token"
             runtime: Some(handles),
             tuning: None,
         };
-        let resp = get_source_catalog(State(state.clone()))
+        let resp = get_source_catalog(State(state.clone()), Query(CatalogPlace::default()))
             .await
             .into_response();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -3561,11 +3608,7 @@ auth_token = "LEAK-token"
             "the obs-liveness proof reads the calm watching status, not offline"
         );
         reachable.report("mrms_main", false, now);
-        let resp = get_source_catalog(State(state)).await.into_response();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let failed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let failed = catalog_json(state, CatalogPlace::default()).await;
         let mrms = failed["cloud_sources"]
             .as_array()
             .unwrap()

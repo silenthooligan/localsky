@@ -22,7 +22,7 @@ pub fn DailyForecast(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
                 <span class="forecast-section-meta">
                     {move || {
                         let s = snap.get();
-                        let label = if s.source_label.is_empty() { "Forecast".to_string() } else { s.source_label.clone() };
+                        let label = if s.source_label.is_empty() { "Forecast".to_string() } else { crate::config::kind_labels::friendly_source_name(&s.source_label) };
                         if s.daily.is_empty() {
                             // Empty: the body panel explains the wait honestly.
                             view! { <span></span> }.into_any()
@@ -30,7 +30,14 @@ pub fn DailyForecast(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
                             // Data is showing but its provider has gone quiet
                             // (stale re-emit or a rehydrated cache): keep the
                             // unreachable badge over the backup/normal labels.
-                            view! { <span>{format!("{label} unreachable")}</span> }.into_any()
+                            let since = (s.last_refresh_epoch > 0).then(|| {
+                                let at = crate::components::connection::since_text(
+                                    s.last_refresh_epoch,
+                                    &s.timezone,
+                                );
+                                format!(" since {at}")
+                            });
+                            view! { <span>{format!("{label} unreachable{}", since.unwrap_or_default())}</span> }.into_any()
                         } else if s.source_is_backup {
                             // Failover honesty: this data is NOT from the
                             // configured primary. Say so, and link to the

@@ -9,29 +9,17 @@ use leptos::prelude::*;
 
 const MAX_RADIUS_MI: f64 = 30.0;
 
-/// True for a cloud-only (Open-Meteo) deployment. Keys on the canonical
-/// `has_live_station` signal (true for any live station: Tempest / Ecowitt /
-/// Davis / MQTT / ...), NOT the old Tempest-only serial + battery heuristic that
-/// misread a live non-Tempest station as cloud-only. Lightning detection is
-/// station / community only (Open-Meteo carries no strikes), so a true
-/// cloud-only deployment with nothing in the strike buffer gets a deliberate
-/// empty state instead of a permanently-zeroed radar.
-fn is_cloud_only(s: &Snapshot) -> bool {
-    !s.has_live_station
-}
-
 #[component]
 pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
     let strikes = Memo::new(move |_| snap.get().lightning_recent.clone());
-    // Show the live radar when a station is present OR there is any strike data
-    // to plot (the opt-in Blitzortung community feed populates the buffer even
-    // on a cloud-only deployment). Only an unsourced, empty-buffer cloud-only
-    // deployment falls to the explainer below.
-    let has_live_lightning = Memo::new(move |_| {
-        let s = snap.get();
-        !is_cloud_only(&s) || !s.lightning_recent.is_empty()
-    });
+    // Strikes come from a station or the opt-in Blitzortung community feed;
+    // no weather service reports them. A home with neither has no such card,
+    // and a station that has not reported yet has no count to show.
+    let shown =
+        Memo::new(move |_| snap.with(|s| s.has_station() || !s.lightning_recent.is_empty()));
+    let has_live_lightning =
+        Memo::new(move |_| snap.with(|s| s.has_live_station || !s.lightning_recent.is_empty()));
     // This panel renders the same lightning_recent buffer the radar
     // layer does, so when the opt-in Blitzortung source contributes,
     // their CC BY-SA terms require the source be identified here too.
@@ -70,20 +58,13 @@ pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     };
 
     view! {
+        <Show when=move || shown.get()>
         <section class="panel lightning">
             <h2 class="panel-title">"Lightning"</h2>
             <Show
                 when=move || has_live_lightning.get()
                 fallback=|| view! {
-                    <div class="lightning-row lightning-empty">
-                        <p class="panel-empty" style="color:var(--text-dim);font-size:0.85rem;line-height:1.4;margin:auto;text-align:center;">
-                            "Add a weather station for live lightning detection."
-                            <br/>
-                            <a href="/settings?section=devices" style="color:var(--accent);text-decoration:none;">
-                                "Connect a station →"
-                            </a>
-                        </p>
-                    </div>
+                    <p class="chart-note">"Waiting for your station's first report."</p>
                 }
             >
             <div class="lightning-row">
@@ -166,5 +147,6 @@ pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
             </Show>
             </Show>
         </section>
+        </Show>
     }
 }

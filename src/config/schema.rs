@@ -275,6 +275,32 @@ pub struct UiConfig {
     /// `source:<id>:<key>`). A probe bound to a zone is always listed.
     #[serde(default)]
     pub hidden_soil_probes: Vec<String>,
+    /// The theme a browser starts in until somebody picks one there. The setup
+    /// wizard writes `field` for a new installation. Absent on an installation
+    /// from before that theme, which stays in Classic Blue and is asked once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_style: Option<UiStyle>,
+}
+
+/// The themes a browser can wear (`components::settings::theme`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiStyle {
+    Field,
+    Slate,
+    Classic,
+}
+
+impl UiStyle {
+    /// The value `<html data-style>` and the browser's own storage use.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Field => "field",
+            Self::Slate => "slate",
+            Self::Classic => "classic",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -914,6 +940,31 @@ impl SourceKind {
                 | PirateWeather(_)
                 | MetNorway(_)
                 | WeatherKit(_)
+        )
+    }
+
+    /// True for a source that reads this home's own station or sensors, on the
+    /// network or through the vendor's cloud. False for a weather service.
+    pub fn reads_own_hardware(&self) -> bool {
+        use SourceKind::*;
+        matches!(
+            self,
+            TempestUdp(_)
+                | TempestWs(_)
+                | EcowittLocal(_)
+                | EcowittGwPoll(_)
+                | DavisWll(_)
+                | AmbientWeather(_)
+                | Netatmo(_)
+                | Yolink(_)
+                | Lacrosse(_)
+                | TuyaCloud(_)
+                | HaPassthrough(_)
+                | Mqtt(_)
+                | HttpWebhook(_)
+                | RestPoll(_)
+                | Prometheus(_)
+                | InfluxDb(_)
         )
     }
 
@@ -3093,6 +3144,12 @@ mod tests {
         );
         // Absent providers list means Auto (region-recommended set).
         assert!(ui.radar.providers.is_empty());
+        // Nobody chose a theme for this installation, and writing the block
+        // back does not choose one.
+        assert_eq!(ui.default_style, None);
+        assert!(!toml::to_string(&ui).unwrap().contains("default_style"));
+        let ui: UiConfig = toml::from_str("default_style = \"field\"").unwrap();
+        assert_eq!(ui.default_style.map(UiStyle::id), Some("field"));
     }
 
     #[test]

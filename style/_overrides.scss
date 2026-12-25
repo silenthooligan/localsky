@@ -115,6 +115,11 @@
 @include phone {
   .cloud-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-2); }
   .cloud-row__text { grid-column: 1 / -1; }
+  .cloud-row--line {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    .cloud-row__text { grid-column: auto; }
+    .cloud-row__control { min-width: 0; }
+  }
   .cloud-matrix__table tr > :first-child { min-width: 7rem; white-space: normal; }
   .cloud-row__actions { grid-row: 3; grid-column: 1 / -1; }
 }

@@ -39,7 +39,7 @@ The named volume `localsky-data` survives container replacement. A writable bind
 
 ### Networking for local devices
 
-For **Tempest UDP and LAN discovery on Linux**, use host networking:
+For a **Tempest hub on Linux**, use host networking:
 
 ```sh
 docker run -d \
@@ -52,21 +52,25 @@ docker run -d \
 
 Choose one of these commands for your installation. Host networking uses the host's port 8090 directly, so there are no `-p` options.
 
+Without host networking, **Scan my network** still finds an Ecowitt gateway or an OpenSprinkler when you open LocalSky by your server's address (`http://10.0.0.20:8090`, not `localhost`): it searches the network you came from. A Tempest hub only broadcasts, so it needs host networking.
+
 Publishing `50222:50222/udp` on a bridged container does not guarantee that LAN broadcasts reach it. Docker Desktop and virtual networks may also block discovery or station broadcasts. Enter reachable device addresses manually where supported, use HA passthrough, or place LocalSky on a Linux host on the station's network.
 
 [Weather station connections](sensors.md) · [Using HA weather sensors](hacs.md#use-home-assistant-weather-sensors)
 
 ## Complete setup
 
-1. **Location:** set the address or coordinates, timezone, and elevation. The local calendar affects schedules and history.
-2. **Weather:** add your station or other sources. A new installation can use Open-Meteo without station hardware.
-3. **Controller:** add and test a supported controller if you want irrigation. Import its zones where scanning is supported.
-4. **Zones:** verify each controller binding and set plants, soil, application rate, and run limits. Finish zone editing in Settings after setup.
-5. **Optional services:** choose notifications and an AI advisor if wanted.
-6. **Account:** create an owner account to require sign-in. Skipping this leaves authentication disabled.
-7. **Review:** save the configuration and follow any restart prompt.
+The first step asks what LocalSky should do for you. **Weather only** is a short setup without controllers, zones, watering rules, soil probes or the AI advisor. To add watering later, open **Setup wizard** from the menu and choose **Weather and watering**.
 
-For weather alone, leave controllers and zones empty. Irrigation navigation appears when irrigation is configured.
+1. **Location:** search for your address, use your location, or type coordinates. Time zone and elevation follow from the place.
+2. **Weather:** the free services for your place are already on. Turn off what you do not want, and add your own weather station if you have one. Services that need a key are at the end. **Settings → Devices** lists every service, also the ones for other regions.
+3. **Controller:** add and test a supported controller. Import its zones where scanning is supported.
+4. **Zones:** verify each controller binding and set plants, soil, application rate, and run limits. Finish zone editing in Settings after setup.
+5. **Optional:** watering rules, soil probes, an AI advisor, and notifications.
+6. **Account:** create an owner account to require sign-in. Skipping this leaves authentication disabled.
+7. **Review:** select **Save and finish**.
+
+After a first setup, LocalSky starts again by itself with your settings and opens the dashboard. That takes a few seconds. When you change an existing setup, it asks before it restarts.
 
 ## Before the first automatic run
 

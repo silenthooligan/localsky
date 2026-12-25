@@ -70,7 +70,15 @@ pub fn open() -> anyhow::Result<Storage> {
         Path::new(&history_path),
     )?;
     let history_conn = match HistoryDb::open(history_path.clone().into()) {
-        Ok(db) => Some(db.handle()),
+        Ok(mut db) => {
+            // Not in the start that activates a restore: its files count as
+            // unfinished until the configuration has loaded too, and a restored
+            // backup has no free part.
+            if restore.is_none() {
+                db.shrink();
+            }
+            Some(db.handle())
+        }
         Err(e) if restore.is_some() => {
             return Err(e).context("restored history could not open; startup refused, restore marker and recovery files retained");
         }

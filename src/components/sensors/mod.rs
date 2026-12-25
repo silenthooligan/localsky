@@ -7,7 +7,9 @@
 use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
-use crate::components::sources_form::SourceEditorPanel;
+use crate::components::sources_form::{
+    friendly_source_name, kind_caps, kind_pretty, SourceEditorPanel,
+};
 use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint};
 use crate::components::units_fmt::{
     fmt_distance_mi, fmt_pressure, fmt_rain_amount, fmt_rain_rate, fmt_reading, fmt_temp_short,
@@ -217,6 +219,7 @@ pub fn SensorsPage(
     weather: ReadSignal<Snapshot>,
 ) -> impl IntoView {
     let prefs = use_unit_prefs();
+    let has_irrigation = use_context::<crate::app::HasIrrigation>();
     let sources = RwSignal::new(Vec::<SourceRow>::new());
     let conditions = RwSignal::new(Vec::<ConditionsRow>::new());
     // The station row and card describe a Tempest only when there is one.
@@ -320,7 +323,11 @@ pub fn SensorsPage(
             {
                 Ok(()) => {
                     config.try_set(candidate);
-                    toast.success(format!("{id}: {}", crate::voice::SAVED_LIVE));
+                    toast.success(format!(
+                        "{}: {}",
+                        friendly_source_name(&id),
+                        crate::voice::SAVED_LIVE
+                    ));
                     // try_run, NOT run: this continuation outlives the page if
                     // the user navigates away while the save is in flight, and
                     // Callback::run on the disposed StoredValue panics and
@@ -425,103 +432,28 @@ pub fn SensorsPage(
                     <p class="page-eyebrow">"Integrate"</p>
                     <h1 class="page-title">"Sensors"<HelpHint topic="sensors"/></h1>
                 </div>
-                <p class="sensors-page__sub">
-                    "Every sensor LocalSky can use, from both Home Assistant and its own native sources, with the live readings flowing from them. Soil moisture feeds the per-zone skip decision; weather feeds ET."
-                </p>
-                <Disclosure label="Where do sensors come from?" class="sensors-howto">
-                        <p><strong>"It doesn't matter where a device lives."</strong>" LocalSky and Home Assistant mirror each other, so a sensor added in either place shows up in both. You don't add probes here one by one."</p>
-                        <p><strong>"From Home Assistant:"</strong>" anything HA already sees, Ecowitt soil probes, a Tempest, any weather or moisture entity, is imported automatically and appears here and on the "<a href="/settings?section=devices">"Devices"</a>" page. Pair a new probe in its own app first (for Ecowitt that's the Ecowitt / WS View app); once HA sees it, it shows up with no per-probe setup. Assign soil probes to zones in the "<a href="/settings?section=zones">"zone editor"</a>"."</p>
-                        <p><strong>"From LocalSky directly:"</strong>" add a source LocalSky reads itself, with \"Add a data source\" below. A receiver shows its readings here the moment they arrive. Discovered hardware is listed on the "<a href="/settings?section=devices">"Devices"</a>" page."</p>
-                    </Disclosure>
-                <div class="sensors-page__actions">
-                    <Button variant=Signal::derive(move || if matches!(selected.get(), Sel::AddSource | Sel::EditSource(_)) { "secondary" } else { "primary" }.to_string())
-                        icon="plus" on_click=Callback::new(move |_| nav_to.run(Sel::AddSource))>"Add a data source"</Button>
-                    // One click into the settings SHELL (master-detail with the
-                    // left section rail), not the bare /settings/devices route
-                    // that drops the rail and reads as a different app.
-                    <Button variant="secondary" icon="controllers" href="/settings?section=devices">"Manage all devices →"</Button>
-                    // The soil-probe manager (bind to zone, remove probe,
-                    // gateway health) lives in the settings shell's sensors
-                    // lens, which has no section row of its own since the
-                    // phase-2a collapse; this is its visible door from the
-                    // sensor-first view.
-                    <Button variant="secondary" icon="gauge" href="/settings?section=sensors">"Manage soil probes →"</Button>
-                </div>
+                <p class="sensors-page__sub">"What LocalSky reads for your home right now, and where it comes from."</p>
             </header>
-
-            // Per-field provenance: which source currently drives each reading.
-            // Makes the per-field merge visible (e.g. temp/wind from a station,
-            // pressure from a barometer-only gateway) so source priority is
-            // self-explanatory rather than a mystery.
-            <Show when=move || !conditions.get().is_empty()>
-                <Disclosure label="Current conditions sources" open=true class="sensors-discovered">
-                        <p class="sensors-section__hint">
-                            "Each reading is taken from its highest-priority source that provides it. "
-                            "A partial source (e.g. a barometer-only gateway) contributes only its fields; "
-                            "the rest stay with your main station. Adjust the order with each source's Priority."
-                        </p>
-                        {move || conditions.get().into_iter().map(|c| view! {
-                            <div class="sensors-discovered__row">
-                                <span class="sensors-discovered__name">{c.field}</span>
-                                <span class="sensors-discovered__val">{c.source}</span>
-                            </div>
-                        }).collect_view()}
-                    </Disclosure>
-            </Show>
-
-            // Everything Home Assistant exposes that LocalSky can use, so
-            // nothing is invisible regardless of where it was onboarded.
-            <section class="sensors-discovered" aria-labelledby="sensors-ha-title">
-                <h2 id="sensors-ha-title" class="sensors-discovered__title">"Discovered from Home Assistant"</h2>
-                    {move || {
-                        let d = discovered.get();
-                        let Some(obj) = d.as_object() else {
-                            return view! { <p class="sensors-section__hint">"Looking for connected devices…"</p> }.into_any();
-                        };
-                        if obj.is_empty() {
-                            return view! { <p class="sensors-section__hint">"No Home Assistant sensors found, or Home Assistant is not connected. Add a weather or soil source below, or check the Home Assistant connection under Settings."</p> }.into_any();
-                        }
-                        obj.iter().map(|(role, items)| {
-                            let count = items.as_array().map(|a| a.len()).unwrap_or(0);
-                            let rows = items.as_array().cloned().unwrap_or_default().into_iter().map(|s| {
-                                let label = s.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                let unit = s.get("unit").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                let val = s.get("current_pct").and_then(|v| v.as_f64()).map(|v| format!("{v:.1} {unit}")).unwrap_or_else(|| "-".into());
-                                view! { <div class="sensors-discovered__row"><span class="sensors-discovered__name">{label}</span><span class="sensors-discovered__val">{val}</span></div> }
-                            }).collect_view();
-                            view! {
-                                <div class="sensors-discovered__group">
-                                    <h3 class="sensors-discovered__role">{role.clone()}" ("{count}")"</h3>
-                                    {rows}
-                                </div>
-                            }
-                        }).collect_view().into_any()
-                    }}
-                    <p class="sensors-section__hint">"Soil sensors here are assignable to zones in the zone editor. Pair a new probe in its app and it appears here automatically."</p>
-                </section>
 
             <div class="sensors-shell">
                 <aside class="sensors-list" aria-label="Sensors">
-                    // Weather station. The sub line carries readings, so the
-                    // live/no-packet state gets its own dot+text chip: the
-                    // leading dot's color never carries health alone.
-                    <p class="sensors-list__group">"Weather station"</p>
+                    // The station, or without one the weather services' readings.
+                    // The sub line carries readings, so the state gets its own
+                    // dot+text chip: the leading dot's color never carries health
+                    // alone.
+                    <p class="sensors-list__group">{move || if weather.with(Snapshot::has_station) { "Weather station" } else { "Right now" }}</p>
                     {move || view! {
                     <SensorRow
                         active=Signal::derive(move || selected.get() == Sel::Tempest)
                         on_pick=Callback::new(move |()| nav_to.run(Sel::Tempest))
-                        dot=Signal::derive(move || if weather.get().last_packet_epoch > 0 { "var(--status-online)" } else { "var(--verdict-off)" })
+                        dot=Signal::derive(move || weather.with(|w| if conditions_chip(w).0 == "status-chip--online" { "var(--status-online)" } else { "var(--verdict-off)" }))
                         title=station_title(has_tempest.get()).to_string()
                         sub=Signal::derive(move || {
                             let p = prefs.get();
                             let w = weather.get();
                             format!("{} · {} · {}", fmt_temp_short(w.air_temp_f, p), fmt_reading(w.rh_pct, 0, "%"), fmt_wind(w.wind_avg_mph, p))
                         })
-                        status=Signal::derive(move || if weather.get().last_packet_epoch > 0 {
-                            ("status-chip--online", "live")
-                        } else {
-                            ("status-chip--unknown", "no packet yet")
-                        })
+                        status=Signal::derive(move || weather.with(conditions_chip))
                     />
                     }}
 
@@ -583,11 +515,8 @@ pub fn SensorsPage(
                             let id = r.id.clone();
                             let id_a = id.clone();
                             let id_p = id.clone();
-                            // Friendly kind label in the row subtitle so a cloud
-                            // source reads "Open-Meteo", not the raw "open_meteo"
-                            // tag, matching the footer + conditions provenance.
-                            let kind =
-                                crate::components::sources_form::friendly_source_name(&r.kind);
+                            let title = friendly_source_name(&id);
+                            let sub = source_sub(&title, &r.kind);
                             let dotc = dot_color(&r.status);
                             // Health as dot + WORD (status-chip), never color
                             // alone, so a stale or offline source reads off the
@@ -598,8 +527,8 @@ pub fn SensorsPage(
                                     active=Signal::derive(move || selected.get() == Sel::Source(id_a.clone()))
                                     on_pick=Callback::new(move |()| nav_to.run(Sel::Source(id_p.clone())))
                                     dot=Signal::derive(move || dotc)
-                                    title=id
-                                    sub=Signal::derive(move || kind.clone())
+                                    title=title
+                                    sub=Signal::derive(move || sub.clone())
                                     status=Signal::derive(move || chip)
                                 />
                             }
@@ -616,6 +545,23 @@ pub fn SensorsPage(
                             })}
                         }.into_any()
                     }}
+
+                    // What a person can do about the list, after the list.
+                    <div class="sensors-page__actions">
+                        <Button variant=Signal::derive(move || if matches!(selected.get(), Sel::AddSource | Sel::EditSource(_)) { "secondary" } else { "primary" }.to_string())
+                            icon="plus" on_click=Callback::new(move |_| nav_to.run(Sel::AddSource))>"Add a data source"</Button>
+                        // One click into the settings SHELL (master-detail with the
+                        // left section rail), not the bare /settings/devices route
+                        // that drops the rail and reads as a different app.
+                        <Button variant="secondary" size="sm" href="/settings?section=devices">"All devices"</Button>
+                        // The soil-probe manager (bind to zone, remove probe,
+                        // gateway health) has no section row of its own; this is
+                        // its visible door. A probe is bound to a zone, so a home
+                        // without sprinklers has no use for it.
+                        <Show when=move || has_irrigation.is_none_or(|h| h.0.get())>
+                            <Button variant="secondary" size="sm" href="/settings?section=sensors">"Soil probes"</Button>
+                        </Show>
+                    </div>
                 </aside>
 
                 <div class="sensors-detail">
@@ -715,6 +661,66 @@ pub fn SensorsPage(
                 </div>
             </div>
 
+            // Per-field provenance: which source currently drives each reading.
+            // Makes the per-field merge visible (e.g. temp/wind from a station,
+            // pressure from a barometer-only gateway) so source priority is
+            // self-explanatory rather than a mystery.
+            <Show when=move || !conditions.get().is_empty()>
+                <Disclosure label="Where each reading comes from" open=true class="sensors-discovered">
+                        <p class="sensors-section__hint">
+                            "LocalSky takes each reading from the first source in your order that reports it. "
+                            <a href="/settings?section=devices&view=priority">"Change the order"</a>
+                        </p>
+                        <div class="sensors-discovered__group">
+                            {move || conditions.get().into_iter().map(|c| view! {
+                                <div class="sensors-discovered__row">
+                                    <span class="sensors-discovered__name">{c.field}</span>
+                                    <span class="sensors-discovered__val">{c.source}</span>
+                                </div>
+                            }).collect_view()}
+                        </div>
+                    </Disclosure>
+            </Show>
+
+            // Everything Home Assistant exposes that LocalSky can use, so
+            // nothing is invisible regardless of where it was onboarded.
+            <section class="sensors-discovered" aria-labelledby="sensors-ha-title">
+                <h2 id="sensors-ha-title" class="sensors-discovered__title">"Discovered from Home Assistant"</h2>
+                    {move || {
+                        let d = discovered.get();
+                        let Some(obj) = d.as_object() else {
+                            return view! { <p class="sensors-section__hint">"Looking for connected devices…"</p> }.into_any();
+                        };
+                        if obj.is_empty() {
+                            return view! { <p class="sensors-section__hint">"Nothing from Home Assistant. If you use it, connect it under "<a href="/settings?section=home-assistant">"Settings, Home Assistant"</a>"."</p> }.into_any();
+                        }
+                        obj.iter().map(|(role, items)| {
+                            let count = items.as_array().map(|a| a.len()).unwrap_or(0);
+                            let rows = items.as_array().cloned().unwrap_or_default().into_iter().map(|s| {
+                                let label = s.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let unit = s.get("unit").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let val = s.get("current_pct").and_then(|v| v.as_f64()).map(|v| format!("{v:.1} {unit}")).unwrap_or_else(|| "-".into());
+                                view! { <div class="sensors-discovered__row"><span class="sensors-discovered__name">{label}</span><span class="sensors-discovered__val">{val}</span></div> }
+                            }).collect_view();
+                            view! {
+                                <div class="sensors-discovered__group">
+                                    <h3 class="sensors-discovered__role">{role.clone()}" ("{count}")"</h3>
+                                    {rows}
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }}
+                    <Show when=move || discovered.with(|d| d.as_object().is_some_and(|o| !o.is_empty()))>
+                        <p class="sensors-section__hint">"Soil sensors here are assignable to zones in the zone editor. Pair a new probe in its app and it appears here automatically."</p>
+                    </Show>
+                </section>
+
+            <Disclosure label="Where do sensors come from?" class="sensors-howto">
+                <p><strong>"It doesn't matter where a device lives."</strong>" LocalSky and Home Assistant mirror each other, so a sensor added in either place shows up in both. You don't add probes here one by one."</p>
+                <p><strong>"From Home Assistant:"</strong>" anything HA already sees, Ecowitt soil probes, a Tempest, any weather or moisture entity, is imported automatically and appears here and on the "<a href="/settings?section=devices">"Devices"</a>" page. Pair a new probe in its own app first (for Ecowitt that's the Ecowitt / WS View app); once HA sees it, it shows up with no per-probe setup. Assign soil probes to zones in the "<a href="/settings?section=zones">"zone editor"</a>"."</p>
+                <p><strong>"From LocalSky directly:"</strong>" add a source LocalSky reads itself, with \"Add a data source\" above. A receiver shows its readings here the moment they arrive. Discovered hardware is listed on the "<a href="/settings?section=devices">"Devices"</a>" page."</p>
+            </Disclosure>
+
             // Always mounted, outside the detail match: the soil card's
             // Remove opens it, it hides itself, and the removal runs from
             // its on_confirm.
@@ -762,6 +768,40 @@ fn SensorRow(
                 </span>
             </span>
         </button>
+    }
+}
+
+/// A station that has said nothing for this long is not live.
+const STATION_QUIET_S: i64 = 3_600;
+
+/// The state of the current conditions, as a `.status-chip` tone and words: a
+/// station that reports, one that stopped or has not yet, or the weather
+/// services.
+fn conditions_chip(w: &Snapshot) -> (&'static str, &'static str) {
+    // The server's own clock, sent with the reading.
+    let now = w.sky.as_ref().map_or(w.last_packet_epoch, |s| s.at_epoch);
+    let quiet_for = now - w.last_packet_epoch;
+    if w.last_packet_epoch > 0 && quiet_for >= STATION_QUIET_S {
+        ("status-chip--stale", "not reporting")
+    } else if w.last_packet_epoch > 0 {
+        ("status-chip--online", "live")
+    } else if w.station_configured == Some(true) {
+        ("status-chip--unknown", "waiting for its first report")
+    } else if w.has_any_reading() {
+        ("status-chip--online", "from weather services")
+    } else {
+        ("status-chip--unknown", "no reading yet")
+    }
+}
+
+/// The line under a source's name: what kind of source it is, or what it brings
+/// when the name already says the kind.
+fn source_sub(name: &str, kind: &str) -> String {
+    let of_kind = friendly_source_name(kind);
+    if of_kind == name {
+        kind_caps(kind).to_string()
+    } else {
+        of_kind
     }
 }
 
@@ -827,11 +867,9 @@ fn TempestDetail(
         };
         // Dot + word (status-chip law), never a bare meta word whose state
         // the reader has to infer.
-        let (fresh_tone, fresh_word) = if d.last_packet_epoch > 0 {
-            ("status-chip--online", "live")
-        } else {
-            ("status-chip--unknown", "no packet yet")
-        };
+        let (fresh_tone, fresh_word) = conditions_chip(&d);
+        // What only a station measures is listed for a home that has one.
+        let station = d.has_station();
         // Entity identity (teal sensor stripe + badge) on a read-only data
         // card: .is-static, nothing here is clickable.
         view! {
@@ -845,8 +883,12 @@ fn TempestDetail(
                 </div>
                 {(!tempest).then(|| view! {
                     <p class="sensors-section__hint">
-                        "Combined from your sources. A reading no live source reports comes from the forecast; "
-                        "Current conditions sources, above, lists where each reading comes from."
+                        {if station {
+                            "Combined from your sources. What your station does not report comes from a weather service. "
+                        } else {
+                            "From your weather services. "
+                        }}
+                        "Each reading's source is listed below."
                     </p>
                 })}
                 <div class="sensor-groups">
@@ -868,12 +910,12 @@ fn TempestDetail(
                     <FieldGroup title="Rain">
                         <F k="Today" v=fmt_rain_amount(d.rain_in_today, p)/>
                         <F k="Rate" v=fmt_rain_rate(d.rain_intensity_in_hr, p)/>
-                        <F k="Last minute" v=fmt_rain_amount(d.rain_in_last_min, p)/>
+                        {station.then(|| view! { <F k="Last minute" v=fmt_rain_amount(d.rain_in_last_min, p)/> })}
                         {tempest.then(|| view! { <F k="Type" v=precip.to_string()/> })}
                     </FieldGroup>
                     <FieldGroup title="Light">
                         <F k="Solar" v=fmt_reading(d.solar_w_m2, 0, " W/m²")/>
-                        <F k="Illuminance" v=fmt_reading(d.illuminance_lx, 0, " lux")/>
+                        {station.then(|| view! { <F k="Illuminance" v=fmt_reading(d.illuminance_lx, 0, " lux")/> })}
                         <F k="UV index" v=fmt_reading(d.uv_index, 1, "")/>
                     </FieldGroup>
                     {lightning.then(|| view! {
@@ -1168,7 +1210,7 @@ fn SourceDetail(
         <div class="sensor-detail-card entity-stripe entity-stripe--sensor is-control">
             <div class="sensor-detail-card__head">
                 <div class="sensor-detail-card__title-group">
-                    <h2>{r.id.clone()}</h2>
+                    <h2>{friendly_source_name(&r.id)}</h2>
                     <span class="entity-badge entity-badge--sensor">"Sensor"</span>
                 </div>
                 <span class=format!("status-chip {head_tone}")>{head_word}</span>
@@ -1182,6 +1224,7 @@ fn SourceDetail(
                 </Button>
             </div>
             <div class="sensor-groups">
+                {(!assigned.is_empty() || is_local(&r.kind)).then(|| view! {
                 <FieldGroup title="Zone assignment">
                     {if assigned.is_empty() {
                         view! {
@@ -1208,12 +1251,14 @@ fn SourceDetail(
                             .into_any()
                     }}
                 </FieldGroup>
+                })}
                 <FieldGroup title="Integration">
-                    <F k="Type" v=crate::components::sources_form::friendly_source_name(&r.kind)/>
+                    <F k="Type" v=kind_pretty(&r.kind)/>
                     <F k="Scope" v=if is_local(&r.kind) { "Local network".to_string() } else { "Cloud".to_string() }/>
                     <F k="Enabled" v=if r.enabled { "yes".to_string() } else { "no".to_string() }/>
                     <F k="Last reading" v=seen/>
-                    <F k="Status" v=r.status.clone()/>
+                    <F k="Status" v=head_word/>
+                    <F k="Id" v=r.id.clone()/>
                 </FieldGroup>
             </div>
 
@@ -1266,7 +1311,7 @@ fn SourceDetail(
                     } else {
                         view! {
                             <p class="sensors-section__hint">
-                                "This source feeds the Weather and Soil views (and the dashboard) directly, so it keeps no separate per-field log here. It's working as long as its status above reads fresh."
+                                "What this source reports is in Current conditions and on the Weather page."
                             </p>
                         }.into_any()
                     };

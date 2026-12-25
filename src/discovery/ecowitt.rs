@@ -78,6 +78,26 @@ pub fn parse_reply(buf: &[u8]) -> Option<DiscoveredGateway> {
     })
 }
 
+/// Read an answer to the gateway's local `GET /get_version`, for a gateway a
+/// broadcast cannot reach. The answer names platform and firmware but carries
+/// no MAC, so that stays empty.
+pub fn identify(ip: Ipv4Addr, v: &serde_json::Value) -> Option<DiscoveredGateway> {
+    if v.get("platform").and_then(|p| p.as_str()) != Some("ecowitt") {
+        return None;
+    }
+    let version = v.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    let model = version.trim_start_matches("Version:").trim();
+    Some(DiscoveredGateway {
+        vendor: "ecowitt".to_string(),
+        mac: String::new(),
+        ip: ip.to_string(),
+        port: 80,
+        model: if model.is_empty() { "Ecowitt" } else { model }.to_string(),
+        suggested_host: ip.to_string(),
+        soil_channels: 0,
+    })
+}
+
 /// The subnet-directed broadcast for an interface, computed from ip+netmask.
 /// We can't rely on the kernel `brd` field: the host's NICs may be
 /// configured `scope global` with no broadcast address, so if-addrs reports
@@ -182,6 +202,20 @@ async fn probe_interface(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gateway_names_itself_over_http() {
+        let ip = Ipv4Addr::new(192, 0, 2, 61);
+        let answer = serde_json::json!({
+            "version": "Version: GW1100B_V2.4.6", "newVersion": "0", "platform": "ecowitt"
+        });
+        let gw = identify(ip, &answer).expect("an Ecowitt gateway");
+        assert_eq!(gw.model, "GW1100B_V2.4.6");
+        assert_eq!(gw.suggested_host, "192.0.2.61");
+        for other in [serde_json::json!({"version": "2.0"}), serde_json::json!([])] {
+            assert!(identify(ip, &other).is_none(), "{other}");
+        }
+    }
 
     // A CMD_BROADCAST reply built from parts (documentation MAC + TEST-NET
     // address per RFC 5737), exercising the exact wire layout.

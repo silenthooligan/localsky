@@ -1157,21 +1157,13 @@ mod tests {
         // Cloud services get their brand name (the owner's pain: "open_meteo"
         // should read "Open-Meteo" on the Sensors tab + conditions footer).
         assert_eq!(friendly_source_name("open_meteo"), "Open-Meteo");
-        assert_eq!(
-            friendly_source_name("nws"),
-            "NWS (US National Weather Service)"
-        );
-        // Local stations / gateways / bridges fall back to the pretty kind label,
-        // never the raw tag.
-        assert_eq!(friendly_source_name("tempest_udp"), "Tempest UDP (LAN)");
-        assert_eq!(
-            friendly_source_name("ecowitt_gw_poll"),
-            "Ecowitt gateway local-API poll"
-        );
-        // A label the maps don't know passes through unchanged (the friendly
-        // resolver never hides an id behind "Unknown").
-        assert_eq!(friendly_source_name("Tempest"), "Tempest");
-        assert_eq!(friendly_source_name("some_future_kind"), "some_future_kind");
+        assert_eq!(friendly_source_name("nws"), "National Weather Service");
+        // Local stations and gateways get the name on the box, never the raw tag.
+        assert_eq!(friendly_source_name("tempest_udp"), "Tempest");
+        assert_eq!(friendly_source_name("ecowitt_gw_poll"), "Ecowitt gateway");
+        // An id the maps don't know is given back as words (the resolver never
+        // hides it behind "Unknown").
+        assert_eq!(friendly_source_name("some_future_kind"), "Some Future Kind");
         // Every canonical add-source kind resolves to a non-empty, non-"Unknown"
         // name, so no configured source ever renders a raw tag.
         for (kind, _label) in kind_options() {

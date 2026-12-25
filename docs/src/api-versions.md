@@ -29,6 +29,25 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
+**2.9.0** (LocalSky 1.2.4). `GET /info` adds `started_ms`, the time of this start
+in Unix milliseconds: a different value means that a restart is over. It also adds
+`default_style`, the theme for a browser that has not chosen one, or `null`.
+`POST /system/restart` answers `"mode": "in_place"` and starts the program again in
+the same process ([details](api-admin.md#system)); it used to answer `supervisor`
+or `exit`. `POST /wizard/apply` adds `first_setup`. `GET /config/source_catalog`
+accepts `lat` and `lon`. Configuration accepts `ui.default_style`.
+
+The weather snapshot (`GET /snapshot`, `/stream`,
+`/live/stream`) has `station_configured`: `true` when the configuration has a
+weather station, reporting or not, `false` when it has none. It is absent while
+nothing is configured. `has_live_station` still says that one has reported. The
+irrigation snapshot has `silent_controllers[]`, the controllers that did not
+answer the last refresh, each with `id` and `since_epoch`. It is absent while all
+of them answer.
+
+`GET /irrigation/history` accepts `before`, a UTC epoch second: records from that
+second on are left out ([details](api-irrigation.md#runs-and-daily-outcomes)).
+
 **2.8.0** (LocalSky 1.2.3). In the weather snapshot (`GET /snapshot`,
 `/stream`), a reading no source has ever reported is `null`. It was `0`, which
 Home Assistant and other clients recorded as a real 0 °F or 0 inHg. Every field

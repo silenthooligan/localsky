@@ -1,6 +1,6 @@
 import visualDemo from "./fixtures/visual-demo.json";
 import { test, expect, Page, TestInfo } from "@playwright/test";
-import { live } from "./fixtures/live";
+import { live, startEmpty } from "./fixtures/live";
 
 // A rain gauge that resets its daily total at a set time: the field on each
 // mapping form, and the notice that proposes the time. Every write is
@@ -28,9 +28,17 @@ async function fixture(page: Page, source: any, fell: number | null = null) {
   const irrigation = { ...responses["/api/irrigation/snapshot"], zones: [],
     timezone: "Australia/Sydney", restart_required: false, restart_reasons: [] };
   const writes: any[] = [];
+  // The server forgets the fall once a time is saved.
+  const weather = () => {
+    const suspect = fell !== null && writes.length === 0;
+    return { ...responses["/api/snapshot"],
+      rain_today_suspect_source: suspect ? source.id : null,
+      rain_today_suspect_epoch: suspect ? fell : null };
+  };
   const unexpected: string[] = [];
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
+  await startEmpty(page);
   await page.route("**/api/**", async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1/", "/api/");
@@ -45,18 +53,13 @@ async function fixture(page: Page, source: any, fell: number | null = null) {
     }
     if (path === "/api/config") return route.fulfill({ json: stored });
     if (path === "/api/irrigation/snapshot") return route.fulfill({ json: irrigation });
-    if (path === "/api/live/stream") return route.fulfill(live({ irrigation }));
+    if (path === "/api/live/stream") return route.fulfill(live({ irrigation, weather: weather() }));
     if (path === "/api/config/source_catalog") return route.fulfill({ json: { lat: -33.87, lon: 151.21, cloud_sources: [] } });
     if (path === "/api/devices") return route.fulfill({ json: stored.sources.map((s: any) => ({
       id: `source:${s.id}`, source_id: s.id, source_kind: s.kind, name: "Paddock gauge",
       kind: "weather_gateway", origin: "native", online: true, enabled: s.enabled, children: [],
     })) });
-    if (path === "/api/snapshot") {
-      const suspect = fell !== null && writes.length === 0;
-      return route.fulfill({ json: { ...responses["/api/snapshot"],
-        rain_today_suspect_source: suspect ? source.id : null,
-        rain_today_suspect_epoch: suspect ? fell : null } });
-    }
+    if (path === "/api/snapshot") return route.fulfill({ json: weather() });
     return route.continue();
   });
   const open = async () => {

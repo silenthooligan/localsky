@@ -159,9 +159,10 @@ a { color: var(--accent); }
 .scan-row__text strong { color: var(--text-bright); font-size: var(--text-body-sm); }
 .scan-row__text span { color: var(--text-faint); font-size: var(--text-meta); }
 
-// Wizard + Settings location (components::geo_search): address search,
-// the status line under it, and the result list.
+// Wizard + Settings location (components::geo_search): the address search, what
+// it found right under it, and the other ways to name a place.
 .geo-search { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.geo-search ~ .geo-search { margin-top: var(--space-2); }
 .geo-search .ui-input { flex: 1 1 12rem; min-width: 0; max-width: 100%; }
 .geo-search .btn { flex: none; }
 // Always-present live region; it only takes up room when it has a message.
@@ -169,6 +170,7 @@ a { color: var(--accent); }
 .geo-status__text { display: block; padding: var(--space-1) 0 0; font-size: var(--text-body-sm); line-height: 1.5; color: var(--text-dim); }
 .geo-status--error .geo-status__text { color: var(--accent-danger); }
 .geo-results { display: flex; flex-direction: column; gap: var(--space-1); }
+.geo-results:has(.geo-result) { margin: var(--space-2) 0 var(--space-3); }
 .geo-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3); width: 100%; text-align: left; padding: var(--space-2) var(--space-3); background: var(--elev-2); border: 1px solid var(--elev-border); border-radius: var(--radius-sm); cursor: pointer; color: var(--text); font: inherit; }
 .geo-result:hover { border-color: var(--accent); background: var(--elev-3); }
 .geo-result__name { flex: 1 1 12rem; min-width: 0; font-size: var(--text-body-sm); }
@@ -233,16 +235,17 @@ a { color: var(--accent); }
   box-shadow: var(--shadow-1);
 }
 @include phone {
+  // The actions go below the text instead of squeezing it.
+  .health-banner { flex-wrap: wrap; align-items: flex-start; }
+  .health-banner__text { flex-basis: calc(100% - 2rem); }
+  .health-banner__dismiss { margin-left: auto; }
   // A pending setup can have several reasons. Keep the notice available
-  // without covering the form or squeezing its text beside the actions.
+  // without covering the form.
   .health-banner--sticky {
     top: calc(var(--watering-mode-offset) + 4.25rem + env(safe-area-inset-top));
-    flex-wrap: wrap;
-    align-items: flex-start;
     max-height: 35dvh;
     overflow-y: auto;
   }
-  .health-banner--sticky .health-banner__text { flex-basis: calc(100% - 2rem); }
   // Native focus and scroll-into-view must leave room for both sticky bars.
   html:has(.health-banner--sticky) {
     scroll-padding-top: calc(var(--watering-mode-offset) + 4.25rem + env(safe-area-inset-top) + 35dvh + 1rem);

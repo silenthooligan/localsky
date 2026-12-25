@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{Button, FormField, HelpHint, Panel, SecretInput, SegmentedControl};
 
 /// Assemble the draft's `config.llm` value from the picker state.
@@ -315,10 +315,7 @@ pub fn LlmStep() -> impl IntoView {
                 })
             }}
 
-            <SetupFooter
-                prev=prev_step_href("llm")
-                next=next_step_href("llm")
-            />
+            <SetupFooter step="llm"/>
         </div>
     }
 }

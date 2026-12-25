@@ -49,6 +49,13 @@ pub struct NerdMode(pub RwSignal<bool>);
 #[derive(Clone, Copy)]
 pub struct HouseholdUnits(pub Signal<crate::model::Units>);
 
+/// The live values, for a part of the app that is not handed them.
+#[derive(Clone, Copy)]
+pub struct LiveValues {
+    pub weather: ReadSignal<Snapshot>,
+    pub irrigation: ReadSignal<IrrigationSnapshot>,
+}
+
 /// Whether this deployment has any irrigation hardware configured (at least one
 /// controller OR zone). Provided as context so any component can branch the
 /// information architecture on it; the stylesheet hides the irrigation-only nav
@@ -120,6 +127,9 @@ pub fn App() -> impl IntoView {
         first.units,
     )));
     let start_located = first.live.as_ref().map(|live| live.site.is_some());
+    if let Some(rows) = first.rows {
+        provide_context(rows);
+    }
 
     // Shared connection state: the live stream reports into it, the
     // PageHeader pill renders it, and whatever asks the server on its own
@@ -144,6 +154,10 @@ pub fn App() -> impl IntoView {
     let (tempest, set_tempest) = signal(start_weather);
     #[allow(unused_variables)]
     let (irrigation, set_irrigation) = signal(start_irrigation);
+    provide_context(LiveValues {
+        weather: tempest,
+        irrigation,
+    });
     provide_context(
         crate::components::settings::data_sources::RuntimeRestartPending(Signal::derive(
             move || irrigation.get().restart_required,
@@ -223,7 +237,10 @@ pub fn App() -> impl IntoView {
             if val.get("located").and_then(|v| v.as_bool()) == Some(true) {
                 let coordinate = |key: &str| val.get(key).and_then(|v| v.as_f64());
                 if let (Some(lat), Some(lon)) = (coordinate("lat"), coordinate("lon")) {
-                    site.set(Some((lat, lon)));
+                    // Set again, the same place draws the hours again.
+                    if site.get_untracked() != Some((lat, lon)) {
+                        site.set(Some((lat, lon)));
+                    }
                 }
             }
         });
@@ -248,7 +265,10 @@ pub fn App() -> impl IntoView {
             }
             if let Some(win) = web_sys::window() {
                 if let Ok(Some(mql)) = win.match_media("(max-width: 760px)") {
-                    is_mobile.set(mql.matches());
+                    // Set again, the same layout draws the Irrigation page again.
+                    if is_mobile.get_untracked() != mql.matches() {
+                        is_mobile.set(mql.matches());
+                    }
                     // React to viewport changes (rotation, browser-window resize,
                     // pinch-out, devtools open). Closure::forget is fine because
                     // the listener lives for the page lifetime.
@@ -380,7 +400,10 @@ pub fn App() -> impl IntoView {
             located.set(Some(location_configured));
             // One question per visit: the theme first, the installation once
             // that is settled. A page nobody is signed in to asks neither.
-            let asks = upgrade_theme.resolve(style_preference, location_configured, demo);
+            let stamped = val
+                .get("default_style")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let asks = upgrade_theme.resolve(style_preference, stamped, location_configured, demo);
             if !asks && !starts_signed_out {
                 install_offer.start();
             }
@@ -449,7 +472,9 @@ pub fn App() -> impl IntoView {
                         <crate::components::connection::SignedOutBanner/>
                     })}
                     <crate::components::connection::UpdatedBanner/>
-                    <crate::components::health_banner::HealthBanner/>
+                    <crate::components::connection::LostBanner snap=irrigation/>
+                    <crate::components::health_banner::HealthBanner snap=irrigation/>
+                    <crate::components::irrigation::controller_banner::ControllerBanner snap=irrigation/>
                     <crate::components::settings::data_sources::RuntimeRestartBanner snap=irrigation/>
                     <crate::components::irrigation::running_banner::RunningBanner snap=irrigation/>
                 <Routes fallback=|| view! { <NotFound/> }>
@@ -731,7 +756,7 @@ fn WeatherHome(
         if unplaced.get() {
             return view! {
                 <crate::components::ui::EmptyState
-                    icon="map-pin"
+                    icon="location"
                     title="Set up LocalSky"
                     body="Tell it where the yard is and it starts forecasting in about a minute. Sprinklers are optional."
                     cta_label="Start setup"
@@ -757,6 +782,7 @@ fn WeatherHome(
                     {view! { <HumidityPanel snap/> }.into_any()}
                     {view! { <SolarPanel snap/> }.into_any()}
                     {view! { <PressurePanel snap/> }.into_any()}
+                    {view! { <crate::components::station_offer::StationOffer snap/> }.into_any()}
             </div>
             <div class="weather-extra">
                 // Condition-aware cards: render only while a winter / fog /
@@ -1206,6 +1232,13 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                             document.documentElement.setAttribute('data-readonly', 'true');
                         }
                     } catch (e) { /* localStorage blocked in private mode */ }
+                    // Back within this document while the program still loads:
+                    // it would start on another page than the one drawn here.
+                    var drawn = location.pathname + location.search;
+                    addEventListener('popstate', function () {
+                        if (!document.documentElement.hasAttribute('data-hydrated')
+                            && location.pathname + location.search !== drawn) location.reload();
+                    });
                     function syncBrowserTheme() {
                         var meta = document.querySelector('meta[name="theme-color"]');
                         var color = getComputedStyle(document.documentElement).getPropertyValue('--bg-deep').trim();

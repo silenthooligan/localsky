@@ -1,9 +1,9 @@
-import { test, expect, Page } from "@playwright/test";
+import { test, expect, APIRequestContext, Page } from "@playwright/test";
 
 // The first hour, against an EMPTY volume. This suite assumes the target is
 // a LocalSky with no localsky.toml yet (the pre-merge job boots the freshly
-// built image on a tmpfs /data). It is sequential by design: one install,
-// one wizard, one zone edit, in order.
+// built image on a tmpfs /data). It is sequential by design: one install, set
+// up for weather only, then given a yard to water, then edited, in order.
 //
 //   FRESH_INSTALL=1 BASE_URL=http://localhost:18090 npx playwright test fresh-install.spec.ts
 //
@@ -45,13 +45,37 @@ test("an unconfigured install sends the front door to /setup", async ({ page, re
   await expect(page).toHaveURL(/\/setup/);
 });
 
-test("the wizard's happy path writes a config with a rule and a zone", async ({ page, request }) => {
+const step = (page: Page) => page.locator(".setup-progress__count");
+const service = (page: Page, kind: string) => page.locator(`[data-provider="${kind}"] .ui-toggle__switch`);
+const started = async (request: APIRequestContext): Promise<number> =>
+  (await (await request.get("/api/v1/info")).json()).started_ms;
+
+test("weather only: from the empty page to the dashboard, on a phone", async ({ page, request }, info) => {
   test.setTimeout(120_000);
-  await open(page, "/setup/welcome");
+  const shot = (name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "/");
+  await expect(page).toHaveURL(/\/setup/);
+
+  // One question, and both answers show how far it is.
+  await expect(page.getByRole("radio", { name: /^Weather and watering/ })).toBeChecked();
+  await expect(step(page)).toHaveText("Step 1 of 11");
+  await page.getByRole("radio", { name: /^Weather only/ }).check();
+  await expect(step(page)).toHaveText("Step 1 of 6");
+  // The answer is in the draft: "Save and finish later" keeps it.
+  await expect.poll(async () => (await (await request.get("/api/v1/wizard/draft")).json()).weather_only).toBe(true);
+  await open(page, "/setup");
+  await expect(page.getByRole("radio", { name: /^Weather only/ })).toBeChecked();
+  await expect(step(page)).toHaveText("Step 1 of 6");
+  await shot("1-welcome");
   await next(page);
 
-  // Location: both typed coordinates must reach the saved draft before Next.
+  // Location: Next stands in its place and says what it waits for. Both typed
+  // coordinates must reach the saved draft before it opens.
   await expect(page).toHaveURL(/\/setup\/location/);
+  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+  await expect(page.getByText("Pick your place first", { exact: true })).toBeVisible();
+  await shot("2-location");
   const lat = page.getByPlaceholder("e.g. 40.7128");
   const lon = page.getByPlaceholder("e.g. -74.0060");
   await lat.fill("29.65");
@@ -59,23 +83,97 @@ test("the wizard's happy path writes a config with a rule and a zone", async ({ 
   await lon.fill("-82.32");
   await lon.blur();
   await expect(page.getByRole("link", { name: "Next", exact: true })).toBeVisible({ timeout: 15_000 });
-  const locationDraft = await (await request.get("/api/v1/wizard/draft")).json();
-  expect(locationDraft.config.deployment.location.lat).toBeCloseTo(29.65, 6);
-  expect(locationDraft.config.deployment.location.lon).toBeCloseTo(-82.32, 6);
+  await expect(page.getByText("Pick your place first", { exact: true })).toHaveCount(0);
+  const placed = await (await request.get("/api/v1/wizard/draft")).json();
+  expect(placed.config.deployment.location.lat).toBeCloseTo(29.65, 6);
+  expect(placed.config.deployment.location.lon).toBeCloseTo(-82.32, 6);
   await next(page);
 
-  // Sources: the seeded forecast sources are enough.
+  // Weather: what is free at this place is on, and nothing else is listed
+  // with a switch. One is turned off here and has to stay off.
   await expect(page).toHaveURL(/\/setup\/sources/);
+  for (const kind of ["open_meteo", "nws", "noaa_mrms"]) {
+    await expect(service(page, kind), kind).toHaveAttribute("aria-checked", "true");
+  }
+  await expect(page.locator('[data-provider="met_norway"]')).toHaveCount(0);
+  await expect(page.getByText("Pick your place first")).toHaveCount(0);
+  await shot("3-weather");
+  await service(page, "noaa_mrms").click();
+  await expect.poll(async () => (await (await request.get("/api/v1/wizard/draft")).json())
+    .config.sources.find((s: any) => s.kind === "noaa_mrms").enabled).toBe(false);
+  await next(page);
+
+  // No controllers, zones, rules, probes or advisor on the way.
+  for (const [at, name] of ["notifications", "account"].entries()) {
+    await expect(page).toHaveURL(new RegExp(`/setup/${name}`));
+    await expect(step(page)).toHaveText(`Step ${at + 4} of 6`);
+    await shot(`${at + 4}-${name}`);
+    await next(page);
+  }
+
+  await expect(page).toHaveURL(/\/setup\/review/);
+  const review = page.locator(".review-table");
+  await expect(review).toContainText("Open-Meteo, National Weather Service");
+  await expect(review).not.toContainText("NOAA radar rain");
+  await expect(review).not.toContainText(/zones|controllers/i);
+  await expect(page.getByText(/A backup of your previous settings/)).toHaveCount(0);
+  await expect(page.getByText("Save and finish later")).toHaveCount(0);
+  await shot("6-review");
+
+  // The one button left does the rest: save, start again, open the dashboard.
+  const before = await started(request);
+  const starting = page.getByText("Starting LocalSky with your settings", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Save and finish", exact: true }).click();
+  await starting;
+  await expect(page).not.toHaveURL(/\/setup/, { timeout: 60_000 });
+  await hydrated(page);
+  await expect(page.locator(".weather-grid")).toBeVisible();
+  expect(await started(request)).toBeGreaterThan(before);
+  await expect(page.locator(".health-banner", { hasText: "Restart required to apply." })).toHaveCount(0);
+  // The colors setup was in, and no question about the ones from before.
+  await expect(page.locator("html")).toHaveAttribute("data-style", "field");
+  await expect(page.locator(".theme-upgrade")).toHaveCount(0);
+  const welcome = page.locator(".welcome-card");
+  await expect(welcome).toContainText("Setup is done.");
+  await expect(welcome).not.toContainText(/watering|zone/i);
+  await shot("7-dashboard");
+
+  const facts = await (await request.get("/api/v1/info")).json();
+  expect(facts).toMatchObject({ location_configured: true, has_irrigation: false, default_style: "field" });
+  const cfg = await (await request.get("/api/v1/config")).json();
+  const on = Object.fromEntries(cfg.sources.map((s: any) => [s.kind, s.enabled]));
+  expect(on).toEqual({ open_meteo: true, nws: true, noaa_mrms: false });
+  expect(cfg.deployment.timezone).toBe("America/New_York");
+  expect(cfg.deployment.units).toBe("imperial");
+});
+
+test("watering added later: one question, then the same page goes on", async ({ page, request }) => {
+  test.setTimeout(120_000);
+  await open(page, "/setup");
+  await page.getByRole("button", { name: "Edit current setup", exact: true }).click();
+  // Somebody with weather alone is asked again what LocalSky should do.
+  await expect(page).toHaveURL(/\/setup\/welcome/);
+  await expect(page.getByRole("radio", { name: /^Weather only/ })).toBeChecked();
+  await page.getByRole("radio", { name: /^Weather and watering/ }).check();
+  await expect(step(page)).toHaveText("Step 1 of 11");
+  await next(page);
+
+  await expect(page.getByPlaceholder("e.g. 40.7128")).toHaveValue("29.65");
+  await next(page);
+  await expect(page).toHaveURL(/\/setup\/sources/);
+  await expect(service(page, "nws")).toHaveAttribute("aria-checked", "true");
+  await expect(service(page, "noaa_mrms")).toHaveAttribute("aria-checked", "false");
   await next(page);
 
   // Controller: no hardware, simulate.
   await expect(page).toHaveURL(/\/setup\/controllers/);
   await page.getByRole("button", { name: /simulate/i }).click();
-  await expect(page.locator('.setup-shell .cond-row__name').filter({hasText:/^simulated$/})).toBeVisible();
+  await expect(page.locator(".setup-shell .cond-row__name").filter({ hasText: /^simulated$/ })).toBeVisible();
   await next(page);
 
   // Zones: one zone on the simulated controller.
   await expect(page).toHaveURL(/\/setup\/zones/);
+  await expect(page.getByRole("radio", { name: "Not sure", exact: true })).toBeChecked();
   await page.getByRole("button", { name: /Add your first zone/ }).click();
   await page.getByPlaceholder("Back Yard").fill("Front Lawn");
   await page.getByRole("button", { name: "Add zone", exact: true }).click();
@@ -88,54 +186,39 @@ test("the wizard's happy path writes a config with a rule and a zone", async ({ 
   await next(page);
 
   // The optional steps: nothing to add.
-  for (const step of ["sensors", "llm", "notifications", "account"]) {
-    await expect(page).toHaveURL(new RegExp(`/setup/${step}`));
+  for (const name of ["sensors", "llm", "notifications", "account"]) {
+    await expect(page).toHaveURL(new RegExp(`/setup/${name}`));
     await next(page);
   }
 
-  // Review and apply. This install has been running with NO configuration at
-  // all, so nothing it just wrote is wired in the live process: the controller
-  // registry is empty and no source adapter was ever spawned, and neither is
-  // rebuilt after boot. The apply says so, and the step HOLDS instead of
-  // declaring the yard configured. That is the assertion that matters here:
-  // the defect this replaced redirected to the dashboard every single time, so
-  // pinning "we left /setup/review" (which the old bug satisfied) proved
-  // nothing about the promise the page makes.
   await expect(page).toHaveURL(/\/setup\/review/);
   await expect(page.getByText("Front Lawn")).toBeVisible();
   await expect(page.getByText(/Two days a week/)).toBeVisible();
-  await page.getByRole("button", { name: /Save and finish/ }).click();
+  await expect(page.getByText(/A backup of your previous settings is kept/)).toBeVisible();
+  await expect(page.getByText("LocalSky waters a zone when its soil has dried out.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save and finish", exact: true }).click();
 
+  // This installation may be watering, so it is asked, in one notice, with
+  // what is not wired in the running process. A moment after the save the
+  // app-level notice takes over from the step's own.
   const banner = page.locator(".health-banner", { hasText: "Restart required to apply." });
   await expect(banner).toBeVisible({ timeout: 30_000 });
   await expect(page).toHaveURL(/\/setup\/review/);
-  // The step's own record of the hold, which no dismissal can take away.
-  await expect(page.getByText('Settings saved. Restart needed.', { exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Go to restart', exact: true }).click();
-  await expect(banner.getByRole('button', { name: 'Restart LocalSky now' })).toBeInViewport();
-  // And the reasons name the wiring the running process does not have.
-  await expect(banner).toContainText(/controllers are not connected/i);
-  await expect(banner).toContainText(/weather sources are not connected/i);
+  await expect(page.locator("main.page > .health-banner")).toBeVisible({ timeout: 20_000 });
+  await expect(banner).toHaveCount(1);
+  await expect(banner).toContainText(/a sprinkler controller was added/i);
+  await expect(banner).toContainText(/zones were added/i);
+  await expect(page.getByRole("button", { name: "Save and finish", exact: true })).toHaveCount(0);
 
-  // A moment after the save the app-level notice takes over from the step's
-  // own, at the top of the page. The link's target moves with it and has to
-  // stay in view: followed during the handover it used to end up just above
-  // the visible page.
-  await expect(page.locator('main.page > .health-banner')).toBeVisible({ timeout: 20_000 });
-  await expect(banner.getByRole('button', { name: 'Restart LocalSky now' })).toBeInViewport();
-
-  // Restart now: the button that copy points at, through to the confirm.
-  // It stops AT the confirm on purpose. The pre-merge harness starts the app
-  // with `docker run` and no restart policy (tests/e2e/pre-merge.sh), so the
-  // process exiting IS the end of the container: confirming here would take
-  // the rest of this file, and all of axe.spec.ts against the same instance,
-  // down with it. Exercising the button and its confirmation is what proves
-  // the hold hands the owner a way out.
+  const before = await started(request);
   await banner.getByRole("button", { name: "Restart LocalSky now" }).click();
   const confirm = page.locator(".sheet--open");
   await expect(confirm.getByText("Restart LocalSky now?")).toBeVisible();
-  await expect(confirm.getByRole("button", { name: "Restart now", exact: true })).toBeVisible();
-  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  await confirm.getByRole("button", { name: "Restart now", exact: true }).click();
+  await expect(page).not.toHaveURL(/\/setup/, { timeout: 60_000 });
+  await hydrated(page);
+  expect(await started(request)).toBeGreaterThan(before);
+  await expect(banner).toHaveCount(0);
 
   // The config exists, and says what the wizard was told.
   const health = await (await request.get("/api/v1/health")).json();
@@ -148,10 +231,9 @@ test("the wizard's happy path writes a config with a rule and a zone", async ({ 
   expect(cfg.deployment.units).toBe("imperial");
   expect(Object.keys(cfg.zones)).toContain("front_lawn");
   expect(cfg.engine.watering_restrictions.some((r: any) => r.allowed_weekdays?.length === 2)).toBe(true);
+  expect(cfg.sources.find((s: any) => s.kind === "noaa_mrms").enabled).toBe(false);
 
-  // And the front door is the dashboard now, not the wizard. Note this says
-  // the CONFIG exists, not that the yard can water: that part is what the
-  // restart above is still owed for.
+  // And the front door is the dashboard.
   const head = await request.get("/", { maxRedirects: 0 });
   expect(head.status()).toBe(200);
 });

@@ -52,7 +52,6 @@
 }
 .weather-grid > .hero, .weather-observations > .panel { container-type: inline-size; }
 .weather-observations > .panel { padding: var(--space-4); }
-.weather-observations .lightning-empty { min-height: 0; }
 @container (max-width: 450px) {
   .weather-grid .wind-row, .weather-grid .lightning-row, .weather-grid .solar-row { grid-template-columns: minmax(0, 1fr); justify-items: center; }
   .weather-grid .wind-bars, .weather-grid .lightning-stats { width: 100%; }

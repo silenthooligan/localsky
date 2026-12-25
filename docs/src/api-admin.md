@@ -77,7 +77,7 @@ The dataset behind Settings > Devices > Reading priority: the user-facing fields
 
 ### `GET /api/v1/config/source_catalog`
 
-The cloud-source catalog behind the cloud weather panel: one entry per cloud weather kind (highest honesty first), each carrying the static facts (data nature per field, key tier, real-time / localization / watering-risk copy, honesty and irrigation ranks), the live current-field list, region recommendation flags, whether the kind is already configured, and a live `status` computed by the same taxonomy as [`/api/v1/health`](api-errors.md) (`active` / `watching` / `standby` / `falling_through` / `offline`). Top-level shape: `{ "lat": ..., "lon": ..., "cloud_sources": [ ... ] }`.
+The cloud-source catalog behind the cloud weather panel: one entry per cloud weather kind (highest honesty first), each carrying the static facts (data nature per field, key tier, real-time / localization / watering-risk copy, honesty and irrigation ranks), the live current-field list, region recommendation flags, whether the kind is already configured, and a live `status` computed by the same taxonomy as [`/api/v1/health`](api-errors.md) (`active` / `watching` / `standby` / `falling_through` / `offline`). Top-level shape: `{ "lat": ..., "lon": ..., "cloud_sources": [ ... ] }`. The region flags are for the configured location, or for `?lat=<lat>&lon=<lon>` when both are given; the setup wizard asks for the place in its draft that way.
 
 ## Wizard endpoints
 
@@ -86,7 +86,7 @@ Used during first-run; always mounted, and **public only until the first account
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/api/v1/wizard/draft` | GET / PUT / DELETE | Read, save, or discard the wizard draft |
-| `/api/v1/wizard/apply` | POST | Validate the draft and write it as the live config |
+| `/api/v1/wizard/apply` | POST | Validate the draft and write it as the live config. Returns `{ "saved", "first_setup", "restart_required", "restart_reasons" }`; `first_setup` is `true` when there was no configuration before |
 | `/api/v1/wizard/state` | GET | Wizard progress state |
 | `/api/v1/wizard/seed_current` | POST | Seed the draft from the current live config (re-running the wizard) |
 | `/api/v1/wizard/test_source` | POST | Deprecated since 0.9.0. `{ "source": <SourceEntry> }`; structural validation only, answers ok for any well-formed entry. Receiver sources confirm via live readings on the Sensors hub, polled sources within one cycle after apply |
@@ -94,7 +94,7 @@ Used during first-run; always mounted, and **public only until the first account
 | `/api/v1/wizard/test_llm` | POST | `{ "llm": <LlmConfig> }`; live probe of the configured LLM provider. A redacted key is restored from the draft or the stored config, for the address it was saved with (`400 unmatched_redacted_secret` or `transport_field_mismatch` otherwise) |
 | `/api/v1/wizard/scan_zones` | POST | `{ "controller": <ControllerEntry> }`; zone discovery for controllers that support it. Returns `{ "zones": [ { "station_id", "name" } ] }`. Callers use it to offer the controller's own zones as choices: the zone editor's station picker, the controller editor's bind table, and the setup wizard's zone import. A redacted secret in the posted entry is restored from the stored config by entry id (`400 unmatched_redacted_secret` when no stored value matches). `422 controller_unsupported` when the kind is not probeable at all (`mqtt_command`, `ha_service_call`, `esphome_native`); `502 zone_scan_failed` when the controller is unreachable, rejects the credential, is rate limited, **or has no zone-discovery endpoint** (`hydrawise`, `bhyve`, `rainbird`, whose detail reads "operation not supported by this controller"). A client cannot tell "this kind cannot enumerate" from "this controller is offline" by status alone, so gate on the kind before calling: only `rachio`, `opensprinkler_direct`, `http_generic` and `dry_run` can enumerate |
 | `/api/v1/wizard/probe_soil` | POST | `{ "host": "<gateway host>", "source_id": "..." }` (`source_id` optional); reads an Ecowitt gateway's live soil channels off its local API so the Sensors step can offer them for zone binding. `422` for an empty or non-LAN host, `502` if unreachable |
-| `/api/v1/wizard/discover` | GET | One LAN sweep: passive Tempest, Ecowitt broadcast, OpenSprinkler probe |
+| `/api/v1/wizard/discover` | GET | One LAN sweep: passive Tempest, Ecowitt by broadcast and by address, OpenSprinkler by address. `searched` lists the home networks it looked at; `hears_broadcasts` is false when LocalSky sits on Docker's own network |
 | `/api/v1/wizard/geocode?q=<address>` | GET | Address search relay. OpenStreetMap Nominatim with the required User-Agent; when the typed form finds nothing, one retry with the town segment dropped, then the US Census Bureau geocoder for queries that read as a US address (ZIP, state code or state name). 30 requests per minute per client IP (`429 rate_limited`); upstream Nominatim calls are spaced one second apart per instance. `502` only when Nominatim itself failed and no fallback answered; no match is an empty `200` list |
 
 `geocode` returns up to 5 candidates. `source` is `osm` or `census`:
@@ -180,10 +180,13 @@ Multipart upload, field name `file`. Accepts `jpg`, `jpeg`, `png`, `gif`, `webp`
 (privileged: same authentication bar as a config write). Body is optional:
 `{"force": true}` overrides the active-watering guard, which otherwise
 answers `409 watering_in_progress` naming the running zones. Responds
-`202 {"mode": "supervisor" | "exit"}`: under the Home Assistant add-on the
-Supervisor restarts the add-on; everywhere else the process exits cleanly
-and the container/service restart policy relaunches it (every documented
-install runs `--restart unless-stopped` or equivalent).
+`202 {"mode": "in_place"}`, then starts the program again in the same process.
+The process id stays, so the container, the service or the Home Assistant app
+does not stop, and no restart policy is needed. It takes about a second;
+`started_ms` in `/api/v1/info` changes when the new start answers. If the program
+cannot be started that way, the Supervisor restarts the Home Assistant app, and
+everywhere else the process exits with code 64 for its container or service to
+start again.
 
 ## Backup and restore
 

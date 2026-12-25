@@ -16,7 +16,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
 use crate::components::rules::conditions::ConditionsSection;
-use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint};
+use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint, Switch};
 use crate::components::units_fmt::{use_unit_prefs, UnitPrefs};
 use crate::components::verdict::{verdict_label, verdict_token};
 use crate::history::types::DecisionRecord;
@@ -224,7 +224,7 @@ fn SafetyGates() -> impl IntoView {
     view! {
         <Disclosure label="Built-in watering rules" open=true class="rulelab-gates">
                 <p class="sensors-section__hint">
-                    "Protected rules stay on. Open Decisions to see which checks affected watering."
+                    "Each skips watering when its weather or soil says so. Open Decisions to see which checks affected watering."
                 </p>
                 <Button variant="secondary" href="/settings/skip-rules" class="rulelab-gates__cta">
                     "Edit weather thresholds"
@@ -539,15 +539,15 @@ fn BuiltinGateManager() -> impl IntoView {
                 </div>
             </Show>
             <Show when=move || !loading.get() && !config.get().is_null()>
-            {[("Safety and controls", true), ("Weather and soil", false)].into_iter().map(|(title, protected_group)| view! {
+            // What can be switched, first: the switch right before the name.
             <section class="gate-group">
-            <h3>{title}</h3>
-            {crate::gates_catalog::builtin_rule_catalog().iter().filter(|g| g.3 == protected_group).map(|(id, label, meaning, protected)| {
+            <h3>"Weather and soil"</h3>
+            {crate::gates_catalog::builtin_rule_catalog().iter().filter(|g| !g.3).map(|(id, label, meaning, _)| {
                 let id_s = id.to_string();
-                let on_click = {
+                let on_press = {
                     let id_c = id_s.clone();
                     let meaning_c = meaning.to_string();
-                    move |_| {
+                    move |()| {
                         let currently_disabled = disabled_now().contains(&id_c);
                         if currently_disabled {
                             // Re-enabling restores the safe default: no confirm.
@@ -560,45 +560,31 @@ fn BuiltinGateManager() -> impl IntoView {
                     }
                 };
                 let id_chk = id_s.clone();
+                let switch_id = format!("gate-{id_s}");
                 view! {
                     <div
                         class="gate-row"
                         class:gate-row--off=move || disabled_now().contains(&id_chk)
                     >
-                        <span class="gate-row__label">{label.to_string()}</span>
-                        {if *protected {
-                            view! { <span class="gate-row__lock">"Always on"</span> }.into_any()
-                        } else {
-                            let id_sw = id_s.clone();
-                            let id_on = id_s.clone();
-                            let id_off = id_s.clone();
-                            view! {
-                                <button
-                                    type="button"
-                                    class="toggle-pill"
-                                    role="switch"
-                                    aria-label=format!("{label} rule")
-                                    aria-checked=move || (!disabled_now().contains(&id_sw)).to_string()
-                                    disabled=move || busy.get()
-                                    on:click=on_click
-                                >
-                                    <span class="toggle-pill__opt toggle-pill__opt--on" class:is-active=move || !disabled_now().contains(&id_on)>"On"</span>
-                                    <span class="toggle-pill__opt toggle-pill__opt--off" class:is-active=move || disabled_now().contains(&id_off)>"Off"</span>
-                                </button>
-                            }.into_any()
-                        }}
+                        <label class="gate-row__label" for=switch_id.clone()>{label.to_string()}</label>
+                        <Switch
+                            id=switch_id
+                            name=format!("{label} rule")
+                            on=Signal::derive(move || !disabled_now().contains(&id_s))
+                            disabled=busy
+                            on_press=Callback::new(on_press)
+                        />
                     </div>
                 }
             }).collect_view()}
-            <Disclosure label={if protected_group { "Why these stay on" } else { "What each of these does when it is off" }}>
-                <dl class="gate-meanings">
-                    {crate::gates_catalog::builtin_rule_catalog().iter().filter(|g| g.3 == protected_group).map(|(_, label, meaning, _)| view! {
-                        <div><dt>{label.to_string()}</dt><dd>{meaning.to_string()}</dd></div>
-                    }).collect_view()}
-                </dl>
+            <Disclosure label="What each of these does when it is off">
+                <GateMeanings protected=false/>
             </Disclosure>
             </section>
-            }).collect_view()}
+            <section class="gate-group">
+            <h3>"Always on"</h3>
+            <GateMeanings protected=true/>
+            </section>
             </Show>
 
             // Always mounted, outside the row map: a row's Off opens it,
@@ -624,6 +610,18 @@ fn BuiltinGateManager() -> impl IntoView {
                 on_confirm=do_disable
             />
         </div>
+    }
+}
+
+/// The built-in rules of one kind, each with what it does.
+#[component]
+fn GateMeanings(protected: bool) -> impl IntoView {
+    view! {
+        <dl class="gate-meanings">
+            {crate::gates_catalog::builtin_rule_catalog().iter().filter(|g| g.3 == protected).map(|(_, label, meaning, _)| view! {
+                <div><dt>{label.to_string()}</dt><dd>{meaning.to_string()}</dd></div>
+            }).collect_view()}
+        </dl>
     }
 }
 

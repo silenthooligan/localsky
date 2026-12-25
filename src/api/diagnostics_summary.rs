@@ -333,7 +333,7 @@ pub async fn build_summary(state: &DiagnosticsState, auth_required: bool) -> Sum
     use crate::ports::config_store::ConfigStore;
     let cfg = state.cfg_store.load().await.ok();
     let health = crate::api::health::health_report(state.health.clone(), true).await;
-    let info = crate::api::info::build_info(auth_required).await;
+    let info = crate::api::info::build_info(auth_required, state.health.started).await;
     let log_lines = state.logs.recent(LOG_LINES);
     let lines = build_lines(
         cfg.as_ref(),

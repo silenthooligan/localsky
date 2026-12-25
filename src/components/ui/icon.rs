@@ -248,3 +248,79 @@ pub fn paths_for(name: &str) -> &'static str {
         _ => r#"<rect x="3" y="3" width="18" height="18" rx="2"/>"#,
     }
 }
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::paths_for;
+    use std::path::Path;
+
+    fn exists(name: &str) -> bool {
+        paths_for(name) != paths_for("no such icon")
+    }
+
+    /// The names written in a file: `<Icon name="x"`, `icon="x"`, `icon: "x"`,
+    /// and the arms of a `match` in the tag. Home Assistant's own (`mdi:x`) are
+    /// not ours to draw.
+    fn names(source: &str) -> Vec<&str> {
+        fn literals<'a>(source: &'a str, mark: &'a str) -> impl Iterator<Item = &'a str> {
+            let rests = source.split(mark).skip(1);
+            rests.filter_map(|rest| Some(rest.split_once('"')?.0))
+        }
+        let mut found = Vec::new();
+        for mark in ["Icon name=\"", " icon=\"", " icon: \"", " icon: Some(\""] {
+            found.extend(literals(source, mark));
+        }
+        for line in source.lines() {
+            for tag in ["Icon name=match ", "Icon name={match "] {
+                if let Some((_, arms)) = line.split_once(tag) {
+                    found.extend(literals(arms, "=> \""));
+                }
+            }
+        }
+        found.retain(|name| !name.contains(':'));
+        found
+    }
+
+    fn check(dir: &Path, missing: &mut Vec<String>, seen: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check(&path, missing, seen);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("ui/icon.rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for name in names(&source) {
+                    *seen += 1;
+                    if !exists(name) {
+                        missing.push(format!("{}: {name}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A name the set does not have draws an empty square.
+    #[test]
+    fn every_icon_named_in_the_code_exists() {
+        assert!(exists("location") && !exists("map-pin"));
+        assert_eq!(
+            names(r#"<Icon name={match x { "light" => "sun", _ => "moon" }} size=2/>"#),
+            ["sun", "moon"]
+        );
+        let (mut missing, mut seen) = (Vec::new(), 0);
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        check(&src, &mut missing, &mut seen);
+        assert!(seen > 100, "only {seen} names found");
+        assert!(missing.is_empty(), "no such icon: {missing:#?}");
+
+        for (kind, _) in crate::components::sources_form::kind_options() {
+            let icon = crate::components::sources_form::kind_icon(&kind);
+            assert!(exists(icon), "{kind}: {icon}");
+        }
+        for code in 0..100 {
+            for day in [true, false] {
+                let (icon, _) = crate::components::forecast::glyph::weather_code_glyph(code, day);
+                assert!(exists(icon), "{code}: {icon}");
+            }
+        }
+    }
+}

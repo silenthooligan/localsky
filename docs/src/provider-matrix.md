@@ -25,7 +25,7 @@ Radar rainfall is an estimate over an area. A forecast value is not evidence tha
 | Home Assistant passthrough | Existing HA weather and soil sensors | Entity mapping, units, source timestamp, precipitation interval |
 | NWS observations | Measured conditions from an official station | Distance and freshness; a fresh temperature does not guarantee fresh wind |
 | Synoptic Data | Observations from another physical station | Selected station, coverage, token, available fields |
-| NOAA MRMS | Radar rainfall estimates in supported US coverage | Product age and accumulation period |
+| NOAA radar rain (MRMS) | Radar rainfall estimates in supported US coverage | Product age and accumulation period |
 | Open-Meteo, NWS forecasts, MET Norway, Pirate Weather, OpenWeather, WeatherKit | Forecasts and modeled fields exposed by the adapter | Model coverage, forecast age, missing fields, provider requirements |
 
 ## Near-real-time wind

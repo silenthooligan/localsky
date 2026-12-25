@@ -459,7 +459,7 @@ retention_days      = 90   # default: 90
 runs_retention_days = 0    # default: 0 (keep forever)
 ```
 
-- `retention_days`: days of raw `sensor_history` readings to keep. Rows older than this are pruned opportunistically as new readings arrive. `0` disables pruning (keep everything forever).
+- `retention_days`: days of sensor readings to keep. Older readings are deleted as new ones arrive, at most once an hour. `0` keeps everything forever.
 - `runs_retention_days`: days of run / skip / decision history to keep. `0` (the default) keeps everything forever, which is what makes year-over-year trends in History possible. Set a cap only if disk is genuinely tight.
 
 ## `[ui]`
@@ -469,6 +469,7 @@ Server-side UI presentation defaults. These set the baseline; per-browser choice
 ```toml
 [ui]
 hidden_soil_probes = []                      # soil probes removed from the sensor lists
+default_style      = "field"                 # field | slate | classic; the wizard writes field for new installs
 
 [ui.radar]
 providers      = []                          # default: [] (Auto, region-smart set)
@@ -477,6 +478,8 @@ keep_tiles     = true                        # keep the animated radar's picture
 ```
 
 - `ui.hidden_soil_probes`: soil probes you removed that their origin still offers (a Home Assistant sensor, or a channel a source keeps reporting), as probe ids (`ha:<entity>` or `source:<id>:<key>`). The sensor lists and the zone picker leave them out. **Remove probe** adds to this list and **Show again** under Settings, Sensors takes a probe off it. A probe bound to a zone is always listed.
+
+- `ui.default_style`: the [theme](theme.md) of a browser that has not chosen one. Without the key, an existing installation keeps Classic Blue and asks each browser once.
 
 - `ui.radar.providers`: the radar tile providers offered in the layer menu, by catalog id (see `radar_catalog::providers()`). Empty (the default) means Auto: the region-smart recommended set for your station location. Non-empty means exactly this menu, in this order; any catalog provider is allowed anywhere, so you can deliberately switch on an out-of-region source to compare.
 - `ui.radar.default_layers`: which overlays are enabled by default for a browser that has no stored preference yet. Accepts provider ids and feature ids from the radar catalog. Once a user toggles layers, their per-browser choice persists in localStorage and wins over this list.

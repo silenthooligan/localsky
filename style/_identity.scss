@@ -28,8 +28,8 @@
 }
 .condition-card__head { font-size: var(--text-h3); }
 .home-watering-verdict {
-  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto;
-  align-items: center; gap: var(--space-3);
+  display: grid; grid-template-columns: auto auto minmax(0, max-content) auto;
+  justify-content: start; align-items: center; gap: var(--space-3);
 }
 .history-views {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));

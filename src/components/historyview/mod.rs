@@ -17,11 +17,13 @@ use crate::components::ui::{Button, LineChart, Series, Sparkline, StatTile};
 use crate::components::units_fmt::{fmt_rain_amount, use_unit_prefs};
 mod daily;
 mod pages;
+use crate::first_frame::PageRows;
 use crate::history::types::{HistoryWindow, RunRecord, EXPORT_MAX_DAYS};
 #[cfg(feature = "hydrate")]
 use crate::model::IrrigationSnapshot;
 use crate::reason_render::plain_watering_reason;
 use crate::timefmt::{format_hm, format_md, format_wday_short};
+use serde::{Deserialize, Serialize};
 
 use crate::timefmt::day_key_in_tz;
 
@@ -314,6 +316,20 @@ fn month_options(tz: &str) -> Vec<(i32, u32, String)> {
     out
 }
 
+/// Who started a run, in the words of the app. None where the row does not
+/// say, or where its note already does ("ended by restart").
+fn started_by(source: &str) -> Option<&'static str> {
+    Some(match source {
+        "smart_morning" => "automatic",
+        "manual" => "started by hand",
+        "dry_run" => "simulated",
+        "ha_refresher" | "controller_external" => "reported by the controller",
+        s if s.starts_with("manual:") => "your schedule",
+        s if s.starts_with("dry_run:") => "simulated",
+        _ => return None,
+    })
+}
+
 fn render_run_record(r: RunRecord, tz: &str) -> impl IntoView {
     let skipped = r.skip_reason.is_some();
     let detail = r
@@ -327,17 +343,16 @@ fn render_run_record(r: RunRecord, tz: &str) -> impl IntoView {
                 None => duration,
             }
         });
-    let cycle = r
-        .cycle_index
-        .zip(r.cycle_count)
-        .map(|(i, n)| format!(" · cycle {} of {n}", i + 1))
-        .unwrap_or_default();
+    let detail = match r.cycle_index.zip(r.cycle_count) {
+        Some((i, n)) => format!("{detail} · cycle {} of {n}", i + 1),
+        None => detail,
+    };
     view! {
         <div class="runlog-row" class:runlog-row--skip=skipped>
             <span class="runlog-row__time">{fmt_clock(r.start_epoch, tz)}</span>
             <span class="runlog-row__zone">{r.zone.replace('_', " ")}</span>
             <span class="runlog-row__badge">{if skipped { "skipped" } else { "recorded" }}</span>
-            <span class="runlog-row__detail">{detail}{cycle}<small>{format!(" · {}", r.source)}</small></span>
+            <span class="runlog-row__detail">{detail}{started_by(&r.source).map(|by| view! { <small>{format!(" · {by}")}</small> })}</span>
         </div>
     }
 }
@@ -504,13 +519,9 @@ fn cal_weeks(b: &[f64], max: f64, tz: &str) -> impl IntoView {
                 <div class="hist-cal__dow" aria-hidden="true">{*d}</div>
             }).collect_view()}
             {weeks.into_iter().map(|week| {
-                // Month label for the row: shown when this week introduces a
-                // new month (the first real day whose day-of-month <= 7, i.e.
-                // the week the month begins), GitHub-style.
+                // A month is named once, on the week it begins in.
                 let month_label = week.iter().find_map(|s| match s {
-                    Slot::Day { date, .. } if date.day() <= 7 => {
-                        Some(month_abbr(date.month()).to_string())
-                    }
+                    Slot::Day { date, .. } if date.day() == 1 => Some(month_abbr(date.month())),
                     _ => None,
                 }).unwrap_or_default();
                 view! {
@@ -582,6 +593,184 @@ fn search_param(search: &str, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// What the address asks the log for. The server reads it for the page it
+/// draws (`LogRows`), the browser for the page it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogAsk {
+    pub daily: bool,
+    /// The range chip: days back, 0 for all retained history.
+    days: i64,
+    /// The month jump. It overrides the range chip.
+    month: Option<(i32, u32)>,
+    /// One day of the run log, from a link in the daily log.
+    date: Option<String>,
+}
+
+impl LogAsk {
+    pub fn of(search: &str) -> Self {
+        let month = || {
+            let v = search_param(search, "month")?;
+            let (y, m) = v.split_once('-')?;
+            let (y, m) = (y.parse::<i32>().ok()?, m.parse::<u32>().ok()?);
+            (1..=12).contains(&m).then_some((y, m))
+        };
+        Self {
+            daily: search_param(search, "view").as_deref() == Some("daily"),
+            days: search_param(search, "log")
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|d| matches!(d, 0 | 7 | 30 | 90))
+                .unwrap_or(0),
+            month: month(),
+            date: search_param(search, "date"),
+        }
+    }
+
+    /// A single day or month is small: it is drawn whole.
+    fn whole(&self) -> bool {
+        self.month.is_some() || (self.date.is_some() && !self.daily)
+    }
+}
+
+/// The run log an address asks for, newest day first. `q` is what the search
+/// box holds, in lower case.
+fn run_log(
+    runs: &[RunRecord],
+    ask: &LogAsk,
+    q: &str,
+    tz: &str,
+    now: i64,
+) -> Vec<(i64, Vec<RunRecord>)> {
+    let (lo, hi) = match ask.month {
+        Some((y, m)) => month_bounds(y, m, tz),
+        None if ask.days == 0 => (i64::MIN, i64::MAX),
+        None => (now - ask.days * 86_400, i64::MAX),
+    };
+    let zone_q = q.replace('_', " ");
+    let runs: Vec<RunRecord> = runs
+        .iter()
+        .filter(|r| (lo..hi).contains(&r.start_epoch))
+        .filter(|r| {
+            let date = ask.date.as_ref();
+            date.is_none_or(|date| day_key_in_tz(r.start_epoch, tz) == *date)
+        })
+        .filter(|r| {
+            q.is_empty()
+                || r.zone.to_lowercase().replace('_', " ").contains(&zone_q)
+                || r.skip_reason
+                    .as_deref()
+                    .is_some_and(|s| plain_watering_reason(s).to_lowercase().contains(q))
+                || (r.skip_reason.is_none() && "watered".contains(q))
+                || (r.skip_reason.is_some() && "skipped".contains(q))
+        })
+        .cloned()
+        .collect();
+    run_log_days(&runs, tz)
+}
+
+/// What History opens with (`first_frame`): the rows of the days it draws
+/// first, and no more.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogRows {
+    pub timezone: String,
+    /// Every row since `from_epoch`; for a month or a date, that one's rows.
+    pub window: HistoryWindow,
+    /// How many days the log has, when these are only its newest.
+    pub days_in_all: Option<usize>,
+}
+
+/// The rows of each day of the log, by when they began, newest day first.
+#[cfg(feature = "ssr")]
+fn epochs_by_day(window: &HistoryWindow, ask: &LogAsk, tz: &str) -> Vec<Vec<i64>> {
+    if ask.daily {
+        return daily::epochs(window, tz, ask.month);
+    }
+    run_log(&window.runs, ask, "", tz, window.to_epoch)
+        .iter()
+        .map(|(_, rows)| rows.iter().map(|r| r.start_epoch).collect())
+        .collect()
+}
+
+#[cfg(feature = "ssr")]
+impl LogRows {
+    /// How many days back the log at this address reaches, 0 for all.
+    pub fn reach(ask: &LogAsk, tz: &str, now: i64) -> u32 {
+        u32::try_from(runlog_reach(ask.days, ask.month, tz, now)).unwrap_or(0)
+    }
+
+    /// The first days of `window`, which holds the whole log.
+    pub fn first_of(mut window: HistoryWindow, ask: &LogAsk, tz: String) -> Self {
+        let days = epochs_by_day(&window, ask, &tz);
+        let (mut from, mut to) = (window.from_epoch, i64::MAX);
+        let mut days_in_all = None;
+        if ask.whole() {
+            let rows = || days.iter().flatten().copied();
+            from = rows().min().unwrap_or(to);
+            to = rows().max().unwrap_or(to);
+        } else if days.len() > pages::PAGE {
+            days_in_all = Some(days.len());
+            let rows = days[..pages::PAGE].iter().flatten().copied();
+            from = rows.min().unwrap_or(from);
+            // A session belongs to the day it began on, so one that ran past
+            // midnight comes whole or not at all.
+            let sessions = crate::history::rollup::group_run_records(&window.runs);
+            while let Some(began) = sessions
+                .iter()
+                .filter(|s| s[s.len() - 1].start_epoch >= from)
+                .map(|s| s[0].start_epoch)
+                .min()
+                .filter(|began| *began < from)
+            {
+                from = began;
+            }
+        }
+        window.from_epoch = from;
+        window.runs.retain(|r| (from..=to).contains(&r.start_epoch));
+        window.daily.retain(|d| (from..=to).contains(&d.epoch));
+        if !ask.daily {
+            // The run log only asks whether there is one (`nothing_yet`).
+            window.daily.retain(|d| !d.zones.is_empty());
+            window.daily.truncate(1);
+        }
+        Self {
+            timezone: tz,
+            window,
+            days_in_all,
+        }
+    }
+}
+
+/// Put the rows a page brought behind the older ones that were asked for.
+#[cfg(any(feature = "hydrate", test))]
+fn joined(mut older: HistoryWindow, newest: HistoryWindow) -> HistoryWindow {
+    let from = older.from_epoch;
+    let runs = newest.runs.into_iter().filter(|r| r.start_epoch >= from);
+    older.runs.extend(runs);
+    let daily = newest.daily.into_iter().filter(|d| d.epoch >= from);
+    older.daily.extend(daily);
+    older.to_epoch = newest.to_epoch;
+    older
+}
+
+/// The rows of the last `days` days, 0 for all. The ones the page brought are
+/// not asked for again.
+#[cfg(feature = "hydrate")]
+async fn fetch_window(days: i64, newest: Option<HistoryWindow>) -> Option<HistoryWindow> {
+    let before = newest
+        .as_ref()
+        .map(|newest| format!("&before={}", newest.from_epoch))
+        .unwrap_or_default();
+    let url = format!("/api/irrigation/history?days={days}{before}");
+    let response = gloo_net::http::Request::get(&url).send().await.ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let window = response.json::<HistoryWindow>().await.ok()?;
+    Some(match newest {
+        Some(newest) => joined(window, newest),
+        None => window,
+    })
+}
+
 /// Replace-mode navigate options: a filter change updates the URL (so refresh
 /// and share keep the range) without pushing a back-stack entry.
 fn replace_nav() -> NavigateOptions {
@@ -615,6 +804,37 @@ fn history_url(range: i64, log: i64, month: Option<(i32, u32)>, daily: bool) -> 
     }
 }
 
+const FIRST_RUN_TO_COME: &str =
+    "After the first watering morning this page lists what was watered, \
+    what was skipped, and why.";
+const NOTHING_TO_WATER: &str = "Once LocalSky controls your sprinklers, this page lists what was \
+    watered, what was skipped, and why.";
+
+/// In place of the records while there are none: what will appear here.
+#[component]
+fn HistoryNothing() -> impl IntoView {
+    let has_irrigation = use_context::<crate::app::HasIrrigation>();
+    move || {
+        let (body, label, href) = if has_irrigation.is_some_and(|h| h.0.get()) {
+            (FIRST_RUN_TO_COME, "See the next run", "/irrigation")
+        } else {
+            let devices = "/settings?section=devices";
+            (NOTHING_TO_WATER, "Add a controller", devices)
+        };
+        view! {
+            <div class="hist-nothing">
+                <crate::components::ui::EmptyState
+                    title="No watering recorded yet"
+                    body=body
+                    cta_label=label
+                    cta_href=href
+                    icon="calendar"
+                />
+            </div>
+        }
+    }
+}
+
 #[component]
 pub fn HistoryPage() -> impl IntoView {
     // The three range filters are URL state (?range / ?log / ?month), not bare
@@ -625,8 +845,14 @@ pub fn HistoryPage() -> impl IntoView {
     // unknown/missing value maps to the default (no phantom state).
     let loc = use_location();
     let nav = use_navigate();
-    let daily_view =
-        Signal::derive(move || search_param(&loc.search.get(), "view").as_deref() == Some("daily"));
+    // The address changes to the next page's before this one is gone. Going by
+    // it then would ask for every day again, for a page nobody sees.
+    let search = Memo::new(move |last: Option<&String>| match last {
+        Some(last) if !loc.pathname.get().contains("/history") => last.clone(),
+        _ => loc.search.get(),
+    });
+    let ask = Signal::derive(move || LogAsk::of(&search.get()));
+    let daily_view = Signal::derive(move || ask.get().daily);
     // Per-device display-unit preference (depth shown in the scoreboard's
     // forecast-vs-gauge rows). Read prefs.get() inside the render closures so a
     // unit toggle (or the post-hydration localStorage load) re-renders.
@@ -634,25 +860,15 @@ pub fn HistoryPage() -> impl IntoView {
 
     // Page window (KPIs, charts, calendar): 30 / 90 / 365, default 30.
     let days = Signal::derive(move || {
-        search_param(&loc.search.get(), "range")
+        search_param(&search.get(), "range")
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|d| matches!(d, 30 | 90 | 365))
             .unwrap_or(30)
     });
     // All months means all retained history, independent of chart ranges.
-    let runlog_days = Signal::derive(move || {
-        search_param(&loc.search.get(), "log")
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|d| matches!(d, 0 | 7 | 30 | 90))
-            .unwrap_or(0)
-    });
+    let runlog_days = Signal::derive(move || ask.get().days);
     // Month jump (?month=YYYY-M) overrides the run-log range chips while set.
-    let runlog_month = Signal::derive(move || -> Option<(i32, u32)> {
-        let v = search_param(&loc.search.get(), "month")?;
-        let (y, m) = v.split_once('-')?;
-        let (y, m) = (y.parse::<i32>().ok()?, m.parse::<u32>().ok()?);
-        (1..=12).contains(&m).then_some((y, m))
-    });
+    let runlog_month = Signal::derive(move || ask.get().month);
 
     // Merge the three current values (only the changed one differs) and
     // replace-navigate, so each filter is durable without adding history.
@@ -702,13 +918,24 @@ pub fn HistoryPage() -> impl IntoView {
     #[cfg(feature = "hydrate")]
     pages::watch_print(printing);
     // Which log is on the page, for the days drawn that Back brings again.
-    let log_place = Signal::derive(move || format!("{}|{}", loc.search.get(), runlog_query.get()));
+    let log_place = Signal::derive(move || format!("{}|{}", search.get(), runlog_query.get()));
     let month_opts: RwSignal<Vec<(i32, u32, String)>> = RwSignal::new(Vec::new());
+    // The log's first days, when the page was opened here.
+    let brought = match PageRows::brought() {
+        Some(PageRows::History(rows)) => Some(rows),
+        _ => None,
+    };
+    let first = brought.clone().unwrap_or_default();
     // The run log fetches its own window sized to the selection, so "All"
     // and month jumps reach past the page-level 30/90/365 range.
-    let runlog_window = RwSignal::new(HistoryWindow::default());
-    let runlog_loaded = RwSignal::new(false);
+    let runlog_window = RwSignal::new(first.window);
+    let runlog_loaded = RwSignal::new(brought.is_some());
     let runlog_error = RwSignal::new(false);
+    let rest = RwSignal::new(
+        first
+            .days_in_all
+            .map_or(pages::Rest::Here, pages::Rest::Coming),
+    );
     #[cfg(feature = "hydrate")]
     let runlog_generation = RwSignal::new(0u64);
     let window = RwSignal::new(HistoryWindow::default());
@@ -723,11 +950,10 @@ pub fn HistoryPage() -> impl IntoView {
     #[cfg(feature = "hydrate")]
     let scoreboard_generation = RwSignal::new(0u64);
     // Deployment IANA timezone for every user-facing date/time render on this
-    // page. History mounts with no snapshot prop, so we fetch one irrigation
-    // snapshot to learn the controller's timezone; empty until it lands, which
-    // timefmt treats as browser-local (hydrate) / UTC (ssr) -- the prior
-    // behavior, so no SSR/first-paint mismatch.
-    let tz = RwSignal::new(String::new());
+    // page. It comes with the rows of a page opened here. Otherwise we fetch
+    // one irrigation snapshot to learn it (History has no snapshot prop); empty
+    // until it lands, which timefmt treats as browser-local.
+    let tz = RwSignal::new(first.timezone);
     // The run log and Download CSV cover the same range. Only a month's first
     // day depends on the time zone.
     let reach = move || {
@@ -738,7 +964,11 @@ pub fn HistoryPage() -> impl IntoView {
 
     #[cfg(feature = "hydrate")]
     {
+        let tz_known = brought.is_some();
         Effect::new(move |_| {
+            if tz_known {
+                return;
+            }
             leptos::task::spawn_local(async move {
                 if let Ok(resp) = gloo_net::http::Request::get("/api/irrigation/snapshot")
                     .send()
@@ -778,22 +1008,20 @@ pub fn HistoryPage() -> impl IntoView {
                 scoreboard_loaded.set(true);
             });
         });
+        // The newest days are in the page, unless it shows one month or date.
+        let mut newest = brought
+            .as_ref()
+            .filter(|_| !ask.get_untracked().whole())
+            .map(|b| b.window.clone());
         Effect::new(move |_| {
             let d = days.get();
+            let newest = newest.take();
             let request = window_generation.get_untracked() + 1;
             window_generation.set(request);
             loaded.set(false);
             window_error.set(false);
             leptos::task::spawn_local(async move {
-                let url = format!("/api/irrigation/history?days={d}");
-                let result = async {
-                    let response = gloo_net::http::Request::get(&url).send().await.ok()?;
-                    if !response.ok() {
-                        return None;
-                    }
-                    response.json::<HistoryWindow>().await.ok()
-                }
-                .await;
+                let result = fetch_window(d, newest).await;
                 if window_generation.try_get_untracked() != Some(request) {
                     return;
                 }
@@ -804,22 +1032,38 @@ pub fn HistoryPage() -> impl IntoView {
                 loaded.set(true);
             });
         });
+        let mut brought = brought;
         Effect::new(move |_| {
             let fetch_days = reach();
+            let brought = brought.take();
             let request = runlog_generation.get_untracked() + 1;
             runlog_generation.set(request);
+            if let Some(brought) = brought {
+                // On the page already. Older days join it in place, so
+                // whatever is open or has the focus stays as it is.
+                let Some(days_in_all) = brought.days_in_all else {
+                    return;
+                };
+                leptos::task::spawn_local(async move {
+                    let result = fetch_window(fetch_days, Some(brought.window)).await;
+                    if runlog_generation.try_get_untracked() != Some(request) {
+                        return;
+                    }
+                    match result {
+                        Some(value) => {
+                            runlog_window.set(value);
+                            rest.set(pages::Rest::Here);
+                        }
+                        None => rest.set(pages::Rest::Missing(days_in_all)),
+                    }
+                });
+                return;
+            }
             runlog_loaded.set(false);
             runlog_error.set(false);
+            rest.set(pages::Rest::Here);
             leptos::task::spawn_local(async move {
-                let url = format!("/api/irrigation/history?days={fetch_days}");
-                let result = async {
-                    let response = gloo_net::http::Request::get(&url).send().await.ok()?;
-                    if !response.ok() {
-                        return None;
-                    }
-                    response.json::<HistoryWindow>().await.ok()
-                }
-                .await;
+                let result = fetch_window(fetch_days, None).await;
                 if runlog_generation.try_get_untracked() != Some(request) {
                     return;
                 }
@@ -837,8 +1081,21 @@ pub fn HistoryPage() -> impl IntoView {
     #[cfg(not(feature = "hydrate"))]
     let _ = (window, runlog_window, scoreboard, scoreboard_loaded, tz);
 
+    // Nothing was ever recorded. Zeros and an empty calendar would read as a
+    // result, so the page says what will appear here instead (HistoryNothing).
+    // A month or a date cannot tell: its rows may have come alone.
+    let nothing_yet = Memo::new(move |_| {
+        let ask = ask.get();
+        runlog_loaded.get()
+            && !runlog_error.get()
+            && ask.days == 0
+            && !ask.whole()
+            && runlog_window
+                .with(|w| w.runs.is_empty() && w.daily.iter().all(|d| d.zones.is_empty()))
+    });
+
     view! {
-        <div class="hist-page">
+        <div class="hist-page" class:hist-page--empty=move || nothing_yet.get()>
             <header class="hist-page__header">
                 <div>
                     <p class="page-eyebrow">"Watering activity"</p>
@@ -860,6 +1117,12 @@ pub fn HistoryPage() -> impl IntoView {
                 </div>
             </header>
 
+            <Show when=move || nothing_yet.get()><HistoryNothing/></Show>
+
+            // The log and the insights: side by side where a line stays short
+            // enough to read, one after the other everywhere else.
+            <div class="hist-columns">
+            <div class="hist-log">
             <div class="history-views" role="group" aria-label="History view">
                 <button type="button" class="history-view history-view--daily" aria-label="Daily log" aria-pressed=move || if daily_view.get() { "true" } else { "false" }
                     on:click=move |_| set_daily_view.run(true)>
@@ -919,14 +1182,14 @@ pub fn HistoryPage() -> impl IntoView {
                         }).collect_view()}
                     </select>
                 </div>
-                {move || search_param(&loc.search.get(), "date").map(|date| view! {
+                {move || search_param(&search.get(), "date").map(|date| view! {
                     <p class="hist-panel__sub">{format!("Sessions for {date} · ")}
                         <a href=crate::base::url("/history")>"Show all dates"</a>
                     </p>
                 })}
                 {move || {
                     if daily_view.get() {
-                        return view! { <daily::DailyLog window=runlog_window loaded=runlog_loaded error=runlog_error tz month=runlog_month query=runlog_query place=log_place printing/> }.into_any();
+                        return view! { <daily::DailyLog window=runlog_window loaded=runlog_loaded error=runlog_error rest tz month=runlog_month query=runlog_query place=log_place printing/> }.into_any();
                     }
                     if !runlog_loaded.get() {
                         return view! { <crate::components::ui::SkeletonRows count=4/> }.into_any();
@@ -934,43 +1197,27 @@ pub fn HistoryPage() -> impl IntoView {
                     if runlog_error.get() {
                         return view! { <p role="alert">"Run records could not be loaded. Change the range or reload to try again."</p> }.into_any();
                     }
-                    let mut runs: Vec<RunRecord> = match runlog_month.get() {
-                        Some((y, m)) => {
-                            let (lo, hi) = month_bounds(y, m, &tz.get_untracked());
-                            runlog_window.get().runs.into_iter()
-                                .filter(|r| r.start_epoch >= lo && r.start_epoch < hi)
-                                .collect()
-                        }
-                        None => {
-                            let sel = runlog_days.get();
-                            if sel == 0 {
-                                runlog_window.get().runs
-                            } else {
-                                let cutoff = crate::timefmt::now_epoch() - sel * 86_400;
-                                runlog_window.get().runs.into_iter()
-                                    .filter(|r| r.start_epoch >= cutoff)
-                                    .collect()
-                            }
-                        }
-                    };
-                    let date = search_param(&loc.search.get(), "date");
-                    let whole = date.is_some() || runlog_month.get().is_some();
-                    if let Some(date) = date {
-                        runs.retain(|r| day_key_in_tz(r.start_epoch, &tz.get()) == date);
-                    }
+                    let ask = ask.get();
+                    let whole = ask.whole();
                     let q = runlog_query.get().trim().to_lowercase();
-                    if !q.is_empty() {
-                        runs.retain(|r| {
-                            r.zone.to_lowercase().replace('_', " ").contains(&q.replace('_', " "))
-                                || r.skip_reason.as_deref().is_some_and(|s| plain_watering_reason(s).to_lowercase().contains(&q))
-                                || (r.skip_reason.is_none() && "watered".contains(&q))
-                                || (r.skip_reason.is_some() && "skipped".contains(&q))
-                        });
+                    if let Some(waiting) = pages::waits_for_the_rest(&q, rest) {
+                        return waiting;
                     }
+                    let searching = !q.is_empty();
                     let tzs = tz.get();
-                    let days = run_log_days(&runs, &tzs);
-                    if days.is_empty() {
-                        if !q.is_empty() {
+                    let zone = tzs.clone();
+                    // Not a reader of the window: it changes with `loaded`, or
+                    // with `rest`, which the memo follows.
+                    let days = Memo::new(move |_| {
+                        let drawable = rest.get().drawable();
+                        let mut days = runlog_window.with_untracked(|w| {
+                            run_log(&w.runs, &ask, &q, &zone, crate::timefmt::now_epoch())
+                        });
+                        days.truncate(drawable);
+                        days
+                    });
+                    if days.with_untracked(Vec::is_empty) {
+                        if searching {
                             return view! {
                                 <div class="hist-empty">"No runs or skips match that search in this range."</div>
                             }.into_any();
@@ -979,18 +1226,22 @@ pub fn HistoryPage() -> impl IntoView {
                             <div class="hist-empty">"Nothing recorded in this range yet. Widen the range above, or wait: runs and skips land here the moment they happen."</div>
                         }.into_any();
                     }
-                    let total = days.len();
+                    let here = Signal::derive(move || days.with(Vec::len));
                     let day: pages::DrawDay = std::sync::Arc::new(move |i| {
-                        let (rep_epoch, rows) = &days[i];
-                        render_run_day(*rep_epoch, rows, &tzs)
+                        days.with_untracked(|days| match days.get(i) {
+                            Some((rep_epoch, rows)) => render_run_day(*rep_epoch, rows, &tzs),
+                            None => ().into_any(),
+                        })
                     });
-                    view! { <pages::LogPages total day class="runlog-days" whole log=log_place.get_untracked() printing/> }.into_any()
+                    view! { <pages::LogPages here rest day class="runlog-days" whole log=log_place.get_untracked() printing/> }.into_any()
                 }}
                 <p class="hist-panel__hint">
                     "Manage stored records in " <a href="/settings?section=history">"History retention"</a>"."
                 </p>
             </section>
+            </div>
 
+            <div class="hist-insights">
             <div class="hist-insights-heading">
                 <div><h2 class="hist-panel__title">"Watering insights"</h2>
                 <p class="hist-panel__sub">{move || format!("Past {} days · recorded watering and skipped runs", days.get())}</p></div>
@@ -1109,6 +1360,9 @@ pub fn HistoryPage() -> impl IntoView {
                 <h2 class="hist-panel__title">"Why watering was skipped"</h2>
                 <p class="hist-panel__hint">"Final recorded skip reason per zone and day. Zones that later watered are excluded."</p>
                 {move || {
+                    if !loaded.get() {
+                        return view! { <crate::components::ui::SkeletonRows count=3/> }.into_any();
+                    }
                     let bd = skip_breakdown(&window.get().runs, &tz.get());
                     let total: usize = bd.iter().map(|(_, c, _)| *c).sum();
                     if total == 0 {
@@ -1137,6 +1391,9 @@ pub fn HistoryPage() -> impl IntoView {
             <section class="hist-panel">
                 <h2 class="hist-panel__title">"By zone"</h2>
                 {move || {
+                    if !loaded.get() {
+                        return view! { <crate::components::ui::SkeletonRows count=3/> }.into_any();
+                    }
                     let w = window.get();
                     let d = days.get();
                     let mut zones: Vec<String> = w.runs.iter().map(|r| r.zone.clone()).collect();
@@ -1212,7 +1469,8 @@ pub fn HistoryPage() -> impl IntoView {
                     .into_any()
                 }}
             </crate::components::ui::Disclosure>
-
+            </div>
+            </div>
         </div>
     }
 }
@@ -1233,6 +1491,136 @@ fn RangeBtn(
     };
     view! {
         <button type="button" class=cls aria-pressed=move || (days.get() == d).to_string() on:click=move |_| set_days.run(d)>{label}</button>
+    }
+}
+
+#[cfg(test)]
+mod started_by_tests {
+    #[test]
+    fn a_run_says_who_started_it_in_words() {
+        use super::started_by;
+        assert_eq!(started_by("smart_morning"), Some("automatic"));
+        assert_eq!(started_by("manual"), Some("started by hand"));
+        assert_eq!(started_by("manual:garden"), Some("your schedule"));
+        assert_eq!(started_by("dry_run:garden"), Some("simulated"));
+        for silent in ["", "unknown", "restart", "something_new"] {
+            assert_eq!(started_by(silent), None, "{silent}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod first_page_tests {
+    use super::*;
+    use crate::history::types::DailyDecision;
+
+    /// 40 nights up to 20 September 2026: two zones that water in turns from
+    /// 22:00 to 01:00 UTC, one session each, and a decision at 09:00 UTC.
+    fn log() -> HistoryWindow {
+        let now = 1_789_862_400;
+        let row = |zone: &str, night: i64, start_epoch: i64| RunRecord {
+            session_id: Some(format!("night {night}")),
+            zone: zone.into(),
+            start_epoch,
+            duration_s: 600,
+            ..Default::default()
+        };
+        let mut runs = Vec::new();
+        let mut daily = Vec::new();
+        for night in (1..=40).rev() {
+            let ten = now - night * 86_400 + 22 * 3600;
+            for turn in 0..6 {
+                runs.push(row("lawn", night, ten + turn * 1800));
+                runs.push(row("beds", night, ten + turn * 1800 + 900));
+            }
+            let epoch = ten - 13 * 3600;
+            daily.insert(
+                0,
+                DailyDecision {
+                    date_local: day_key_in_tz(epoch, "UTC"),
+                    epoch,
+                    ..Default::default()
+                },
+            );
+        }
+        HistoryWindow {
+            from_epoch: 0,
+            to_epoch: now,
+            runs,
+            daily,
+        }
+    }
+
+    #[test]
+    fn the_page_has_the_first_days_and_the_browser_asks_for_the_others() {
+        // The sessions cross midnight in the last two.
+        for tz in ["America/New_York", "UTC", "Europe/London"] {
+            for search in ["", "?view=daily", "?view=daily&log=30", "?log=30"] {
+                let ask = LogAsk::of(search);
+                let mut all = log();
+                if ask.days > 0 {
+                    all.from_epoch = all.to_epoch - ask.days * 86_400;
+                    all.runs.retain(|r| r.start_epoch >= all.from_epoch);
+                    all.daily.retain(|d| d.epoch >= all.from_epoch);
+                }
+                let days = epochs_by_day(&all, &ask, tz);
+                let page = LogRows::first_of(all.clone(), &ask, tz.into());
+                assert_eq!(page.days_in_all, Some(days.len()), "{tz} {search}");
+                let here = epochs_by_day(&page.window, &ask, tz);
+                assert_eq!(here[..pages::PAGE], days[..pages::PAGE], "{tz} {search}");
+                assert!(here.len() <= pages::PAGE + 1, "{tz} {search}: no more");
+
+                // What `/history?before=` leaves out is what the page has.
+                let mut older = all.clone();
+                let from = page.window.from_epoch;
+                older.runs.retain(|r| r.start_epoch < from);
+                older.daily.retain(|d| d.epoch < from);
+                let whole = joined(older, page.window);
+                assert_eq!(whole.runs, all.runs, "{tz} {search}");
+                assert_eq!(epochs_by_day(&whole, &ask, tz), days, "{tz} {search}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_month_or_a_date_comes_whole_and_alone() {
+        for search in [
+            "?month=2026-9",
+            "?view=daily&month=2026-9",
+            "?date=2026-09-10",
+        ] {
+            let ask = LogAsk::of(search);
+            let all = log();
+            let days = epochs_by_day(&all, &ask, "UTC");
+            assert!(!days.is_empty());
+            let page = LogRows::first_of(all, &ask, "UTC".into());
+            assert_eq!(page.days_in_all, None, "{search}");
+            assert_eq!(epochs_by_day(&page.window, &ask, "UTC"), days, "{search}");
+            let (first, last) = (page.window.runs.first(), page.window.runs.last());
+            for run in [first, last].into_iter().flatten() {
+                let day = day_key_in_tz(run.start_epoch, "UTC");
+                assert!(day.starts_with(if ask.month.is_some() {
+                    "2026-09"
+                } else {
+                    "2026-09-10"
+                }));
+            }
+        }
+        // Nothing recorded then is an answer too.
+        let none = LogRows::first_of(log(), &LogAsk::of("?date=2020-01-01"), "UTC".into());
+        assert!(none.window.runs.is_empty() && none.days_in_all.is_none());
+    }
+
+    #[test]
+    fn a_short_log_is_all_there() {
+        let mut few = log();
+        few.runs
+            .retain(|r| r.start_epoch > few.to_epoch - 5 * 86_400);
+        few.daily.clear();
+        let runs = few.runs.len();
+        let page = LogRows::first_of(few, &LogAsk::of(""), "UTC".into());
+        assert_eq!(page.days_in_all, None);
+        assert_eq!((page.window.runs.len(), page.window.from_epoch), (runs, 0));
     }
 }
 

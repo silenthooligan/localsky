@@ -69,7 +69,10 @@ pub fn ZonesUnreachable() -> impl IntoView {
 #[component]
 pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let override_confirmation = crate::components::irrigation::controls::provide_override_actions();
-    let selected: RwSignal<Option<String>> = RwSignal::new(None);
+    // The first zone from the first frame on: a list of zones beside a pane
+    // without one reads as a zone that is missing.
+    let first_zone = snap.with_untracked(|s| s.zones.first().map(|z| z.slug.clone()));
+    let selected: RwSignal<Option<String>> = RwSignal::new(first_zone.clone());
     // The card list is rebuilt from scratch on every streamed snapshot, so
     // a Stop callback created inside a card is disposed while its own
     // response is still in flight and the user sees nothing. Built once
@@ -96,12 +99,20 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     // which re-fetches the shared report so every surface in the viewport
     // (the nav badge included) reflects the apply without a reload.
     let tuning_report = tuning::use_tuning_report();
+    // A Memo, so a report that names the same zones, and the first one mostly
+    // names none, does not build every card again.
+    let recommended = Memo::new(move |_| {
+        tuning_report
+            .get()
+            .map(|r| tuning::recommended_slugs(&r))
+            .unwrap_or_default()
+    });
     // What auto-select last picked, so a report arriving after the
     // snapshot can upgrade the initial zones[0] pick to the first zone
     // with a recommendation WITHOUT ever overriding a user's click.
-    // Consumed only by the hydrate-only effects below (SSR renders with
-    // no selection); the let binding keeps the ssr build warning-free.
-    let auto_pick: RwSignal<Option<String>> = RwSignal::new(None);
+    // Consumed only by the hydrate-only effects below; the let binding
+    // keeps the ssr build warning-free.
+    let auto_pick: RwSignal<Option<String>> = RwSignal::new(first_zone);
     #[cfg(not(feature = "hydrate"))]
     let _ = auto_pick;
 
@@ -155,6 +166,8 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     let detail_slug = Signal::derive(move || selected.get().unwrap_or_default());
     let has_irrigation = use_context::<crate::app::HasIrrigation>();
+    // Without zones there is nothing to count and nothing to open.
+    let no_zones = Memo::new(move |_| zones_view(&snap.get(), has_irrigation) == ZonesView::Empty);
 
     // When the user picks a different zone the detail pane swaps in place
     // (no navigation), so move focus into the pane and let SR/keyboard users
@@ -209,7 +222,9 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             <header class="page-head">
                 <p class="page-eyebrow">"Irrigation"</p>
                 <h1 class="page-title">"Zones"</h1>
-                <p class="zones-page__sub">"Every zone at a glance, click one for full detail and control."</p>
+                <Show when=move || !no_zones.get()>
+                    <p class="zones-page__sub">"Every zone at a glance, click one for full detail and control."</p>
+                </Show>
             </header>
 
             <crate::components::irrigation::quick_run::QuickRun snap/>
@@ -219,6 +234,9 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             // whose first visible number matches; a dash until the report
             // loads (unknown is never a fabricated zero).
             {move || {
+                if no_zones.get() {
+                    return ().into_any();
+                }
                 let s = snap.get();
                 let unknown = matches!(
                     zones_view(&s, has_irrigation),
@@ -227,6 +245,12 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 let count = |n: usize| if unknown { "-".to_string() } else { n.to_string() };
                 let total = s.zones.len();
                 let running = s.zones.iter().filter(|z| z.is_running_or_unconfirmed()).count();
+                // A controller that does not answer has not said that none runs.
+                let running = if running == 0 && !s.unanswering_controllers().is_empty() {
+                    "-".to_string()
+                } else {
+                    count(running)
+                };
                 // Due and Planned ride the shared skip-aware predicate
                 // (snapshot::zone_waters_next_run), the same one the hero
                 // and the cards use: a zone carrying a skip verdict with
@@ -255,17 +279,18 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 view! {
                     <div class="zones-kpis">
                         <StatTile label="Zones" value=count(total) icon="zones"/>
-                        <StatTile label="Running" value=count(running) icon="play" accent="var(--verdict-run)".to_string()/>
+                        <StatTile label="Running" value=running icon="play" accent="var(--verdict-run)".to_string()/>
                         <StatTile label="Due this morning" value=count(due) icon="droplet" accent="var(--accent)".to_string()/>
                         <StatTile label="Skipping" value=count(skipping) icon="ban" accent="var(--verdict-skip)".to_string()/>
                         <StatTile label="Planned" value=count(planned_min as usize) unit="min" icon="gauge" accent="var(--chart-water)".to_string()/>
                         <StatTile label="Suggestions" value=suggestions icon="zap" accent="var(--attention)".to_string()/>
                     </div>
                 }
+                .into_any()
             }}
 
             // Master-detail: cards left, slide-out detail right.
-            <div class="zones-shell">
+            <div class="zones-shell" class:zones-shell--empty=move || no_zones.get()>
                 <div class="zones-cards">
                     {move || {
                         let s = snap.get();
@@ -295,10 +320,7 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         // Per-card attention pills join the ONE page-level
                         // report (underscore-normalized), never a per-card
                         // fetch.
-                        let recs = tuning_report
-                            .get()
-                            .map(|r| tuning::recommended_slugs(&r))
-                            .unwrap_or_default();
+                        let recs = recommended.get();
                         // The allocator's per-zone row, joined by slug. It is the
                         // model that decides whether a zone waters, and its
                         // today_reason had no reader in the whole app.
@@ -320,14 +342,16 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             .into_any()
                     }}
                 </div>
-                <div
-                    class="zones-detail"
-                    node_ref=detail_pane
-                    tabindex="-1"
-                    aria-live="polite"
-                >
-                    <ZoneDetailView snap slug=detail_slug/>
-                </div>
+                <Show when=move || !no_zones.get()>
+                    <div
+                        class="zones-detail"
+                        node_ref=detail_pane
+                        tabindex="-1"
+                        aria-live="polite"
+                    >
+                        <ZoneDetailView snap slug=detail_slug/>
+                    </div>
+                </Show>
             </div>
             {override_confirmation}
             <crate::components::settings::zones::ZoneEditorHost/>

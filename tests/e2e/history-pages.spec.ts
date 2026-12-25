@@ -4,7 +4,8 @@ import { open } from "./fixtures/pages";
 
 // History draws its two logs 14 days at a time. The whole range is loaded, so
 // search, the month jump, a date link and Print must behave as if every day
-// were on the page. Runs on the demo data, the range All.
+// were on the page. Runs on the demo data, the range All. What the page has
+// before the older days are loaded is in first-rows.spec.ts.
 
 test.use({ serviceWorkers: "block", timezoneId: "America/New_York", locale: "en-US" });
 
@@ -18,16 +19,18 @@ const scrollY = (page: Page) => page.evaluate(() => Math.round(window.scrollY));
 type Run = Record<string, unknown> & { zone: string; start_epoch: number };
 type Log = { runs: Run[] };
 
-/** History, settled, and the range All as the page received it. */
+/** History with every day of the range loaded, and the range All as the page
+ *  asked for it: without the days that came inside the page. */
 async function history(page: Page, base: string, path = "/history", extra: Run[] = []): Promise<Log> {
   let log: Log | undefined;
-  await page.route("**/api/irrigation/history?days=0", async (route) => {
+  await page.route(/\/api\/irrigation\/history\?days=0(&|$)/, async (route) => {
     log = (await (await route.fetch()).json()) as Log;
     log.runs.push(...extra);
     await route.fulfill({ json: log });
   });
   await open(page, path, base);
   await expect(page.locator(".runlog-day, .daily-log__day").first()).toBeVisible();
+  await expect(page.locator(".log-end .btn--loading")).toHaveCount(0);
   return log ?? { runs: [] };
 }
 
@@ -324,6 +327,70 @@ for (const width of [1440, 390]) {
       await page.goBack();
       await expect(rows.filter({ hasText: date })).toBeInViewport();
       await expect.poll(async () => Math.abs((await scrollY(page)) - y)).toBeLessThan(2);
+    });
+
+    test("Back into a page that loads anew finds the day once the older ones are there", async ({ page, baseURL }) => {
+      let hold: Promise<void> | undefined, letGo = () => {};
+      await page.route(/\/api\/irrigation\/history\?days=0(&|$)/, async (route) => {
+        await hold;
+        await route.continue();
+      });
+      await open(page, "/history?view=daily", baseURL!);
+      const rows = page.locator(".daily-log__day");
+      await expect(page.locator(".log-end .btn--loading")).toHaveCount(0);
+      for (let i = 0; i < 3; i++) {
+        const { shown } = await showing(page);
+        await reachTheEnd(page);
+        await expect.poll(async () => (await showing(page)).shown).toBeGreaterThan(shown);
+      }
+      await page.waitForTimeout(500);
+      const { shown } = await showing(page);
+      const day = rows.nth(shown - 5);
+      const date = await day.locator("time").innerText();
+      await day.evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.waitForTimeout(300);
+      const y = await scrollY(page);
+
+      await page.getByRole("link", { name: "History retention", exact: true }).evaluate((e: HTMLElement) => e.click());
+      await expect(page).toHaveURL(/\/settings/);
+      // Past a page of its own document the way back is a load, not a turn of
+      // the program.
+      await page.goto("/about", { waitUntil: "domcontentloaded" });
+      hold = new Promise((resolve) => { letGo = resolve; });
+      await page.evaluate(() => history.go(-2));
+      await page.waitForURL(/\/history\?view=daily/, { waitUntil: "domcontentloaded" });
+      await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+      await expect(page.locator(".log-end .btn--loading")).toHaveCount(1);
+      await expect(rows).toHaveCount(PAGE);
+      letGo();
+      await expect(rows.filter({ hasText: date })).toBeInViewport();
+      await expect.poll(async () => Math.abs((await scrollY(page)) - y)).toBeLessThan(2);
+      expect((await showing(page)).shown).toBeGreaterThanOrEqual(shown);
+    });
+
+    test("Back before the program is up opens the page it goes to, and leaving asks for nothing", async ({ page, baseURL }) => {
+      const errors: string[] = [];
+      page.on("console", (message) => { if (message.type() === "error") errors.push(message.text().slice(0, 300)); });
+      await open(page, "/history?view=daily", baseURL!);
+      const asked: string[] = [];
+      page.on("request", (request) => { if (/\/irrigation\/(history|accuracy)/.test(request.url())) asked.push(request.url()); });
+      await page.getByRole("link", { name: "History retention", exact: true }).evaluate((e: HTMLElement) => e.click());
+      await expect(page).toHaveURL(/\/settings/);
+      await page.waitForTimeout(500);
+      expect(asked).toEqual([]);
+
+      let letGo = () => {};
+      const hold = new Promise<void>((resolve) => { letGo = resolve; });
+      await page.route(/\.wasm$/, async (route) => { await hold; await route.continue(); });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const loaded = page.waitForResponse((r) => r.request().resourceType() === "document" && r.url().includes("/history?view=daily"));
+      await page.evaluate(() => history.back());
+      await loaded;
+      letGo();
+      await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+      await expect(page.locator(".daily-log__day").first()).toBeVisible();
+      expect(await page.evaluate(() => document.cookie)).not.toContain("localsky_plain");
+      expect(errors).toEqual([]);
     });
 
     test("past the log nothing is added until the reader asks", async ({ page, baseURL }) => {

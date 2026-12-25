@@ -154,14 +154,17 @@ fn SourceFreshnessPill(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let rain_owner = move || {
         snap.with(|s| s.field_sources.get("rain_today_in").cloned())
             .filter(|l| !l.is_empty())
+            .map(|l| crate::config::kind_labels::friendly_source_name(&l))
     };
     // The forecast provider standing behind the rain reading when no live owner
     // is stamped yet (the calm cloud-only / warming-up posture): a non-empty
     // label here means rain still HAS a possible owner, so this is never a gap.
     let forecast_label = move || {
-        snap.with(|s| s.forecast.forecast_source_label.clone())
-            .trim()
-            .to_string()
+        snap.with(|s| {
+            crate::config::kind_labels::friendly_source_name(
+                s.forecast.forecast_source_label.trim(),
+            )
+        })
     };
     // The honest nature WORD for the live rain owner, off the snapshot's
     // `forecast.rain_nature` (Measured gauge / RadarQpe radar / Model forecast).

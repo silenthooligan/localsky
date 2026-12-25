@@ -122,6 +122,8 @@ pub struct ApiState {
     pub inventory: Option<sensors::InventoryState>,
     /// Tuning report generation; None without a history database.
     pub tuning: Option<Arc<crate::tuning::TuningHandles>>,
+    /// This start, which `/info` names.
+    pub started: health::Started,
 }
 
 pub fn router(st: ApiState) -> Router {
@@ -139,6 +141,7 @@ pub fn router(st: ApiState) -> Router {
         dispatch,
         inventory,
         tuning,
+        started,
     } = st;
     let tempest_routes = Router::new()
         .route("/snapshot", get(snapshot))
@@ -179,7 +182,7 @@ pub fn router(st: ApiState) -> Router {
             "/devices",
             devices::router(devices, history.clone(), Some(readings_cfg.clone())),
         )
-        .merge(info::router())
+        .merge(info::router(started))
         .merge(sources::router())
         .merge(manifest_router);
 

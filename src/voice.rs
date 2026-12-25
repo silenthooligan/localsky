@@ -56,14 +56,6 @@ pub const REMOVE_PROBE_BODY: &str = "LocalSky clears its zone binding and stops 
 /// would be true and useless: there is no server in this story.
 pub const SAVED_ON_THIS_DEVICE: &str = "Saved on this device";
 
-/// What a save says during setup, before anything is live.
-///
-/// The wizard writes a draft, not a configuration; a change made there
-/// is real but inert until the last step applies it, and saying "no
-/// restart needed" would imply it is already running.
-pub const SAVED_TO_DRAFT: &str =
-    "Saved to your setup draft. It takes effect when you finish setup.";
-
 /// The prefix a deferral reason carries when the plan is waiting on
 /// forecast rain, and the one it carries when the morning window was
 /// already full.
@@ -185,8 +177,8 @@ pub mod idle {
     pub const WEEK_OF_RAIN: &str = "Nothing to do all week. The sky is handling it.";
 
     /// No zones configured at all.
-    pub const NO_ZONES: &str = "No zones yet, so LocalSky is watching the weather \
-        with great enthusiasm and no sprinklers. Add a zone to give it something to do.";
+    pub const NO_ZONES: &str = "LocalSky is watching the weather with great enthusiasm \
+        and no sprinklers. Add your controller to give it something to do.";
 
     /// The yard is watered and the plan is simply waiting.
     pub const NO_WATER_PLANNED: &str = "No watering planned for tomorrow";
@@ -254,7 +246,7 @@ mod tests {
     #[test]
     fn playful_copy_still_tells_the_operator_what_to_do() {
         assert!(next_run::NO_LOCATION.contains("Settings"));
-        assert!(idle::NO_ZONES.contains("Add a zone"));
+        assert!(idle::NO_ZONES.contains("Add your controller"));
         assert!(next_run::NO_SUNRISE.contains("Manual schedules"));
         assert!(next_run::NO_SUNRISE.contains("daylight or darkness"));
     }

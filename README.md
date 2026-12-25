@@ -19,6 +19,9 @@ Run it on your own server, NAS, Raspberry Pi, or Home Assistant OS. Use your exi
 
 **New in 1.2**
 
+- Setup takes a few minutes, with a short way for weather only, and ends on a running dashboard. **Scan my network** finds your devices from inside Docker too.
+- LocalSky says when a sprinkler controller or every weather source has gone silent, since when, and what that means for watering.
+- On a wide screen, what belongs together stands together, on every page.
 - Pages open with their readings in them, also on a slow phone. The app is about half the download.
 - A calmer interface. Every settings page has the same frame, nothing hides in closed sections, and a deleted rule comes back with **Undo**.
 - **Send test notification** for this device, ntfy and Slack, with the result right below the button.
@@ -87,7 +90,7 @@ docker run -d \
   ghcr.io/silenthooligan/localsky:latest
 ```
 
-Open **http://localhost:8090** and complete setup. Your configuration and history live in the persistent volume. For Tempest broadcasts and LAN discovery, follow the [networking instructions](https://localsky.io/docs/getting-started#networking-for-local-devices).
+Open **http://localhost:8090** and complete setup. Your configuration and history live in the persistent volume. For a Tempest hub, which only broadcasts, follow the [networking instructions](https://localsky.io/docs/getting-started#networking-for-local-devices).
 
 Review zone bindings, application rates, and run limits before enabling automatic watering.
 

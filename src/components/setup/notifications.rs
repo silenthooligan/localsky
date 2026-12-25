@@ -8,7 +8,7 @@
 use leptos::prelude::*;
 
 use crate::components::settings::notification_test::same_address;
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::{use_setup, SetupFooter};
 use crate::components::ui::{FormField, HelpHint, Panel, Toggle};
 
 /// Reconstruct the single ntfy topic URL the wizard collects from the
@@ -41,6 +41,7 @@ fn split_ntfy_url(url: &str) -> Option<(String, String)> {
 
 #[component]
 pub fn NotificationsStep() -> impl IntoView {
+    let weather_only = use_setup().weather_only;
     let push_enabled = RwSignal::new(false);
     let mqtt_enabled = RwSignal::new(false);
     let mqtt_host = RwSignal::new(String::new());
@@ -213,26 +214,26 @@ pub fn NotificationsStep() -> impl IntoView {
         <div class="setup-step">
             <h2 class="setup-step__title">"Notifications "<span class="setup-step__optional">"optional"</span><HelpHint topic="notifications"/></h2>
             <p class="setup-step__body">
-                "Where should LocalSky send zone-start, zone-stop, daily "
-                "verdict, and anomaly events? Every channel is independent; "
-                "you can enable any combination, or none. Web Push lives on "
-                "the device (subscribe per browser); the other channels are "
-                "deployment-wide."
+                {move || if weather_only.get() {
+                    "LocalSky can send you the day ahead, and tell you when something needs a look."
+                } else {
+                    "LocalSky can send you the day ahead, and tell you when it waters or something needs a look."
+                }}
             </p>
 
-            <Panel title="Web Push (per device)".to_string()>
+            <Panel title="Your phone or computer".to_string()>
                 <Toggle
                     checked=push_enabled
-                    label="Enable browser push notifications".to_string()
-                    helptext="Requires a VAPID keypair on the server. Subscribe per device after the dashboard mounts.".to_string()
+                    label="Push notifications".to_string()
+                    helptext="After setup, turn them on once in each browser, in Settings, Notifications.".to_string()
                 />
             </Panel>
 
-            <Panel title="MQTT (Home Assistant discovery)".to_string()>
+            <Panel title="Home Assistant over MQTT".to_string()>
                 <Toggle
                     checked=mqtt_enabled
                     label="Publish sensors to MQTT".to_string()
-                    helptext="Creates sensor.localsky_* entities in HA automatically (no manual YAML).".to_string()
+                    helptext="Home Assistant then finds LocalSky's sensors by itself.".to_string()
                 />
                 <Show when=move || mqtt_enabled.get()>
                     <FormField
@@ -258,10 +259,10 @@ pub fn NotificationsStep() -> impl IntoView {
                 </Show>
             </Panel>
 
-            <Panel title="ntfy (free, self-hostable)".to_string()>
+            <Panel title="ntfy".to_string()>
                 <FormField
                     label="ntfy topic URL".to_string()
-                    helptext="e.g. https://ntfy.sh/your-private-topic. Leave blank to disable.".to_string()
+                    helptext="For example https://ntfy.sh/your-private-topic. Leave it empty if you do not use ntfy.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <input
@@ -284,7 +285,7 @@ pub fn NotificationsStep() -> impl IntoView {
             <Panel title="Slack".to_string()>
                 <FormField
                     label="Incoming webhook URL".to_string()
-                    helptext="Slack incoming webhook target. Leave blank to disable.".to_string()
+                    helptext="Leave it empty if you do not use Slack.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <input
@@ -297,10 +298,7 @@ pub fn NotificationsStep() -> impl IntoView {
                 </FormField>
             </Panel>
 
-            <SetupFooter
-                prev=prev_step_href("notifications")
-                next=next_step_href("notifications")
-            />
+            <SetupFooter step="notifications"/>
         </div>
     }
 }

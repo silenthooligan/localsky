@@ -286,10 +286,30 @@ pub fn source_ownership_facts(
     }
 }
 
+/// When LocalSky last started. A restart keeps the process id, so this moment
+/// is what tells one start from the next.
+#[derive(Clone, Copy, Debug)]
+pub struct Started {
+    at: Instant,
+    pub epoch_ms: i64,
+}
+
+impl Started {
+    pub fn now() -> Self {
+        Self {
+            at: Instant::now(),
+            epoch_ms: chrono::Utc::now().timestamp_millis(),
+        }
+    }
+
+    fn uptime_s(&self) -> u64 {
+        self.at.elapsed().as_secs()
+    }
+}
+
 #[derive(Clone)]
 pub struct HealthState {
-    /// When the process came up, for the uptime figure.
-    pub started_at: Instant,
+    pub started: Started,
     pub config_store: Option<Arc<FileConfigStore>>,
     /// When set, /api/health enumerates sources from the loaded config
     /// and reports per-source freshness (seconds since last observation).
@@ -520,7 +540,7 @@ pub async fn health(
 /// The health answer itself, shared by the handler and the diagnostics
 /// bundle. `full_detail` false trims topology for an anonymous caller.
 pub async fn health_report(state: HealthState, full_detail: bool) -> HealthResponse {
-    let uptime_s = state.started_at.elapsed().as_secs();
+    let uptime_s = state.started.uptime_s();
     let mut config_present = false;
     let mut location_configured = false;
     let mut schema_version = None;
@@ -531,14 +551,6 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
     // any fault of theirs (a located source on an install with no location
     // yet): listed for visibility but excluded from the degradation check.
     let mut not_polled_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Config-entry id -> friendly display name, built from the loaded config so
-    // the conditions-provenance build below can turn the raw provenance label
-    // ("open_meteo") into a person-facing name ("Open-Meteo") at THIS
-    // presentation boundary, while the merge keeps using the raw id internally.
-    // The provenance source is either a config-entry id or the TEMPEST_LABEL;
-    // ids that aren't in this map (Tempest, an unknown label) pass through as-is.
-    let mut source_friendly: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
 
     if let Some(store) = &state.config_store {
         if store.is_initialized() {
@@ -572,11 +584,7 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
                     // `field_sources` (canonical field name -> the DISPLAY LABEL
                     // of the source currently driving it). The honest-status
                     // taxonomy reads ownership off THIS, the same surface the
-                    // CloudRow UI reads, so the two are congruent. Values are the
-                    // friendly source label ("NWS", "Open-Meteo", "Tempest"), so a
-                    // source is matched to its ownership by the SAME
-                    // `friendly_source_name(kind)` label this loop already builds
-                    // into `source_friendly`.
+                    // CloudRow UI reads, so the two are congruent.
                     let field_sources: std::collections::BTreeMap<String, String> = state
                         .irrigation_store
                         .as_ref()
@@ -643,16 +651,6 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
                     // field it could provide; otherwise it is `watching`.
                     let source_priorities = crate::runtime::source_priority_map(&cfg);
                     for entry in &cfg.sources {
-                        // Record this entry's friendly display name, keyed by its
-                        // id, for the conditions provenance build below. The
-                        // resolver maps the kind tag to a brand/pretty name; the
-                        // raw id stays the merge key everywhere else.
-                        source_friendly.insert(
-                            entry.id.clone(),
-                            crate::config::kind_labels::friendly_source_name(source_kind_label(
-                                &entry.source,
-                            )),
-                        );
                         let last_seen_epoch = {
                             let bus = state
                                 .source_last_seen
@@ -924,14 +922,9 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
         .map(|s| {
             s.conditions_provenance()
                 .into_iter()
-                .map(|(field, source)| {
-                    // Friendly-name the provenance label at this presentation
-                    // boundary: a config-entry id ("open_meteo") becomes its
-                    // brand name ("Open-Meteo"); the TEMPEST_LABEL and any
-                    // unmapped label pass through unchanged. The merge keeps the
-                    // raw id internally; only this rendered string is humanized.
-                    let source = source_friendly.get(&source).cloned().unwrap_or(source);
-                    ConditionsProvenance { field, source }
+                .map(|(field, source)| ConditionsProvenance {
+                    field,
+                    source: crate::config::kind_labels::friendly_source_name(&source),
                 })
                 .collect()
         })
@@ -1483,7 +1476,7 @@ mod strict_tests {
         )
         .unwrap();
         let state = HealthState {
-            started_at: Instant::now(),
+            started: Started::now(),
             config_store: Some(Arc::new(FileConfigStore::new(&path))),
             sensor_history: None,
             tempest_store: None,

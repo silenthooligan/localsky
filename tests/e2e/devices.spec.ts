@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, Page } from "@playwright/test";
-import { live } from "./fixtures/live";
+import { live, startEmpty } from "./fixtures/live";
 
 // Settings, Devices: three views chosen with one control. The demo's own
 // answers are used where they can be, with two gauges added whose rain total
@@ -27,6 +27,7 @@ async function fixture(page: Page, more: any[] = [], controller: object = {}) {
   const writes: any[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await startEmpty(page);
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1/", "/api/");
@@ -217,7 +218,7 @@ for (const width of [1440, 390]) {
       // The closed sheet is still in the page, without the key.
       await expect(page.locator(".cloud-key input")).toHaveValue("");
       // A free one is one switch.
-      await provider(page, "MRMS").getByRole("switch").click();
+      await provider(page, "NOAA radar rain").getByRole("switch").click();
       await expect.poll(() => f.writes.length).toBe(2);
       expect(f.writes[1].sources.find((s: any) => s.kind === "noaa_mrms").enabled).toBe(true);
       // The form says why its button is off.
@@ -231,14 +232,16 @@ for (const width of [1440, 390]) {
     test("links that name the reading order or the rain services open that view", async ({ page }) => {
       test.setTimeout(60_000);
       const f = await fixture(page);
-      // A wind reading with its source, which the Wind panel's link sits beside.
+      // A wind reading with its source, which the Wind panel's link sits beside,
+      // and the demo's weather, which the temperature's link names.
       await page.route(/\/api\/(v1\/)?(irrigation\/snapshot|live\/stream)$/, async (route) => {
         const url = new URL("/api/irrigation/snapshot", route.request().url()).href;
-        const snap = await (await route.fetch({ url, headers: { accept: "application/json" } })).json();
+        const json = async (from: string) => (await route.fetch({ url: from, headers: { accept: "application/json" } })).json();
+        const snap = await json(url);
         snap.current_weather = { ...snap.current_weather, wind_mph: { value: 4.6, source_id: "nws",
           observed_epoch: snap.last_refresh_epoch, max_age_s: 2100, measured: true, selection_reason: "Preferred source" } };
         return route.request().url().endsWith("stream")
-          ? route.fulfill(live({ irrigation: snap }))
+          ? route.fulfill(live({ irrigation: snap, weather: await json(url.replace("/irrigation/snapshot", "/snapshot")) }))
           : route.fulfill({ json: snap });
       });
       const wind = page.locator("details.wind-evidence");

@@ -1,18 +1,39 @@
-// Sensor history time-series store. One row per (epoch, source_id, key)
-// triple via the composite PK in M0004. Idempotent inserts via INSERT
-// OR IGNORE. Used by the daily ET0 integrator + the merge layer's
-// last-seen tracker + dashboard sparkline ranges.
+// Sensor readings: one value per source, key and second, written once.
+// INSERT OR IGNORE makes a repeat harmless. The bus recorder writes them;
+// the rain rebuild at a start, soil checks, tuning, /api/health and the
+// Sensors pages read them.
 //
-// Retention: ingest is unbounded (chatty Ecowitt consoles post every
-// 16s), so writes piggyback an at-most-hourly prune of rows older than
-// retention_days ([persistence].retention_days, default 90; 0 keeps
-// everything). The DELETE's `epoch < ?` predicate walks the composite
-// PK's leading column, so no extra index is needed.
+// `sensor_series` holds each (source, key) once and `sensor_readings` the
+// values, in one tree ordered by series and time. Up to release 1.2.3 they were
+// in `sensor_history`, with both names in every row and in three indexes, at
+// ten times the size. `move_old_readings` moves those rows in the background,
+// oldest first, each batch in one transaction. One rule holds before, during
+// and after the move:
+//
+//   Between the oldest and the newest reading left in `sensor_history`,
+//   `sensor_readings` has none.
+//
+// So what is left in the old table says how far the move has come, and no mark
+// has to be kept in step with it. A new reading inside that stretch of time goes
+// to the old table, where a repeat meets the first copy, and any other to the
+// new one (`insert_many`). Every read asks both tables in one statement
+// (`both`), so it sees one state of the move, and an empty table costs it one
+// look.
+//
+// Oldest first, because readings added in the order of time fill their pages;
+// newest first left them half empty, at twice the size. The old table stays,
+// empty: a backup is checked against the schema of its migrations, and release
+// 1.2.3 can still open the file.
+//
+// Retention: chatty Ecowitt consoles post every 16 s, so a write also starts,
+// at most once an hour, a prune of readings older than retention_days
+// ([persistence].retention_days, default 90; 0 keeps everything).
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, Params, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Mutex;
@@ -20,18 +41,191 @@ use tokio::sync::Mutex;
 /// Floor between piggybacked prune passes.
 const PRUNE_INTERVAL_S: i64 = 3600;
 
+/// How long a batch of the move aims to hold the database's write lock. The
+/// number of readings in a batch follows from it, so a slow card moves fewer
+/// at a time and holds the lock no longer than a fast disk.
+const BATCH_HOLD: Duration = Duration::from_millis(15);
+/// Fewest and most readings in a batch.
+const BATCH_ROWS: (usize, usize) = (100, 20_000);
+/// The move rests this many times as long as it worked.
+const BATCH_REST: u32 = 4;
+/// Pages of the write-ahead log that may wait for the database file. A backup
+/// keeps them waiting while it reads, and the move waits with them.
+const LOG_BACKLOG_PAGES: i64 = 2_000;
+
+/// What each read asks for: the condition, then the order. The columns are
+/// `epoch`, `source_id`, `key` and `value` in both tables.
+type Read = (&'static str, &'static str);
+const BY_KEY: Read = (
+    "key = ?1 AND epoch >= ?2 AND epoch < ?3",
+    "ORDER BY epoch DESC, source_id LIMIT ?4",
+);
+const BY_CHANNEL: Read = (
+    "source_id = ?1 AND key = ?2 AND epoch >= ?3 AND epoch < ?4",
+    "ORDER BY epoch LIMIT ?5",
+);
+const NEWEST: Read = ("source_id = ?1 AND key = ?2", "ORDER BY epoch DESC LIMIT 1");
+const NEWEST_ABOVE: Read = (
+    "source_id = ?1 AND key = ?2 AND value > ?3",
+    "ORDER BY epoch DESC LIMIT 1",
+);
+const IN_RANGE: Read = (
+    "key = ?1 AND epoch >= ?2 AND epoch < ?3 AND value >= 0 AND value <= ?4",
+    "",
+);
+
+/// The stretch of time the old table still answers for, or nothing. Two
+/// subqueries, because MIN and MAX in one SELECT read the whole table.
+const LEFT_TO_MOVE: &str = "SELECT (SELECT MIN(epoch) FROM sensor_history),
+                                   (SELECT MAX(epoch) FROM sensor_history)";
+/// The last second of a batch.
+const BATCH_END: &str = "SELECT COALESCE(
+    (SELECT epoch FROM sensor_history ORDER BY epoch LIMIT 1 OFFSET ?1),
+    (SELECT MAX(epoch) FROM sensor_history))";
+/// The migration listed the names. This adds one that release 1.2.3 stored
+/// after someone went back to it for a while. No DISTINCT: SQLite then reads a
+/// whole index for it.
+const BATCH_NAMES: &str = "INSERT OR IGNORE INTO sensor_series(source_id, key)
+    SELECT source_id, key FROM sensor_history WHERE epoch <= ?1";
+const BATCH_COPY: &str = "INSERT OR IGNORE INTO sensor_readings(series_id, epoch, value)
+    SELECT s.id, h.epoch, h.value FROM sensor_history h
+      CROSS JOIN sensor_series s ON s.source_id = h.source_id AND s.key = h.key
+     WHERE h.epoch <= ?1 ORDER BY s.id, h.epoch";
+const BATCH_DELETE: &str = "DELETE FROM sensor_history WHERE epoch <= ?1";
+
+const PRUNE_OLD: &str = "DELETE FROM sensor_history WHERE epoch < ?1";
+/// By series, so that each delete starts at the oldest reading of its series.
+const PRUNE_NEW: &str = "DELETE FROM sensor_readings
+    WHERE series_id IN (SELECT id FROM sensor_series) AND epoch < ?1";
+
+/// The statement of one read, over both tables. CROSS JOIN keeps SQLite on the
+/// path from the few names to the primary key of the readings.
+fn both((condition, order): Read) -> String {
+    format!(
+        "SELECT epoch, source_id, key, value
+           FROM sensor_series CROSS JOIN sensor_readings ON series_id = id
+          WHERE {condition}
+         UNION ALL
+         SELECT epoch, source_id, key, value FROM sensor_history WHERE {condition}
+         {order}"
+    )
+}
+
+/// Per source: the sum of the readings `IN_RANGE` picks, and the newest.
+fn totals() -> String {
+    format!(
+        "SELECT source_id, SUM(value), MAX(epoch) FROM ({}) GROUP BY source_id ORDER BY source_id",
+        both(IN_RANGE)
+    )
+}
+
+fn reading(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reading> {
+    Ok(Reading {
+        epoch: row.get(0)?,
+        source_id: row.get(1)?,
+        key: row.get(2)?,
+        value: row.get(3)?,
+    })
+}
+
+/// The newest reading of every channel whose names meet `condition`, by source
+/// and key. `sensor_series` lists the channels of both tables.
+fn newest_per_channel(
+    conn: &Connection,
+    condition: &str,
+    params: impl Params,
+) -> rusqlite::Result<Vec<Reading>> {
+    let channels = conn
+        .prepare_cached(&format!(
+            "SELECT source_id, key FROM sensor_series WHERE {condition} ORDER BY source_id, key"
+        ))?
+        .query_map(params, |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    let mut newest = conn.prepare_cached(&both(NEWEST))?;
+    let mut out = Vec::with_capacity(channels.len());
+    for (source_id, key) in channels {
+        out.extend(
+            newest
+                .query_row(params![source_id, key], reading)
+                .optional()?,
+        );
+    }
+    Ok(out)
+}
+
+/// Move the oldest readings left in `sensor_history`, about `rows` of them and
+/// always whole seconds, so that the rule at the top of this file holds after
+/// it. One transaction: a stop in the middle leaves both tables as they were.
+/// Returns how many moved, 0 once the old table is empty, and how long the
+/// write lock was held.
+fn move_batch(conn: &mut Connection, rows: usize) -> rusqlite::Result<(usize, Duration)> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let locked = Instant::now();
+    let last: Option<i64> = tx
+        .prepare_cached(BATCH_END)?
+        .query_row([rows.saturating_sub(1) as i64], |r| r.get(0))?;
+    let Some(last) = last else {
+        return Ok((0, locked.elapsed()));
+    };
+    tx.prepare_cached(BATCH_NAMES)?.execute([last])?;
+    tx.prepare_cached(BATCH_COPY)?.execute([last])?;
+    let moved = tx.prepare_cached(BATCH_DELETE)?.execute([last])?;
+    tx.commit()?;
+    Ok((moved, locked.elapsed()))
+}
+
+/// The next batch's size, from how long the last one held the lock.
+fn next_batch(rows: usize, held: Duration) -> usize {
+    let next = if held > BATCH_HOLD {
+        rows / 2
+    } else if held < BATCH_HOLD / 2 {
+        rows * 2
+    } else {
+        rows
+    };
+    next.clamp(BATCH_ROWS.0, BATCH_ROWS.1)
+}
+
+/// Write the log into the database file, so that no other write has to do it
+/// for the move. Nobody waits for this. Returns the pages still in the log
+/// because somebody is reading an older state.
+fn flush_log(conn: &mut Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+        Ok(r.get::<_, i64>(1)? - r.get::<_, i64>(2)?)
+    })
+}
+
+/// Megabytes of the database file: in use, and in all.
+fn megabytes(conn: &mut Connection) -> rusqlite::Result<(i64, i64)> {
+    let read = |pragma: &str| conn.query_row(pragma, [], |r| r.get::<_, i64>(0));
+    let (pages, free, size) = (
+        read("PRAGMA page_count")?,
+        read("PRAGMA freelist_count")?,
+        read("PRAGMA page_size")?,
+    );
+    Ok(((pages - free) * size / 1_000_000, pages * size / 1_000_000))
+}
+
 #[derive(Debug, Error)]
 pub enum SensorHistoryError {
     #[error("sqlite: {0}")]
     Sqlite(#[source] Box<crate::failure::Failure>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
     pub epoch: i64,
     pub source_id: String,
     pub key: String,
     pub value: f64,
+}
+
+/// What the readings of one key add up to for one source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceTotal {
+    pub source_id: String,
+    pub sum: f64,
+    pub newest_epoch: i64,
 }
 
 #[derive(Clone)]
@@ -76,94 +270,123 @@ impl SensorHistoryStore {
         self
     }
 
-    pub async fn insert(&self, r: Reading) -> Result<(), SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
-            let conn = c.blocking_lock();
-            conn.execute(
-                "INSERT OR IGNORE INTO sensor_history(epoch, source_id, key, value)
-                 VALUES (?, ?, ?, ?)",
-                params![r.epoch, r.source_id, r.key, r.value],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.insert",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.insert",
-            )))
-        })?;
-        self.maybe_prune().await;
+    /// Run database work off the async threads, with the connection locked.
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T, SensorHistoryError> {
+        let conn = self.conn.clone();
+        let failed = |e: &(dyn std::error::Error + 'static)| {
+            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(e, operation)))
+        };
+        tokio::task::spawn_blocking(move || work(&mut conn.blocking_lock()))
+            .await
+            .map_err(|e| failed(&e))?
+            .map_err(|e| failed(&e))
+    }
+
+    /// Move what an earlier release stored in `sensor_history` to the smaller
+    /// tables, and return when that table is empty. It works for a moment and
+    /// rests four times as long, so give it a connection of its own: then a
+    /// read never waits for it, and a write waits for one batch at most. Stop
+    /// it anywhere and call it again.
+    pub async fn move_old_readings(&self) -> Result<(), SensorHistoryError> {
+        const OPERATION: &str = "sensor_history.move_old_readings";
+        let (before_mb, _) = self.run(OPERATION, megabytes).await?;
+        let mut rows = BATCH_ROWS.0;
+        let mut moved = 0;
+        loop {
+            let started = Instant::now();
+            let (batch, held) = self
+                .run(OPERATION, move |conn| move_batch(conn, rows))
+                .await?;
+            if batch == 0 {
+                break;
+            }
+            if moved == 0 {
+                tracing::info!(
+                    "moving stored sensor readings to a smaller table in the background; \
+                     watering and pages do not wait for it"
+                );
+            }
+            moved += batch;
+            rows = next_batch(rows, held);
+            let mut backlog = self.run(OPERATION, flush_log).await?;
+            let worked = started.elapsed();
+            while backlog > LOG_BACKLOG_PAGES {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                backlog = self.run(OPERATION, flush_log).await?;
+            }
+            tokio::time::sleep(worked * BATCH_REST).await;
+        }
+        if moved > 0 {
+            let (after_mb, file_mb) = self.run(OPERATION, megabytes).await?;
+            tracing::info!(
+                readings = moved,
+                before_mb,
+                after_mb,
+                file_mb,
+                "stored sensor readings moved to the smaller table"
+            );
+        }
         Ok(())
+    }
+
+    pub async fn insert(&self, r: Reading) -> Result<(), SensorHistoryError> {
+        self.insert_many(vec![r]).await.map(|_| ())
     }
 
     /// Batch insert. INSERT OR IGNORE on each row; one transaction.
     pub async fn insert_many(&self, rs: Vec<Reading>) -> Result<usize, SensorHistoryError> {
-        let c = self.conn.clone();
-        let inserted = tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
-            let mut conn = c.blocking_lock();
-            let mut inserted = 0usize;
-            let tx = conn.transaction()?;
-            {
-                let mut stmt = tx.prepare(
-                    "INSERT OR IGNORE INTO sensor_history(epoch, source_id, key, value)
-                     VALUES (?, ?, ?, ?)",
-                )?;
-                for r in rs {
-                    let n = stmt.execute(params![r.epoch, r.source_id, r.key, r.value])?;
-                    inserted += n;
+        let inserted = self
+            .run("sensor_history.insert_many", move |conn| {
+                // The write lock first: the move works on another connection,
+                // and must not commit between the look at what is left and the write.
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let mut inserted = 0usize;
+                {
+                    let (from, to): (Option<i64>, Option<i64>) =
+                        tx.prepare_cached(LEFT_TO_MOVE)?
+                            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    let left = from.zip(to).map(|(from, to)| from..=to);
+                    let mut name = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO sensor_series(source_id, key) VALUES (?1, ?2)",
+                    )?;
+                    let mut new = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO sensor_readings(series_id, epoch, value)
+                         SELECT id, ?3, ?4 FROM sensor_series WHERE source_id = ?1 AND key = ?2",
+                    )?;
+                    let mut old = tx.prepare_cached(
+                        "INSERT OR IGNORE INTO sensor_history(source_id, key, epoch, value)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )?;
+                    for r in rs {
+                        name.execute(params![r.source_id, r.key])?;
+                        let table = if left.as_ref().is_some_and(|l| l.contains(&r.epoch)) {
+                            &mut old
+                        } else {
+                            &mut new
+                        };
+                        inserted += table.execute(params![r.source_id, r.key, r.epoch, r.value])?;
+                    }
                 }
-            }
-            tx.commit()?;
-            Ok(inserted)
-        })
-        .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.insert_many",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.insert_many",
-            )))
-        })?;
+                tx.commit()?;
+                Ok(inserted)
+            })
+            .await?;
         self.maybe_prune().await;
         Ok(inserted)
     }
 
     /// Delete every reading older than the cutoff. Returns rows removed.
     pub async fn prune_older_than(&self, cutoff_epoch: i64) -> Result<usize, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
-            let conn = c.blocking_lock();
-            conn.execute(
-                "DELETE FROM sensor_history WHERE epoch < ?",
-                params![cutoff_epoch],
-            )
+        self.run("sensor_history.prune_older_than", move |conn| {
+            let old = conn.execute(PRUNE_OLD, [cutoff_epoch])?;
+            let new = conn.execute(PRUNE_NEW, [cutoff_epoch])?;
+            Ok(old + new)
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.prune_older_than",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.prune_older_than",
-            )))
-        })
     }
 
     /// Retention pruning, piggybacked on writes: at most one pass per
@@ -205,39 +428,12 @@ impl SensorHistoryStore {
         to_epoch: i64,
         limit: usize,
     ) -> Result<Vec<Reading>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Reading>> {
-            let conn = c.blocking_lock();
-            let mut stmt = conn.prepare(
-                "SELECT epoch, source_id, key, value FROM sensor_history
-                 WHERE key = ? AND epoch >= ? AND epoch < ?
-                 ORDER BY epoch DESC LIMIT ?",
-            )?;
-            let rows = stmt
-                .query_map(params![key, from_epoch, to_epoch, limit as i64], |r| {
-                    Ok(Reading {
-                        epoch: r.get(0)?,
-                        source_id: r.get(1)?,
-                        key: r.get(2)?,
-                        value: r.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
+        self.run("sensor_history.series", move |conn| {
+            conn.prepare_cached(&both(BY_KEY))?
+                .query_map(params![key, from_epoch, to_epoch, limit as i64], reading)?
+                .collect()
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.series",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.series",
-            )))
-        })
     }
 
     /// SOURCE-SCOPED windowed series for one channel, ascending by epoch.
@@ -245,7 +441,6 @@ impl SensorHistoryStore {
     /// channel id (two Ecowitt units both posting `soilmoisture1`); a
     /// `source:<id>:<key>` zone binding needs exactly this read (the
     /// store plumbing the TODO(G1 flatline) note in refresher.rs defers).
-    /// Walks the M0013 covering index idx_sh_source_key_epoch.
     pub async fn series_for_channel(
         &self,
         source_id: String,
@@ -254,42 +449,15 @@ impl SensorHistoryStore {
         to_epoch: i64,
         limit: usize,
     ) -> Result<Vec<Reading>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Reading>> {
-            let conn = c.blocking_lock();
-            let mut stmt = conn.prepare(
-                "SELECT epoch, source_id, key, value FROM sensor_history
-                 WHERE source_id = ? AND key = ? AND epoch >= ? AND epoch < ?
-                 ORDER BY epoch ASC LIMIT ?",
-            )?;
-            let rows = stmt
+        self.run("sensor_history.series_for_channel", move |conn| {
+            conn.prepare_cached(&both(BY_CHANNEL))?
                 .query_map(
                     params![source_id, key, from_epoch, to_epoch, limit as i64],
-                    |r| {
-                        Ok(Reading {
-                            epoch: r.get(0)?,
-                            source_id: r.get(1)?,
-                            key: r.get(2)?,
-                            value: r.get(3)?,
-                        })
-                    },
+                    reading,
                 )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
+                .collect()
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.series_for_channel",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.series_for_channel",
-            )))
-        })
     }
 
     /// Most-recent observation epoch per source_id. Used by /api/health
@@ -300,40 +468,17 @@ impl SensorHistoryStore {
         &self,
         source_ids: Vec<String>,
     ) -> Result<std::collections::HashMap<String, i64>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(
-            move || -> rusqlite::Result<std::collections::HashMap<String, i64>> {
-                let conn = c.blocking_lock();
-                let mut out = std::collections::HashMap::new();
-                // One prepared statement; iterate ids. Cheap on a few-source
-                // setup; SQLite's per-statement overhead is tiny.
-                let mut stmt =
-                    conn.prepare("SELECT MAX(epoch) FROM sensor_history WHERE source_id = ?")?;
-                for id in source_ids {
-                    let row: Option<i64> = stmt
-                        .query_row(rusqlite::params![&id], |r| r.get(0))
-                        .ok()
-                        .flatten();
-                    if let Some(epoch) = row {
-                        out.insert(id, epoch);
-                    }
+        self.run("sensor_history.last_seen_per_source", move |conn| {
+            let mut out = std::collections::HashMap::new();
+            for id in source_ids {
+                let newest = newest_per_channel(conn, "source_id = ?1", [&id])?;
+                if let Some(epoch) = newest.iter().map(|r| r.epoch).max() {
+                    out.insert(id, epoch);
                 }
-                Ok(out)
-            },
-        )
-        .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.last_seen_per_source",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.last_seen_per_source",
-            )))
+            }
+            Ok(out)
         })
+        .await
     }
 
     /// The last value for a key from a specific source. Used by the
@@ -344,41 +489,12 @@ impl SensorHistoryStore {
         source_id: String,
         key: String,
     ) -> Result<Option<Reading>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<Option<Reading>> {
-            let conn = c.blocking_lock();
-            let mut stmt = conn.prepare(
-                "SELECT epoch, source_id, key, value FROM sensor_history
-                 WHERE source_id = ? AND key = ?
-                 ORDER BY epoch DESC LIMIT 1",
-            )?;
-            let mut rows = stmt.query_map(params![source_id, key], |r| {
-                Ok(Reading {
-                    epoch: r.get(0)?,
-                    source_id: r.get(1)?,
-                    key: r.get(2)?,
-                    value: r.get(3)?,
-                })
-            })?;
-            match rows.next() {
-                Some(Ok(r)) => Ok(Some(r)),
-                Some(Err(e)) => Err(e),
-                None => Ok(None),
-            }
+        self.run("sensor_history.last_value", move |conn| {
+            conn.prepare_cached(&both(NEWEST))?
+                .query_row(params![source_id, key], reading)
+                .optional()
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.last_value",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.last_value",
-            )))
-        })
     }
 
     /// The most recent reading for a channel with value strictly above
@@ -392,41 +508,35 @@ impl SensorHistoryStore {
         key: String,
         threshold: f64,
     ) -> Result<Option<Reading>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<Option<Reading>> {
-            let conn = c.blocking_lock();
-            let mut stmt = conn.prepare(
-                "SELECT epoch, source_id, key, value FROM sensor_history
-                 WHERE source_id = ? AND key = ? AND value > ?
-                 ORDER BY epoch DESC LIMIT 1",
-            )?;
-            let mut rows = stmt.query_map(params![source_id, key, threshold], |r| {
-                Ok(Reading {
-                    epoch: r.get(0)?,
-                    source_id: r.get(1)?,
-                    key: r.get(2)?,
-                    value: r.get(3)?,
-                })
-            })?;
-            match rows.next() {
-                Some(Ok(r)) => Ok(Some(r)),
-                Some(Err(e)) => Err(e),
-                None => Ok(None),
-            }
+        self.run("sensor_history.last_value_above", move |conn| {
+            conn.prepare_cached(&both(NEWEST_ABOVE))?
+                .query_row(params![source_id, key, threshold], reading)
+                .optional()
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.last_value_above",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.last_value_above",
-            )))
+    }
+
+    /// Per source, the sum of a key's readings in [from, to) and the time of
+    /// the newest of them, by source. A negative or infinite value is no
+    /// amount and is left out. Rebuilds the day's rain at a start.
+    pub async fn totals_per_source(
+        &self,
+        key: String,
+        from_epoch: i64,
+        to_epoch: i64,
+    ) -> Result<Vec<SourceTotal>, SensorHistoryError> {
+        self.run("sensor_history.totals_per_source", move |conn| {
+            conn.prepare_cached(&totals())?
+                .query_map(params![key, from_epoch, to_epoch, f64::MAX], |r| {
+                    Ok(SourceTotal {
+                        source_id: r.get(0)?,
+                        sum: r.get(1)?,
+                        newest_epoch: r.get(2)?,
+                    })
+                })?
+                .collect()
         })
+        .await
     }
 
     /// Latest reading for every (source_id, key) whose key looks like a
@@ -435,62 +545,14 @@ impl SensorHistoryStore {
     /// user can assign any local channel to a zone. Ordered by source then
     /// key.
     pub async fn soil_channels(&self) -> Result<Vec<Reading>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Reading>> {
-            let conn = c.blocking_lock();
-            // Step from channel to channel through idx_sh_source_key_epoch
-            // (M0013) and read each one's newest row. A GROUP BY walks every
-            // retained reading of every source instead: 118 ms against 0.3 ms
-            // on 480,000 rows, with the shared connection held. The CROSS JOIN
-            // is what keeps SQLite in this order.
-            let mut stmt = conn.prepare(
-                "WITH RECURSIVE
-                 source(id) AS (
-                   SELECT MIN(source_id) FROM sensor_history
-                   UNION ALL
-                   SELECT (SELECT MIN(source_id) FROM sensor_history
-                           WHERE source_id > source.id)
-                   FROM source WHERE source.id IS NOT NULL),
-                 channel(source_id, key) AS (
-                   SELECT id, (SELECT MIN(key) FROM sensor_history WHERE source_id = source.id)
-                   FROM source WHERE id IS NOT NULL
-                   UNION ALL
-                   SELECT source_id, (SELECT MIN(key) FROM sensor_history
-                                      WHERE source_id = channel.source_id AND key > channel.key)
-                   FROM channel WHERE key IS NOT NULL)
-                 SELECT h.epoch, h.source_id, h.key, h.value
-                 FROM channel c CROSS JOIN sensor_history h
-                   ON h.source_id = c.source_id AND h.key = c.key
-                  AND h.epoch = (SELECT MAX(epoch) FROM sensor_history
-                                 WHERE source_id = c.source_id AND key = c.key)
-                 WHERE c.key LIKE 'soilmoisture%' OR c.key LIKE '%soil_moisture%'
-                 ORDER BY h.source_id, h.key",
-            )?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok(Reading {
-                        epoch: r.get(0)?,
-                        source_id: r.get(1)?,
-                        key: r.get(2)?,
-                        value: r.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
+        self.run("sensor_history.soil_channels", |conn| {
+            newest_per_channel(
+                conn,
+                "key LIKE 'soilmoisture%' OR key LIKE '%soil_moisture%'",
+                [],
+            )
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.soil_channels",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.soil_channels",
-            )))
-        })
     }
 
     /// Delete every reading for one (source_id, key) channel. Powers probe
@@ -504,81 +566,45 @@ impl SensorHistoryStore {
         source_id: String,
         key: String,
     ) -> Result<usize, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
-            let conn = c.blocking_lock();
-            conn.execute(
-                "DELETE FROM sensor_history WHERE source_id = ? AND key = ?",
-                params![source_id, key],
-            )
+        self.run("sensor_history.delete_channel", move |conn| {
+            let channel = [&source_id, &key];
+            let tx = conn.transaction()?;
+            let old = tx.execute(
+                "DELETE FROM sensor_history WHERE source_id = ?1 AND key = ?2",
+                channel,
+            )?;
+            let new = tx.execute(
+                "DELETE FROM sensor_readings WHERE series_id =
+                   (SELECT id FROM sensor_series WHERE source_id = ?1 AND key = ?2)",
+                channel,
+            )?;
+            tx.execute(
+                "DELETE FROM sensor_series WHERE source_id = ?1 AND key = ?2",
+                channel,
+            )?;
+            tx.commit()?;
+            Ok(old + new)
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.delete_channel",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.delete_channel",
-            )))
-        })
     }
 
-    /// Latest value for every distinct key a source has reported, newest
-    /// first. Powers the Sensors page "what is this integration actually
+    /// Latest value for every distinct key a source has reported, by key.
+    /// Powers the Sensors page "what is this integration actually
     /// reporting right now?" view.
     pub async fn latest_for_source(
         &self,
         source_id: String,
     ) -> Result<Vec<Reading>, SensorHistoryError> {
-        let c = self.conn.clone();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<Reading>> {
-            let conn = c.blocking_lock();
-            // The same steps as soil_channels, within one source.
-            let mut stmt = conn.prepare(
-                "WITH RECURSIVE channel(source_id, key) AS (
-                   SELECT ?1, (SELECT MIN(key) FROM sensor_history WHERE source_id = ?1)
-                   UNION ALL
-                   SELECT source_id, (SELECT MIN(key) FROM sensor_history
-                                      WHERE source_id = channel.source_id AND key > channel.key)
-                   FROM channel WHERE key IS NOT NULL)
-                 SELECT h.epoch, h.source_id, h.key, h.value
-                 FROM channel c CROSS JOIN sensor_history h
-                   ON h.source_id = c.source_id AND h.key = c.key
-                  AND h.epoch = (SELECT MAX(epoch) FROM sensor_history
-                                 WHERE source_id = c.source_id AND key = c.key)
-                 ORDER BY h.key",
-            )?;
-            let rows = stmt
-                .query_map(params![source_id], |r| {
-                    Ok(Reading {
-                        epoch: r.get(0)?,
-                        source_id: r.get(1)?,
-                        key: r.get(2)?,
-                        value: r.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
+        self.run("sensor_history.latest_for_source", move |conn| {
+            newest_per_channel(conn, "source_id = ?1", [source_id])
         })
         .await
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.latest_for_source",
-            )))
-        })?
-        .map_err(|e| {
-            SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(
-                &e,
-                "sensor_history.latest_for_source",
-            )))
-        })
     }
 }
+
+#[cfg(test)]
+#[path = "sensor_history_tests.rs"]
+mod both_tables_tests;
 
 #[cfg(test)]
 mod tests {

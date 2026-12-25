@@ -22,6 +22,8 @@ pub fn HourlyForecast(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
                 <h2 class="forecast-section-title">"Next 48 hours"</h2>
                 <span class="forecast-section-meta">
                     {move || {
+                        // The clock is a setting of its own (12 or 24 hours).
+                        unit_prefs.track();
                         let s = snap.get();
                         // Empty: say nothing. The body panel explains the wait
                         // honestly; a perpetual "Loading…" here contradicted it.

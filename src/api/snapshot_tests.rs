@@ -56,6 +56,8 @@ mod tests {
             has_irrigation: false,
             nerd_mode_default: false,
             location_configured: true,
+            started_ms: 0,
+            default_style: None,
         };
         assert_json_snapshot!("info_v1", info);
     }

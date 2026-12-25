@@ -60,6 +60,9 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> S
     );
 
     let sensor_history = open_sensor_history(storage, config);
+    if storage.history_conn.is_some() {
+        move_old_readings(storage.history_path.clone());
+    }
     let last_seen = SourceLastSeen::default();
     let reachable = SourceReachability::default();
     crate::sources::bus_recorder::spawn(
@@ -145,21 +148,46 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> S
     }
 }
 
-/// A second handle to the history file for the receiver and health
-/// paths, with the primary's pragmas: it used to open raw, took no busy
-/// timeout and dropped reads on contention. Collapsing it onto the one
-/// connection is a follow-up.
-fn open_sensor_history(storage: &Storage, config: &BootConfig) -> Option<SensorHistoryStore> {
-    match rusqlite::Connection::open(&storage.history_path) {
-        Ok(c) => {
-            c.busy_timeout(std::time::Duration::from_secs(5)).ok();
-            c.pragma_update(None, "journal_mode", "WAL").ok();
-            c.pragma_update(None, "synchronous", "NORMAL").ok();
-            Some(
-                SensorHistoryStore::new(Arc::new(tokio::sync::Mutex::new(c)))
-                    .with_retention_policy(config.retention.clone()),
-            )
+/// Another handle to the history file, with the primary's pragmas.
+fn history_handle(path: &str) -> rusqlite::Result<SensorHistoryStore> {
+    let c = rusqlite::Connection::open(path)?;
+    c.busy_timeout(std::time::Duration::from_secs(5)).ok();
+    c.pragma_update(None, "journal_mode", "WAL").ok();
+    c.pragma_update(None, "synchronous", "NORMAL").ok();
+    Ok(SensorHistoryStore::new(Arc::new(tokio::sync::Mutex::new(
+        c,
+    ))))
+}
+
+/// Move the readings that a release before 1.2.4 stored into the smaller
+/// table, while the app runs. The move has a handle of its own: no read waits
+/// for it, and a write waits for one batch at most. It begins two minutes after
+/// the start, so that it takes nothing from it, and ends at once when there is
+/// nothing to move.
+fn move_old_readings(path: String) {
+    async fn attempt(path: &str) -> anyhow::Result<()> {
+        history_handle(path)?.move_old_readings().await?;
+        Ok(())
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        while let Err(error) = attempt(&path).await {
+            tracing::warn!(
+                %error,
+                "stored sensor readings could not all be moved to the smaller table; none is \
+                 lost, and the move goes on in ten minutes"
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
         }
+    });
+}
+
+/// A second handle to the history file for the receiver and health
+/// paths. It used to open raw, took no busy timeout and dropped reads on
+/// contention. Collapsing it onto the one connection is a follow-up.
+fn open_sensor_history(storage: &Storage, config: &BootConfig) -> Option<SensorHistoryStore> {
+    match history_handle(&storage.history_path) {
+        Ok(store) => Some(store.with_retention_policy(config.retention.clone())),
         Err(e) => {
             tracing::warn!(
                 history = %storage.history_path,

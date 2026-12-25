@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { startEmpty } from "./fixtures/live";
 
 // Issue #8 regression, end to end in the real UI: add a Rachio controller in
 // Settings, scan its zones, and verify the scan RESULT lands where the user
@@ -45,6 +46,7 @@ test("Rachio scan fills zone_uuid_map, saves, and persists across reload", async
   let saveCount = 0;
   const unexpectedWrites: string[] = [];
 
+  await startEmpty(page);
   await page.route("**/api/**", async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace("/api/v1/", "/api/");

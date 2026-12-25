@@ -4,16 +4,21 @@
 //   "restart required" config change never sends the user off to manage the
 //   container by hand.
 //
-// Mechanism, auto-detected per deployment:
-//   - HAOS add-on (SUPERVISOR_TOKEN present): POST the Supervisor's
-//     /addons/self/restart, the supported add-on self-restart path. Falls
-//     back to process exit if the call fails (the add-on's watchdog +
-//     boot=auto still bring it back).
-//   - Everything else: reply first, then a clean process exit. Every shipped
-//     install path runs under a restart policy (compose/docker-run snippets
-//     are `--restart unless-stopped`; runit/systemd docs use auto-restart),
-//     so exit IS restart. A bare `cargo run` user gets an honest note in the
-//     UI confirm instead of a dead promise.
+// LocalSky starts again in place: the process replaces itself with the same
+// program, arguments and environment (`execve`). The process id stays, also
+// as process 1 of a container, so nothing outside sees a stop and nothing has
+// to bring LocalSky back: no restart policy, no service manager, no
+// Supervisor. It takes about a second.
+//
+// What the old start had open does not reach the new one. The listener, the
+// stations' UDP sockets, the mDNS sockets and SQLite's files are all opened
+// close-on-exec (std, tokio, socket2, SQLite and curl do that themselves), so
+// the ports are free and SQLite's file locks are gone with their files.
+// `tests/restart.rs` checks that on the real binary.
+//
+// Where a program cannot replace itself, or the system refuses, the restart is
+// the one from before: the Supervisor's own restart in the Home Assistant app,
+// and elsewhere an exit that a restart policy answers.
 //
 // Safety: the route sits behind the privileged gate (same bar as a config
 // write; see auth::middleware::is_privileged_path), and it REFUSES while any
@@ -21,23 +26,37 @@
 // boot valve reconciliation make even a forced restart safe, but nobody
 // should interrupt a running cycle by accident).
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
 use rusqlite::Connection;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::persistence::active_runs::ActiveRunsStore;
 
-/// Exit code used for the self-restart path. Non-zero on purpose: it also
-/// satisfies `on-failure` restart policies, while `always`/`unless-stopped`
-/// (the documented defaults) restart regardless.
+/// Exit code of the fallback. Non-zero on purpose: it also satisfies
+/// `on-failure` restart policies, while `always`/`unless-stopped` (the
+/// documented defaults) restart regardless.
 const RESTART_EXIT_CODE: i32 = 64;
 
-pub fn router(db: Option<Arc<Mutex<Connection>>>) -> Router {
+/// How the route asks `main` for a restart. `main` owns the listener, so it is
+/// the one to close it and start again.
+#[derive(Clone, Default)]
+pub struct RestartSignal(Arc<Notify>);
+
+impl RestartSignal {
+    /// Resolves once a restart has been asked for.
+    pub async fn asked(&self) {
+        self.0.notified().await;
+    }
+}
+
+pub fn router(db: Option<Arc<Mutex<Connection>>>, restart: RestartSignal) -> Router {
     Router::new()
-        .route("/restart", post(restart))
-        .with_state(db)
+        .route("/restart", post(ask_for_restart))
+        .with_state((db, restart))
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -50,13 +69,12 @@ struct RestartReq {
 
 #[derive(serde::Serialize)]
 struct RestartResp {
-    /// "supervisor" (HAOS add-on API restart) or "exit" (process exit; the
-    /// container/service restart policy brings it back).
+    /// Always "in_place" since 1.2.4: the process replaces itself.
     mode: &'static str,
 }
 
-async fn restart(
-    axum::extract::State(db): axum::extract::State<Option<Arc<Mutex<Connection>>>>,
+async fn ask_for_restart(
+    State((db, restart)): State<(Option<Arc<Mutex<Connection>>>, RestartSignal)>,
     body: Option<Json<RestartReq>>,
 ) -> impl IntoResponse {
     let req = body.map(|Json(b)| b).unwrap_or_default();
@@ -90,68 +108,71 @@ async fn restart(
         }
     }
 
-    // HAOS add-on: ask the Supervisor to restart us (the supported path).
-    // Detected by the token the Supervisor injects; run.sh does not forward
-    // it into LocalSky's own config, so its presence == running as the add-on.
-    if let Ok(token) = std::env::var("SUPERVISOR_TOKEN") {
-        tokio::spawn(async move {
-            // Give the 202 below time to flush before the Supervisor tears us
-            // down mid-response.
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            let resp = crate::net::client(std::time::Duration::from_secs(10))
-                .post("http://supervisor/addons/self/restart")
-                .bearer_auth(&token)
-                .send()
-                .await;
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    tracing::info!("supervisor accepted the add-on restart");
-                }
-                Ok(r) => {
-                    tracing::warn!(
-                        status = %r.status(),
-                        "supervisor refused the restart; falling back to process exit \
-                         (watchdog restarts the add-on)"
-                    );
-                    graceful_exit().await;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "supervisor unreachable; falling back to process exit"
-                    );
-                    graceful_exit().await;
-                }
-            }
-        });
-        return (
-            StatusCode::ACCEPTED,
-            Json(serde_json::to_value(RestartResp { mode: "supervisor" }).unwrap()),
-        )
-            .into_response();
-    }
-
-    // Container / service-manager path: reply, then exit cleanly. The restart
-    // policy (unless-stopped in every documented install) brings us back.
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        graceful_exit().await;
-    });
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::to_value(RestartResp { mode: "exit" }).unwrap()),
-    )
-        .into_response()
+    // `main` lets the requests in flight finish, this one among them.
+    restart.0.notify_one();
+    (StatusCode::ACCEPTED, Json(RestartResp { mode: "in_place" })).into_response()
 }
 
-/// Best-effort clean shutdown, then exit with the restart code. State that
-/// must survive is already durable by design: the forecast cache persists on
-/// every write, SQLite runs in WAL and recovers cleanly, valves are
-/// reconciled at boot. A brief pause lets in-flight writes settle.
-async fn graceful_exit() -> ! {
-    tracing::info!("in-app restart: exiting (restart policy / watchdog brings LocalSky back)");
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    std::process::exit(RESTART_EXIT_CODE);
+/// Start LocalSky again in this process. State that must survive is durable
+/// by design: the forecast cache persists on every write, SQLite runs in WAL
+/// and valves are reconciled at boot.
+pub async fn start_again(db: Option<&Mutex<Connection>>) -> ! {
+    // No write on this connection is cut off. The readings are stored on
+    // connections of their own: SQLite takes an unfinished batch back, and it
+    // is a second of readings.
+    let _quiet = match db {
+        Some(db) => tokio::time::timeout(Duration::from_secs(2), db.lock())
+            .await
+            .ok(),
+        None => None,
+    };
+    tracing::info!("in-app restart: starting LocalSky again");
+    let error = replace_process();
+    tracing::warn!(%error, "LocalSky could not restart in place; stopping, for the Supervisor or a restart policy to start it");
+    // Present only in the Home Assistant app.
+    if let Ok(token) = std::env::var("SUPERVISOR_TOKEN") {
+        let asked = crate::net::client(Duration::from_secs(10))
+            .post("http://supervisor/addons/self/restart")
+            .bearer_auth(&token)
+            .send()
+            .await;
+        if let Err(error) = asked {
+            tracing::warn!(%error, "the Supervisor did not take the restart; its watchdog has to");
+        }
+    }
+    std::process::exit(RESTART_EXIT_CODE)
+}
+
+/// Replace this process with a new start of the same program, with the same
+/// arguments and environment. Returns only when that failed.
+#[cfg(unix)]
+fn replace_process() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let program = match std::env::current_exe() {
+        Ok(path) => program_path(path),
+        Err(error) => return error,
+    };
+    let mut args = std::env::args_os();
+    let mut command = std::process::Command::new(program);
+    if let Some(name) = args.next() {
+        command.arg0(name);
+    }
+    command.args(args).exec()
+}
+
+#[cfg(not(unix))]
+fn replace_process() -> std::io::Error {
+    std::io::ErrorKind::Unsupported.into()
+}
+
+/// Linux names a program whose file was replaced while it ran
+/// `<path> (deleted)`. The file that is at the path now is the one to start.
+#[cfg(any(unix, test))]
+fn program_path(running: PathBuf) -> PathBuf {
+    match running.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(path) => PathBuf::from(path),
+        None => running,
+    }
 }
 
 #[cfg(test)]
@@ -178,22 +199,28 @@ mod tests {
         db
     }
 
-    // The guard is the only part of the handler a test can safely exercise
-    // (the happy path exits the process). A zone actively watering must 409
-    // without force.
+    async fn asked_within_a_moment(restart: &RestartSignal) -> bool {
+        tokio::time::timeout(Duration::from_millis(50), restart.asked())
+            .await
+            .is_ok()
+    }
+
+    // What `main` does with the signal is `tests/restart.rs`'s to check: it
+    // takes a process. A zone actively watering must 409 without force.
     #[tokio::test]
     async fn restart_refuses_while_watering() {
         let db = store_with_run("back_yard").await;
-        let app = router(Some(db));
-        let resp = app
-            .oneshot(
+        let restart = RestartSignal::default();
+        let app = router(Some(db), restart.clone());
+        let send = |body: &'static str| {
+            app.clone().oneshot(
                 Request::post("/restart")
                     .header("content-type", "application/json")
-                    .body(Body::from("{}"))
+                    .body(Body::from(body))
                     .unwrap(),
             )
-            .await
-            .unwrap();
+        };
+        let resp = send("{}").await.unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
             .await
@@ -201,5 +228,20 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["error"], "watering_in_progress");
         assert!(v["detail"].as_str().unwrap().contains("back_yard"));
+        assert!(!asked_within_a_moment(&restart).await);
+
+        let resp = send(r#"{"force":true}"#).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert!(asked_within_a_moment(&restart).await);
+    }
+
+    #[test]
+    fn a_program_replaced_on_disk_starts_from_its_path() {
+        let path = |p: &str| program_path(PathBuf::from(p));
+        assert_eq!(path("/app/localsky"), PathBuf::from("/app/localsky"));
+        assert_eq!(
+            path("/app/localsky (deleted)"),
+            PathBuf::from("/app/localsky")
+        );
     }
 }

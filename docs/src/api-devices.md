@@ -10,7 +10,7 @@ Every gateway, hub, controller, and cloud account LocalSky knows about, each wit
 
 ### `GET /api/v1/devices/discover`
 
-Broadcast LAN discovery (Ecowitt gateways today). Listens for about 3 seconds and returns the gateways found, each with a suggested host the UI pre-fills into an `ecowitt_gw_poll` source.
+LAN discovery (Ecowitt gateways today). Broadcasts, and for a signed-in caller or a browser directly on the home network also asks address by address. Returns after 3 to 6 seconds with the gateways found, each with a suggested host the UI pre-fills into an `ecowitt_gw_poll` source.
 
 ## Sensors and weather history
 

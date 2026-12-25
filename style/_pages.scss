@@ -13,8 +13,8 @@
 .sensors-howto, .sensors-discovered { max-width: 80ch; }
 section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display: flex; flex-direction: column; gap: var(--space-3); }
 .sensors-discovered__title { margin: 0; color: var(--text-bright); font-size: var(--text-h3); }
-.sensors-discovered__group { display: flex; flex-direction: column; gap: 2px; }
-.sensors-discovered__role { margin: 0 0 var(--space-1); font-size: var(--text-micro); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); }
+.sensors-discovered__group { @include row-columns(19rem, 2px var(--space-6)); }
+.sensors-discovered__role { grid-column: 1 / -1; margin: 0 0 var(--space-1); font-size: var(--text-micro); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); }
 .sensors-discovered__row { display: flex; justify-content: space-between; gap: var(--space-3); padding: 2px 0; font-size: var(--text-meta); }
 .sensors-discovered__name { color: var(--text-bright); }
 .sensors-discovered__val { color: var(--text-dim); font-family: var(--font-mono); }
@@ -69,7 +69,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 // name wrapping at path levels and the way back held at the row's end.
 .quiet-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
 .quiet-list__row {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  display: grid; grid-template-columns: fit-content(24rem) auto; justify-content: start; align-items: center; gap: 0.75rem;
   min-width: 0;
 }
 .quiet-list__name {
@@ -253,7 +253,15 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   line-height: 1.4;
 }
 .zone-detail__reason--suppressed { color: var(--text-faint); }
-.zone-detail__stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-3); }
+// Four tiles in a row where the pane is 32rem or wider, else two and two: the
+// pane is narrow beside the zone list on a tablet, whatever the window is.
+.zone-detail__stats {
+  --four: calc((100% - 3 * var(--space-3)) / 4);
+  --two: calc((100% - var(--space-3)) / 2);
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(max(var(--four), min(var(--two), (32rem - 100%) * 999)), 1fr));
+}
 .zone-detail__panel {
   @include surface;
    padding: var(--space-5);
@@ -285,7 +293,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   background: color-mix(in oklab, var(--text-dim) 8%, transparent);
 }
 .zone-detail__actions { flex-direction: row; align-items: center; }
-.zone-detail__run { display: flex; align-items: center; gap: var(--space-3); }
+.zone-detail__run { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 // Home Assistant: what it can do for you, each with its state and its action.
 .ha-chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -350,28 +358,8 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .setup-progress__fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-cool, var(--accent))); transition: width var(--motion-base) ease; }
 
 .setup-hero { text-align: center; padding: var(--space-4) 0 var(--space-2); }
-.setup-hero__icon {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 64px; height: 64px; @include surface($background: (color-mix(in oklab, var(--accent) 12%, var(--elev-1))), $border: (1px solid color-mix(in oklab, var(--accent) 30%, transparent)), $shadow: null); margin-bottom: var(--space-3);
-  color: var(--accent);
-
-}
 .setup-hero__title { font-family: var(--font-editorial); font-weight: 400; margin: 0 0 var(--space-2); font-size: var(--text-h1); color: var(--text-bright); }
 .setup-hero__sub { margin: 0 auto; color: var(--text-dim); max-width: 46ch; line-height: 1.55; }
-
-.setup-pillars { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--space-3); margin: var(--space-5) 0; }
-.setup-pillar {
-  display: flex; flex-direction: column; gap: 4px;
-  padding: var(--space-4);
-  background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-lg);
-}
-.setup-pillar svg { color: var(--accent); }
-.setup-pillar strong { color: var(--text-bright); }
-.setup-pillar span { color: var(--text-faint); font-size: var(--text-body-sm); line-height: 1.45; }
-
-.setup-needs { margin-bottom: var(--space-4); padding: var(--space-4); background: var(--elev-2); border-radius: var(--radius-md); }
-.setup-needs__title { margin: 0 0 var(--space-2); font-weight: 600; color: var(--text); }
-.setup-needs__list { margin: 0; padding-left: 1.2rem; color: var(--text-dim); display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }
 
 .setup-step__optional {
   display: inline-block; vertical-align: middle; margin-left: var(--space-2);
@@ -463,7 +451,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .zone-soil__forecast-label { font-size: var(--text-meta); color: var(--text-dim); }
 .zone-soil__forecast .ui-sparkline { width: 100%; }
 
-.zone-detail__math { margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.zone-detail__math { margin: 0; display: flex; flex-direction: column; gap: var(--space-2); max-width: 24rem; }
 .zone-detail__math > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
 .zone-detail__math dt { color: var(--text-dim); margin: 0; }
 .zone-detail__math dd { margin: 0; font-family: var(--font-mono); color: var(--text-bright); }
@@ -508,7 +496,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 }
 // Current -> suggested, the ZoneMathPanel dt/dd mono idiom, scannable
 // before any prose.
-.zone-tuning__delta { margin: 0; display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.zone-tuning__delta { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); }
 .zone-tuning__delta dt { margin: 0; color: var(--text-dim); }
 .zone-tuning__delta dd { margin: 0; font-family: var(--font-mono); color: var(--text-bright); }
 .zone-tuning__evidence-list {
@@ -548,6 +536,3 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .tuning-strip__link { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-bright); font-weight: 600; text-decoration: none; }
 .tuning-strip__link:hover { text-decoration: underline; }
 
-@media (max-width: 700px) {
-  .zone-detail__stats { grid-template-columns: repeat(2, 1fr); }
-}

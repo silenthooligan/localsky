@@ -12,7 +12,7 @@
 use leptos::prelude::*;
 
 use crate::components::config_rows::{row_name, use_came_back, CameBack, DeletedRow};
-use crate::components::ui::{row_style, Button, ToastHub};
+use crate::components::ui::{row_style, Button, Switch, ToastHub};
 use crate::model::IrrigationSnapshot;
 
 /// (value, label, unit) for every metric a comparison can read. `value`
@@ -384,7 +384,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                 let summary = rule_summary(&r);
                 let editable = simple_conditions(r.get("condition")).is_some();
                 let del = move |_| list.delete(idx);
-                let toggle = move |_| {
+                let toggle = move |()| {
                     list.change(|arr| {
                         if let Some(r) = arr.get_mut(idx) {
                             let cur = r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -400,24 +400,17 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                             <button type="button" class="cond-row__arrow" aria-label="Move rule earlier" title="Evaluated sooner" on:click=up disabled=move || idx == 0 || busy.get() || editing.get().is_some()>{"\u{25B2}"}</button>
                             <button type="button" class="cond-row__arrow" aria-label="Move rule later" title="Evaluated later" on:click=down disabled=move || idx + 1 == total || busy.get() || editing.get().is_some()>{"\u{25BC}"}</button>
                         </div>
-                        <span class="cond-row__dot" class:is-off=!enabled></span>
+                        <Switch
+                            name=format!("{name} rule")
+                            on=Signal::stored(enabled)
+                            disabled=Signal::derive(move || busy.get() || editing.get().is_some())
+                            on_press=Callback::new(toggle)
+                        />
                         <div class="cond-row__text">
                             <span class="cond-row__name">{name.clone()}</span>
                             <span class="cond-row__sum">{summary}</span>
                         </div>
                         <div class="cond-row__actions">
-                        <button
-                            type="button"
-                            class="toggle-pill"
-                            role="switch"
-                            aria-label=format!("{} rule", name)
-                            disabled=move || busy.get() || editing.get().is_some()
-                            aria-checked=enabled.to_string()
-                            on:click=toggle
-                        >
-                            <span class="toggle-pill__opt toggle-pill__opt--on" class:is-active=enabled>"On"</span>
-                            <span class="toggle-pill__opt toggle-pill__opt--off" class:is-active=!enabled>"Off"</span>
-                        </button>
                         <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some() || !editable) on_click=Callback::new(move |_| editing.set(Some(idx)))>"Edit"</Button>
                         <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some()) on_click=Callback::new(del)>"Delete"</Button>
                         </div>

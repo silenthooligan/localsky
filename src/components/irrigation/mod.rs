@@ -8,6 +8,7 @@
 
 pub mod advisor;
 pub mod anomaly_banner;
+pub mod controller_banner;
 pub mod controls;
 pub mod daily;
 pub mod default_budget_banner;
@@ -76,8 +77,7 @@ pub fn IrrigationPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let override_confirmation = controls::provide_override_actions();
     let is_mobile = use_context::<RwSignal<bool>>();
     // The app-level tuning report (one fetch, provided by App()); the
-    // desktop and mobile branches share it, and the strip placement below
-    // reads its count.
+    // desktop and mobile branches share it.
     let tuning_report = crate::components::zones::tuning::use_tuning_report();
     // Entering the page re-fetches the shared report (the per-mount
     // freshness the page-local fetch had before the app context), so the
@@ -90,12 +90,6 @@ pub fn IrrigationPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     let has_irrigation = use_context::<crate::app::HasIrrigation>();
     let zones = Memo::new(move |_| zones_view(&snap.get(), has_irrigation));
-    let has_suggestions = Memo::new(move |_| {
-        tuning_report
-            .get()
-            .map(|r| crate::components::zones::tuning::recommendation_count(&r) > 0)
-            .unwrap_or(false)
-    });
     let body = move || {
         match zones.get() {
             ZonesView::Loading => {
@@ -114,9 +108,6 @@ pub fn IrrigationPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             ZonesView::Empty => return view! { <NoZonesEmpty/> }.into_any(),
             ZonesView::Listed => {}
         }
-        // Actionable suggestions precede the data. Rain-decision history
-        // lives in History rather than a current-status footer.
-        let has_suggestions = has_suggestions.get();
         let mobile = is_mobile.map(|s| s.get()).unwrap_or(false);
         if mobile {
             view! { <MobileIrrigation snap report=tuning_report/> }.into_any()
@@ -129,9 +120,9 @@ pub fn IrrigationPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             view! {
                 <div class="ir-stack">
                     <VerdictStrip snap/>
-                    {has_suggestions.then(|| view! {
-                        <crate::components::zones::tuning::TuningStrip report=tuning_report/>
-                    })}
+                    // Actionable suggestions precede the data; empty without
+                    // any. Rain-decision history lives in History.
+                    <crate::components::zones::tuning::TuningStrip report=tuning_report/>
                     <div class="ir-two-col">
                         // Left column: hero + Stop All pill stacked.
                         // Stop All lives directly under the hero so the

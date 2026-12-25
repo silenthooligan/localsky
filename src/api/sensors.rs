@@ -207,7 +207,11 @@ async fn discover_local_soil(
         })
         .map(|r| DiscoveredSensor {
             id: format!("source:{}:{}", r.source_id, r.key),
-            label: format!("{} · {}", r.source_id, pretty_key(&r.key)),
+            label: format!(
+                "{} · {}",
+                crate::config::kind_labels::friendly_source_name(&r.source_id),
+                pretty_key(&r.key)
+            ),
             role: "soil".into(),
             source: r.source_id,
             current_pct: Some(r.value),
@@ -224,7 +228,11 @@ async fn discover_local_soil(
                 }
                 out.push(DiscoveredSensor {
                     id,
-                    label: format!("{} · {}", source.id, pretty_key(&key)),
+                    label: format!(
+                        "{} · {}",
+                        crate::config::kind_labels::friendly_source_name(&source.id),
+                        pretty_key(&key)
+                    ),
                     role: "soil".into(),
                     source: source.id.clone(),
                     current_pct: None,
@@ -834,16 +842,17 @@ async fn build_inventory(
     }
 }
 
-/// Resolve a source id to its (display label, kind tag). Falls back to the
-/// id as the label and "unknown" as the kind when the source is not in the
-/// loaded config (e.g. a channel recorded by a since-removed source).
+/// Resolve a source id to its (display name, kind tag), with "unknown" as the
+/// kind when the source is not in the loaded config (e.g. a channel recorded
+/// by a since-removed source).
 fn source_meta(cfg: Option<&crate::config::Config>, source_id: &str) -> (String, String) {
     if source_id == "home_assistant" {
         return ("Home Assistant".into(), "home_assistant".into());
     }
+    let name = crate::config::kind_labels::friendly_source_name(source_id);
     match cfg.and_then(|c| c.sources.iter().find(|s| s.id == source_id)) {
-        Some(e) => (e.id.clone(), source_kind_tag(&e.source).to_string()),
-        None => (source_id.to_string(), "unknown".to_string()),
+        Some(e) => (name, source_kind_tag(&e.source).to_string()),
+        None => (name, "unknown".to_string()),
     }
 }
 

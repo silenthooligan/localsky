@@ -72,6 +72,9 @@ pub fn PressurePanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
     let readings = Memo::new(move |_| chronological_readings(&snap.get().pressure_trend_inhg));
     let trend_arrow = move || readings.with(|pts| trend(pts));
+    // The curve and its arrow are one barometer's. Two weather services report
+    // different stations, and a line between them would be a change nobody measured.
+    let has_station = move || snap.with(Snapshot::has_station);
 
     view! {
         <section class="panel pressure">
@@ -81,12 +84,16 @@ pub fn PressurePanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     {move || pressure_value(snap.get().pressure_inhg, prefs.get())}
                     <span class="big-unit">{move || format!(" {}", pressure_unit(prefs.get()))}</span>
                 </div>
-                <div class={move || format!("trend trend-{}", trend_arrow().1)}>
-                    <span class="trend-arrow">{move || trend_arrow().0}</span>
-                    <span class="trend-label">{move || trend_arrow().1}</span>
-                </div>
+                <Show when=has_station>
+                    <div class={move || format!("trend trend-{}", trend_arrow().1)}>
+                        <span class="trend-arrow">{move || trend_arrow().0}</span>
+                        <span class="trend-label">{move || trend_arrow().1}</span>
+                    </div>
+                </Show>
             </div>
-            {move || view! { <Sparkline readings prefs=prefs.get()/> }}
+            <Show when=has_station>
+                {move || view! { <Sparkline readings prefs=prefs.get()/> }}
+            </Show>
         </section>
     }
 }

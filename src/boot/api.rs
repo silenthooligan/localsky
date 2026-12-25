@@ -21,7 +21,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::api;
 use crate::app::{shell, App};
 use crate::config::wizard::WizardStore;
-use crate::first_frame::{FirstFrame, PageConfig, PageStores};
+use crate::first_frame::{with_rows, FirstFrame, PageConfig, PageStores, RowStores, ROWS_LIMIT};
 
 use super::config::BootConfig;
 use super::control::Control;
@@ -35,6 +35,8 @@ pub struct Served {
     pub app: Router,
     pub addr: SocketAddr,
     pub announcement: Option<crate::mdns::Announcement>,
+    /// Asked by `POST /system/restart`, answered by `main`.
+    pub restart: api::system::RestartSignal,
 }
 
 /// Mount one router at both API prefixes. New clients (the HACS
@@ -63,7 +65,6 @@ pub fn build(
     // The static-site root the fallback resolves against; the bundled
     // docs live under <site_root>/docs.
     let site_root = leptos_options.site_root.to_string();
-    let routes = generate_route_list(App);
 
     let cfg_store = config.store.clone();
     let history = storage.history_conn.clone();
@@ -126,9 +127,10 @@ pub fn build(
         push: Some(stores.push.clone()),
         history: history.clone().filter(|_| !storage.demo_mode),
     };
+    let started = api::health::Started::now();
     // Built once and cloned into every route that answers health.
     let health = api::health::HealthState {
-        started_at: std::time::Instant::now(),
+        started,
         config_store: Some(cfg_store.clone()),
         sensor_history: sources.sensor_history.clone(),
         tempest_store: Some(stores.tempest.clone()),
@@ -160,6 +162,13 @@ pub fn build(
     // env). Lazy: never calls upstream until an /explanation or /anomalies
     // request hits. Resolved at boot, so a change flags a restart.
     let advisor = crate::llm::AdvisorState::from_config_or_env(cfg.and_then(|c| c.llm.as_ref()));
+    let rows = RowStores {
+        irrigation: stores.irrigation.clone(),
+        history: history.clone(),
+        devices: device_registry.clone(),
+        config: cfg_store.clone(),
+        wait: ROWS_LIMIT,
+    };
     let core = api::router(api::ApiState {
         tempest: stores.tempest.clone(),
         irrigation: stores.irrigation.clone(),
@@ -176,6 +185,7 @@ pub fn build(
         dispatch,
         inventory,
         tuning: control.tuning.clone(),
+        started,
     });
 
     let updates = crate::updates::Updates::new();
@@ -200,38 +210,9 @@ pub fn build(
     };
     let live = api::live::router(pages.clone());
 
-    let app = Router::new()
+    let tiles = api::radar_tiles::RadarTilesAvailable(radar_tiles.available());
+    let app = page_router(leptos_options, pages, rows, tiles)
         .route("/metrics", get(metrics_handler))
-        .leptos_routes_with_context(
-            &leptos_options,
-            routes,
-            {
-                let cfg = cfg_store.clone();
-                let tiles = api::radar_tiles::RadarTilesAvailable(radar_tiles.available());
-                move || {
-                    let cfg = cfg.load_blocking().map(Arc::new);
-                    provide_context(tiles);
-                    provide_context(crate::install_facts::InstallFacts::read(cfg.as_deref()));
-                    if let Some(parts) = use_context::<Parts>() {
-                        provide_context(first_frame(&pages, &parts, cfg.as_deref()));
-                    }
-                    provide_context(PageConfig(cfg));
-                }
-            },
-            {
-                let opts = leptos_options.clone();
-                move || shell(opts.clone())
-            },
-        )
-        .fallback(leptos_axum::file_and_error_handler(shell))
-        .with_state(leptos_options)
-        // An unconfigured install opens on the wizard: every page 302s to
-        // /setup until the config file exists. APIs, docs, assets and the
-        // wizard itself pass (see setup_gate::EXEMPT_PREFIXES).
-        .layer(axum::middleware::from_fn_with_state(
-            cfg_store.clone(),
-            crate::setup_gate::redirect_unconfigured,
-        ))
         // The service worker lives at the origin root so its scope is the
         // whole app; the handler interpolates SW_VERSION at request time so
         // every deploy forces install -> waiting -> activate.
@@ -251,7 +232,12 @@ pub fn build(
         api::notifications::router(cfg_store.clone()),
     );
     let app = mount_both(app, "/location", api::location::router(cfg_store.clone()));
-    let app = mount_both(app, "/system", api::system::router(history.clone()));
+    let restart = api::system::RestartSignal::default();
+    let app = mount_both(
+        app,
+        "/system",
+        api::system::router(history.clone(), restart.clone()),
+    );
     let app = mount_both(
         app,
         "/config",
@@ -435,7 +421,49 @@ pub fn build(
         app,
         addr,
         announcement,
+        restart,
     })
+}
+
+/// Every page of the app, drawn by the server.
+fn page_router(
+    options: LeptosOptions,
+    pages: PageStores,
+    rows: RowStores,
+    tiles: api::radar_tiles::RadarTilesAvailable,
+) -> Router {
+    let cfg_store = rows.config.clone();
+    Router::new()
+        .leptos_routes_with_context(
+            &options,
+            generate_route_list(App),
+            {
+                let cfg = cfg_store.clone();
+                move || {
+                    let cfg = cfg.load_blocking().map(Arc::new);
+                    provide_context(tiles);
+                    provide_context(crate::install_facts::InstallFacts::read(cfg.as_deref()));
+                    if let Some(parts) = use_context::<Parts>() {
+                        provide_context(first_frame(&pages, &parts, cfg.as_deref()));
+                    }
+                    provide_context(PageConfig(cfg));
+                }
+            },
+            {
+                let options = options.clone();
+                move || shell(options.clone())
+            },
+        )
+        .fallback(leptos_axum::file_and_error_handler(shell))
+        .with_state(options)
+        .layer(axum::middleware::from_fn_with_state(rows, with_rows))
+        // An unconfigured install opens on the wizard: every page 302s to
+        // /setup until the config file exists. APIs, docs, assets and the
+        // wizard itself pass (see setup_gate::EXEMPT_PREFIXES).
+        .layer(axum::middleware::from_fn_with_state(
+            cfg_store,
+            crate::setup_gate::redirect_unconfigured,
+        ))
 }
 
 /// The values one page starts from. A page that has some must not be kept
@@ -544,5 +572,228 @@ mod tests {
             answered("/pkg/localsky.abc123.js").await,
             "public, max-age=31536000, immutable"
         );
+    }
+
+    mod page_rows {
+        use super::*;
+        use crate::auth::middleware::{AuthRequired, RequestIdentity};
+        use crate::history::types::{DailyDecision, DailyZoneDecision};
+        use crate::persistence::runs::{NewRun, RunsStore};
+        use std::time::{Duration, Instant};
+
+        type Db = Arc<tokio::sync::Mutex<rusqlite::Connection>>;
+
+        /// An install with one run, one morning's decision, a gateway and a
+        /// login in its config.
+        struct Yard {
+            app: Router,
+            db: Db,
+            folder: std::path::PathBuf,
+        }
+
+        impl Drop for Yard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.folder);
+            }
+        }
+
+        const RUN: &str = "kitchen garden";
+        const REASON: &str = "The beds are still wet from the storm";
+        const GATEWAY: &str = "Ecowitt gateway";
+
+        /// These tests are about what the page holds, not how fast a loaded
+        /// machine reads it, so the wait is long.
+        async fn yard(name: &str, sign_in: bool, who: RequestIdentity) -> Yard {
+            yard_within(std::time::Duration::from_secs(30), name, sign_in, who).await
+        }
+
+        async fn yard_within(
+            wait: std::time::Duration,
+            name: &str,
+            sign_in: bool,
+            who: RequestIdentity,
+        ) -> Yard {
+            let folder = std::env::temp_dir()
+                .join(format!("localsky-page-rows-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let config = folder.join("localsky.toml");
+            let text = include_str!("../../tests/fixtures/real_shaped_config.toml");
+            std::fs::write(&config, text.replace("REDACTED", "LEAK-device")).unwrap();
+
+            let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+            crate::persistence::run_migrations(&mut conn).unwrap();
+            let db: Db = Arc::new(tokio::sync::Mutex::new(conn));
+            let runs = RunsStore::new(db.clone());
+            let began = chrono::Utc::now().timestamp() - 86_400;
+            let run = NewRun {
+                session_id: None,
+                zone_slug: RUN.replace(' ', "_"),
+                start_epoch: began,
+                source: "manual".into(),
+                controller_id: "opensprinkler".into(),
+                planned_duration_s: 600,
+                skip_reason: None,
+                et0_mm: None,
+                etc_mm: None,
+                cycle_index: None,
+                cycle_count: None,
+            };
+            runs.insert_completed(run, began + 600, 600, None)
+                .await
+                .unwrap();
+            let morning = DailyDecision {
+                date_local: crate::timefmt::day_key_in_tz(began, "America/Chicago"),
+                epoch: began,
+                kind: "scheduled".into(),
+                zones: vec![DailyZoneDecision {
+                    zone: "beds".into(),
+                    name: "Beds".into(),
+                    reason: REASON.into(),
+                    ..Default::default()
+                }],
+            };
+            runs.daily().record(morning).await.unwrap();
+
+            let pages = PageStores::sample();
+            let rows = RowStores {
+                irrigation: pages.irrigation.clone(),
+                history: Some(db.clone()),
+                devices: crate::devices::DeviceRegistry::new(),
+                config: Arc::new(crate::config::FileConfigStore::new(config)),
+                wait,
+            };
+            let options = LeptosOptions::builder().output_name("localsky").build();
+            let tiles = api::radar_tiles::RadarTilesAvailable(false);
+            Yard {
+                app: page_router(options, pages, rows, tiles)
+                    .layer(axum::Extension(AuthRequired(sign_in)))
+                    .layer(axum::Extension(who)),
+                db,
+                folder,
+            }
+        }
+
+        impl Yard {
+            async fn forget(&self, table: &str) {
+                let db = self.db.lock().await;
+                db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+            }
+
+            async fn page(&self, address: &str) -> String {
+                let request = axum::http::Request::get(address)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let answer = self.app.clone().oneshot(request).await.unwrap();
+                assert_eq!(answer.status(), 200, "{address}");
+                let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
+                String::from_utf8(body.await.unwrap().to_vec()).unwrap()
+            }
+        }
+
+        /// With room on the stack: without optimization the whole tree of a
+        /// page is drawn in large frames.
+        fn on_a_server<F: std::future::Future<Output = ()> + Send + 'static>(work: F) {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_stack_size(32 * 1024 * 1024)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async { tokio::spawn(work).await.unwrap() });
+        }
+
+        /// What each address opens with, as the reader sees it.
+        const PAGES: [(&str, &str); 5] = [
+            ("/history", RUN),
+            // A view History does not have is the run log.
+            ("/history?view=decisions", RUN),
+            ("/history?view=daily", REASON),
+            ("/settings/devices", GATEWAY),
+            ("/settings?section=devices", GATEWAY),
+        ];
+
+        /// A row in the drawn page, not in the values sent along with it.
+        fn drawn(page: &str, text: &str) -> bool {
+            [
+                format!("runlog-row__zone\">{text}<"),
+                format!("<p>{text}</p>"),
+                format!("device-row__name\">{text}<"),
+            ]
+            .iter()
+            .any(|row| page.contains(row))
+        }
+
+        #[test]
+        fn a_page_that_lists_rows_arrives_with_them() {
+            on_a_server(async {
+                let yard = yard("open", false, RequestIdentity::Anonymous).await;
+                for (address, row) in PAGES {
+                    let page = yard.page(address).await;
+                    assert!(drawn(&page, row), "{address} shows {row}");
+                    assert!(!page.contains("LEAK"), "{address} keeps its secrets");
+                }
+                // The config is in the page, so the check above means something.
+                let devices = yard.page("/settings/devices").await;
+                assert!(devices.contains(api::config::SECRET_REDACTED_SENTINEL));
+                // Another view of Devices asks for its own data.
+                let services = yard.page("/settings/devices?view=services").await;
+                assert!(!services.contains(GATEWAY));
+            });
+        }
+
+        #[test]
+        fn a_visitor_who_has_to_sign_in_gets_no_row() {
+            on_a_server(async {
+                let yard = yard("signed-out", true, RequestIdentity::Anonymous).await;
+                for (address, _) in PAGES {
+                    let page = yard.page(address).await;
+                    for text in [RUN, "kitchen_garden", REASON, GATEWAY, "ecowitt_gw"] {
+                        assert!(!page.contains(text), "{address} has {text}");
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn a_home_without_records_opens_with_the_words_for_it() {
+            on_a_server(async {
+                const NOTHING: &str = "No watering recorded yet";
+                let yard = yard("nothing", false, RequestIdentity::Anonymous).await;
+                // A day without a run says nothing about the others.
+                let empty_day = "/history?date=2020-01-01";
+                assert!(!yard.page(empty_day).await.contains(NOTHING));
+                // A morning that was decided is a record, also for the run log.
+                yard.forget("runs").await;
+                assert!(!yard.page("/history").await.contains(NOTHING));
+                yard.forget("daily_irrigation").await;
+                for address in ["/history", "/history?view=daily"] {
+                    assert!(yard.page(address).await.contains(NOTHING), "{address}");
+                }
+            });
+        }
+
+        #[test]
+        fn a_read_that_hangs_does_not_hold_the_page_back() {
+            on_a_server(async {
+                let yard =
+                    yard_within(ROWS_LIMIT, "hangs", false, RequestIdentity::Anonymous).await;
+                let held = yard.db.clone().lock_owned().await;
+                for (address, row) in PAGES {
+                    let asked = Instant::now();
+                    let page = yard.page(address).await;
+                    assert!(asked.elapsed() < Duration::from_secs(3), "{address}");
+                    assert!(!page.contains(row), "{address} has {row}");
+                }
+                drop(held);
+                // A page after it has its rows again; a loaded machine may
+                // need more than one to stay within the limit.
+                for _ in 0..20 {
+                    if drawn(&yard.page("/history").await, RUN) {
+                        return;
+                    }
+                }
+                panic!("no page after it has its rows again");
+            });
+        }
     }
 }

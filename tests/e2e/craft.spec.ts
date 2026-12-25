@@ -74,8 +74,7 @@ test('a notice with Undo stays while the pointer is on it', async ({ page }) => 
 test('a long server answer can be scrolled with the keyboard, a short one is no stop', async ({ page }) => {
   let error = 'Controller request failed';
   await page.route('**/api/irrigation/action', route => route.fulfill({ status: 502, json: { error } }));
-  await open(page, '/zones');
-  await page.locator('a[href*="/zones/"]').first().click();
+  await open(page, '/zones/back_yard');
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   await run.click();
   const short = page.locator('.ui-toast--error .ui-toast__msg');
@@ -199,7 +198,7 @@ test.describe('a deleted settings row', () => {
       else await remove(page, name);
       const said = notice(page, `${name} deleted.`);
       await expect(said).toBeVisible();
-      await page.getByRole('navigation').getByRole('link', { name: 'Weather', exact: true }).first().click();
+      await page.getByRole('link', { name: 'Weather', exact: true }).first().click();
       await expect(page).toHaveURL(/\/$/);
       await said.getByRole('button', { name: 'Undo', exact: true }).click();
       await expect(notice(page, `${name} is back.`)).toBeVisible();

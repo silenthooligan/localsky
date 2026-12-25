@@ -85,6 +85,7 @@ pub fn with_sky(
 ) -> Snapshot {
     let mut served = snap.clone();
     store.mask_unreported(&mut served);
+    served.station_configured = store.station_configured();
     served.sky = Some(sky_now(store, snap, forecast, now));
     // Derived values need actual, current inputs. Snapshot's legacy numeric
     // defaults cannot stand in for an unreported humidity or a calm wind.
@@ -185,6 +186,28 @@ mod tests {
         }
         // The merge itself still starts from numbers.
         assert_eq!(store.snapshot().air_temp_f, 0.0);
+    }
+
+    /// The dashboard hides what only a station fills when the server says there
+    /// is none, and keeps it for one that has not reported yet.
+    #[test]
+    fn the_served_snapshot_says_whether_a_station_is_set_up() {
+        use crate::ports::weather_source::WeatherField as F;
+        let now = 1_800_000_000;
+        let store = LiveWeatherStore::new();
+        let served = || with_sky(&store, &store.snapshot(), None, now);
+        assert!(served().station_configured.is_none() && served().has_station());
+        store.set_station_configured(false);
+        assert!(!served().has_station());
+        store.apply_source_fields(&[(F::WindMph, 7.0)], now, false, "nws");
+        assert!(
+            !served().has_station(),
+            "a weather service is not a station"
+        );
+        store.set_station_configured(true);
+        assert!(served().has_station() && !served().has_live_station);
+        store.apply_source_fields(&[(F::WindMph, 6.0)], now, true, "tempest_lan");
+        assert!(served().has_live_station);
     }
 
     #[test]

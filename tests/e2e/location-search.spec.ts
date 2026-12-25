@@ -82,10 +82,20 @@ test('address search lists sources, fills coordinates on pick, and explains empt
   const status = page.locator('.geo-status');
   const results = page.locator('.geo-result');
 
+  // Without a place Next stands where it will be and says what it waits for.
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
+  await expect(page.getByText('Pick your place first', { exact: true })).toBeVisible();
+
   // Enter searches once, with the query as typed.
   await box.fill('Orlando');
   await box.press('Enter');
   await expect(results).toHaveCount(2);
+  // The places stand right under the search, clear of the field that follows.
+  const [search, first, last, after] = await Promise.all([box, results.nth(0), results.nth(1), latField(page)]
+    .map(async part => (await part.boundingBox())!));
+  expect(first.y - (search.y + search.height)).toBeGreaterThanOrEqual(0);
+  expect(first.y - (search.y + search.height)).toBeLessThan(110);
+  expect(after.y - (last.y + last.height)).toBeGreaterThan(24);
   expect(geocode.queries).toEqual(['Orlando']);
   await expect(results.nth(0)).toContainText('OpenStreetMap');
   await expect(results.nth(1)).toContainText('US Census');
@@ -104,6 +114,8 @@ test('address search lists sources, fills coordinates on pick, and explains empt
   await expect(latField(page)).toHaveValue('28.53834');
   await expect(lonField(page)).toHaveValue('-81.37924');
   await expect(page.getByPlaceholder('America/New_York')).toHaveValue('America/New_York');
+  await expect(page.getByRole('link', { name: 'Next', exact: true })).toBeVisible();
+  await expect(page.getByText('Pick your place first', { exact: true })).toHaveCount(0);
 
   // No match says so instead of showing nothing.
   geocode.mode = 'empty';

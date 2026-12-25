@@ -34,7 +34,7 @@ Add one subscription per topic and pick what it measures under **Reading**: temp
 
 Pick **Soil moisture** for a probe and choose its zone; it needs the exact topic. **Humidity** is a separate entry for air humidity.
 
-Readings that no live source reports come from the forecast. On the **Sensors** page, **Current conditions sources** shows where each reading comes from.
+Readings that no live source reports come from the forecast. On the **Sensors** page, **Where each reading comes from** names the source of each one.
 
 ## Ecowitt
 

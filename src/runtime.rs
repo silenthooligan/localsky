@@ -430,6 +430,33 @@ pub fn site_location(cfg: &Config) -> Option<(f64, f64)> {
     loc.is_set().then_some((loc.lat, loc.lon))
 }
 
+/// Whether this home has a weather station set up: an enabled source that reads
+/// its own hardware and gives a reading the dashboard shows. A gateway with
+/// soil probes alone is not one, and neither is a weather service.
+pub fn station_configured(cfg: &Config) -> bool {
+    const SHOWN: [&str; 12] = [
+        "air_temp_f",
+        "rh_pct",
+        "wind_mph",
+        "wind_gust_mph",
+        "pressure_in_hg",
+        "rain_today_in",
+        "rain_intensity_in_hr",
+        "rain_last_min_in",
+        "solar_w_m2",
+        "uv_index",
+        "illuminance",
+        "lightning_count",
+    ];
+    cfg.sources.iter().any(|entry| {
+        entry.enabled
+            && entry.source.reads_own_hardware()
+            && source_field_names(cfg, entry)
+                .iter()
+                .any(|field| SHOWN.contains(field))
+    })
+}
+
 /// The sources whose rain-today reading comes from a gauge that resets its
 /// daily total at a set time, as minutes after local midnight. A source with
 /// no reset time is absent and its total is taken as given. Read at boot and
@@ -741,9 +768,7 @@ fn apply_runtime_config_locked(
     let mut reasons: Vec<String> = Vec::new();
     if let Some(prev) = prev {
         if location_changed || timezone_changed {
-            reasons.push(
-                "the deployment location or timezone changed (weather connections and the calendar are resolved at boot)".to_string(),
-            );
+            reasons.push("Your location or timezone changed.".to_string());
         }
         // Source CONNECTIONS are spawned once at boot (one task per adapter).
         // Re-ranking an existing source hot-reloads above, but adding/removing
@@ -752,20 +777,12 @@ fn apply_runtime_config_locked(
         // identity set, ignoring priority + the per-field override map (both
         // hot-reloaded).
         if source_wiring_fingerprint(prev) != source_wiring_fingerprint(new_cfg) {
-            reasons.push(
-                "a weather source was added, removed, enabled/disabled, or changed kind \
-                 (source connections are wired at boot)"
-                    .to_string(),
-            );
+            reasons.push("A weather source was added, removed or changed.".to_string());
         }
         // Controllers are built once at boot (build_controllers); the dispatch
         // registry is not hot-swapped here.
         if controller_wiring_fingerprint(prev) != controller_wiring_fingerprint(new_cfg) {
-            reasons.push(
-                "an irrigation controller was added, removed, enabled/disabled, or changed kind \
-                 (controllers are wired at boot)"
-                    .to_string(),
-            );
+            reasons.push("A sprinkler controller was added, removed or changed.".to_string());
         }
         // The refresher's active zone list is resolved once at spawn time.
         // Adding/removing/renaming a zone slug needs a restart (the per-zone
@@ -774,67 +791,40 @@ fn apply_runtime_config_locked(
         let prev_zones: std::collections::BTreeSet<&String> = prev.zones.keys().collect();
         let new_zones: std::collections::BTreeSet<&String> = new_cfg.zones.keys().collect();
         if prev_zones != new_zones {
-            reasons.push(
-                "the set of zones changed (the refresher's zone list is resolved at boot)"
-                    .to_string(),
-            );
+            reasons.push("Zones were added, removed or renamed.".to_string());
         }
         // The zone->station map is baked into each controller at construction,
         // so a station remap (or moving a zone to another controller) on an
         // otherwise-unchanged zone set still needs a boot.
         if zone_station_fingerprint(prev) != zone_station_fingerprint(new_cfg) {
-            reasons.push(
-                "a zone's controller or station binding changed (the zone-to-station map \
-                 is baked into the controller at boot)"
-                    .to_string(),
-            );
+            reasons.push("A zone now uses another controller or valve.".to_string());
         }
         // Listen address / Leptos site config is read once at boot.
         if prev.deployment.mode != new_cfg.deployment.mode {
-            reasons.push(
-                "the snapshot mode (HA vs native) changed (the refresher's source is chosen at boot)"
-                    .to_string(),
-            );
+            reasons.push("LocalSky now reads zone states from somewhere else (Home Assistant or the controller itself).".to_string());
         }
         // HA action entity ids are captured by the API router at boot. Keep
         // readback and actuation on one prefix until both can be rebuilt.
         if prev.deployment.ha_sprinkler_prefix != new_cfg.deployment.ha_sprinkler_prefix {
-            reasons.push(
-                "the Home Assistant controller entity prefix changed (HA action bindings are resolved at boot)".to_string(),
-            );
+            reasons.push("The Home Assistant controller entity prefix changed.".to_string());
         }
         // MQTT discovery publisher is spawned (or not) once at boot.
         if mqtt_publish_fingerprint(prev) != mqtt_publish_fingerprint(new_cfg) {
-            reasons.push(
-                "the HA MQTT discovery publisher configuration changed \
-                 (the publisher is started at boot)"
-                    .to_string(),
-            );
+            reasons.push("The MQTT discovery settings for Home Assistant changed.".to_string());
         }
         // Web Push dispatcher resolves its VAPID keypair once at boot.
         if web_push_fingerprint(prev) != web_push_fingerprint(new_cfg) {
-            reasons.push(
-                "Web Push (VAPID) configuration changed (the push dispatcher \
-                 resolves its keypair at boot)"
-                    .to_string(),
-            );
+            reasons.push("The keys for push notifications changed.".to_string());
         }
         // The LLM advisor client is built once at boot from cfg.llm.
         if llm_fingerprint(prev) != llm_fingerprint(new_cfg) {
-            reasons.push(
-                "the LLM advisor configuration changed (the advisor client is \
-                 built at boot)"
-                    .to_string(),
-            );
+            reasons.push("The AI advisor's settings changed.".to_string());
         }
         // Rhai rules are compiled into the refresher at boot. A changed,
         // added, removed or disabled rule must not silently leave the old
         // rule set active while the API claims the save is already applied.
         if scripting_fingerprint(prev) != scripting_fingerprint(new_cfg) {
-            reasons.push(
-                "the user watering scripts changed (scripts are compiled when LocalSky starts)"
-                    .to_string(),
-            );
+            reasons.push("Your watering scripts changed.".to_string());
         }
         // soak_minutes + interleave_cycles are NOT here: they ride the
         // watering policy swapped above, and both the smart-morning tick and
@@ -878,6 +868,9 @@ fn apply_runtime_config_locked(
         .set_max_ages(source_max_age_map(new_cfg));
     // The sky's sun position follows a moved site without a restart.
     handles.tempest_store.set_site(site_location(new_cfg));
+    handles
+        .tempest_store
+        .set_station_configured(station_configured(new_cfg));
     handles
         .tempest_store
         .set_field_overrides(field_override_map(new_cfg));
@@ -933,28 +926,16 @@ fn apply_runtime_config_locked(
 pub(crate) fn first_apply_boot_residue(cfg: &crate::config::schema::Config) -> Vec<String> {
     let mut reasons: Vec<String> = Vec::new();
     if cfg.controllers.iter().any(|c| c.enabled) {
-        reasons.push(
-            "your irrigation controllers are not connected yet (LocalSky connects \
-             them when it starts, and it started before this setup existed)"
-                .to_string(),
-        );
+        reasons.push("Your controllers are not connected yet.".to_string());
     }
     if !cfg.zones.is_empty() {
-        reasons.push(
-            "your zones are not on the watering schedule yet (the watering loop \
-             reads its zone list when LocalSky starts)"
-                .to_string(),
-        );
+        reasons.push("Your zones are not on the watering schedule yet.".to_string());
     }
     if cfg.scripting.skip_rules.iter().any(|rule| rule.enabled) {
-        reasons.push("your user watering scripts are not active yet (scripts are compiled when LocalSky starts)".to_string());
+        reasons.push("Your watering scripts are not active yet.".to_string());
     }
     if cfg.sources.iter().any(|src| src.enabled) {
-        reasons.push(
-            "your weather sources are not connected yet (each connection is \
-             opened when LocalSky starts)"
-                .to_string(),
-        );
+        reasons.push("Your weather sources are not connected yet.".to_string());
     }
     reasons
 }
@@ -1647,6 +1628,61 @@ mod tests {
         cfg.forecast_provider = Some("does_not_exist".into());
         let map = forecast_priority_map(&cfg);
         assert_eq!(map.get("open_meteo"), Some(&50), "unknown pin is a no-op");
+    }
+
+    // ── station_configured, what the dashboard draws for this home ──
+
+    #[test]
+    fn a_station_is_the_homes_own_hardware_with_a_weather_reading() {
+        use crate::config::schema::HaPassthroughConfig;
+        let entry = |id: &str, enabled, source| SourceEntry {
+            id: id.into(),
+            priority: 90,
+            max_age_s: None,
+            enabled,
+            source,
+        };
+        let tempest = |enabled| {
+            entry(
+                "tempest_lan",
+                enabled,
+                SourceKind::TempestUdp(TempestUdpConfig {
+                    bind_addr: "0.0.0.0:50222".into(),
+                    hub_serial: None,
+                }),
+            )
+        };
+        let home_assistant = |field: Option<&str>| {
+            entry(
+                "ha",
+                true,
+                SourceKind::HaPassthrough(HaPassthroughConfig {
+                    base_url: "http://ha.example:8123".into(),
+                    bearer_token: "t".into(),
+                    field_map: field
+                        .map(|f| (f.to_string(), "sensor.garden".to_string()))
+                        .into_iter()
+                        .collect(),
+                    soil_zone_map: [("sensor.soil".to_string(), "lawn".to_string())].into(),
+                    rain_resets_at: None,
+                }),
+            )
+        };
+        let with = |extra: Option<SourceEntry>| {
+            let mut cfg = Config::default();
+            cfg.sources.push(forecast_entry("open_meteo", 50, true));
+            cfg.sources.push(forecast_entry("nws", 60, true));
+            cfg.sources.extend(extra);
+            station_configured(&cfg)
+        };
+        assert!(!with(None), "weather services are not a station");
+        assert!(
+            with(Some(tempest(true))),
+            "set up, whether it reports or not"
+        );
+        assert!(!with(Some(tempest(false))), "turned off");
+        assert!(!with(Some(home_assistant(None))), "soil probes alone");
+        assert!(with(Some(home_assistant(Some("wind_mph")))));
     }
 
     // ── source_max_age_map, the freshness contract ──

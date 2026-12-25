@@ -16,5 +16,7 @@ expression: info
   "uuid": "00000000-0000-0000-0000-000000000000",
   "has_irrigation": false,
   "nerd_mode_default": false,
-  "location_configured": true
+  "location_configured": true,
+  "started_ms": 0,
+  "default_style": null
 }

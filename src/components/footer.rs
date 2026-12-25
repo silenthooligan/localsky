@@ -24,7 +24,7 @@ pub fn Footer(snap: ReadSignal<Snapshot>) -> impl IntoView {
         if !s.station_serial.is_empty() {
             s.station_serial
         } else if !s.source_label.is_empty() {
-            s.source_label
+            crate::config::kind_labels::friendly_source_name(&s.source_label)
         } else {
             "-".to_string()
         }

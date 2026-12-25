@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{Button, FormField, Panel, SecretInput};
 
 #[component]
@@ -18,12 +18,9 @@ pub fn AccountStep() -> impl IntoView {
     let busy = RwSignal::new(false);
     let msg = RwSignal::new(String::new());
     let ok = RwSignal::new(false);
-    // The deciding access-context question. The step used to be skippable with
-    // no gate right after the user was told they may reach LocalSky off-LAN;
-    // answering this once makes the no-auth outcome a conscious choice instead
-    // of a silent default. "" = unanswered, "external" = reaches it off-LAN
-    // (recommend a login), "lan" = LAN-only behind their own router/proxy
-    // (no-auth confirmed). Local-only: it just steers the guidance below.
+    // The deciding question: "" = unanswered, "external" = LocalSky is opened
+    // from outside the home network too (offer the account), "lan" = only from
+    // inside it. Local to the page: it decides what the step shows.
     let access = RwSignal::new(String::new());
     // Whether an account already exists (created earlier this wizard run
     // or this is a re-run). Hydrate-only probe of /api/auth/status.
@@ -123,22 +120,9 @@ pub fn AccountStep() -> impl IntoView {
         <div class="setup-step">
             <h2 class="setup-step__title">"Protect this LocalSky "<span class="setup-step__optional">"optional"</span></h2>
             <p class="setup-step__body">
-                "Protect this LocalSky with a login. The account guards the UI and API; "
-                "integrations like Home Assistant authenticate with an API token you create "
-                "in Settings afterward. Skipping is the right call for LAN-only use behind "
-                "your own router, or when a reverse proxy already handles the login."
-            </p>
-            <p class="setup-step__body setup-step__nudge">
-                "Create the login if you will reach LocalSky from outside your home network, "
-                "for example a phone on cellular or a public URL. LocalSky logs a best-effort "
-                "warning when it spots a request that looks internet-facing while no login is set, "
-                "but your firewall or reverse proxy is the real boundary -- treat the login as the "
-                "lock, not the warning."
+                "With a login, only you can open LocalSky. You need one if you open it from outside your home."
             </p>
 
-            // Deciding question, asked once. Until it's answered the step gives
-            // no skippable "no login" outcome, so a user can't breeze past the
-            // access decision they were just told matters.
             {move || (!already.get()).then(|| view! {
                 <Panel title="How will you reach LocalSky?".to_string()>
                     <div class="setup-access-choice" role="radiogroup" aria-label="How will you reach LocalSky?">
@@ -152,7 +136,7 @@ pub fn AccountStep() -> impl IntoView {
                             <span>
                                 <strong>"From outside my home network"</strong>
                                 <span class="setup-step__hint" style="display:block">
-                                    "A phone on cellular, a public URL, or through a tunnel. A login is strongly recommended."
+                                    "For example on your phone when you are out. Create a login."
                                 </span>
                             </span>
                         </label>
@@ -166,7 +150,7 @@ pub fn AccountStep() -> impl IntoView {
                             <span>
                                 <strong>"Only on my home network"</strong>
                                 <span class="setup-step__hint" style="display:block">
-                                    "LAN only, behind your own router (or a reverse proxy that already handles login). No login needed here."
+                                    "No login needed. You can add one later in Settings."
                                 </span>
                             </span>
                         </label>
@@ -174,35 +158,22 @@ pub fn AccountStep() -> impl IntoView {
                 </Panel>
             })}
 
-            // LAN-only answer: confirm the no-auth outcome explicitly, so
-            // skipping is a stated decision, not an unmarked default.
-            {move || (!already.get() && access.get() == "lan").then(|| view! {
-                <p class="setup-test-result is-ok" class:u-pl0=true>
-                    "Got it: no login needed. Skip this step (use Next), or add one anyway below. "
-                    "You can always set a login later in Settings if that changes."
-                </p>
-            })}
-
             {move || if already.get() {
                 view! {
                     <Panel title="Account ready".to_string()>
                         <p class="setup-step__body" class:u-mb0=true>
-                            "An owner account exists and login will be required once setup "
-                            "finishes. Manage it (and create API tokens for Home Assistant) "
-                            "under Settings after the wizard."
+                            "LocalSky asks for this login once setup is finished."
                         </p>
                     </Panel>
                 }.into_any()
-            } else if access.get().is_empty() {
-                // Wait for the access answer before offering the form, so the
-                // decision is made first (no unmarked skip).
+            } else if access.get() != "external" {
                 ().into_any()
             } else {
                 view! {
                     <Panel title="Create the owner account".to_string()>
                         <FormField
                             label="Username".to_string()
-                            helptext="Lowercased; this is the only account for now.".to_string()
+                            helptext="The only account for now.".to_string()
                             error=Signal::derive(|| None::<String>)
                         >
                             <input
@@ -215,7 +186,7 @@ pub fn AccountStep() -> impl IntoView {
                         </FormField>
                         <FormField
                             label="Password".to_string()
-                            helptext="8+ characters. Stored as an argon2id hash, never plaintext.".to_string()
+                            helptext="At least 8 characters.".to_string()
                             error=pw_error
                         >
                             <SecretInput
@@ -256,10 +227,7 @@ pub fn AccountStep() -> impl IntoView {
                 })
             }}
 
-            <SetupFooter
-                prev=prev_step_href("account")
-                next=next_step_href("account")
-            />
+            <SetupFooter step="account"/>
         </div>
     }
 }

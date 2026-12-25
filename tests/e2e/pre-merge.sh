@@ -103,6 +103,11 @@ for demo in "$DEMO" "$DEMO2"; do
   [ "$up" = 1 ] || fail "synthetic image never served /api/v1/info within 90s"
 done
 
+# A test file that no part below names would never run, and nothing would say so.
+for spec in "$E2E_DIR"/*.spec.ts; do
+  grep -q " $(basename "$spec")" "$E2E_DIR/pre-merge.sh" || fail "$(basename "$spec") is in none of the lists in pre-merge.sh"
+done
+
 # Three parts side by side, each against its own instance, each to its end:
 # one run shows every failure. Within a part the files run one by one. The
 # first part has an order: the fresh-install walk configures the instance,
@@ -142,11 +147,11 @@ docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
     ) >/tmp/install.log 2>&1 & install=$!
     (
       export BASE_URL="$DEMO_BASE_URL"
-      run demo first-paint.spec.ts smoke.spec.ts radar.spec.ts stable-ux.spec.ts calm.spec.ts
+      run demo first-paint.spec.ts first-rows.spec.ts smoke.spec.ts radar.spec.ts stable-ux.spec.ts calm.spec.ts first-pages.spec.ts craft.spec.ts
     ) >/tmp/demo.log 2>&1 & demo=$!
     (
       export BASE_URL="$DEMO2_BASE_URL"
-      run demo2 demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts
+      run demo2 demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts wide-rows.spec.ts
     ) >/tmp/demo2.log 2>&1 & demo2=$!
     status=0
     wait $install || status=1
@@ -168,6 +173,14 @@ rm -rf "$E2E_DIR/playwright-report" "$E2E_DIR/test-results"
 docker cp "$PW:/e2e/playwright-report" "$E2E_DIR/playwright-report" >/dev/null 2>&1 || true
 docker cp "$PW:/e2e/test-results" "$E2E_DIR/test-results" >/dev/null 2>&1 || true
 docker rm -f "$PW" >/dev/null 2>&1 || true
+# What each failed page held, as text in the log. The report has the pictures.
+if [ "$status" != 0 ]; then
+  find "$E2E_DIR/test-results" -name error-context.md | sort | while read -r page; do
+    echo "=== ${page#"$E2E_DIR"/test-results/}"
+    head -c 6000 "$page"
+    echo
+  done
+fi
 [ "$status" = 0 ] || fail "playwright reported failures (exit $status)"
 echo "PRE-MERGE E2E OK: persisted wizard, accessibility, interactions, actual render and fixed visual baselines"
 cleanup

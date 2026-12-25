@@ -91,6 +91,14 @@ pub struct WizardDraft {
     /// on apply so a deletion before the first restart sticks.
     #[serde(default)]
     pub seeded_source_ids: Vec<String>,
+    /// The place (latitude, longitude) whose free weather services were put
+    /// into `config.sources`. `None` = never: the place is not picked, or the
+    /// list was somebody's own before it was.
+    #[serde(default)]
+    pub sources_seeded_at: Option<(f64, f64)>,
+    /// Weather only: the wizard leaves the watering steps out.
+    #[serde(default)]
+    pub weather_only: bool,
 }
 
 impl Default for WizardDraft {
@@ -103,6 +111,8 @@ impl Default for WizardDraft {
             water_supply: None,
             last_updated_epoch: chrono::Utc::now().timestamp(),
             seeded_source_ids: Vec::new(),
+            sources_seeded_at: None,
+            weather_only: false,
         }
     }
 }
@@ -247,6 +257,10 @@ impl WizardStore {
         if fresh_install {
             draft.config.engine.scheduling_model =
                 Some(crate::config::schema::SchedulingModel::Soil);
+            // The theme setup itself was drawn in, for every browser. Without
+            // it a configured installation counts as one from before the theme
+            // and starts blue (`components::settings::theme::default_style`).
+            draft.config.ui.default_style = Some(crate::config::schema::UiStyle::Field);
         }
         Self::finalize_units(draft);
         Self::finalize_sources(draft);
@@ -333,6 +347,54 @@ impl WizardStore {
                 draft.config.deployment.units = Units::Metric;
             }
         }
+    }
+
+    /// Put the free services of the picked place into the draft, the ones
+    /// `finalize_sources` would add at the end, so that the weather step shows
+    /// what LocalSky will start with and a person can turn one off. A list that
+    /// somebody filled before there was a place is theirs and stays as it is.
+    ///
+    /// Called on every save of the draft, and does something once per place:
+    /// what was turned off stays off. A place moved to another region swaps
+    /// that region's services and leaves everything else alone.
+    pub fn seed_region_sources(draft: &mut WizardDraft) {
+        use crate::config::region::{
+            is_region_keyless_authority, region_keyless_authority_entries,
+        };
+        let location = &draft.config.deployment.location;
+        let (lat, lon) = (location.lat, location.lon);
+        if !location.is_set() || draft.sources_seeded_at == Some((lat, lon)) {
+            return;
+        }
+        if draft.sources_seeded_at.is_none() {
+            if !draft.config.sources.is_empty() {
+                return;
+            }
+            Self::finalize_sources(draft);
+        } else {
+            let WizardDraft {
+                config,
+                seeded_source_ids: seeded,
+                ..
+            } = draft;
+            config.sources.retain(|entry| {
+                let gone = seeded.contains(&entry.id)
+                    && !is_region_keyless_authority(&entry.source, lat, lon);
+                if gone {
+                    seeded.retain(|id| *id != entry.id);
+                }
+                !gone
+            });
+            for entry in region_keyless_authority_entries(lat, lon) {
+                if !seeded.contains(&entry.id)
+                    && !config.sources.iter().any(|have| have.id == entry.id)
+                {
+                    seeded.push(entry.id.clone());
+                    config.sources.push(entry);
+                }
+            }
+        }
+        draft.sources_seeded_at = Some((lat, lon));
     }
 
     fn finalize_sources(draft: &mut WizardDraft) {
@@ -945,6 +1007,106 @@ mod tests {
             vec!["tempest_lan"],
             "a configured install must be left byte-identical (no synthesized clouds)"
         );
+    }
+
+    fn ids(d: &WizardDraft) -> Vec<&str> {
+        d.config.sources.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    fn at(d: &mut WizardDraft, (lat, lon): (f64, f64)) {
+        d.config.deployment.location.lat = lat;
+        d.config.deployment.location.lon = lon;
+        WizardStore::seed_region_sources(d);
+    }
+
+    const ILLINOIS: (f64, f64) = (39.78, -89.65);
+    const OSLO: (f64, f64) = (59.9, 10.75);
+    const SYDNEY: (f64, f64) = (-33.87, 151.21);
+
+    #[test]
+    fn picking_a_place_puts_its_free_services_into_the_draft() {
+        let mut d = WizardDraft::default();
+        WizardStore::seed_region_sources(&mut d);
+        assert!(ids(&d).is_empty(), "nowhere yet");
+
+        for (place, services) in [
+            (ILLINOIS, &["open_meteo", "nws", "noaa_mrms"][..]),
+            (OSLO, &["open_meteo", "met_norway"][..]),
+            (SYDNEY, &["open_meteo"][..]),
+        ] {
+            let mut d = WizardDraft::default();
+            at(&mut d, place);
+            assert_eq!(ids(&d), services);
+            assert!(d.config.sources.iter().all(|s| s.enabled));
+            // The same list as without the wizard's weather step.
+            let mut skipped = draft_at(place.0, place.1);
+            WizardStore::finalize_sources(&mut skipped);
+            assert_eq!(ids(&skipped), services);
+            assert_eq!(d.seeded_source_ids, skipped.seeded_source_ids);
+        }
+    }
+
+    #[test]
+    fn a_service_turned_off_in_setup_stays_off() {
+        let mut d = WizardDraft::default();
+        at(&mut d, ILLINOIS);
+        for s in &mut d.config.sources {
+            s.enabled = s.id != "nws";
+        }
+        // Later steps save the draft too, and a pin can move by a street.
+        WizardStore::seed_region_sources(&mut d);
+        at(&mut d, (39.80, -89.64));
+        WizardStore::finalize_for_apply(&mut d, true);
+        crate::config::region::normalize_new_cloud_sources(None, &mut d.config);
+        let mut ledger = crate::config::ledger::Ledger::default();
+        ledger.absorb_seeded(d.seeded_source_ids.clone());
+        crate::config::region::seed_missing_forecast_authorities(&mut d.config, &mut ledger);
+        let on: Vec<&str> = d
+            .config
+            .sources
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(on, ["open_meteo", "noaa_mrms"]);
+        assert_eq!(ids(&d), ["open_meteo", "nws", "noaa_mrms"]);
+    }
+
+    #[test]
+    fn a_place_moved_to_another_region_takes_its_services_along() {
+        let mut d = WizardDraft::default();
+        at(&mut d, ILLINOIS);
+        d.config.sources[0].enabled = false;
+        at(&mut d, OSLO);
+        assert_eq!(ids(&d), ["open_meteo", "met_norway"]);
+        assert!(!d.config.sources[0].enabled, "still off");
+        at(&mut d, SYDNEY);
+        assert_eq!(ids(&d), ["open_meteo"]);
+        at(&mut d, ILLINOIS);
+        assert_eq!(ids(&d), ["open_meteo", "nws", "noaa_mrms"]);
+    }
+
+    #[test]
+    fn a_list_from_before_the_place_is_left_alone() {
+        let mut d = WizardDraft::default();
+        at(&mut d, SYDNEY);
+        d.config.sources[0].id = "mine".into();
+        d.sources_seeded_at = None;
+        at(&mut d, ILLINOIS);
+        assert_eq!(ids(&d), ["mine"]);
+        assert_eq!(d.sources_seeded_at, None);
+    }
+
+    /// Setup and the first dashboard wear the same colors; an installation that
+    /// opens the wizard again keeps what it has.
+    #[test]
+    fn a_first_setup_stamps_the_new_theme() {
+        use crate::config::schema::UiStyle;
+        let mut d = draft_at(28.5, -81.4);
+        WizardStore::finalize_for_apply(&mut d, false);
+        assert_eq!(d.config.ui.default_style, None);
+        WizardStore::finalize_for_apply(&mut d, true);
+        assert_eq!(d.config.ui.default_style, Some(UiStyle::Field));
     }
 
     #[test]

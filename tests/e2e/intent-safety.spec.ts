@@ -332,6 +332,7 @@ async function sourceFixture(page: Page, source: any) {
   };
   const writes: any[] = [];
   const unexpected: string[] = [];
+  await startEmpty(page);
   await page.route("**/api/**", async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace("/api/v1/", "/api/");
@@ -545,6 +546,7 @@ test("watering sessions group cycles and observations across midnight without in
     row(null, start + 45000, 60),
   ];
   const responses: Record<string, any> = visualDemo.responses;
+  await startEmpty(page);
   await page.clock.setFixedTime(new Date(visualDemo.now));
   await page.route("**/api/**", async route => {
     const request = route.request();
@@ -652,12 +654,13 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
       snap.current_weather = { wind_mph: {
         value: modeled ? 8.3 : 4.6, source_id: modeled ? "open_meteo" : "nws",
         observed_epoch: 1789089100, max_age_s: 2100, measured: !modeled,
-        selection_reason: modeled ? "nws report expired; using fallback" : "Preferred source",
+        selection_reason: modeled ? "National Weather Service report expired; using fallback" : "Preferred source",
       } };
       if (empty) snap.current_weather = {};
       if (path.endsWith("stream")) {
         deliveries++;
-        return route.fulfill(live({ irrigation: snap }));
+        // Its own weather too: the install's forecast has today's real gusts.
+        return route.fulfill(live({ weather: responses["/api/snapshot"], irrigation: snap }));
       }
       return route.fulfill({ json: snap });
     }
@@ -666,7 +669,7 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
   });
   await open(page, "/");
   const detail = page.locator("details.wind-evidence");
-  await expect(detail.locator("summary")).toHaveText("Average: nws · measured · 5m old");
+  await expect(detail.locator("summary")).toHaveText("Average: National Weather Service · measured · 5m old");
   await expect(page.locator(".wind-bar-live")).toHaveCount(0);
   await expect(page.locator(".wind-bar-hot .wind-bar-value")).toHaveText("—");
   await expect(page.locator(".compass")).toHaveAttribute("aria-label", "Wind direction unavailable");
@@ -676,9 +679,9 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
   const before = deliveries;
   modeled = true;
   await expect.poll(() => deliveries, { timeout: 15000 }).toBeGreaterThan(before);
-  await expect(detail.locator("summary")).toHaveText("Average: open_meteo · estimated · 5m old");
+  await expect(detail.locator("summary")).toHaveText("Average: Open-Meteo · estimated · 5m old");
   await expect(detail).toHaveAttribute("open", "");
-  await expect(detail.getByText(/nws report expired; using fallback/)).toBeVisible();
+  await expect(detail.getByText(/National Weather Service report expired; using fallback/)).toBeVisible();
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);

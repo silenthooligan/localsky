@@ -28,27 +28,36 @@ pub fn WindPanel(
             .and_then(|samples| samples.get("wind_mph"))
             .cloned()
     });
-    // Older snapshots lack field evidence; retain their existing display.
-    // Current responses distinguish absent/stale wind metrics from measured zero.
-    let value = move |field: &str, legacy: f64| {
-        let snapshot = irrigation.get();
-        let Some(samples) = snapshot.current_weather else {
-            return (snapshot.last_refresh_epoch > 0 && snap.get().has_live_station)
-                .then_some(legacy);
-        };
-        samples
-            .get(field)
-            .filter(|s| {
-                s.observed_epoch > 0
-                    && s.observed_epoch <= snapshot.last_refresh_epoch
-                    && snapshot.last_refresh_epoch - s.observed_epoch <= s.max_age_s
-            })
-            .map(|s| s.value)
+    let live_station = move || snap.with(|s| s.has_live_station);
+    // What only a station measures is drawn for a home that has one.
+    let has_station = move || snap.with(Snapshot::has_station);
+    let waiting = move || snap.with(|s| s.station_configured == Some(true) && !s.has_live_station);
+    // Each reading comes with its evidence, refreshed every few seconds beside
+    // the watering decision. A reading past its age is not shown. Where there is
+    // no evidence, a station's gap is a gap (older snapshots have none at all),
+    // and a weather service's wind is the one the card above shows: null until
+    // somebody reports it.
+    let value = move |field: &str, reading: f64| {
+        irrigation.with(|snapshot| {
+            let samples = snapshot.current_weather.as_ref();
+            if let Some(sample) = samples.and_then(|samples| samples.get(field)) {
+                return (sample.observed_epoch > 0
+                    && sample.observed_epoch <= snapshot.last_refresh_epoch
+                    && snapshot.last_refresh_epoch - sample.observed_epoch <= sample.max_age_s)
+                    .then_some(sample.value);
+            }
+            let shown = if live_station() {
+                samples.is_none() && snapshot.last_refresh_epoch > 0
+            } else {
+                reading.is_finite()
+            };
+            shown.then_some(reading)
+        })
     };
     let dir = move || {
         let s = snap.get();
-        if irrigation.get().current_weather.is_none() {
-            return (irrigation.get().last_refresh_epoch > 0 && s.has_live_station).then_some(
+        if live_station() && irrigation.with(|i| i.current_weather.is_none()) {
+            return irrigation.with(|i| i.last_refresh_epoch > 0).then_some(
                 if s.rapid_wind_mph > 0.0 || s.last_packet_epoch == 0 {
                     s.rapid_wind_dir
                 } else {
@@ -107,7 +116,15 @@ pub fn WindPanel(
     view! {
         <section class="panel wind">
             <h2 class="panel-title">"Wind"</h2>
-            <p class="wind-update-note">"Updates automatically as sources report. Station samples and cloud averages can update at different rates."</p>
+            <Show when=has_station>
+                <p class="wind-update-note">
+                    {move || if waiting() {
+                        "Waiting for your station's first report."
+                    } else {
+                        "Updates automatically as sources report. Station samples and cloud averages can update at different rates."
+                    }}
+                </p>
+            </Show>
             <Show when=move || evidence.get().is_some()>
                 <crate::components::ui::Disclosure
                     class="wind-evidence"
@@ -186,9 +203,14 @@ pub fn WindPanel(
                     </div>
                 </div>
                 <div class="wind-bars">
-                    <WindBar label="low" mph=move || value("wind_lull_mph", snap.get().wind_lull_mph) scale=scale color="cool" prefs=prefs/>
+                    // Without a station, only what the weather service gives.
+                    <Show when=move || has_station() || value("wind_lull_mph", snap.get().wind_lull_mph).is_some()>
+                        <WindBar label="low" mph=move || value("wind_lull_mph", snap.get().wind_lull_mph) scale=scale color="cool" prefs=prefs/>
+                    </Show>
                     <WindBar label="average"  mph=move || value("wind_mph", snap.get().wind_avg_mph)  scale=scale color="mid" prefs=prefs/>
-                    <WindBar label="gust" mph=move || value("wind_gust_mph", snap.get().wind_gust_mph) scale=scale color="hot" prefs=prefs/>
+                    <Show when=move || has_station() || value("wind_gust_mph", snap.get().wind_gust_mph).is_some()>
+                        <WindBar label="gust" mph=move || value("wind_gust_mph", snap.get().wind_gust_mph) scale=scale color="hot" prefs=prefs/>
+                    </Show>
                     // Show rapid wind only while that field has a usable report.
                     // HA average wind alone does not establish a native now value.
                     <Show when=move || value("rapid_wind_mph", snap.get().rapid_wind_mph).is_some()>
@@ -196,7 +218,9 @@ pub fn WindPanel(
                     </Show>
                 </div>
             </div>
-            <p class="chart-note">"Low, average, gust, and Now share one speed scale. Source details above show where each reading came from and its age."</p>
+            <Show when=has_station>
+                <p class="chart-note">"Low, average, gust, and Now share one speed scale. Source details above show where each reading came from and its age."</p>
+            </Show>
         </section>
     }
 }

@@ -87,9 +87,9 @@ pub fn form_state_url(pathname: &str, search: &str, next: &FormState) -> String 
 
 pub use account::SettingsAccount;
 pub use advanced::SettingsAdvanced;
-pub use cloud_weather::{CloudWeatherServices, CloudWeatherWizardSection};
+pub use cloud_weather::CloudWeatherServices;
 pub use data_sources::{RestartBanner, SettingsDataSources};
-pub use devices::SettingsDevices;
+pub use devices::{DeviceRows, SettingsDevices};
 pub use engine::SettingsEngine;
 pub use history::SettingsHistory;
 pub use home::SettingsHome;

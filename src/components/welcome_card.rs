@@ -49,9 +49,13 @@ pub fn WelcomeCard() -> impl IntoView {
 
     // Live config/health: drive the guidance (and the irrigation-specific link)
     // off what's actually configured, so localStorage and the card can't
-    // disagree about whether this instance waters anything.
+    // disagree about whether this instance waters anything. Asked only for a
+    // card that shows.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
+        if !not_dismissed.get() {
+            return;
+        }
         leptos::task::spawn_local(async move {
             if let Ok(resp) = gloo_net::http::Request::get("/api/v1/info").send().await {
                 if let Ok(v) = resp.json::<serde_json::Value>().await {
@@ -69,6 +73,9 @@ pub fn WelcomeCard() -> impl IntoView {
     let decision = RwSignal::new(Option::<crate::explain::DecisionExplanation>::None);
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
+        if !not_dismissed.get() {
+            return;
+        }
         leptos::task::spawn_local(async move {
             if let Ok(resp) = gloo_net::http::Request::get("/api/v1/irrigation/snapshot")
                 .send()
@@ -112,10 +119,15 @@ pub fn WelcomeCard() -> impl IntoView {
                     </button>
                 </div>
                 <p class="welcome-card__body">
-                    "Setup is done and watering is live. A few good first stops:"
+                    {move || if has_irrigation.get() {
+                        "Setup is done and watering is live. A few good first stops:"
+                    } else {
+                        "Setup is done. A good first stop:"
+                    }}
                 </p>
                 {move || {
-                    decision.get().map(|e| {
+                    // Tonight's verdict is for a yard that is watered.
+                    decision.get().filter(|_| has_irrigation.get()).map(|e| {
                         let considered = e.considered.clone();
                         let has_checks = !considered.is_empty();
                         view! {
@@ -139,24 +151,27 @@ pub fn WelcomeCard() -> impl IntoView {
                     })
                 }}
                 <div class="welcome-card__links">
-                    <a class="welcome-card__link" href="/settings/restrictions">
-                        <Icon name="ban" size=18/>
-                        <span class="welcome-card__link-text">
-                            <strong>"Watering rules"</strong>
-                            <span>"tell LocalSky which days your district allows"</span>
-                        </span>
-                    </a>
+                    {move || has_irrigation.get().then(|| view! {
+                        <a class="welcome-card__link" href="/settings/restrictions">
+                            <Icon name="ban" size=18/>
+                            <span class="welcome-card__link-text">
+                                <strong>"Watering rules"</strong>
+                                <span>"tell LocalSky which days your district allows"</span>
+                            </span>
+                        </a>
+                    })}
                     <a class="welcome-card__link" href="/sensors">
                         <Icon name="activity" size=18/>
                         <span class="welcome-card__link-text">
                             <strong>"Sensors hub"</strong>
-                            <span>"confirm your stations are reporting"</span>
+                            <span>"see your readings and where they come from"</span>
                         </span>
                     </a>
-                    // Zone canvas only when irrigation is actually configured:
-                    // a weather-only deployment has no zones, so pointing there
-                    // would be the exact checklist-disagrees-with-config bug
-                    // this card is meant to avoid. Live /api/v1/info decides.
+                    // What is about watering only when irrigation is actually
+                    // configured: a weather-only deployment has no zones, so
+                    // pointing there would be the exact
+                    // checklist-disagrees-with-config bug this card is meant to
+                    // avoid. Live /api/v1/info decides.
                     {move || has_irrigation.get().then(|| view! {
                         <a class="welcome-card__link" href="/zones">
                             <Icon name="zones" size=18/>
@@ -165,14 +180,14 @@ pub fn WelcomeCard() -> impl IntoView {
                                 <span>"see every zone's live status"</span>
                             </span>
                         </a>
+                        <a class="welcome-card__link" href="/simulator">
+                            <Icon name="simulator" size=18/>
+                            <span class="welcome-card__link-text">
+                                <strong>"Simulator"</strong>
+                                <span>"play what-if against the skip rules"</span>
+                            </span>
+                        </a>
                     })}
-                    <a class="welcome-card__link" href="/simulator">
-                        <Icon name="simulator" size=18/>
-                        <span class="welcome-card__link-text">
-                            <strong>"Simulator"</strong>
-                            <span>"play what-if against the skip rules"</span>
-                        </span>
-                    </a>
                 </div>
             </section>
         }

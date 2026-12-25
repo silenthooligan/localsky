@@ -204,7 +204,7 @@ pub async fn build_bundle(
     private.extend(secrets.iter().cloned());
     private.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let health = crate::api::health::health_report(state.health.clone(), true).await;
-    let info = crate::api::info::build_info(auth_required).await;
+    let info = crate::api::info::build_info(auth_required, state.health.started).await;
     let snapshot = state.irrigation_store.as_ref().map(|s| s.snapshot());
     let decision_trace = snapshot
         .as_ref()
@@ -286,7 +286,7 @@ mod tests {
             cfg_store: cfg_store.clone(),
             irrigation_store: None,
             health: crate::api::health::HealthState {
-                started_at: std::time::Instant::now(),
+                started: crate::api::health::Started::now(),
                 config_store: Some(cfg_store),
                 sensor_history: None,
                 tempest_store: None,
@@ -368,7 +368,7 @@ token = "tk_ntfy-SECRET-9012"
             cfg_store: cfg_store.clone(),
             irrigation_store: None,
             health: crate::api::health::HealthState {
-                started_at: std::time::Instant::now(),
+                started: crate::api::health::Started::now(),
                 config_store: Some(cfg_store),
                 sensor_history: None,
                 tempest_store: None,
@@ -437,7 +437,7 @@ bearer_token = \"broken-SECRET-4321\"
             cfg_store: cfg_store.clone(),
             irrigation_store: None,
             health: crate::api::health::HealthState {
-                started_at: std::time::Instant::now(),
+                started: crate::api::health::Started::now(),
                 config_store: Some(cfg_store),
                 sensor_history: None,
                 tempest_store: None,
@@ -462,7 +462,7 @@ bearer_token = \"broken-SECRET-4321\"
             cfg_store: cfg_store.clone(),
             irrigation_store: None,
             health: crate::api::health::HealthState {
-                started_at: std::time::Instant::now(),
+                started: crate::api::health::Started::now(),
                 config_store: Some(cfg_store),
                 sensor_history: None,
                 tempest_store: None,

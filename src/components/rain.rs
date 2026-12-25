@@ -7,13 +7,8 @@ use leptos::prelude::*;
 #[component]
 pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
-    // Cloud-only (Open-Meteo) deployment: keyed on the canonical has_live_station
-    // signal (any live station, not the broken Tempest-only serial+battery test).
-    // The per-minute rain delta is a station-only reading; Open-Meteo has no such
-    // value, so on a cloud-only install "last min 0.00 in" reads as a false live
-    // observation. Show "station only" there instead, matching the Sun/Wind
-    // deliberate-empty pattern.
-    let cloud_only = move || !snap.get().has_live_station;
+    // Only a station counts rain by the minute.
+    let has_station = move || snap.with(Snapshot::has_station);
     let kind = move || match snap.get().precip_type {
         1 => "rain",
         2 => "hail",
@@ -43,17 +38,7 @@ pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                         {move || fmt_rain_amount(snap.get().rain_in_today, prefs.get())}
                     </span>
                 </div>
-                <Show
-                    when=move || !cloud_only()
-                    fallback=|| view! {
-                        <div class="kv kv--muted">
-                            <span class="k">"last min"</span>
-                            <span class="v" style="color:var(--text-dim);font-size:0.8em;">
-                                "station only"
-                            </span>
-                        </div>
-                    }
-                >
+                <Show when=has_station>
                     <div class="kv">
                         <span class="k">"last min"</span>
                         <span class="v">

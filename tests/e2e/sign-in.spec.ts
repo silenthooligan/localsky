@@ -42,8 +42,8 @@ test('the sign-in page asks for no reading and offers nothing but the form', asy
   // A regional radar source would tell where the home is.
   await expect(page.locator(RADAR_CHOICE)).toHaveCount(0);
   // The page came in the colors the program gives an installation like this.
-  expect(await drawn!.text()).toContain('data-style="classic"');
-  await expect(page.locator('html')).toHaveAttribute('data-style', 'classic');
+  expect(await drawn!.text()).toContain('data-style="field"');
+  await expect(page.locator('html')).toHaveAttribute('data-style', 'field');
   await page.waitForTimeout(TWO_ROUNDS);
   expect(asked).toEqual([]);
   expect(refused).toEqual([]);
@@ -66,13 +66,10 @@ test('signing in starts the page; the end of the session stops it and says so', 
   }
   await expect(page.locator(RADAR_CHOICE)).toHaveCount(1);
 
-  // One offer, and it stands after what the page is for.
-  const offer = page.getByRole('region', { name: 'Make yourself at home' });
-  await expect(offer).toBeVisible();
-  await expect(page.locator('.install-prompt')).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() =>
-    document.querySelector('.theme-upgrade')!.getBoundingClientRect().top
-      - document.querySelector('.weather-grid')!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0);
+  // Setup gave this installation its theme, so a browser it has not seen is
+  // not asked to choose one.
+  await expect(page.locator('.theme-upgrade, .install-prompt')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-style', 'field');
 
   // Signed out elsewhere, while this page stays open.
   expect((await page.request.post('/api/v1/auth/logout')).ok()).toBe(true);

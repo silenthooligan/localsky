@@ -10,6 +10,7 @@ Use snapshots for current state and projections. Use history for recorded outcom
 |---|---|
 | `last_refresh_epoch` | Snapshot assembly time |
 | `refresh_failed` | The most recent refresh did not complete; with `last_refresh_epoch` 0, none ever has |
+| `silent_controllers` | Controllers that did not answer the last refresh: `id` and `since_epoch`, the first refresh missed. Absent while all answer |
 | `timezone` | Local calendar used for planning |
 | `current_weather` | Selected inputs with source, observation time, and freshness limit |
 | `zones` | Zone identity, planned runtime, reported state, and available soil data |
@@ -68,7 +69,7 @@ These are projections. They do not prove that a valve was commanded or that wate
 
 **GET /history?days=30**
 
-Returns `from_epoch`, `to_epoch`, `runs`, and `daily`. The default range is 30 days. `days=0` requests all retained records; positive ranges are bounded to 36,500 days.
+Returns `from_epoch`, `to_epoch`, `runs`, and `daily`. The default range is 30 days. `days=0` requests all retained records; positive ranges are bounded to 36,500 days. With `before`, a UTC epoch second, records from that second on are left out and `to_epoch` is no later than it.
 
 Run records include:
 

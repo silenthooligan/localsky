@@ -96,6 +96,9 @@ fn sky_evidence(sky: &SkyNow) -> (&'static str, &'static str) {
 
 #[component]
 pub fn Hero(snap: ReadSignal<Snapshot>) -> impl IntoView {
+    // A Memo, so a new reading changes its own number and does not draw the
+    // whole panel again.
+    let read = Memo::new(move |_| snap.with(Snapshot::has_any_reading));
     view! {
         <section class="hero panel is-tier-1" aria-label="Current weather">
             {move || {
@@ -107,7 +110,7 @@ pub fn Hero(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 // both take this branch (signals start at default), so
                 // hydration stays sound; the SSE push swaps in the real
                 // panel client-side.
-                if !snap.get().has_any_reading() {
+                if !read.get() {
                     return view! {
                         <div class="hero-focal" aria-hidden="true">
                             <div class="hero-glyph">
@@ -153,7 +156,8 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
     // the focal stats. The richer per-field source map rides the irrigation
     // snapshot, which Hero doesn't receive; the chip links to the data-sources
     // page where the full per-field breakdown lives. Empty => render no chip.
-    let provenance = move || -> String { snap.get().source_label };
+    let provenance =
+        move || snap.with(|s| crate::config::kind_labels::friendly_source_name(&s.source_label));
 
     // Wind direction in 16-point cardinal form, empty when not reported.
     fn dir_card(deg: f64) -> &'static str {
@@ -173,7 +177,10 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let pressure_chip = move || {
         let s = snap.get();
         let trend = &s.pressure_trend_inhg;
-        let (arrow, klass) = if trend.len() >= 2 {
+        let (arrow, klass) = if !s.has_station() {
+            // One barometer's trend, as in the Pressure card.
+            ("", "")
+        } else if trend.len() >= 2 {
             let first = trend.first().map(|(_, v)| *v).unwrap_or(s.pressure_inhg);
             let last = trend.last().map(|(_, v)| *v).unwrap_or(s.pressure_inhg);
             let delta = last - first;

@@ -320,7 +320,7 @@ fn RainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         if l.is_empty() {
             "Measured rain".to_string()
         } else {
-            l
+            crate::config::kind_labels::friendly_source_name(&l)
         }
     };
     let forecast_label = move || {
@@ -328,7 +328,7 @@ fn RainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         if l.is_empty() {
             "Forecast rain".to_string()
         } else {
-            l
+            crate::config::kind_labels::friendly_source_name(&l)
         }
     };
 

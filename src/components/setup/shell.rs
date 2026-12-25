@@ -15,11 +15,8 @@ use crate::components::ui::{Button, Panel};
 const STEPS: &[(&str, &str, bool)] = &[
     ("welcome", "Welcome", false),
     ("location", "Your location", false),
-    ("sources", "Weather & Sensors", false),
-    // Controller + Zones are OPTIONAL: a weather-station-only (or address +
-    // forecast) deployment is first-class, so a no-hardware user must not be
-    // told two sprinkler steps are mandatory. Matches the Welcome promise
-    // ("Any hardware, or none") and the engine's weather-only support.
+    ("sources", "Weather", false),
+    // Optional: somebody who waters may still have no controller at hand.
     ("controllers", "Controller", true),
     ("zones", "Zones", true),
     ("rules", "Watering rules", true),
@@ -27,8 +24,52 @@ const STEPS: &[(&str, &str, bool)] = &[
     ("llm", "AI advisor", true),
     ("notifications", "Notifications", true),
     ("account", "Account", true),
-    ("review", "Review & apply", false),
+    ("review", "Review", false),
 ];
+
+/// The steps of "Weather only". Everything the others ask about is watering.
+const WEATHER_ONLY: &[&str] = &[
+    "welcome",
+    "location",
+    "sources",
+    "notifications",
+    "account",
+    "review",
+];
+
+/// What the steps share about the setup they are part of.
+#[derive(Clone, Copy)]
+pub struct SetupState {
+    /// The answer of the welcome step, kept in the draft.
+    pub weather_only: RwSignal<bool>,
+    /// LocalSky was set up before; the wizard changes that setup.
+    pub configured: RwSignal<bool>,
+}
+
+pub fn use_setup() -> SetupState {
+    expect_context::<SetupState>()
+}
+
+/// The steps on the chosen way through setup. The address of a step that
+/// "Weather only" leaves out still opens it, among all of them.
+fn steps_for(weather_only: bool, current: &str) -> Vec<(&'static str, &'static str, bool)> {
+    let short = weather_only && WEATHER_ONLY.contains(&current);
+    STEPS
+        .iter()
+        .copied()
+        .filter(|(id, ..)| !short || WEATHER_ONLY.contains(id))
+        .collect()
+}
+
+/// Where Back and Next lead from a step.
+fn neighbors(weather_only: bool, step: &str) -> (Option<String>, Option<String>) {
+    let steps = steps_for(weather_only, step);
+    let Some(at) = steps.iter().position(|(id, ..)| *id == step) else {
+        return (None, None);
+    };
+    let href = |i: usize| steps.get(i).map(|(id, ..)| format!("/setup/{id}"));
+    (at.checked_sub(1).and_then(href), href(at + 1))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
@@ -82,6 +123,15 @@ async fn entry_state() -> Result<(bool, bool, bool), ()> {
     Ok((state.config_present, state.draft_present, demo))
 }
 
+/// Whether the draft is for weather only.
+#[cfg(feature = "hydrate")]
+async fn draft_is_weather_only() -> bool {
+    crate::components::setup::draft::fetch()
+        .await
+        .and_then(|draft| draft.get("weather_only")?.as_bool())
+        .unwrap_or(false)
+}
+
 #[component]
 pub fn SetupShell() -> impl IntoView {
     let params = use_params_map();
@@ -97,6 +147,11 @@ pub fn SetupShell() -> impl IntoView {
     // A saved draft is a choice, not evidence that it matches live settings.
     let stage = RwSignal::new(EntryStage::Loading);
     let configured = RwSignal::new(false);
+    let weather_only = RwSignal::new(false);
+    provide_context(SetupState {
+        weather_only,
+        configured,
+    });
     let has_draft = RwSignal::new(false);
     let editing = RwSignal::new(EntryAction::Fresh);
     let busy = RwSignal::new(false);
@@ -111,62 +166,70 @@ pub fn SetupShell() -> impl IntoView {
                 Ok((config, draft, demo)) => {
                     configured.set(config && !demo);
                     has_draft.set(draft);
-                    stage.set(if config && !demo {
-                        EntryStage::Choices
+                    if config && !demo {
+                        stage.set(EntryStage::Choices);
                     } else {
-                        EntryStage::Editing
-                    });
+                        weather_only.set(draft_is_weather_only().await);
+                        stage.set(EntryStage::Editing);
+                    }
                 }
                 Err(()) => stage.set(EntryStage::Failed),
             }
         });
     });
 
+    #[allow(unused_variables)]
     let navigate = use_navigate();
+    #[allow(unused_variables)]
     let open = Callback::new(move |action: EntryAction| {
         if busy.get_untracked() {
             return;
         }
         error.set(None);
-        if action == EntryAction::Resume {
-            editing.set(action);
-            stage.set(EntryStage::Editing);
-            if current_step() == "welcome" {
-                navigate("/setup/location", Default::default());
-            }
-            return;
-        }
         busy.set(true);
         #[cfg(feature = "hydrate")]
         {
             let navigate = navigate.clone();
+            let from_welcome = current_step() == "welcome";
             leptos::task::spawn_local(async move {
-                let request = match action {
-                    EntryAction::Current => {
+                let answer = match action {
+                    EntryAction::Resume => None,
+                    EntryAction::Current => Some(
                         gloo_net::http::Request::post("/api/wizard/seed_current")
-                    }
-                    EntryAction::Fresh => gloo_net::http::Request::delete("/api/wizard/draft"),
-                    EntryAction::Resume => unreachable!(),
+                            .send()
+                            .await,
+                    ),
+                    EntryAction::Fresh => Some(
+                        gloo_net::http::Request::delete("/api/wizard/draft")
+                            .send()
+                            .await,
+                    ),
                 };
-                match request.send().await {
-                    Ok(response) if response.ok() => {
-                        editing.set(action);
-                        stage.set(EntryStage::Editing);
-                        let target = if action == EntryAction::Fresh {
-                            "/setup/welcome"
-                        } else {
-                            "/setup/location"
-                        };
-                        navigate(target, Default::default());
-                    }
-                    Ok(response) => {
+                match answer {
+                    Some(Ok(response)) if !response.ok() => {
                         let code = response.status();
                         let body = response.text().await.unwrap_or_default();
                         error.set(Some(crate::components::settings_ui::save_error_message(
                             code, &body,
                         )));
                     }
-                    Err(_) => error.set(Some("Could not open your setup. Try again.".into())),
+                    Some(Err(_)) => error.set(Some("Could not open your setup. Try again.".into())),
+                    _ => {
+                        let weather = draft_is_weather_only().await;
+                        weather_only.set(weather);
+                        editing.set(action);
+                        stage.set(EntryStage::Editing);
+                        match action {
+                            EntryAction::Resume if !from_welcome => {}
+                            EntryAction::Fresh => navigate("/setup/welcome", Default::default()),
+                            // Somebody with weather alone may be here to add
+                            // watering: that is the welcome step's question.
+                            EntryAction::Current if weather => {
+                                navigate("/setup/welcome", Default::default())
+                            }
+                            _ => navigate("/setup/location", Default::default()),
+                        }
+                    }
                 }
                 busy.set(false);
             });
@@ -196,7 +259,7 @@ pub fn SetupShell() -> impl IntoView {
                     } else if configured.get() {
                         "Choose where to begin. Your running setup changes only when you select Save and finish."
                     } else {
-                        "Choose your weather sources and watering setup. Progress is saved as you go; review it before applying."
+                        "Your answers are saved as you go."
                     }}
                 </p>
                 <p class="setup-shell__subtitle setup-demo-intro" role="status">
@@ -264,23 +327,27 @@ where
 {
     let navigate = use_navigate();
     let save_status = crate::components::setup::draft::status();
+    let setup = use_setup();
+    // Not a memo: the address is one already, and a view that reads a memo of
+    // it first (the steps, the same on every page of setup) and the address
+    // after it is not drawn again when only the address changes.
+    let steps = move || steps_for(setup.weather_only.get(), &current());
+    let count = move || steps().len();
     let idx = move || {
-        STEPS
-            .iter()
-            .position(|(id, _, _)| *id == current())
-            .unwrap_or(0)
+        let here = current();
+        let at = steps().iter().position(|(id, ..)| *id == here);
+        at.unwrap_or(0)
     };
     view! {
         <div class="setup-progress" aria-label="Setup progress">
             <div class="setup-progress__meta">
                 <div>
                 <span class="setup-progress__count">
-                    {move || format!("Step {} of {}", idx() + 1, STEPS.len())}
+                    {move || format!("Step {} of {}", idx() + 1, count())}
                 </span>
                 <span class="setup-progress__name">
                     {move || {
-                        let i = idx();
-                        let (_, label, optional) = STEPS[i];
+                        let (_, label, optional) = steps()[idx()];
                         if optional { format!("{label} (optional)") } else { label.to_string() }
                     }}
                 </span>
@@ -288,7 +355,7 @@ where
                 <label class="setup-progress__jump">
                     <span>"Jump to step"</span>
                     // Wait for in-flight saves, but keep read-only demo steps explorable.
-                    <select class="ui-input" prop:value=current
+                    <select class="ui-input"
                         disabled=move || { save_status.get().pending > 0 }
                         on:change=move |ev| {
                             let id = event_target_value(&ev);
@@ -296,8 +363,10 @@ where
                                 navigate(&format!("/setup/{id}"), Default::default());
                             }
                         }>
-                        {STEPS.iter().enumerate().map(|(i, (id, label, _))| view! {
-                            <option value=*id>{format!("{}. {label}", i + 1)}</option>
+                        {move || steps().into_iter().enumerate().map(|(i, (id, label, _))| view! {
+                            <option value=id prop:selected=move || current() == id>
+                                {format!("{}. {label}", i + 1)}
+                            </option>
                         }).collect_view()}
                     </select>
                 </label>
@@ -305,12 +374,12 @@ where
             <div class="setup-progress__track" role="progressbar"
                 aria-label="Setup progress"
                 aria-valuemin="1"
-                aria-valuemax=STEPS.len().to_string()
+                aria-valuemax=move || count().to_string()
                 aria-valuenow=move || (idx() + 1).to_string()
             >
                 <div
                     class="setup-progress__fill"
-                    style:width=move || format!("{:.1}%", ((idx() + 1) as f64 / STEPS.len() as f64) * 100.0)
+                    style:width=move || format!("{:.1}%", ((idx() + 1) as f64 / count() as f64) * 100.0)
                 ></div>
             </div>
         </div>
@@ -323,7 +392,6 @@ fn render_step(step: &str) -> impl IntoView {
         RulesStep, SensorsStep, SourcesStep, WelcomeStep, ZonesStep,
     };
     match step {
-        "welcome" => view! { <WelcomeStep/> }.into_any(),
         "location" => view! { <LocationStep/> }.into_any(),
         "sources" => view! { <SourcesStep/> }.into_any(),
         "controllers" => view! { <ControllersStep/> }.into_any(),
@@ -334,46 +402,31 @@ fn render_step(step: &str) -> impl IntoView {
         "notifications" => view! { <NotificationsStep/> }.into_any(),
         "account" => view! { <AccountStep/> }.into_any(),
         "review" => view! { <ReviewStep/> }.into_any(),
-        other => view! { <StepPlaceholder step=other.to_string()/> }.into_any(),
+        _ => view! { <WelcomeStep/> }.into_any(),
     }
 }
 
-#[component]
-fn StepPlaceholder(step: String) -> impl IntoView {
-    let next_href = next_step_href(&step);
-    let prev_href = prev_step_href(&step);
-    let label = STEPS
-        .iter()
-        .find(|(id, _, _)| *id == step)
-        .map(|(_, label, _)| label.to_string())
-        .unwrap_or_else(|| step.clone());
-    view! {
-        <div class="setup-step">
-            <h2 class="setup-step__title">{label}</h2>
-            <p class="setup-step__body">
-                "This step is being built. The wizard scaffolding is in place; "
-                "the editor for this section ships in a follow-up release. "
-                "Skip ahead to keep moving and come back when it lands."
-            </p>
-            <SetupFooter prev=prev_href next=next_href/>
-        </div>
-    }
-}
-
-// Props are reactive (`#[prop(into)]` accepts both a plain
-// Option<String> for ungated steps and a Signal::derive for gated ones)
-// so a step whose gate opens after mount (license accepted, location
-// picked) reveals Next without a remount. Reading the props once via
-// get_untracked froze the gate at its mount-time value.
+/// The end of a step: Back, "Save and finish later" and Next. Next keeps its
+/// place while it cannot be used.
 #[component]
 pub fn SetupFooter(
-    #[prop(into)] prev: Signal<Option<String>>,
-    #[prop(into)] next: Signal<Option<String>>,
+    step: &'static str,
     /// An add form with its own Save is open in this step: Next steps back
     /// until the form is saved or canceled.
     #[prop(into, optional)]
     editing: Signal<bool>,
+    /// The step still needs something before Next.
+    #[prop(into, optional)]
+    held: Signal<bool>,
+    /// What it needs, under Next.
+    #[prop(into, optional)]
+    needs: Signal<Option<&'static str>>,
+    /// The last step's own button, in Next's place.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
+    let setup = use_setup();
+    let way = Memo::new(move |_| neighbors(setup.weather_only.get(), step));
     let save_status = crate::components::setup::draft::status();
     let can_leave = Signal::derive(move || {
         let status = save_status.get();
@@ -381,24 +434,47 @@ pub fn SetupFooter(
     });
     let save_status = crate::components::setup::draft::status();
     let pending_status = save_status.clone();
+    let next = move || {
+        let href = way.get().1.filter(|_| can_leave.get() && !held.get());
+        let variant = Signal::derive(move || {
+            if editing.get() {
+                "secondary"
+            } else {
+                "primary"
+            }
+            .to_string()
+        });
+        match href {
+            Some(href) => view! { <Button variant=variant href=href>"Next"</Button> }.into_any(),
+            None => view! { <Button variant=variant disabled=true>"Next"</Button> }.into_any(),
+        }
+    };
+    let last = children.is_some();
+    let main = match children {
+        Some(button) => button(),
+        None => next.into_any(),
+    };
     view! {
         <footer class="setup-footer">
             <div class="setup-footer__back">
-            {move || prev.get().map(|href| view! {
+            {move || way.get().0.map(|href| view! {
                 <Button variant="ghost" href=href>"Back"</Button>
             })}
             </div>
-            <div class="setup-footer__later">
-            {move || if can_leave.get() {
-                view! { <Button variant="ghost" href="/".to_string()>"Save and finish later"</Button> }.into_any()
-            } else {
-                view! { <Button variant="ghost" disabled=true>"Save and finish later"</Button> }.into_any()
-            }}
-            </div>
-            <div class="setup-footer__next">
-            {move || next.get().filter(|_| can_leave.get()).map(|href| view! {
-                <Button variant=Signal::derive(move || if editing.get() { "secondary" } else { "primary" }.to_string()) href=href>"Next"</Button>
+            {(!last).then(|| view! {
+                <div class="setup-footer__later">
+                {move || if can_leave.get() {
+                    view! { <Button variant="ghost" href="/".to_string()>"Save and finish later"</Button> }.into_any()
+                } else {
+                    view! { <Button variant="ghost" disabled=true>"Save and finish later"</Button> }.into_any()
+                }}
+                </div>
             })}
+            <div class="setup-footer__next">
+                {main}
+                {move || needs.get().map(|needs| view! {
+                    <p class="setup-footer__needs">{needs}</p>
+                })}
             </div>
             {move || (pending_status.get().pending > 0).then(|| view! {
                 <p role="status">"Saving your setup..."</p>
@@ -410,22 +486,99 @@ pub fn SetupFooter(
     }
 }
 
-pub fn next_step_href(current: &str) -> Option<String> {
-    let idx = STEPS.iter().position(|(id, _, _)| *id == current)?;
-    STEPS.get(idx + 1).map(|(id, _, _)| format!("/setup/{id}"))
-}
+#[cfg(test)]
+mod steps_tests {
+    use super::*;
 
-pub fn prev_step_href(current: &str) -> Option<String> {
-    let idx = STEPS.iter().position(|(id, _, _)| *id == current)?;
-    if idx == 0 {
-        None
-    } else {
-        STEPS.get(idx - 1).map(|(id, _, _)| format!("/setup/{id}"))
+    fn ids(weather_only: bool, current: &str) -> Vec<&'static str> {
+        steps_for(weather_only, current)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect()
+    }
+
+    #[test]
+    fn weather_only_leaves_the_watering_steps_out() {
+        let all: Vec<_> = STEPS.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids(false, "welcome"), all);
+        assert_eq!(ids(true, "welcome"), WEATHER_ONLY);
+        // Every one of them exists, in the same order.
+        let in_order: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|id| WEATHER_ONLY.contains(id))
+            .collect();
+        assert_eq!(in_order, WEATHER_ONLY);
+        // A link to a watering step opens it, with a way on.
+        assert_eq!(ids(true, "zones"), all);
+    }
+
+    #[test]
+    fn back_and_next_follow_the_chosen_way() {
+        let to = |step: &str| Some(format!("/setup/{step}"));
+        assert_eq!(neighbors(false, "welcome"), (None, to("location")));
+        assert_eq!(
+            neighbors(false, "sources"),
+            (to("location"), to("controllers"))
+        );
+        assert_eq!(
+            neighbors(true, "sources"),
+            (to("location"), to("notifications"))
+        );
+        assert_eq!(
+            neighbors(true, "notifications"),
+            (to("sources"), to("account"))
+        );
+        assert_eq!(neighbors(false, "notifications").0, to("llm"));
+        for weather_only in [false, true] {
+            assert_eq!(neighbors(weather_only, "review"), (to("account"), None));
+        }
+        assert_eq!(neighbors(true, "nowhere"), (None, None));
     }
 }
 
 #[cfg(test)]
 mod vocabulary_tests {
+    /// The string literals of a source, each with the line it starts on. A
+    /// text over several lines counts as one.
+    fn literals(src: &str) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        let mut chars = src.chars().peekable();
+        let mut line = 1;
+        let mut before = ' ';
+        while let Some(c) = chars.next() {
+            match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    while chars.next_if(|c| *c != '\n').is_some() {}
+                }
+                '"' if before != '\'' => {
+                    let (start, mut text) = (line, String::new());
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '"' => break,
+                            '\\' => {
+                                // A line that goes on, or an escaped character.
+                                if let Some('\n') = chars.next() {
+                                    line += 1;
+                                    while chars.next_if(|c| *c == ' ').is_some() {}
+                                }
+                            }
+                            c => {
+                                line += usize::from(c == '\n');
+                                text.push(c);
+                            }
+                        }
+                    }
+                    out.push((start, text));
+                }
+                '\n' => line += 1,
+                _ => {}
+            }
+            before = c;
+        }
+        out
+    }
+
     /// The wizard speaks to a homeowner. Engineering vocabulary in a
     /// string a person reads during setup is a bug: the reader did not
     /// choose the file format, the standards body or the environment.
@@ -440,22 +593,39 @@ mod vocabulary_tests {
             "/api/",
             "ET0",
             "null island",
+            "VAPID",
+            "Web Push",
+            "anomaly",
+            "deployment",
+            "the UI and API",
+            "best-effort",
+            "argon2id",
+            "reverse proxy",
+            "treat the login",
+            " -- ",
+            "->",
+            "deficit",
+            "trigger",
+            "A rerun",
+            "None bound",
+            "weather evidence",
+            "LLM advisor",
+            "low-recovery",
+            "interleave",
+            "YAML",
         ];
         let mut hits = Vec::new();
         for path in crate::engine::clock::rust_sources(&root) {
             let src = std::fs::read_to_string(&path).unwrap();
-            // Strings a person reads: comments, tests and request URLs
-            // ("/api/wizard/draft" is code, not copy) may say what they like.
-            let prose = crate::engine::clock::without_tests(&src);
-            for (n, line) in prose.lines().enumerate() {
-                let t = line.trim_start();
-                if t.starts_with("//") || line.contains("\"/api/") {
+            let shipped = crate::engine::clock::without_tests(&src);
+            for (line, text) in literals(&shipped) {
+                // Names, keys and addresses in the code are one lower-case
+                // word; a person reads the rest.
+                if !text.contains(' ') && !text.starts_with(char::is_uppercase) {
                     continue;
                 }
-                for b in banned {
-                    if line.contains(b) && line.contains('"') {
-                        hits.push(format!("{}:{}: {b}", path.display(), n + 1));
-                    }
+                for b in banned.iter().filter(|b| text.contains(**b)) {
+                    hits.push(format!("{}:{line}: {b} in {text:?}", path.display()));
                 }
             }
         }
@@ -463,6 +633,15 @@ mod vocabulary_tests {
             hits.is_empty(),
             "wizard strings use engineering vocabulary:\n{}",
             hits.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_text_over_two_lines_is_one_text() {
+        let src = "let a = \"one \\\n    two\"; // \"not this\"\nlet b = \"three\";";
+        assert_eq!(
+            literals(src),
+            [(1, "one two".to_string()), (3, "three".to_string())]
         );
     }
 

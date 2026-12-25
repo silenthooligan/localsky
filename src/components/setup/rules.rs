@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{HelpHint, Panel, SegmentedControl};
 
 /// The three starters the Settings page offers, as the wizard's own
@@ -220,10 +220,7 @@ pub fn RulesStep() -> impl IntoView {
                 </p>
             </Panel>
 
-            <SetupFooter
-                prev=prev_step_href("rules")
-                next=next_step_href("rules")
-            />
+            <SetupFooter step="rules"/>
         </div>
     }
 }

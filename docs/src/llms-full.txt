@@ -1,6 +1,6 @@
 # LocalSky guide
 
-Service 1.2.3; API 2.8.0.
+Service 1.2.4; API 2.9.0.
 
 
 ---
@@ -10,7 +10,7 @@ Source: https://localsky.io/docs/introduction.html
 # The LocalSky guide
 
 <div class="ls-doc-hero">
-<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.3</p>
+<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.4</p>
 <p class="ls-doc-tagline">Know your weather.<br><em>Understand your watering.</em></p>
 <p>LocalSky brings weather, soil conditions, and irrigation into one app on your own hardware. See what happened today, what is planned next, and why.</p>
 <a class="ls-doc-primary" href="getting-started.html">Install LocalSky →</a>
@@ -96,7 +96,7 @@ The named volume `localsky-data` survives container replacement. A writable bind
 
 ### Networking for local devices
 
-For **Tempest UDP and LAN discovery on Linux**, use host networking:
+For a **Tempest hub on Linux**, use host networking:
 
 ```sh
 docker run -d \
@@ -109,21 +109,25 @@ docker run -d \
 
 Choose one of these commands for your installation. Host networking uses the host's port 8090 directly, so there are no `-p` options.
 
+Without host networking, **Scan my network** still finds an Ecowitt gateway or an OpenSprinkler when you open LocalSky by your server's address (`http://10.0.0.20:8090`, not `localhost`): it searches the network you came from. A Tempest hub only broadcasts, so it needs host networking.
+
 Publishing `50222:50222/udp` on a bridged container does not guarantee that LAN broadcasts reach it. Docker Desktop and virtual networks may also block discovery or station broadcasts. Enter reachable device addresses manually where supported, use HA passthrough, or place LocalSky on a Linux host on the station's network.
 
 [Weather station connections](sensors.md) · [Using HA weather sensors](hacs.md#use-home-assistant-weather-sensors)
 
 ## Complete setup
 
-1. **Location:** set the address or coordinates, timezone, and elevation. The local calendar affects schedules and history.
-2. **Weather:** add your station or other sources. A new installation can use Open-Meteo without station hardware.
-3. **Controller:** add and test a supported controller if you want irrigation. Import its zones where scanning is supported.
-4. **Zones:** verify each controller binding and set plants, soil, application rate, and run limits. Finish zone editing in Settings after setup.
-5. **Optional services:** choose notifications and an AI advisor if wanted.
-6. **Account:** create an owner account to require sign-in. Skipping this leaves authentication disabled.
-7. **Review:** save the configuration and follow any restart prompt.
+The first step asks what LocalSky should do for you. **Weather only** is a short setup without controllers, zones, watering rules, soil probes or the AI advisor. To add watering later, open **Setup wizard** from the menu and choose **Weather and watering**.
 
-For weather alone, leave controllers and zones empty. Irrigation navigation appears when irrigation is configured.
+1. **Location:** search for your address, use your location, or type coordinates. Time zone and elevation follow from the place.
+2. **Weather:** the free services for your place are already on. Turn off what you do not want, and add your own weather station if you have one. Services that need a key are at the end. **Settings → Devices** lists every service, also the ones for other regions.
+3. **Controller:** add and test a supported controller. Import its zones where scanning is supported.
+4. **Zones:** verify each controller binding and set plants, soil, application rate, and run limits. Finish zone editing in Settings after setup.
+5. **Optional:** watering rules, soil probes, an AI advisor, and notifications.
+6. **Account:** create an owner account to require sign-in. Skipping this leaves authentication disabled.
+7. **Review:** select **Save and finish**.
+
+After a first setup, LocalSky starts again by itself with your settings and opens the dashboard. That takes a few seconds. When you change an existing setup, it asks before it restarts.
 
 ## Before the first automatic run
 
@@ -435,6 +439,8 @@ Start with the dashboard for weather or **Irrigation** for watering. You can ope
 ## Weather
 
 The dashboard combines current readings and the selected forecast. Check the source and observation time when a value surprises you. A station measurement, modeled estimate, and forecast describe different evidence.
+
+Without a weather station the page leaves out what only a station measures. A card at the end says what one would add. A station that is set up and has not reported yet keeps its cards, and they say that they are waiting.
 
 Use the hourly forecast for near-term plans, the daily forecast for the week, and Radar for the wider picture. [Choose your sources](sources.md).
 
@@ -829,7 +835,7 @@ Use **Display mode** beside **Simple / Nerd** at the top of any screen, or open
 On an existing installation without an explicit theme choice, an upgrade offers
 **Keep Classic Blue** or **Use Field Green** below the readings on the Weather page. Classic Blue stays active until you choose;
 **Decide later** dismisses the prompt for this visit. Your display mode is preserved.
-Previously selected themes are kept, and new installations start with Field Green.
+Previously selected themes are kept, and new installations start with Field Green on every device.
 
 | Display mode | Appearance |
 |---|---|
@@ -962,7 +968,7 @@ Add one subscription per topic and pick what it measures under **Reading**: temp
 
 Pick **Soil moisture** for a probe and choose its zone; it needs the exact topic. **Humidity** is a separate entry for air humidity.
 
-Readings that no live source reports come from the forecast. On the **Sensors** page, **Current conditions sources** shows where each reading comes from.
+Readings that no live source reports come from the forecast. On the **Sensors** page, **Where each reading comes from** names the source of each one.
 
 ## Ecowitt
 
@@ -1141,7 +1147,7 @@ Radar rainfall is an estimate over an area. A forecast value is not evidence tha
 | Home Assistant passthrough | Existing HA weather and soil sensors | Entity mapping, units, source timestamp, precipitation interval |
 | NWS observations | Measured conditions from an official station | Distance and freshness; a fresh temperature does not guarantee fresh wind |
 | Synoptic Data | Observations from another physical station | Selected station, coverage, token, available fields |
-| NOAA MRMS | Radar rainfall estimates in supported US coverage | Product age and accumulation period |
+| NOAA radar rain (MRMS) | Radar rainfall estimates in supported US coverage | Product age and accumulation period |
 | Open-Meteo, NWS forecasts, MET Norway, Pirate Weather, OpenWeather, WeatherKit | Forecasts and modeled fields exposed by the adapter | Model coverage, forecast age, missing fields, provider requirements |
 
 ## Near-real-time wind
@@ -1657,8 +1663,8 @@ Soil probes are managed wherever you see them:
   each probe on its row with a bind-to-zone selector and a **Remove** action
   right there. The row also links to the full soil-probe manager.
 - **Sensors** (the main sensors view): click a probe and its detail view
-  carries a **Remove probe** action; the header's **Manage soil probes**
-  button opens the full manager.
+  carries a **Remove probe** action; the **Soil probes** button below the
+  list opens the full manager.
 
 The Remove action is the same everywhere. It
 changes four things on the LocalSky side:
@@ -2929,7 +2935,7 @@ Back up, update the server, then update the Home Assistant companion if you use 
 
 Download a bundle from **Settings > Advanced > Backup and restore**. Keep it outside the LocalSky host. Copy zone photos and the Web Push private key separately if you need them; the bundle excludes both.
 
-Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.2.3`.
+Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:1.2.4`.
 
 ## Docker Compose
 
@@ -3013,6 +3019,24 @@ Keep a recoverable copy of configuration and history outside the LocalSky host. 
 | `radar-tiles/` | Radar pictures kept for the map, at most 200 MB. LocalSky fetches them again when they are missing |
 
 The database runs in WAL mode, so SQLite can recover interrupted database transactions. Replacing the config, ledger, and database is a separate operation: an interrupted restore refuses startup until you recover a complete set.
+
+## The size of the database
+
+Most of `irrigation.db` is sensor readings. Since release 1.2.4 a reading takes about a tenth of the space it took before. Two minutes after the first start of the new release, LocalSky begins to move the readings you have to the new form. That takes minutes on a fast disk and can take hours on an SD card. Watering, pages and backups work as usual meanwhile, and a restart only interrupts the move. The log has one line when it begins and one when it is done, with the number of readings and the sizes.
+
+Backups made after that are small. The file `irrigation.db` itself still has its old size then, with most of it free. The next time LocalSky starts, it gives the free part back to the disk, before it connects to your controllers. The log has a line with the size before and after and the time it took: seconds on a fast disk. LocalSky does this whenever at least half of the file is free and that is 50 MB or more.
+
+If a zone was running when LocalSky stopped, closing the valve comes first, and a later start shrinks the file. If the small copy of the file takes longer than 10 seconds to build, or the disk is too full, LocalSky leaves the file as it is, says so in the log, and tries again at the first start after 30 days. On a slow disk you can do it yourself instead. Wait for the line that says the move is done, stop LocalSky when no zone is running, and rewrite the file:
+
+```bash
+docker stop localsky
+sqlite3 /opt/localsky/data/irrigation.db "VACUUM;"
+docker start localsky
+```
+
+The rewrite needs free disk space of up to twice the size the file ends at: one copy in the system's temporary folder, one beside the database.
+
+An older release does not see the readings that were moved. To go back to one, restore a backup made before the update.
 
 ## Built-in backup (recommended)
 
@@ -3200,6 +3224,19 @@ curl -i http://localhost:8090/api/v1/info
 Use `GET /api/v1/health` for health detail; anonymous responses are reduced. `?strict=1` returns 503 when overall status is not healthy. Supply a bearer token for privileged diagnostics.
 
 For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID.
+
+## A notice at the top of the page
+
+These notices are on every page while the trouble lasts, with the time since when.
+
+| Notice | What it means | What watering does |
+|---|---|---|
+| **This device is offline** | The phone or computer has no network. The page keeps the last values. | LocalSky goes on without it. |
+| **LocalSky is not answering** | This device has a network, but the server does not answer. The page reconnects by itself. | No watering starts while the server is off. |
+| **No weather source has reported since…** | Every source has been silent for an hour, most often because the server has no internet. | The last forecast counts for up to six hours. After that watering is skipped until a source answers. |
+| **The sprinkler controller has not answered since…** | LocalSky cannot reach it: no power, no network, or a changed address. | Its zones cannot be watered until it answers. |
+
+When only the forecast is missing and a station still reports, the header of the 7-day forecast says since when, and the current readings go on.
 
 ## Report a problem
 
@@ -3518,7 +3555,7 @@ The examples read `LOCALSKY_URL` and an optional `LOCALSKY_TOKEN` from the envir
 ## Contract basics
 
 - **Base path:** `/api/v1`.
-- **Response contract:** API **2.8.0**. The version in the URL and response contract are separate.
+- **Response contract:** API **2.9.0**. The version in the URL and response contract are separate.
 - **Authentication:** bearer API token when required.
 - **Unknown data:** null remains unknown. Some legacy snapshot numbers also require their accompanying validity or timestamp fields.
 - **Time:** epoch values are UTC seconds. Daily grouping uses the installation timezone.
@@ -3748,7 +3785,7 @@ Source: https://localsky.io/docs/api.html
 
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.3** uses response contract **2.8.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.4** uses response contract **2.9.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
 
@@ -3958,6 +3995,7 @@ Use snapshots for current state and projections. Use history for recorded outcom
 |---|---|
 | `last_refresh_epoch` | Snapshot assembly time |
 | `refresh_failed` | The most recent refresh did not complete; with `last_refresh_epoch` 0, none ever has |
+| `silent_controllers` | Controllers that did not answer the last refresh: `id` and `since_epoch`, the first refresh missed. Absent while all answer |
 | `timezone` | Local calendar used for planning |
 | `current_weather` | Selected inputs with source, observation time, and freshness limit |
 | `zones` | Zone identity, planned runtime, reported state, and available soil data |
@@ -4016,7 +4054,7 @@ These are projections. They do not prove that a valve was commanded or that wate
 
 **GET /history?days=30**
 
-Returns `from_epoch`, `to_epoch`, `runs`, and `daily`. The default range is 30 days. `days=0` requests all retained records; positive ranges are bounded to 36,500 days.
+Returns `from_epoch`, `to_epoch`, `runs`, and `daily`. The default range is 30 days. `days=0` requests all retained records; positive ranges are bounded to 36,500 days. With `before`, a UTC epoch second, records from that second on are left out and `to_epoch` is no later than it.
 
 Run records include:
 
@@ -4121,7 +4159,7 @@ Every gateway, hub, controller, and cloud account LocalSky knows about, each wit
 
 ### `GET /api/v1/devices/discover`
 
-Broadcast LAN discovery (Ecowitt gateways today). Listens for about 3 seconds and returns the gateways found, each with a suggested host the UI pre-fills into an `ecowitt_gw_poll` source.
+LAN discovery (Ecowitt gateways today). Broadcasts, and for a signed-in caller or a browser directly on the home network also asks address by address. Returns after 3 to 6 seconds with the gateways found, each with a suggested host the UI pre-fills into an `ecowitt_gw_poll` source.
 
 ## Sensors and weather history
 
@@ -4245,7 +4283,7 @@ The dataset behind Settings > Devices > Reading priority: the user-facing fields
 
 ### `GET /api/v1/config/source_catalog`
 
-The cloud-source catalog behind the cloud weather panel: one entry per cloud weather kind (highest honesty first), each carrying the static facts (data nature per field, key tier, real-time / localization / watering-risk copy, honesty and irrigation ranks), the live current-field list, region recommendation flags, whether the kind is already configured, and a live `status` computed by the same taxonomy as [`/api/v1/health`](api-errors.md) (`active` / `watching` / `standby` / `falling_through` / `offline`). Top-level shape: `{ "lat": ..., "lon": ..., "cloud_sources": [ ... ] }`.
+The cloud-source catalog behind the cloud weather panel: one entry per cloud weather kind (highest honesty first), each carrying the static facts (data nature per field, key tier, real-time / localization / watering-risk copy, honesty and irrigation ranks), the live current-field list, region recommendation flags, whether the kind is already configured, and a live `status` computed by the same taxonomy as [`/api/v1/health`](api-errors.md) (`active` / `watching` / `standby` / `falling_through` / `offline`). Top-level shape: `{ "lat": ..., "lon": ..., "cloud_sources": [ ... ] }`. The region flags are for the configured location, or for `?lat=<lat>&lon=<lon>` when both are given; the setup wizard asks for the place in its draft that way.
 
 ## Wizard endpoints
 
@@ -4254,7 +4292,7 @@ Used during first-run; always mounted, and **public only until the first account
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/api/v1/wizard/draft` | GET / PUT / DELETE | Read, save, or discard the wizard draft |
-| `/api/v1/wizard/apply` | POST | Validate the draft and write it as the live config |
+| `/api/v1/wizard/apply` | POST | Validate the draft and write it as the live config. Returns `{ "saved", "first_setup", "restart_required", "restart_reasons" }`; `first_setup` is `true` when there was no configuration before |
 | `/api/v1/wizard/state` | GET | Wizard progress state |
 | `/api/v1/wizard/seed_current` | POST | Seed the draft from the current live config (re-running the wizard) |
 | `/api/v1/wizard/test_source` | POST | Deprecated since 0.9.0. `{ "source": <SourceEntry> }`; structural validation only, answers ok for any well-formed entry. Receiver sources confirm via live readings on the Sensors hub, polled sources within one cycle after apply |
@@ -4262,7 +4300,7 @@ Used during first-run; always mounted, and **public only until the first account
 | `/api/v1/wizard/test_llm` | POST | `{ "llm": <LlmConfig> }`; live probe of the configured LLM provider. A redacted key is restored from the draft or the stored config, for the address it was saved with (`400 unmatched_redacted_secret` or `transport_field_mismatch` otherwise) |
 | `/api/v1/wizard/scan_zones` | POST | `{ "controller": <ControllerEntry> }`; zone discovery for controllers that support it. Returns `{ "zones": [ { "station_id", "name" } ] }`. Callers use it to offer the controller's own zones as choices: the zone editor's station picker, the controller editor's bind table, and the setup wizard's zone import. A redacted secret in the posted entry is restored from the stored config by entry id (`400 unmatched_redacted_secret` when no stored value matches). `422 controller_unsupported` when the kind is not probeable at all (`mqtt_command`, `ha_service_call`, `esphome_native`); `502 zone_scan_failed` when the controller is unreachable, rejects the credential, is rate limited, **or has no zone-discovery endpoint** (`hydrawise`, `bhyve`, `rainbird`, whose detail reads "operation not supported by this controller"). A client cannot tell "this kind cannot enumerate" from "this controller is offline" by status alone, so gate on the kind before calling: only `rachio`, `opensprinkler_direct`, `http_generic` and `dry_run` can enumerate |
 | `/api/v1/wizard/probe_soil` | POST | `{ "host": "<gateway host>", "source_id": "..." }` (`source_id` optional); reads an Ecowitt gateway's live soil channels off its local API so the Sensors step can offer them for zone binding. `422` for an empty or non-LAN host, `502` if unreachable |
-| `/api/v1/wizard/discover` | GET | One LAN sweep: passive Tempest, Ecowitt broadcast, OpenSprinkler probe |
+| `/api/v1/wizard/discover` | GET | One LAN sweep: passive Tempest, Ecowitt by broadcast and by address, OpenSprinkler by address. `searched` lists the home networks it looked at; `hears_broadcasts` is false when LocalSky sits on Docker's own network |
 | `/api/v1/wizard/geocode?q=<address>` | GET | Address search relay. OpenStreetMap Nominatim with the required User-Agent; when the typed form finds nothing, one retry with the town segment dropped, then the US Census Bureau geocoder for queries that read as a US address (ZIP, state code or state name). 30 requests per minute per client IP (`429 rate_limited`); upstream Nominatim calls are spaced one second apart per instance. `502` only when Nominatim itself failed and no fallback answered; no match is an empty `200` list |
 
 `geocode` returns up to 5 candidates. `source` is `osm` or `census`:
@@ -4348,10 +4386,13 @@ Multipart upload, field name `file`. Accepts `jpg`, `jpeg`, `png`, `gif`, `webp`
 (privileged: same authentication bar as a config write). Body is optional:
 `{"force": true}` overrides the active-watering guard, which otherwise
 answers `409 watering_in_progress` naming the running zones. Responds
-`202 {"mode": "supervisor" | "exit"}`: under the Home Assistant add-on the
-Supervisor restarts the add-on; everywhere else the process exits cleanly
-and the container/service restart policy relaunches it (every documented
-install runs `--restart unless-stopped` or equivalent).
+`202 {"mode": "in_place"}`, then starts the program again in the same process.
+The process id stays, so the container, the service or the Home Assistant app
+does not stop, and no restart policy is needed. It takes about a second;
+`started_ms` in `/api/v1/info` changes when the new start answers. If the program
+cannot be started that way, the Supervisor restarts the Home Assistant app, and
+everywhere else the process exits with code 64 for its container or service to
+start again.
 
 ## Backup and restore
 
@@ -4455,6 +4496,25 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 | `POST /wizard/test_source` | endpoint | structural validation only; nothing in the UI calls it | absent |
 
 ## Migration notes
+
+**2.9.0** (LocalSky 1.2.4). `GET /info` adds `started_ms`, the time of this start
+in Unix milliseconds: a different value means that a restart is over. It also adds
+`default_style`, the theme for a browser that has not chosen one, or `null`.
+`POST /system/restart` answers `"mode": "in_place"` and starts the program again in
+the same process ([details](api-admin.md#system)); it used to answer `supervisor`
+or `exit`. `POST /wizard/apply` adds `first_setup`. `GET /config/source_catalog`
+accepts `lat` and `lon`. Configuration accepts `ui.default_style`.
+
+The weather snapshot (`GET /snapshot`, `/stream`,
+`/live/stream`) has `station_configured`: `true` when the configuration has a
+weather station, reporting or not, `false` when it has none. It is absent while
+nothing is configured. `has_live_station` still says that one has reported. The
+irrigation snapshot has `silent_controllers[]`, the controllers that did not
+answer the last refresh, each with `id` and `since_epoch`. It is absent while all
+of them answer.
+
+`GET /irrigation/history` accepts `before`, a UTC epoch second: records from that
+second on are left out ([details](api-irrigation.md#runs-and-daily-outcomes)).
 
 **2.8.0** (LocalSky 1.2.3). In the weather snapshot (`GET /snapshot`,
 `/stream`), a reading no source has ever reported is `null`. It was `0`, which
@@ -5256,7 +5316,7 @@ retention_days      = 90   # default: 90
 runs_retention_days = 0    # default: 0 (keep forever)
 ```
 
-- `retention_days`: days of raw `sensor_history` readings to keep. Rows older than this are pruned opportunistically as new readings arrive. `0` disables pruning (keep everything forever).
+- `retention_days`: days of sensor readings to keep. Older readings are deleted as new ones arrive, at most once an hour. `0` keeps everything forever.
 - `runs_retention_days`: days of run / skip / decision history to keep. `0` (the default) keeps everything forever, which is what makes year-over-year trends in History possible. Set a cap only if disk is genuinely tight.
 
 ## `[ui]`
@@ -5266,6 +5326,7 @@ Server-side UI presentation defaults. These set the baseline; per-browser choice
 ```toml
 [ui]
 hidden_soil_probes = []                      # soil probes removed from the sensor lists
+default_style      = "field"                 # field | slate | classic; the wizard writes field for new installs
 
 [ui.radar]
 providers      = []                          # default: [] (Auto, region-smart set)
@@ -5274,6 +5335,8 @@ keep_tiles     = true                        # keep the animated radar's picture
 ```
 
 - `ui.hidden_soil_probes`: soil probes you removed that their origin still offers (a Home Assistant sensor, or a channel a source keeps reporting), as probe ids (`ha:<entity>` or `source:<id>:<key>`). The sensor lists and the zone picker leave them out. **Remove probe** adds to this list and **Show again** under Settings, Sensors takes a probe off it. A probe bound to a zone is always listed.
+
+- `ui.default_style`: the [theme](theme.md) of a browser that has not chosen one. Without the key, an existing installation keeps Classic Blue and asks each browser once.
 
 - `ui.radar.providers`: the radar tile providers offered in the layer menu, by catalog id (see `radar_catalog::providers()`). Empty (the default) means Auto: the region-smart recommended set for your station location. Non-empty means exactly this menu, in this order; any catalog provider is allowed anywhere, so you can deliberately switch on an out-of-region source to compare.
 - `ui.radar.default_layers`: which overlays are enabled by default for a browser that has no stored preference yet. Accepts provider ids and feature ids from the radar catalog. Once a user toggles layers, their per-browser choice persists in localStorage and wins over this list.

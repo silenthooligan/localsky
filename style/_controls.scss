@@ -154,7 +154,8 @@
   padding-top: 0.75rem;
   border-top: 1px solid var(--border);
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
   font-size: 0.78rem;
   color: var(--text-faint);
   letter-spacing: 0.05em;

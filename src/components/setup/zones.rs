@@ -7,8 +7,8 @@
 use leptos::prelude::*;
 
 use crate::components::settings::zones::ZoneForm;
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
-use crate::components::ui::{Button, Disclosure, Panel, Sheet, SheetVariant};
+use crate::components::setup::shell::SetupFooter;
+use crate::components::ui::{Button, Disclosure, Panel, SegmentedControl, Sheet, SheetVariant};
 
 #[component]
 pub fn ZonesStep() -> impl IntoView {
@@ -52,11 +52,11 @@ pub fn ZonesStep() -> impl IntoView {
     let soil_sensor_opts = RwSignal::new(Vec::<(String, String, Option<f64>, String)>::new());
     let result_msg = RwSignal::new(String::new());
     let result_ok = RwSignal::new(false);
-    // Water-supply answer ("municipal" | "well" | "unsure"; empty =
-    // unanswered). Persisted on the draft like telemetry_choice; "well" also
-    // writes engine.interleave_cycles=false into the draft config so the
-    // soak pauses stay idle for pump recovery.
-    let water_supply = RwSignal::new(String::new());
+    // Water-supply answer ("municipal" | "well" | "unsure"). No answer works
+    // like "unsure", so that is what shows. Persisted on the draft like
+    // telemetry_choice; "well" also writes engine.interleave_cycles=false into
+    // the draft config so the soak pauses stay idle for pump recovery.
+    let water_supply = RwSignal::new("unsure".to_string());
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -125,11 +125,10 @@ pub fn ZonesStep() -> impl IntoView {
     // the draft config the same way the zone form's edits are (fold + PUT
     // via `persist`). Well = keep the soak pauses idle (interleave off);
     // the other answers keep the default (on).
-    let choose_supply = Callback::new(move |choice: &'static str| {
+    let choose_supply = Callback::new(move |choice: String| {
         if !loaded.get_untracked() {
             return;
         }
-        water_supply.set(choice.to_string());
         let interleave = choice != "well";
         config_json.update(|c| {
             if c.as_object().is_some() {
@@ -305,37 +304,25 @@ pub fn ZonesStep() -> impl IntoView {
 
             <Panel title="Water supply".to_string()>
                 <p class="setup-step__body" class:u-mb3-only=true>
-                    "When a zone needs cycle-and-soak treatment, LocalSky "
-                    "normally waters other zones during the soak pauses so "
-                    "the morning sequence finishes sooner. A well or other "
-                    "low-recovery supply uses those idle pauses to rebuild "
-                    "pressure between runs, so tell LocalSky what feeds your "
-                    "sprinklers."
+                    "What feeds your sprinklers?"
                 </p>
-                <div class="settings-actions" role="radiogroup" aria-label="Water supply">
-                    {supply_choice("municipal", "Municipal or pressurized", water_supply, choose_supply)}
-                    {supply_choice("well", "Well or low-recovery supply", water_supply, choose_supply)}
-                    {supply_choice("unsure", "Not sure", water_supply, choose_supply)}
-                </div>
-                {move || {
-                    match water_supply.get().as_str() {
-                        "well" => Some(view! {
-                            <p class="setup-step__body" style="margin: 0.6rem 0 0">
-                                "Soak pauses will stay idle so your supply can "
-                                "recover between runs. You can change this later "
-                                "on the Engine settings page."
-                            </p>
-                        }),
-                        "municipal" | "unsure" => Some(view! {
-                            <p class="setup-step__body" style="margin: 0.6rem 0 0">
-                                "Zones will interleave through soak pauses so the "
-                                "morning sequence finishes sooner. You can change "
-                                "this later on the Engine settings page."
-                            </p>
-                        }),
-                        _ => None,
-                    }
-                }}
+                <SegmentedControl
+                    value=water_supply
+                    options=vec![
+                        ("municipal".into(), "City water".into()),
+                        ("well".into(), "Well or weak supply".into()),
+                        ("unsure".into(), "Not sure".into()),
+                    ]
+                    aria_label="Water supply".to_string()
+                    on_change=choose_supply
+                />
+                <p class="sensors-section__hint">
+                    {move || if water_supply.get() == "well" {
+                        "LocalSky leaves pauses between runs, so the pressure can come back."
+                    } else {
+                        "LocalSky uses the pauses of one zone to water another, so it finishes sooner."
+                    }}
+                </p>
             </Panel>
 
             <Disclosure label="Grass and ground-cover guide" class="setup-reference">
@@ -376,39 +363,11 @@ pub fn ZonesStep() -> impl IntoView {
                 </ul>
             </Disclosure>
 
-            <p class="setup-step__body">"Weather only? Skip this step and add zones later in Settings."</p>
-
             <SetupFooter
-                prev=prev_step_href("zones")
-                next=next_step_href("zones")
+                step="zones"
                 editing=add_open
             />
         </div>
-    }
-}
-
-/// One selectable water-supply answer. A free function (not inline view!
-/// nesting) so each choice monomorphizes in its own boundary, keeping
-/// recursion depth flat per the no-deep-nesting guidance.
-fn supply_choice(
-    value: &'static str,
-    label: &'static str,
-    selected: RwSignal<String>,
-    choose: Callback<&'static str>,
-) -> impl IntoView {
-    view! {
-        <button
-            type="button"
-            role="radio"
-            class="ui-list-item ui-list-item--link settings-row"
-            class:is-selected=move || selected.get() == value
-            aria-checked=move || (selected.get() == value).to_string()
-            on:click=move |_| choose.run(value)
-        >
-            <span class="ui-list-item__text">
-                <span class="ui-list-item__title">{label}</span>
-            </span>
-        </button>
     }
 }
 

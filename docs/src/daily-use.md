@@ -6,6 +6,8 @@ Start with the dashboard for weather or **Irrigation** for watering. You can ope
 
 The dashboard combines current readings and the selected forecast. Check the source and observation time when a value surprises you. A station measurement, modeled estimate, and forecast describe different evidence.
 
+Without a weather station the page leaves out what only a station measures. A card at the end says what one would add. A station that is set up and has not reported yet keeps its cards, and they say that they are waiting.
+
 Use the hourly forecast for near-term plans, the daily forecast for the week, and Radar for the wider picture. [Choose your sources](sources.md).
 
 ## Irrigation

@@ -587,7 +587,7 @@ for (const width of [1280, 390]) {
     await slack.fill('https://hooks.slack.example/services/T0/B0/hook');
     await expect.poll(() => puts).toBeGreaterThan(before);
     expect(stored()).toEqual({ base_url: 'https://ntfy.example', topic: 'garden', auth_token: '***redacted***' });
-    const panel = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'ntfy (free, self-hostable)', exact: true }) }).last();
+    const panel = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'ntfy', exact: true }) }).last();
     await shot(page, panel, `setup-token-moved-${width}`);
 
     // The old address takes it all back.

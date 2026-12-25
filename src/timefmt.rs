@@ -8,10 +8,9 @@
 // arbitrary IANA zone) is an ssr-only dependency and cannot link into the WASM
 // bundle. So:
 //
-//   * hydrate (WASM): format via the browser's built-in `Intl.DateTimeFormat`
-//     (through `js_sys::Date::to_locale_*_string`), pinned to the snapshot's
-//     `timeZone` and `hour12: false`. This is always available in the browser and
-//     needs no extra dependency.
+//   * hydrate (WASM): format via the browser's built-in `Intl.DateTimeFormat`,
+//     pinned to the snapshot's `timeZone` and `hour12: false`. This is always
+//     available in the browser and needs no extra dependency.
 //   * ssr (server render): convert with chrono-tz, the same engine the schedulers
 //     use, so a server-rendered first paint matches the hydrated client.
 //   * neither feature (bare dev build): a minimal chrono/UTC fallback so the crate
@@ -188,45 +187,84 @@ pub fn page_started() {
 
 #[cfg(feature = "hydrate")]
 mod imp {
+    use js_sys::{Array, Function, Intl::DateTimeFormat, Object, Reflect};
+    use std::cell::RefCell;
     use wasm_bindgen::JsValue;
 
-    /// A `js_sys::Date` for the epoch (ms). Intl reads the instant, the options'
-    /// `timeZone` decides the rendered wall clock.
-    fn date(epoch_secs: i64) -> js_sys::Date {
-        js_sys::Date::new(&JsValue::from_f64(epoch_secs as f64 * 1000.0))
+    /// One way of writing an instant: the language, and the parts with their
+    /// width. No parts is the language's plain date.
+    type Style = (&'static str, &'static [(&'static str, &'static str)]);
+
+    const MINUTE: Style = ("en-GB", &[("hour", "2-digit"), ("minute", "2-digit")]);
+    const SECOND: Style = (
+        "en-GB",
+        &[
+            ("hour", "2-digit"),
+            ("minute", "2-digit"),
+            ("second", "2-digit"),
+        ],
+    );
+    const WDAY_SHORT: Style = ("en-US", &[("weekday", "short")]);
+    const WDAY_FULL: Style = ("en-US", &[("weekday", "long")]);
+    const MONTH_DAY: Style = ("en-US", &[("month", "short"), ("day", "numeric")]);
+    // en-CA renders dates as ISO 8601 "YYYY-MM-DD", which sorts lexically.
+    const DAY: Style = ("en-CA", &[]);
+
+    thread_local! {
+        /// The formatters made so far, by style and time zone. A page writes
+        /// hundreds of dates, and making a formatter takes a phone far longer
+        /// than writing with it.
+        static KEPT: RefCell<Vec<(Style, String, Function)>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Build an options object, setting `timeZone` only when a non-empty IANA name
-    /// is provided (empty -> browser-local). Always sets `hour12: false` for the
-    /// time helper via the caller.
-    fn options(tz_iana: &str) -> js_sys::Object {
-        let opts = js_sys::Object::new();
+    /// `epoch_secs` as `style` has it, on the wall clock of `tz_iana`. Empty
+    /// on an instant no date can hold.
+    fn write(style: Style, epoch_secs: i64, tz_iana: &str) -> String {
+        let kept = KEPT.with_borrow(|kept| {
+            kept.iter()
+                .find(|(of, tz, _)| *of == style && tz == tz_iana)
+                .map(|(_, _, format)| format.clone())
+        });
+        let format = kept.unwrap_or_else(|| {
+            let format = formatter(style, tz_iana);
+            // Without a name it is the viewer's own zone, which may change
+            // while the page is open.
+            if !tz_iana.is_empty() {
+                KEPT.with_borrow_mut(|kept| {
+                    kept.push((style, tz_iana.to_string(), format.clone()))
+                });
+            }
+            format
+        });
+        format
+            .call1(
+                &JsValue::UNDEFINED,
+                &JsValue::from_f64(epoch_secs as f64 * 1000.0),
+            )
+            .ok()
+            .and_then(|text| text.as_string())
+            .unwrap_or_default()
+    }
+
+    /// The browser's formatter for a style. `timeZone` is set only for a
+    /// non-empty IANA name (empty -> browser-local).
+    fn formatter((language, parts): Style, tz_iana: &str) -> Function {
+        let options = Object::new();
+        let set = |name: &str, value: JsValue| {
+            let _ = Reflect::set(&options, &JsValue::from_str(name), &value);
+        };
         if !tz_iana.is_empty() {
-            let _ = js_sys::Reflect::set(
-                &opts,
-                &JsValue::from_str("timeZone"),
-                &JsValue::from_str(tz_iana),
-            );
+            set("timeZone", JsValue::from_str(tz_iana));
         }
-        opts
+        set("hour12", JsValue::FALSE);
+        for (part, width) in parts {
+            set(part, JsValue::from_str(width));
+        }
+        DateTimeFormat::new(&Array::of1(&JsValue::from_str(language)), &options).format()
     }
 
     pub fn format_hm(epoch_secs: i64, tz_iana: &str, twelve: bool) -> String {
-        let opts = options(tz_iana);
-        let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("hour12"), &JsValue::FALSE);
-        for part in ["hour", "minute"] {
-            let _ = js_sys::Reflect::set(
-                &opts,
-                &JsValue::from_str(part),
-                &JsValue::from_str("2-digit"),
-            );
-        }
-        // `to_locale_time_string_with_options` is the stable js-sys binding that
-        // takes an options object (the plain variant takes only a locale).
-        let text = date(epoch_secs)
-            .to_locale_time_string_with_options("en-GB", opts.as_ref())
-            .as_string()
-            .unwrap_or_default();
+        let text = write(MINUTE, epoch_secs, tz_iana);
         // The browser's own 12-hour text differs from the server's (a leading
         // zero, a narrow space), so it only says which minute it is.
         match super::hhmm_minute(&text) {
@@ -236,61 +274,20 @@ mod imp {
     }
 
     pub fn format_wday_short(epoch_secs: i64, tz_iana: &str) -> String {
-        let opts = options(tz_iana);
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("weekday"),
-            &JsValue::from_str("short"),
-        );
-        // `to_locale_date_string` (no `_with_options` suffix) already takes the
-        // options object as its third argument in this js-sys version.
-        date(epoch_secs)
-            .to_locale_date_string("en-US", opts.as_ref())
-            .as_string()
-            .unwrap_or_default()
+        write(WDAY_SHORT, epoch_secs, tz_iana)
     }
 
     pub fn format_wday_full(epoch_secs: i64, tz_iana: &str) -> String {
-        let opts = options(tz_iana);
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("weekday"),
-            &JsValue::from_str("long"),
-        );
-        date(epoch_secs)
-            .to_locale_date_string("en-US", opts.as_ref())
-            .as_string()
-            .unwrap_or_default()
+        write(WDAY_FULL, epoch_secs, tz_iana)
     }
 
     pub fn day_key_in_tz(epoch_secs: i64, tz_iana: &str) -> String {
-        let opts = options(tz_iana);
-        // en-CA renders dates as ISO 8601 "YYYY-MM-DD", which sorts lexically.
-        date(epoch_secs)
-            .to_locale_date_string("en-CA", opts.as_ref())
-            .as_string()
-            .unwrap_or_default()
+        write(DAY, epoch_secs, tz_iana)
     }
 
     pub fn local_midnight_epoch(now_epoch: i64, tz_iana: &str) -> i64 {
         // The local clock reading, then subtracted from the instant.
-        let opts = options(tz_iana);
-        for (k, v) in [
-            ("hour", "2-digit"),
-            ("minute", "2-digit"),
-            ("second", "2-digit"),
-        ] {
-            let _ = js_sys::Reflect::set(&opts, &JsValue::from_str(k), &JsValue::from_str(v));
-        }
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("hour12"),
-            &JsValue::from_bool(false),
-        );
-        let hms = date(now_epoch)
-            .to_locale_time_string_with_options("en-GB", opts.as_ref())
-            .as_string()
-            .unwrap_or_default();
+        let hms = write(SECOND, now_epoch, tz_iana);
         let mut parts = hms.split(':').filter_map(|p| p.trim().parse::<i64>().ok());
         let (h, m, s) = (
             parts.next().unwrap_or(0) % 24,
@@ -301,21 +298,7 @@ mod imp {
     }
 
     pub fn format_md(epoch_secs: i64, tz_iana: &str) -> String {
-        let opts = options(tz_iana);
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("month"),
-            &JsValue::from_str("short"),
-        );
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("day"),
-            &JsValue::from_str("numeric"),
-        );
-        date(epoch_secs)
-            .to_locale_date_string("en-US", opts.as_ref())
-            .as_string()
-            .unwrap_or_default()
+        write(MONTH_DAY, epoch_secs, tz_iana)
     }
 }
 

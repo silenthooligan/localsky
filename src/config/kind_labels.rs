@@ -167,6 +167,7 @@ pub fn kind_caps(kind: &str) -> &'static str {
         // Bridges: capabilities follow whatever device/entity you map.
         "tuya_cloud" | "mqtt" | "ha_passthrough" => "Weather and/or soil (depends on device)",
         // Single-purpose feeds.
+        "noaa_mrms" => "Rain measured by radar",
         "blitzortung" => "Lightning only",
         "demo_replay" => "Synthetic demo data",
         // Generic ingest: depends entirely on what you point it at.
@@ -186,13 +187,13 @@ pub fn kind_caps(kind: &str) -> &'static str {
 pub fn cloud_service_name(kind: &str) -> &'static str {
     match kind {
         "open_meteo" => "Open-Meteo",
-        "nws" => "NWS (US National Weather Service)",
+        "nws" => "National Weather Service",
         "openweather" => "OpenWeather",
-        "met_norway" => "Met.no (Norwegian Meteorological Institute)",
+        "met_norway" => "MET Norway",
         "synoptic" => "Synoptic Data (MesoWest station network)",
         "weatherkit" => "WeatherKit (Apple)",
         "pirate_weather" => "Pirate Weather",
-        "noaa_mrms" => "NOAA MRMS",
+        "noaa_mrms" => "NOAA radar rain",
         // The cloud weather STATION tier: the user's OWN station routed through
         // the vendor cloud, so name it as a personal station, not an anonymous
         // service. Without these arms friendly_source_name fell through to the
@@ -204,33 +205,79 @@ pub fn cloud_service_name(kind: &str) -> &'static str {
     }
 }
 
-/// THE shared id/kind -> friendly display-name resolver, used at every
-/// PRESENTATION boundary that would otherwise show a raw kind/id string
-/// ("open_meteo", "nws") where a person expects a name ("Open-Meteo", "NWS").
-/// It prefers the human cloud-service name (so a cloud kind reads as a brand),
-/// and falls back to `kind_pretty` for the local stations/gateways/bridges. The
-/// internal merge key stays the raw id; this is for display only. Callers:
-/// the Sensors tab provenance, the conditions provenance build in api/health.rs,
-/// and the per-field picker candidates. Returns an owned String so it composes
-/// with the id-keyed lookups (a raw label that maps to nothing stays itself).
-pub fn friendly_source_name(kind: &str) -> String {
-    // A cloud weather service gets its brand name; everything else (local
-    // stations, gateways, bridges, generic ingest) gets the pretty kind label.
-    // kind_pretty returns "Unknown" for an unrecognized kind, so fall back to
-    // the raw string itself in that case rather than hiding it behind "Unknown".
-    match cloud_service_name(kind) {
-        // cloud_service_name only names the cloud services; its catch-all is the
-        // generic "Cloud weather service", which means "not a known cloud kind".
-        "Cloud weather service" => {
-            let pretty = kind_pretty(kind);
-            if pretty == "Unknown" {
-                kind.to_string()
-            } else {
-                pretty.to_string()
+/// The name of a weather source, from its id or its kind. The one function every
+/// place that shows a source to a person goes through; the id stays the internal
+/// key.
+///
+/// A source has no name field. Its id is either one LocalSky made from the kind
+/// ("open_meteo", "nws", "tempest_lan"), which gets the name people know, or
+/// words the person typed ("roof_station"), which are given back as words.
+pub fn friendly_source_name(id: &str) -> String {
+    if let Some(name) = known_source_name(id) {
+        return name.to_string();
+    }
+    // A second source of a kind carries a number ("nws_2").
+    if let Some((base, number)) = id.rsplit_once('_') {
+        if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+            if let Some(name) = known_source_name(base) {
+                return format!("{name} {number}");
             }
         }
-        named => named.to_string(),
     }
+    // Ids are lowercase words joined by "_" or "-". Anything else is a name.
+    if id.contains(|c: char| c.is_whitespace() || c.is_uppercase()) {
+        return id.to_string();
+    }
+    humanize_id(id)
+}
+
+/// The name of a source whose id or kind LocalSky chose itself.
+fn known_source_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "tempest_lan" | "tempest_udp" => "Tempest",
+        "tempest_ws" => "Tempest cloud",
+        "ecowitt_gw" | "ecowitt_local" | "ecowitt_gw_poll" => "Ecowitt gateway",
+        "yolink" => "YoLink",
+        "tuya_cloud" => "Tuya",
+        "home_assistant" | "ha_passthrough" => "Home Assistant",
+        "mqtt" => "MQTT",
+        "http_webhook" => "HTTP webhook",
+        "rest_poll" => "REST API",
+        "prometheus" => "Prometheus",
+        "influxdb" => "InfluxDB",
+        "blitzortung" => "Blitzortung",
+        "demo_replay" => "Demo",
+        // The controllers whose name is not their id in capitals.
+        "opensprinkler" | "opensprinkler_direct" => "OpenSprinkler",
+        "rainbird" => "Rain Bird",
+        "bhyve" => "B-hyve",
+        // The forecast providers sign their forecasts with these.
+        "NWS" => "National Weather Service",
+        "Met.no" => "MET Norway",
+        _ => match cloud_service_name(id) {
+            // Its answer for everything that is not a cloud service.
+            "Cloud weather service" => match kind_pretty(id) {
+                "Unknown" => return None,
+                pretty => pretty,
+            },
+            named => named,
+        },
+    })
+}
+
+/// A snake or kebab id as words: "back-yard" is "Back Yard".
+pub fn humanize_id(id: &str) -> String {
+    id.split(['_', '-'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The friendly kind of a soil gateway or a sensor source on the sensor
@@ -262,6 +309,30 @@ mod display_tests {
             assert_ne!(friendly_source_name(&tag), tag, "{tag}");
             assert!(!short.is_empty());
             assert!(!kind_caps(&tag).is_empty());
+        }
+    }
+
+    /// People see names. The ids LocalSky makes itself become the name of the
+    /// service, and the words a person typed come back as words.
+    #[test]
+    fn a_source_is_shown_by_its_name() {
+        for (id, name) in [
+            ("nws", "National Weather Service"),
+            ("open_meteo", "Open-Meteo"),
+            ("noaa_mrms", "NOAA radar rain"),
+            ("met_norway", "MET Norway"),
+            ("tempest_lan", "Tempest"),
+            ("ecowitt_gw", "Ecowitt gateway"),
+            ("nws_2", "National Weather Service 2"),
+            ("roof_station", "Roof Station"),
+            ("back-yard", "Back Yard"),
+            ("station_2", "Station 2"),
+            ("Tempest", "Tempest"),
+            ("NWS", "National Weather Service"),
+            ("Station on the roof", "Station on the roof"),
+            ("", ""),
+        ] {
+            assert_eq!(friendly_source_name(id), name, "{id}");
         }
     }
 }

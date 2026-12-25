@@ -456,8 +456,13 @@ pub(crate) fn privileged_caller_vouched_proxied(
 /// depends on it) cannot be trusted. Cheap header check; shared by the
 /// exposure warning and the privileged gate so both read the same signal.
 fn proxied_but_unconfigured(headers: &header::HeaderMap, policy: &AuthPolicy) -> bool {
-    policy.trusted_proxies.is_empty()
-        && (headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded"))
+    policy.trusted_proxies.is_empty() && came_through_a_proxy(headers)
+}
+
+/// A proxy says so itself; one that sends neither header cannot be told from
+/// a caller of its own.
+pub(crate) fn came_through_a_proxy(headers: &header::HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded")
 }
 
 fn supervisor_present() -> bool {

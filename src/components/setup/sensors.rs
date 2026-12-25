@@ -19,7 +19,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{Button, HelpHint, Icon, Panel};
 use crate::components::units_fmt::{temp_unit, temp_value, use_unit_prefs, UnitPrefs};
 use crate::docs::doc_url;
@@ -274,12 +274,10 @@ pub fn SensorsStep() -> impl IntoView {
         view! {
             <Panel title="Soil probes on your gateway".to_string()>
                 <p class="sensors-section__hint" class:u-mb4-only=true>
-                    "Read live off each gateway you added in the Weather step. Bind a probe "
-                    "to a zone to let it drive that zone's skip decision once setup is applied."
+                    "These are the probes on the gateways you added in the Weather step."
                 </p>
                 <p class="sensors-section__hint" class:u-mb4-only=true>
-                    "With fewer than 3 reporting probes, LocalSky cannot cross-check one probe "
-                    "against its siblings, so a single odd-but-nonzero reading is trusted as-is."
+                    "With fewer than three probes, LocalSky cannot check one against the others."
                 </p>
                 {cards}
                 {show_no_probes_hint.then(no_probes_hint)}
@@ -292,10 +290,9 @@ pub fn SensorsStep() -> impl IntoView {
         <div class="setup-step">
             <h2 class="setup-step__title">"Match probes to zones"<HelpHint topic="soil-sensors"/></h2>
             <p class="setup-step__body">
-                "If you have soil-moisture probes on an Ecowitt gateway, tell LocalSky which "
-                "zone each one sits in. A bound probe skips a zone that is "
-                "already wet enough, instead of relying on the weather model alone. This is "
-                "optional, you can do it any time under Settings, Sensors."
+                "If you have soil probes on an Ecowitt gateway, say which zone each one sits in. "
+                "LocalSky then skips a zone that is already wet enough. You can do this later "
+                "in Settings."
             </p>
 
             <div class="scan-panel">
@@ -318,10 +315,7 @@ pub fn SensorsStep() -> impl IntoView {
 
             {body}
 
-            <SetupFooter
-                prev=prev_step_href("sensors")
-                next=next_step_href("sensors")
-            />
+            <SetupFooter step="sensors"/>
         </div>
     }
 }

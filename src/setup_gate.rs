@@ -6,14 +6,18 @@
 // guide had to say "go to /setup yourself". The APIs, the docs, the
 // wizard, the login page and every static asset are exempt, so the
 // wizard itself, health checks and the service worker keep working.
+//
+// The browser resolves the redirect, so it carries the prefix the page is
+// served under (base.rs). Without it a new Home Assistant app opened from
+// the sidebar was sent to Home Assistant's own /setup, which does not exist.
 
 use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, Method, StatusCode},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 
 use crate::config::FileConfigStore;
@@ -52,11 +56,8 @@ pub async fn redirect_unconfigured(
     next: Next,
 ) -> Response {
     if should_redirect(req.method(), req.uri().path(), store.is_initialized()) {
-        let mut res = Response::new(axum::body::Body::empty());
-        *res.status_mut() = StatusCode::FOUND;
-        res.headers_mut()
-            .insert(header::LOCATION, HeaderValue::from_static(SETUP_PATH));
-        return res;
+        let target = format!("{}{SETUP_PATH}", crate::base::from_headers(req.headers()));
+        return (StatusCode::FOUND, [(header::LOCATION, target)]).into_response();
     }
     next.run(req).await
 }
@@ -80,14 +81,21 @@ mod tests {
     }
 
     async fn status_of(app: &Router, path: &str) -> (StatusCode, Option<String>) {
+        status_under(app, path, None).await
+    }
+
+    async fn status_under(
+        app: &Router,
+        path: &str,
+        prefix: Option<&str>,
+    ) -> (StatusCode, Option<String>) {
+        let mut req = Request::builder().uri(path);
+        if let Some(prefix) = prefix {
+            req = req.header("x-ingress-path", prefix);
+        }
         let res = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(path)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(req.body(axum::body::Body::empty()).unwrap())
             .await
             .unwrap();
         let loc = res
@@ -132,6 +140,32 @@ mod tests {
         let (status, _) = status_of(&app, "/").await;
         assert_eq!(status, StatusCode::OK, "configured: the dashboard serves");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new Home Assistant app opened from the sidebar: the pages live under
+    /// a prefix on Home Assistant's own address, and a redirect without it
+    /// leaves LocalSky for a page that does not exist.
+    #[tokio::test]
+    async fn the_redirect_stays_under_the_sidebar_prefix() {
+        let missing = std::env::temp_dir().join("localsky-setup-gate-no-such-file.toml");
+        let app = app(Arc::new(FileConfigStore::new(&missing)));
+        let prefix = "/api/hassio_ingress/a_token-1";
+
+        for page in ["/", "/settings/devices"] {
+            let (status, loc) = status_under(&app, page, Some(prefix)).await;
+            assert_eq!(status, StatusCode::FOUND, "{page}");
+            assert_eq!(
+                loc.as_deref(),
+                Some("/api/hassio_ingress/a_token-1/setup"),
+                "{page}"
+            );
+        }
+        // Anyone on the network can send the header: a prefix that is not a
+        // plain path never reaches the redirect.
+        for hostile in ["https://elsewhere.example", "//elsewhere.example"] {
+            let (_, loc) = status_under(&app, "/", Some(hostile)).await;
+            assert_eq!(loc.as_deref(), Some("/setup"), "{hostile}");
+        }
     }
 
     #[test]

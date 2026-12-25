@@ -80,6 +80,7 @@ pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
         );
         tempest.set_priorities(crate::runtime::source_priority_map(cfg));
         tempest.set_site(crate::runtime::site_location(cfg));
+        tempest.set_station_configured(crate::runtime::station_configured(cfg));
         tempest.set_observed_condition_fields(
             cfg.sources
                 .iter()
@@ -134,29 +135,18 @@ async fn restore_rain_minutes(
     let Some((start, end)) = crate::timeutil::local_day_bounds_utc(day) else {
         return 0;
     };
-    let rows = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<(String, f64, i64)>> {
-        let conn = hc.blocking_lock();
-        let mut stmt = conn.prepare(
-            "SELECT source_id, SUM(value), MAX(epoch) FROM sensor_history
-            WHERE key = 'rain_in_last_min' AND epoch >= ?1 AND epoch < ?2 AND epoch <= ?3
-              AND value >= 0 AND value <= ?4 GROUP BY source_id",
-        )?;
-        let rows = stmt
-            .query_map(
-                rusqlite::params![start.timestamp(), end.timestamp(), now, f64::MAX],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?
-            .collect();
-        rows
-    })
-    .await;
-    match rows {
-        Ok(Ok(rows)) => {
-            let count = rows
-                .into_iter()
-                .filter(|(source, total, epoch)| {
-                    store.restore_rain_minutes(source, *total, *epoch, now)
-                })
+    let totals = crate::persistence::SensorHistoryStore::new(hc)
+        .totals_per_source(
+            "rain_in_last_min".into(),
+            start.timestamp(),
+            end.timestamp().min(now + 1),
+        )
+        .await;
+    match totals {
+        Ok(totals) => {
+            let count = totals
+                .iter()
+                .filter(|t| store.restore_rain_minutes(&t.source_id, t.sum, t.newest_epoch, now))
                 .count();
             tracing::info!(
                 sources = count,
@@ -164,9 +154,9 @@ async fn restore_rain_minutes(
             );
             count
         }
-        error => {
+        Err(error) => {
             tracing::warn!(
-                ?error,
+                %error,
                 "rain minute recovery unavailable; unrecorded rain remains unknown"
             );
             0

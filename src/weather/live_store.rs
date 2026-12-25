@@ -179,6 +179,10 @@ pub struct Snapshot {
     /// momentary gap between station packets does not flap it back to cloud-only.
     #[serde(default)]
     pub has_live_station: bool,
+    /// Whether a station is set up, reporting or not. Filled when the snapshot
+    /// is served; absent while there is no configuration to read it from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station_configured: Option<bool>,
     /// LOCAL calendar-day ordinal (num_days_from_ce) of the day
     /// `rain_in_today` currently accumulates for, stamped by every
     /// writer of that field (UDP day bucket, bus fill's own valid
@@ -251,6 +255,12 @@ impl Snapshot {
     /// hydrate-side hero consults it).
     pub fn has_any_reading(&self) -> bool {
         self.last_packet_epoch > 0 || !self.source_label.is_empty()
+    }
+
+    /// Whether to show what only a station measures. False when this home is
+    /// known to have none; a station that has not reported yet counts.
+    pub fn has_station(&self) -> bool {
+        self.has_live_station || self.station_configured != Some(false)
     }
 
     /// Every plain numeric reading, with the name the store records its
@@ -446,7 +456,7 @@ impl CurrentWeatherSample {
         };
         format!(
             "{} · {} · {time}",
-            self.source_id,
+            crate::config::kind_labels::friendly_source_name(&self.source_id),
             if self.measured {
                 "measured"
             } else {
@@ -487,6 +497,8 @@ pub struct LiveWeatherStore {
     /// The configured site, for the sky's sun position. Set at boot and on
     /// hot reload, like the priorities.
     site: Mutex<Option<(f64, f64)>>,
+    /// Whether the configuration has a station. Set with the site.
+    station_configured: Mutex<Option<bool>>,
     current_samples:
         Mutex<HashMap<crate::ports::weather_source::WeatherField, CurrentWeatherSample>>,
     /// PER-FIELD ownership: snapshot-field key -> (owning live source's priority,
@@ -690,6 +702,7 @@ impl LiveWeatherStore {
             observed_condition_fields: ArcSwap::from(Arc::new(HashMap::new())),
             rain_resets: ArcSwap::from(Arc::new(HashMap::new())),
             site: Mutex::new(None),
+            station_configured: Mutex::new(None),
             current_samples: Mutex::new(HashMap::new()),
             field_owners: Mutex::new(HashMap::new()),
             fill_owners: Mutex::new(HashMap::new()),
@@ -899,6 +912,15 @@ impl LiveWeatherStore {
         *self.site.lock().unwrap() = site;
     }
 
+    /// Whether a station is set up, for `Snapshot::has_station`.
+    pub fn set_station_configured(&self, configured: bool) {
+        *self.station_configured.lock().unwrap() = Some(configured);
+    }
+
+    pub fn station_configured(&self) -> Option<bool> {
+        *self.station_configured.lock().unwrap()
+    }
+
     pub fn site(&self) -> Option<(f64, f64)> {
         *self.site.lock().unwrap()
     }
@@ -952,6 +974,7 @@ impl LiveWeatherStore {
                 {
                     Some(primary) if primary == sample.source_id => "Preferred source".into(),
                     Some(primary) => {
+                        let name = crate::config::kind_labels::friendly_source_name(&primary);
                         let seen = self.field_override_seen.lock().unwrap();
                         match seen.get(&(key, primary.clone())) {
                             Some((epoch, _))
@@ -961,9 +984,9 @@ impl LiveWeatherStore {
                                     now,
                                 ) =>
                             {
-                                format!("{primary} report expired; using fallback")
+                                format!("{name} report expired; using fallback")
                             }
-                            _ => format!("{primary} has no usable report; using fallback"),
+                            _ => format!("{name} has no usable report; using fallback"),
                         }
                     }
                     None => "Automatic source selection".into(),
@@ -4380,7 +4403,7 @@ mod current_evidence_alignment_tests {
         assert_eq!(wind.source_id, "yard");
         assert_eq!(
             wind.selection_reason,
-            "remote-station report expired; using fallback"
+            "Remote Station report expired; using fallback"
         );
     }
 

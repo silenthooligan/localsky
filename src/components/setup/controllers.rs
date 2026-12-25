@@ -15,7 +15,7 @@ use leptos::prelude::*;
 use crate::components::controllers_form::{
     controller_kind_options, zone_slug, ControllerEditorPanel,
 };
-use crate::components::setup::shell::{next_step_href, prev_step_href, SetupFooter};
+use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{Button, HelpHint};
 
 /// Human label for a controller kind, from the shared kind picker options.
@@ -226,13 +226,8 @@ pub fn ControllersStep() -> impl IntoView {
                 }.into_any()
             }}
 
-            <p class="sensors-section__hint" class:u-mt3=true>
-                "Weather only? Skip this step. You can add a controller later in "<a href="/settings?section=devices">"Settings"</a>"."
-            </p>
-
             <SetupFooter
-                prev=prev_step_href("controllers")
-                next=next_step_href("controllers")
+                step="controllers"
                 editing=adding
             />
         </div>
