@@ -1,6 +1,6 @@
 [package]
 name = "localsky"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 license = "Apache-2.0"
 description = "Local-first weather and irrigation control with native FAO-56 ET, multi-source weather merge, multi-controller HAL, optional Home Assistant, and optional local LLM advisor."
@@ -60,8 +60,11 @@ async-stream = { version = "0.3", optional = true }
 # HA REST client. rustls-tls so the alpine-based deploy image doesn't
 # need OpenSSL in the runtime layer; HA over HTTPS will work the same.
 reqwest = { version = "0.13", default-features = false, features = ["json", "http2", "rustls", "webpki-roots"], optional = true }
-# Inspect the TLS error type already used by reqwest; never parse its text.
-rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+# The TLS client for MQTT and WebSocket, with the provider reqwest already
+# brings, and the error type reqwest reports; never parse its text.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"], optional = true }
+# The system's trusted roots, for the same connections.
+rustls-native-certs = { version = "0.8", optional = true }
 anyhow = { version = "1", optional = true }
 
 # Async trait objects. Required for the ports/* trait set (WeatherSource,
@@ -273,6 +276,7 @@ ssr = [
     "dep:async-stream",
     "dep:reqwest",
     "dep:rustls",
+    "dep:rustls-native-certs",
     "dep:anyhow",
     "dep:async-trait",
     "dep:thiserror",

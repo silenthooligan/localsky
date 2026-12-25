@@ -57,6 +57,9 @@ pub fn NotificationsStep() -> impl IntoView {
 
     let draft = RwSignal::new(serde_json::Value::Null);
     let loaded = RwSignal::new(false);
+    // The broker as it was when the step opened. The draft's own entry is
+    // rewritten with every key typed, so it cannot say what was saved.
+    let saved_mqtt = StoredValue::new(serde_json::Value::Null);
 
     // Load the draft on mount and hydrate the five inputs from
     // config.notifications.* so a returning user sees their prior choices.
@@ -89,6 +92,7 @@ pub fn NotificationsStep() -> impl IntoView {
                         .unwrap_or("")
                         .to_string(),
                 );
+                saved_mqtt.set_value(mqtt);
 
                 let ntfy = notif
                     .get("ntfy")
@@ -142,15 +146,7 @@ pub fn NotificationsStep() -> impl IntoView {
             push,
         );
         let mqtt = if mqtt_on && !host.is_empty() {
-            serde_json::json!({
-                "host": host,
-                "port": 1883,
-                "username": serde_json::Value::Null,
-                "password": serde_json::Value::Null,
-                "discovery_prefix": "homeassistant",
-                "publish_enabled": true,
-                "subscribe_enabled": false,
-            })
+            mqtt_entry(&saved_mqtt.get_value(), &host)
         } else {
             serde_json::Value::Null
         };
@@ -347,9 +343,48 @@ fn ntfy_entry(
     }
 }
 
+/// The broker settings this step leaves behind. It asks for the host only, so
+/// the broker that was saved when the step opened keeps its port, encryption
+/// and login, also after its name was changed and typed back. Another broker
+/// starts without them: a login never follows a changed address.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn mqtt_entry(saved: &serde_json::Value, host: &str) -> serde_json::Value {
+    if saved.get("host").and_then(|v| v.as_str()) == Some(host) {
+        return saved.clone();
+    }
+    serde_json::json!({
+        "host": host,
+        "port": 1883,
+        "tls": false,
+        "username": serde_json::Value::Null,
+        "password": serde_json::Value::Null,
+        "discovery_prefix": "homeassistant",
+        "publish_enabled": true,
+        "subscribe_enabled": false,
+    })
+}
+
 #[cfg(test)]
 mod notification_key_tests {
     use super::*;
+    #[test]
+    fn a_saved_broker_keeps_its_port_encryption_and_login() {
+        let saved = serde_json::json!({
+            "host": "broker.local", "port": 8883, "tls": true, "username": "sky",
+            "password": "***redacted***", "discovery_prefix": "ha",
+            "publish_enabled": false, "subscribe_enabled": false,
+        });
+        assert_eq!(mqtt_entry(&saved, "broker.local"), saved);
+        let moved = mqtt_entry(&saved, "other.local");
+        assert_eq!(moved["host"], "other.local");
+        assert_eq!(moved["port"], 1883);
+        assert!(moved["password"].is_null());
+        assert_eq!(
+            mqtt_entry(&serde_json::Value::Null, "broker.local")["tls"],
+            false
+        );
+    }
+
     #[test]
     fn a_saved_token_stays_with_its_address() {
         let entry = serde_json::json!({ "base_url": "https://ntfy.example/", "topic": "lawn", "auth_token": "***redacted***" });

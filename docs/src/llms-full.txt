@@ -1,6 +1,6 @@
 # LocalSky guide
 
-Service 1.2.1; API 2.7.0.
+Service 1.2.2; API 2.7.0.
 
 
 ---
@@ -10,7 +10,7 @@ Source: https://localsky.io/docs/introduction.html
 # The LocalSky guide
 
 <div class="ls-doc-hero">
-<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.1</p>
+<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.2</p>
 <p class="ls-doc-tagline">Know your weather.<br><em>Understand your watering.</em></p>
 <p>LocalSky brings weather, soil conditions, and irrigation into one app on your own hardware. See what happened today, what is planned next, and why.</p>
 <a class="ls-doc-primary" href="getting-started.html">Install LocalSky →</a>
@@ -662,7 +662,7 @@ A code such as `LS_HTTP_401` below a failed test is a diagnostic code; [Connecti
 
 ### Your own certificate authority
 
-If your ntfy server, or another server LocalSky reads over HTTPS, uses a certificate from an authority you run yourself, LocalSky does not trust it at first, and a test answers `LS_TLS_CERTIFICATE (unknown_issuer)`. Give LocalSky the authority's root certificate:
+If your ntfy server, your MQTT broker or another server LocalSky connects to uses a certificate from an authority you run yourself, LocalSky does not trust it at first, and a test answers `LS_TLS_CERTIFICATE (unknown_issuer)`. Give LocalSky the authority's root certificate:
 
 1. Save the root certificate as a PEM file, for example `my-ca.pem`. The file may hold several certificates. Leave private keys out: LocalSky refuses a file that contains one.
 2. Mount the file and name its path inside the container in `LOCALSKY_EXTRA_CA_CERTS`:
@@ -676,7 +676,7 @@ If your ntfy server, or another server LocalSky reads over HTTPS, uses a certifi
 
 3. Recreate the container (`docker compose up -d`), then send the test again.
 
-LocalSky reads the file once, at startup, and trusts these authorities in addition to the system's own, for its HTTPS requests. MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use the file. The app runs as uid 10001, which must be able to read the file. If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The diagnostics bundle shows the path and the number of certificates, never their contents.
+LocalSky reads the file once, at startup, and trusts these authorities in addition to the system's own, for every encrypted connection it opens: HTTPS, MQTT, the live Home Assistant connection (`wss://`) and Web Push. An MQTT connection is encrypted when **Encrypted connection (TLS)** is on for that broker. The app runs as uid 10001, which must be able to read the file. If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The diagnostics bundle shows the path and the number of certificates, never their contents.
 
 If the file is loaded and the server is still not trusted, the failed test names the file and the number of certificates in it. Check that the file holds the authority that issued the server's certificate, and that the server sends its intermediate certificates along with its own.
 
@@ -1356,6 +1356,10 @@ state_topic = "localsky-irrig/switch/zone_1/state"     # board -> LocalSky
 # on_payload / off_payload default to "ON" / "OFF"
 # state_on_payload defaults to on_payload; matching is case-insensitive
 ```
+
+For a broker that accepts TLS, set `broker_port` (usually 8883) and `tls = true`.
+A certificate from your own authority needs
+[`LOCALSKY_EXTRA_CA_CERTS`](notifications.md#your-own-certificate-authority).
 
 Without a `state_topic`, LocalSky reports running state from its own run log.
 With it, the dashboard reflects what the board actually says.
@@ -2890,7 +2894,7 @@ Back up, update the server, then update the Home Assistant companion if you use 
 
 Download a bundle from **Settings > Advanced > Backup and restore**. Keep it outside the LocalSky host. Copy zone photos and the Web Push private key separately if you need them; the bundle excludes both.
 
-Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.2.1`.
+Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.2.2`.
 
 ## Docker Compose
 
@@ -3689,7 +3693,7 @@ Source: https://localsky.io/docs/api.html
 
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.1** uses response contract **2.7.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.2** uses response contract **2.7.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
 
@@ -4376,11 +4380,13 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
-**2.7.0** (LocalSky 1.2.1). Additive only. New endpoint
+**2.7.0** (LocalSky 1.2.2). Additive only. New endpoint
 `POST /api/v1/notifications/test` sends one test message through ntfy or Slack
 ([details](api-admin.md#post-apiv1notificationstest)). The diagnostics bundle
 adds `extra_ca_certs`: `null` when `LOCALSKY_EXTRA_CA_CERTS` is not set,
-otherwise `{ path, certificates, failure }`. New endpoint
+otherwise `{ path, certificates, failure }`. The MQTT source, the
+`mqtt_command` controller and `notifications.mqtt` take `tls` (default `false`).
+New endpoint
 `GET /api/v1/diagnostics/summary` answers a short settings summary for a public
 issue ([details](api-errors.md#health-and-support-bundle)), under the same
 access rule as the bundle.
@@ -4784,7 +4790,7 @@ New in 0.7.0: `synoptic` (Synoptic Data / MesoWest, a dense real-station observa
 
 Two kinds deserve a callout because they accept data from anything:
 
-- `mqtt` subscribes to broker topics (Tasmota, ESPHome, Zigbee2MQTT, any raw publisher). Config: `broker_host`, `broker_port` (default 1883), optional `username`/`password`, and a `subscriptions` list mapping each topic to a weather field with optional scale/offset.
+- `mqtt` subscribes to broker topics (Tasmota, ESPHome, Zigbee2MQTT, any raw publisher). Config: `broker_host`, `broker_port` (default 1883), optional `tls` (default false; brokers usually take encrypted connections on 8883), optional `username`/`password`, and a `subscriptions` list mapping each topic to a weather field with optional scale/offset.
 - `http_webhook` accepts JSON POSTs at a path you choose under `/ingest/` from anything that can speak HTTP (Arduino, a Pi script, a commercial gateway). Config: `path`, optional shared-secret `token` (sent as the `X-LocalSky-Token` header or `?token=` query parameter), and a `fields` mapping list.
 
 A mapping to rain today takes an optional `resets_at`, the time a gauge starts its daily total over, as `HH:MM` on the deployment's clock. It works on `mqtt` subscriptions and on `http_webhook` and `rest_poll` fields; an `ha_passthrough` source takes `rain_resets_at` beside its `field_map`. Leave it out for a gauge that resets at midnight. A value that is not a time from `00:00` to `23:59` is refused with the error code `rain_reset_time_invalid`. [How it counts](sources.md#a-gauge-that-resets-at-a-set-time).
@@ -4986,6 +4992,7 @@ vapid_subject       = "mailto:you@example.com"
 [notifications.mqtt]
 host             = "broker.local"
 port             = 1883
+tls              = false            # true encrypts; usually port 8883
 username         = null
 password         = null
 discovery_prefix = "homeassistant"
@@ -5183,7 +5190,7 @@ Escape with `$${literal}` if you need a literal `${...}` in the value.
 
 ## Trusted certificates
 
-`LOCALSKY_EXTRA_CA_CERTS` is an environment variable, not a config field: the path, inside the container, of a PEM file with root certificates to trust in addition to the system's. Set it if a server LocalSky connects to uses a certificate from your own authority. It is read at startup and applies to LocalSky's HTTPS requests; MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use it. Unset, nothing changes. Steps: [Your own certificate authority](notifications.md#your-own-certificate-authority).
+`LOCALSKY_EXTRA_CA_CERTS` is an environment variable, not a config field: the path, inside the container, of a PEM file with root certificates to trust in addition to the system's. Set it if a server LocalSky connects to uses a certificate from your own authority. It is read at startup and applies to every encrypted connection LocalSky opens: HTTPS, MQTT with `tls = true`, the live Home Assistant connection (`wss://`) and Web Push. Unset, nothing changes. Steps: [Your own certificate authority](notifications.md#your-own-certificate-authority).
 
 ## Validation
 

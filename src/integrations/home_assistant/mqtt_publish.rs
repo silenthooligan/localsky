@@ -191,6 +191,7 @@ impl HaMqttPublisher {
         let availability_topic = availability_topic(&discovery_prefix, &node_id);
         let mut opts = MqttOptions::new(client_id, &cfg.host, cfg.port);
         opts.set_keep_alive(Duration::from_secs(60));
+        opts.set_transport(crate::net::mqtt_transport(cfg.tls));
         opts.set_last_will(LastWill::new(
             availability_topic.clone(),
             PAYLOAD_OFFLINE,
@@ -1248,6 +1249,7 @@ mod tests {
         MqttConfig {
             host: "broker.local".into(),
             port: 1883,
+            tls: false,
             username: None,
             password: None,
             discovery_prefix: "homeassistant".into(),

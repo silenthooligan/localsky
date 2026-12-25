@@ -443,7 +443,9 @@ for (const width of [1280, 390]) {
     await page.addInitScript(() => { localStorage.setItem('style', 'field'); localStorage.setItem('theme', 'dark'); });
     let draft = await (await page.request.get('/api/wizard/draft')).json();
     draft.license_accepted = true;
-    draft.config.notifications = { ...draft.config.notifications, ntfy: savedNtfy.ntfy };
+    const broker = { host: 'broker.example', port: 8883, tls: true, username: 'sky', password: '***redacted***',
+      discovery_prefix: 'homeassistant', publish_enabled: true, subscribe_enabled: false };
+    draft.config.notifications = { ...draft.config.notifications, ntfy: savedNtfy.ntfy, mqtt: broker };
     let puts = 0;
     await page.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname.replace('/api/v1/', '/api/');
@@ -489,6 +491,14 @@ for (const width of [1280, 390]) {
     // The old address takes it all back.
     await url.fill('https://ntfy.example/garden');
     await expect(line).toHaveCount(0);
+
+    // Another broker starts without the saved one's encryption and login; the
+    // saved name, typed back, brings them back.
+    const host = page.getByLabel('MQTT broker host', { exact: true });
+    await host.fill('broker.exampl');
+    await expect.poll(() => draft.config.notifications.mqtt).toMatchObject({ host: 'broker.exampl', port: 1883, tls: false, password: null });
+    await host.pressSequentially('e');
+    await expect.poll(() => draft.config.notifications.mqtt).toEqual(broker);
 
     // Left with the new address: saved without the token.
     await url.fill('https://new.example/lawn');

@@ -148,12 +148,19 @@ Assistant Supervisor for a restart, or, for the wizard's OpenSprinkler scan, try
 ports 80 and 8080 on the /24 of each private address of the host.
 
 A certificate in the file that `LOCALSKY_EXTRA_CA_CERTS` names is trusted for
-every host, by every HTTP client built in `net`: the filtered clients and the
-ordinary client above, so also for the vendor clouds with their account tokens, the
-language model API with its key, and the release check. Whoever holds that
-authority's key and sits on the path can stand in for any of them. Browser push is
-sent by a separate client that does not use the file. The file is named only in the
-environment, no request can set it, and certificate verification stays on.
+every host, on every encrypted connection LocalSky opens:
+
+- every HTTP client built in `net`: the filtered clients and the ordinary client
+  above, so also the vendor clouds with their account tokens, the language model
+  API with its key, and the release check;
+- MQTT brokers with `tls = true`, with their login;
+- WebSocket connections: Home Assistant with its token, and Blitzortung;
+- browser push.
+
+Whoever holds that authority's key and sits on the path can stand in for any of
+them. The file is named only in the environment, no request can set it, and
+certificate verification stays on. An MQTT connection without `tls = true` is not
+encrypted: its login and its messages are readable on the network path.
 
 If `HTTP_PROXY` or `HTTPS_PROXY` is set, the proxy resolves the name and makes the
 connection, so the pinning does not apply.

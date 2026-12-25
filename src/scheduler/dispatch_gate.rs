@@ -119,28 +119,54 @@ pub async fn isolated<F: Future>(fut: F) -> F::Output {
 mod tests {
     use super::*;
 
+    // Each test below runs on a gate of its own (`isolated`). Tests share one
+    // process and run in parallel: on the process-wide gate, another test's
+    // stop can land between a snapshot and the assertion that nothing has
+    // stopped since, and the second test here failed that way at random.
+
     /// A stop after a cycle started is visible to it; a stop before the
     /// cycle started is not, whatever the wall clock said at either
     /// moment. The generation is the whole story.
-    #[test]
-    fn a_stop_is_visible_only_to_cycles_already_running() {
-        let earlier = generation();
-        request_stop();
-        assert!(stop_requested_since(earlier));
-        let later = generation();
-        assert!(!stop_requested_since(later));
+    #[tokio::test]
+    async fn a_stop_is_visible_only_to_cycles_already_running() {
+        isolated(async {
+            let earlier = generation();
+            request_stop();
+            assert!(stop_requested_since(earlier));
+            let later = generation();
+            assert!(!stop_requested_since(later));
+        })
+        .await;
     }
 
     /// The case that used to abandon every later morning: a stop stamped
     /// while the host's clock read the future, followed by a cycle that
     /// starts at the correct, earlier time. The cycle proceeds.
-    #[test]
-    fn a_future_epoch_stop_does_not_abandon_a_later_cycle() {
-        note_stop_at(4_102_444_800); // 2100-01-01, a clock that has not synced
-        let cycle = generation();
-        assert!(!stop_requested_since(cycle));
-        // And a real stop during that cycle still lands.
-        request_stop();
-        assert!(stop_requested_since(cycle));
+    #[tokio::test]
+    async fn a_future_epoch_stop_does_not_abandon_a_later_cycle() {
+        isolated(async {
+            note_stop_at(4_102_444_800); // 2100-01-01, a clock that has not synced
+            let cycle = generation();
+            assert!(!stop_requested_since(cycle));
+            // And a real stop during that cycle still lands.
+            request_stop();
+            assert!(stop_requested_since(cycle));
+        })
+        .await;
+    }
+
+    /// A stop on one private gate is invisible on the next one: the
+    /// property the two tests above rely on.
+    #[tokio::test]
+    async fn a_private_gate_keeps_its_stops_to_itself() {
+        isolated(async {
+            request_stop();
+            assert!(stop_requested_since(0));
+        })
+        .await;
+        isolated(async {
+            assert_eq!(generation(), 0);
+        })
+        .await;
     }
 }

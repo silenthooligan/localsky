@@ -1395,6 +1395,10 @@ pub struct MqttSourceConfig {
     pub broker_host: String,
     #[serde(default = "default_mqtt_broker_port")]
     pub broker_port: u16,
+    /// Encrypt the connection. The broker's certificate must be signed by a
+    /// public authority or one named in LOCALSKY_EXTRA_CA_CERTS.
+    #[serde(default)]
+    pub tls: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     /// MQTT client id. Defaults to "localsky-source-<id>".
@@ -2039,6 +2043,10 @@ pub struct MqttCommandConfig {
     pub broker_host: String,
     #[serde(default = "default_mqtt_broker_port")]
     pub broker_port: u16,
+    /// Encrypt the connection. The broker's certificate must be signed by a
+    /// public authority or one named in LOCALSKY_EXTRA_CA_CERTS.
+    #[serde(default)]
+    pub tls: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     /// MQTT client id. Defaults to "localsky-controller-<id>".
@@ -2505,6 +2513,10 @@ pub struct MqttConfig {
     pub host: String,
     #[serde(default = "default_mqtt_port")]
     pub port: u16,
+    /// Encrypt the connection. The broker's certificate must be signed by a
+    /// public authority or one named in LOCALSKY_EXTRA_CA_CERTS.
+    #[serde(default)]
+    pub tls: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     #[serde(default = "default_mqtt_discovery_prefix")]

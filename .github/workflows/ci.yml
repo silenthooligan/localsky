@@ -59,7 +59,9 @@ jobs:
           toolchain: '1.97.1'
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - name: cargo test
-        run: cargo test --locked --no-default-features --features ssr --tests -j 1
+        # Every test binary runs even after one fails, so a platform's failures
+        # all show in one run.
+        run: cargo test --locked --no-default-features --features ssr --tests --no-fail-fast -j 1
 
   build-wasm:
     name: cargo leptos build smoke

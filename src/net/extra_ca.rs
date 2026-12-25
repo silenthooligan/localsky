@@ -2,13 +2,13 @@
 //!
 //! `LOCALSKY_EXTRA_CA_CERTS` names a PEM file with one or more certificates,
 //! mounted read-only. They are added to the system's trusted roots for every
-//! HTTP client this app builds, never put in their place, and certificate
-//! verification stays on. A file that cannot be used does not stop the boot,
+//! connection this app opens (HTTPS, MQTT, WebSocket, Web Push), never put in
+//! their place, and certificate verification stays on. A file that cannot be used does not stop the boot,
 //! because this app also runs a sprinkler controller: the system's roots keep
 //! working, and the problem is logged, reported in the diagnostics bundle and
 //! named by the notification test.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -24,6 +24,8 @@ pub const VARIABLE: &str = "LOCALSKY_EXTRA_CA_CERTS";
 pub struct ExtraCa {
     path: Option<String>,
     certificates: Vec<reqwest::Certificate>,
+    /// The same certificates, for the connections reqwest does not make.
+    roots: Vec<CertificateDer<'static>>,
     problem: Option<Failure>,
 }
 
@@ -52,10 +54,10 @@ impl ExtraCa {
             problem.error_kind = Some(error_kind);
             problem
         };
-        let (certificates, problem) = match std::fs::read(path) {
+        let ((certificates, roots), problem) = match std::fs::read(path) {
             Ok(pem) => match parse(&pem) {
-                Ok(certificates) => (certificates, None),
-                Err(error_kind) => (Vec::new(), Some(refused(error_kind))),
+                Ok(parsed) => (parsed, None),
+                Err(error_kind) => (Default::default(), Some(refused(error_kind))),
             },
             Err(error) => {
                 let mut problem = Failure::from_io(FailureCode::ExtraCaCerts, OPERATION, &error);
@@ -63,12 +65,13 @@ impl ExtraCa {
                     std::io::ErrorKind::NotFound => "file_missing",
                     _ => "file_unreadable",
                 });
-                (Vec::new(), Some(problem))
+                (Default::default(), Some(problem))
             }
         };
         Self {
             path: Some(path.to_string()),
             certificates,
+            roots,
             problem,
         }
     }
@@ -76,6 +79,26 @@ impl ExtraCa {
     /// The builder with these authorities trusted beside the system's.
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         builder.tls_certs_merge(self.certificates.iter().cloned())
+    }
+
+    /// A TLS client that trusts the system's roots and these authorities, for
+    /// the connections reqwest does not make: MQTT and WebSocket.
+    pub fn client_config(&self) -> Arc<rustls::ClientConfig> {
+        let system = rustls_native_certs::load_native_certs();
+        if system.certs.is_empty() {
+            tracing::warn!(
+                errors = system.errors.len(),
+                "no system certificate authorities found; only the extra ones are trusted"
+            );
+        }
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(system.certs);
+        roots.add_parsable_certificates(self.roots.iter().cloned());
+        Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
     }
 
     /// Set but unusable: what is wrong, as a sentence for the operator, and
@@ -136,26 +159,33 @@ impl ExtraCa {
     }
 }
 
+/// The certificates of a file, as reqwest takes them and as rustls does.
+type Parsed = (Vec<reqwest::Certificate>, Vec<CertificateDer<'static>>);
+
 /// The certificates of a PEM file, or why it is refused. A private key has no
 /// place in a file of trusted roots, encrypted or not, so its marker refuses
 /// the file before anything is decoded.
-fn parse(pem: &[u8]) -> Result<Vec<reqwest::Certificate>, &'static str> {
+fn parse(pem: &[u8]) -> Result<Parsed, &'static str> {
     const PRIVATE_KEY: &[u8] = b"PRIVATE KEY-----";
     if pem.windows(PRIVATE_KEY.len()).any(|w| w == PRIVATE_KEY) {
         return Err("private_key_in_file");
     }
-    let mut roots = rustls::RootCertStore::empty();
+    let mut store = rustls::RootCertStore::empty();
     let mut certificates = Vec::new();
+    let mut roots = Vec::new();
     for certificate in CertificateDer::pem_slice_iter(pem) {
         let certificate = certificate.map_err(|_| "invalid_certificate")?;
         certificates
             .push(reqwest::Certificate::from_der(&certificate).map_err(|_| "invalid_certificate")?);
-        roots.add(certificate).map_err(|_| "invalid_certificate")?;
+        store
+            .add(certificate.clone())
+            .map_err(|_| "invalid_certificate")?;
+        roots.push(certificate);
     }
     if certificates.is_empty() {
         return Err("no_certificate");
     }
-    Ok(certificates)
+    Ok((certificates, roots))
 }
 
 #[cfg(test)]
@@ -227,6 +257,61 @@ mod tests {
             .await
             .expect("the extra root signs this server");
         assert_eq!(response.status(), 200);
+    }
+
+    /// MQTT and WebSocket have their own TLS client. The rustls verifier
+    /// decides there on every platform, macOS included.
+    #[tokio::test]
+    async fn mqtt_and_websocket_trust_the_file_and_name_a_refusal() {
+        async fn mqtt(extra: &ExtraCa, port: u16) -> Result<(), Box<rumqttc::ConnectionError>> {
+            let mut options = rumqttc::MqttOptions::new("test", "127.0.0.1", port);
+            options.set_transport(crate::net::mqtt_tls(extra.client_config()));
+            let (_client, mut connection) = rumqttc::AsyncClient::new(options, 8);
+            loop {
+                if let rumqttc::Event::Incoming(rumqttc::Packet::ConnAck(_)) =
+                    connection.poll().await?
+                {
+                    return Ok(());
+                }
+            }
+        }
+        async fn websocket(
+            extra: &ExtraCa,
+            url: &str,
+        ) -> Result<(), Box<tokio_tungstenite::tungstenite::Error>> {
+            let connector = tokio_tungstenite::Connector::Rustls(extra.client_config());
+            tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
+                .await
+                .map(drop)
+                .map_err(Box::new)
+        }
+        fn names_the_variable(failure: &Failure) {
+            let tls = failure
+                .causes
+                .iter()
+                .find(|cause| cause.tls_reason == Some("unknown_issuer"))
+                .unwrap_or_else(|| panic!("no unknown issuer in {failure:?}"));
+            assert!(tls.next_step.contains(VARIABLE), "{}", tls.next_step);
+        }
+
+        let certificate = include_str!("../../tests/fixtures/tls/private-server.crt");
+        let key = include_str!("../../tests/fixtures/tls/private-server.key");
+        let (port, _) = tls_server::serve_mqtt(certificate, key);
+        let url = tls_server::serve_websocket(certificate, key);
+        let without = ExtraCa::default();
+        let with = ExtraCa::load(&fixture("private-ca.crt"));
+
+        let refused = mqtt(&without, port).await.expect_err("no root signs it");
+        names_the_variable(&crate::net::stream_failure::mqtt(&refused, "test"));
+        mqtt(&with, port).await.expect("the extra root signs it");
+
+        let refused = websocket(&without, &url)
+            .await
+            .expect_err("no root signs it");
+        names_the_variable(&crate::net::stream_failure::websocket(&refused, "test"));
+        websocket(&with, &url)
+            .await
+            .expect("the extra root signs it");
     }
 
     #[test]

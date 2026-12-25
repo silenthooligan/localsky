@@ -2,7 +2,12 @@
 // sets environment variables that are read once. SSL_CERT_FILE stands in for
 // the system's trusted roots, so the test can tell "added to" from "in place
 // of" without reaching the internet.
-#![cfg(feature = "ssr")]
+//
+// Not built on Apple targets. There the system's verifier takes its roots
+// from the keychain, so SSL_CERT_FILE cannot stand in for them, and it
+// refuses these long-lived fixtures as not standards compliant. On a Mac
+// LocalSky runs in a Linux container, where the rustls verifier decides.
+#![cfg(all(feature = "ssr", not(target_vendor = "apple")))]
 
 #[path = "support/tls_server.rs"]
 mod tls_server;

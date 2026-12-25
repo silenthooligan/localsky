@@ -63,7 +63,7 @@ A code such as `LS_HTTP_401` below a failed test is a diagnostic code; [Connecti
 
 ### Your own certificate authority
 
-If your ntfy server, or another server LocalSky reads over HTTPS, uses a certificate from an authority you run yourself, LocalSky does not trust it at first, and a test answers `LS_TLS_CERTIFICATE (unknown_issuer)`. Give LocalSky the authority's root certificate:
+If your ntfy server, your MQTT broker or another server LocalSky connects to uses a certificate from an authority you run yourself, LocalSky does not trust it at first, and a test answers `LS_TLS_CERTIFICATE (unknown_issuer)`. Give LocalSky the authority's root certificate:
 
 1. Save the root certificate as a PEM file, for example `my-ca.pem`. The file may hold several certificates. Leave private keys out: LocalSky refuses a file that contains one.
 2. Mount the file and name its path inside the container in `LOCALSKY_EXTRA_CA_CERTS`:
@@ -77,7 +77,7 @@ If your ntfy server, or another server LocalSky reads over HTTPS, uses a certifi
 
 3. Recreate the container (`docker compose up -d`), then send the test again.
 
-LocalSky reads the file once, at startup, and trusts these authorities in addition to the system's own, for its HTTPS requests. MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use the file. The app runs as uid 10001, which must be able to read the file. If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The diagnostics bundle shows the path and the number of certificates, never their contents.
+LocalSky reads the file once, at startup, and trusts these authorities in addition to the system's own, for every encrypted connection it opens: HTTPS, MQTT, the live Home Assistant connection (`wss://`) and Web Push. An MQTT connection is encrypted when **Encrypted connection (TLS)** is on for that broker. The app runs as uid 10001, which must be able to read the file. If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The diagnostics bundle shows the path and the number of certificates, never their contents.
 
 If the file is loaded and the server is still not trusted, the failed test names the file and the number of certificates in it. Check that the file holds the authority that issued the server's certificate, and that the server sends its intermediate certificates along with its own.
 

@@ -43,9 +43,39 @@ fn builder() -> reqwest::ClientBuilder {
     extra_ca::current().apply(reqwest::Client::builder())
 }
 
+/// How an MQTT client reaches its broker: in the clear, or over TLS with the
+/// system's roots and the operator's own authorities trusted.
+pub fn mqtt_transport(tls: bool) -> rumqttc::Transport {
+    if tls {
+        mqtt_tls(extra_ca::current().client_config())
+    } else {
+        rumqttc::Transport::tcp()
+    }
+}
+
+fn mqtt_tls(config: std::sync::Arc<rustls::ClientConfig>) -> rumqttc::Transport {
+    rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(config))
+}
+
+/// Open a WebSocket. Without extra authorities the library's own public roots
+/// decide, as before; with them, the system's roots and the operator's do.
+pub async fn websocket(
+    url: &str,
+) -> anyhow::Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+> {
+    let extra = extra_ca::current();
+    let connector = extra
+        .loaded()
+        .map(|_| tokio_tungstenite::Connector::Rustls(extra.client_config()));
+    let (socket, _) =
+        tokio_tungstenite::connect_async_tls_with_config(url, None, false, connector).await?;
+    Ok(socket)
+}
+
 /// `client_opts` with the extra authorities passed in, so a test can compare
 /// a client that has them with one that does not.
-fn client_trusting(
+pub(crate) fn client_trusting(
     extra: &extra_ca::ExtraCa,
     timeout: std::time::Duration,
     connect_timeout: Option<std::time::Duration>,
@@ -58,7 +88,29 @@ fn client_trusting(
     if let Some(c) = connect_timeout {
         b = b.connect_timeout(c);
     }
-    b.build()
+    built(b)
+}
+
+/// `client_trusting` for a message that counts as delivered only when the
+/// address it was sent to accepts it: a redirect is the answer, not a new
+/// place to ask.
+pub(crate) fn client_without_redirects(
+    extra: &extra_ca::ExtraCa,
+    timeout: std::time::Duration,
+    user_agent: &str,
+) -> reqwest::Client {
+    built(
+        extra
+            .apply(reqwest::Client::builder())
+            .timeout(timeout)
+            .user_agent(user_agent)
+            .redirect(reqwest::redirect::Policy::none()),
+    )
+}
+
+fn built(builder: reqwest::ClientBuilder) -> reqwest::Client {
+    builder
+        .build()
         // reqwest only fails to build on a TLS backend that cannot load its
         // roots; a fresh default client is the fallback every caller had.
         .unwrap_or_else(|e| {
@@ -255,7 +307,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(test)]
 #[path = "../../tests/support/tls_server.rs"]
-mod tls_server;
+pub(crate) mod tls_server;
 
 #[cfg(test)]
 mod tests {

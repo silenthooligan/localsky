@@ -94,7 +94,7 @@ New in 0.7.0: `synoptic` (Synoptic Data / MesoWest, a dense real-station observa
 
 Two kinds deserve a callout because they accept data from anything:
 
-- `mqtt` subscribes to broker topics (Tasmota, ESPHome, Zigbee2MQTT, any raw publisher). Config: `broker_host`, `broker_port` (default 1883), optional `username`/`password`, and a `subscriptions` list mapping each topic to a weather field with optional scale/offset.
+- `mqtt` subscribes to broker topics (Tasmota, ESPHome, Zigbee2MQTT, any raw publisher). Config: `broker_host`, `broker_port` (default 1883), optional `tls` (default false; brokers usually take encrypted connections on 8883), optional `username`/`password`, and a `subscriptions` list mapping each topic to a weather field with optional scale/offset.
 - `http_webhook` accepts JSON POSTs at a path you choose under `/ingest/` from anything that can speak HTTP (Arduino, a Pi script, a commercial gateway). Config: `path`, optional shared-secret `token` (sent as the `X-LocalSky-Token` header or `?token=` query parameter), and a `fields` mapping list.
 
 A mapping to rain today takes an optional `resets_at`, the time a gauge starts its daily total over, as `HH:MM` on the deployment's clock. It works on `mqtt` subscriptions and on `http_webhook` and `rest_poll` fields; an `ha_passthrough` source takes `rain_resets_at` beside its `field_map`. Leave it out for a gauge that resets at midnight. A value that is not a time from `00:00` to `23:59` is refused with the error code `rain_reset_time_invalid`. [How it counts](sources.md#a-gauge-that-resets-at-a-set-time).
@@ -296,6 +296,7 @@ vapid_subject       = "mailto:you@example.com"
 [notifications.mqtt]
 host             = "broker.local"
 port             = 1883
+tls              = false            # true encrypts; usually port 8883
 username         = null
 password         = null
 discovery_prefix = "homeassistant"
@@ -493,7 +494,7 @@ Escape with `$${literal}` if you need a literal `${...}` in the value.
 
 ## Trusted certificates
 
-`LOCALSKY_EXTRA_CA_CERTS` is an environment variable, not a config field: the path, inside the container, of a PEM file with root certificates to trust in addition to the system's. Set it if a server LocalSky connects to uses a certificate from your own authority. It is read at startup and applies to LocalSky's HTTPS requests; MQTT, the live Home Assistant connection (`wss://`) and Web Push do not use it. Unset, nothing changes. Steps: [Your own certificate authority](notifications.md#your-own-certificate-authority).
+`LOCALSKY_EXTRA_CA_CERTS` is an environment variable, not a config field: the path, inside the container, of a PEM file with root certificates to trust in addition to the system's. Set it if a server LocalSky connects to uses a certificate from your own authority. It is read at startup and applies to every encrypted connection LocalSky opens: HTTPS, MQTT with `tls = true`, the live Home Assistant connection (`wss://`) and Web Push. Unset, nothing changes. Steps: [Your own certificate authority](notifications.md#your-own-certificate-authority).
 
 ## Validation
 

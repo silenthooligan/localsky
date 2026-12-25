@@ -179,8 +179,14 @@ test("the radar loop stays within the provider's request limit", async ({ page }
   // The timeline marks the frame on screen and the frames that have arrived.
   await expect(page.locator(".radar-timeline .radar-timeline__seg")).toHaveCount(13);
   await expect(page.locator(".radar-timeline .radar-timeline__seg.is-current")).toHaveCount(1);
-  expect(await page.locator(".radar-timeline .radar-timeline__seg.is-ready").count(),
-    "more than one frame of the loop has arrived").toBeGreaterThan(1);
+  // Frames come back as the request budget frees, so the count is waited
+  // for. Read once, it could catch the moment after a zoom let the loop go
+  // and before the second frame was back (seen on a busy runner).
+  await expect.poll(() => page.locator(".radar-timeline .radar-timeline__seg.is-ready").count(), {
+    message: "more than one frame of the loop has arrived",
+    timeout: 20_000,
+    intervals: [250],
+  }).toBeGreaterThan(1);
   const shown = await page.evaluate(() => {
     const layers = Array.from(document.querySelectorAll<HTMLElement>("#radar-map .leaflet-tile-pane .leaflet-layer"))
       .filter(layer => parseFloat(layer.style.opacity || "1") > 0);

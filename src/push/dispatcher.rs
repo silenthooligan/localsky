@@ -25,7 +25,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 use web_push::{
     ContentEncoding, IsahcWebPushClient, SubscriptionInfo, SubscriptionKeys, VapidSignatureBuilder,
-    WebPushClient, WebPushError, WebPushMessageBuilder,
+    WebPushClient, WebPushError, WebPushMessage, WebPushMessageBuilder,
 };
 
 #[derive(Debug, Clone)]
@@ -209,9 +209,8 @@ pub fn spawn_dispatcher(conn: Option<Arc<Mutex<Connection>>>) -> PushDispatcher 
     let (tx, mut rx) = mpsc::channel::<PushEvent>(64);
 
     tokio::spawn(async move {
-        // Build the WebPush client once. isahc-client uses the same
-        // rustls-tls toggle reqwest is built with.
-        let client = match IsahcWebPushClient::new() {
+        // Build the WebPush client once.
+        let client = match PushClient::new(crate::net::extra_ca::current()) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("push: failed to construct WebPushClient: {e}");
@@ -554,8 +553,61 @@ enum SendErr {
     Other(String),
 }
 
+/// What carries a message to the browser's push service.
+enum PushClient {
+    /// web-push's own client, which trusts the system's authorities.
+    Bundled(IsahcWebPushClient),
+    /// The app's HTTP client, once the operator has added authorities: the
+    /// bundled one can only take a file in place of the system's.
+    ExtraCa(reqwest::Client),
+}
+
+impl PushClient {
+    fn new(extra: &crate::net::extra_ca::ExtraCa) -> Result<Self, WebPushError> {
+        if extra.loaded().is_none() {
+            return IsahcWebPushClient::new().map(Self::Bundled);
+        }
+        let timeout = std::time::Duration::from_secs(30);
+        // The push service is a third party: it gets the product name, not
+        // the per-install identity the weather services ask for.
+        Ok(Self::ExtraCa(crate::net::client_without_redirects(
+            extra, timeout, "LocalSky",
+        )))
+    }
+
+    async fn send(&self, message: WebPushMessage) -> Result<(), SendErr> {
+        let client = match self {
+            Self::Bundled(client) => {
+                return match client.send(message).await {
+                    Ok(()) => Ok(()),
+                    Err(WebPushError::EndpointNotValid(_)) => Err(SendErr::Gone),
+                    Err(WebPushError::EndpointNotFound(_)) => Err(SendErr::NotFound),
+                    Err(e) => Err(SendErr::Other(format!("{e:?}"))),
+                };
+            }
+            Self::ExtraCa(client) => client,
+        };
+        let (parts, body) =
+            web_push::request_builder::build_request::<Vec<u8>>(message).into_parts();
+        let mut request = client.post(parts.uri.to_string()).body(body);
+        for (name, value) in &parts.headers {
+            request = request.header(name.as_str(), value.as_bytes());
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| SendErr::Other(crate::net::reqwest_error_category(&e).to_string()))?;
+        match response.status().as_u16() {
+            200..=299 => Ok(()),
+            404 => Err(SendErr::NotFound),
+            410 => Err(SendErr::Gone),
+            status => Err(SendErr::Other(format!("push service answered {status}"))),
+        }
+    }
+}
+
 async fn send_one(
-    client: &IsahcWebPushClient,
+    client: &PushClient,
     cfg: &VapidConfig,
     sub: &StoredSubscription,
     body: &[u8],
@@ -592,12 +644,7 @@ async fn send_one(
         Err(e) => return Err(SendErr::Other(format!("build: {e}"))),
     };
 
-    match client.send(built).await {
-        Ok(()) => Ok(()),
-        Err(WebPushError::EndpointNotValid(_)) => Err(SendErr::Gone),
-        Err(WebPushError::EndpointNotFound(_)) => Err(SendErr::NotFound),
-        Err(e) => Err(SendErr::Other(format!("{e:?}"))),
-    }
+    client.send(built).await
 }
 
 #[derive(Clone)]
@@ -775,6 +822,64 @@ fn mask_endpoint(endpoint: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the operator's authorities loaded, a push goes through the client
+    /// that trusts them. Apple's verifier refuses these fixtures, see
+    /// `net::extra_ca`.
+    #[tokio::test]
+    async fn a_push_trusts_the_extra_authorities() {
+        use crate::net::{extra_ca::ExtraCa, tls_server};
+        if cfg!(target_vendor = "apple") {
+            return;
+        }
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls");
+        let extra = ExtraCa::load(&fixtures.join("private-ca.crt").to_string_lossy());
+        let server = tls_server::serve(
+            include_str!("../../tests/fixtures/tls/private-server.crt"),
+            include_str!("../../tests/fixtures/tls/private-server.key"),
+        );
+        let message_to = |path: &str| {
+            WebPushMessageBuilder::new(&SubscriptionInfo {
+                endpoint: format!("{server}{path}"),
+                keys: SubscriptionKeys {
+                    p256dh: String::new(),
+                    auth: String::new(),
+                },
+            })
+            .build()
+            .unwrap()
+        };
+        let message = || message_to("/");
+
+        let trusting = PushClient::new(&extra).unwrap();
+        assert!(matches!(trusting, PushClient::ExtraCa(_)));
+        trusting
+            .send(message())
+            .await
+            .expect("the extra root signs it");
+        // The answers that end a subscription, and a redirect to a page that
+        // answers 200: the message was not delivered there.
+        assert!(matches!(
+            trusting.send(message_to("/gone")).await,
+            Err(SendErr::Gone)
+        ));
+        assert!(matches!(
+            trusting.send(message_to("/missing")).await,
+            Err(SendErr::NotFound)
+        ));
+        let moved = trusting.send(message_to("/moved")).await;
+        assert!(
+            matches!(&moved, Err(SendErr::Other(why)) if why.contains("302")),
+            "{moved:?}"
+        );
+
+        let bundled = PushClient::new(&ExtraCa::default()).unwrap();
+        assert!(matches!(bundled, PushClient::Bundled(_)));
+        assert!(matches!(
+            bundled.send(message()).await,
+            Err(SendErr::Other(_))
+        ));
+    }
 
     #[test]
     fn delivery_filters_target_device_date_quiet_hours_and_explicit_opt_out() {

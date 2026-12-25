@@ -3051,6 +3051,7 @@ mod tests {
         cfg.notifications.mqtt = Some(MqttConfig {
             host: "broker.local".into(),
             port: 1883,
+            tls: false,
             username: Some(format!("{M}_mqtt_user")),
             password: Some(format!("{M}_mqtt_pass")),
             discovery_prefix: "homeassistant".into(),

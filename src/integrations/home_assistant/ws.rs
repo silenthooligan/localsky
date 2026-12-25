@@ -19,7 +19,7 @@ use anyhow::{bail, Context, Result};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::devices::{Device, DeviceChild, DeviceKind, DeviceOrigin};
 
@@ -50,7 +50,7 @@ impl HaWsConfig {
 /// the raw arrays; `build_ha_devices` turns them into `Device`s (kept
 /// separate so the build logic is unit-testable without a live HA).
 async fn registry_lists(cfg: &HaWsConfig) -> Result<(Vec<Value>, Vec<Value>)> {
-    let (mut ws, _) = connect_async(&cfg.ws_url)
+    let mut ws = crate::net::websocket(&cfg.ws_url)
         .await
         .context("HA WS connect failed")?;
 

@@ -92,7 +92,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     find /build -path /build/target -prune -o -type f -exec touch {} + \
     && cargo fmt --check \
     && cargo clippy --no-default-features --features ssr --all-targets -- -D warnings \
-    && INSTA_UPDATE=no cargo test --no-default-features --features ssr --tests \
+    && INSTA_UPDATE=no cargo test --no-default-features --features ssr --tests --no-fail-fast \
     && cargo check --no-default-features --features hydrate --target wasm32-unknown-unknown \
     && echo gate-ok > /gate-ok
 

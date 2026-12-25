@@ -107,6 +107,7 @@ impl WeatherSource for MqttSubscribe {
             self.config.broker_port,
         );
         opts.set_keep_alive(Duration::from_secs(30));
+        opts.set_transport(crate::net::mqtt_transport(self.config.tls));
         if let (Some(u), Some(p)) = (&self.config.username, &self.config.password) {
             opts.set_credentials(u, p);
         }
@@ -434,6 +435,7 @@ mod tests {
             MqttSourceConfig {
                 broker_host: "broker.local".into(),
                 broker_port: 1883,
+                tls: false,
                 username: None,
                 password: None,
                 client_id: None,

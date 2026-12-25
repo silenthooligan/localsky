@@ -163,6 +163,7 @@ impl MqttCommand {
             .unwrap_or_else(|| format!("localsky-controller-{}", id));
         let mut opts = MqttOptions::new(&client_id, &config.broker_host, config.broker_port);
         opts.set_keep_alive(Duration::from_secs(30));
+        opts.set_transport(crate::net::mqtt_transport(config.tls));
         if let (Some(u), Some(p)) = (&config.username, &config.password) {
             opts.set_credentials(u, p);
         }
@@ -590,6 +591,7 @@ mod tests {
         MqttCommandConfig {
             broker_host: "127.0.0.1".into(),
             broker_port: 1883,
+            tls: false,
             username: None,
             password: None,
             client_id: Some("test-controller".into()),

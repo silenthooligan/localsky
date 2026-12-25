@@ -1103,20 +1103,18 @@ fn web_push_fingerprint(cfg: &Config) -> Option<(String, String, String)> {
     })
 }
 
-/// Whether the HA MQTT discovery publisher would be started, plus its broker
-/// identity, so a change to the gating or the broker connection flags a restart
-/// (the publisher task is spawned once at boot).
-fn mqtt_publish_fingerprint(cfg: &Config) -> (bool, Option<(String, u16, String, bool)>) {
-    let enabled = cfg.features.enable_mqtt_publish;
-    let broker = cfg.notifications.mqtt.as_ref().map(|m| {
-        (
-            m.host.clone(),
-            m.port,
-            m.discovery_prefix.clone(),
-            m.publish_enabled,
-        )
-    });
-    (enabled, broker)
+/// Whether the HA MQTT discovery publisher would be started, plus its whole
+/// broker entry, so a change to the gating or to anything about the connection
+/// flags a restart (the publisher task is spawned once at boot). The entry is
+/// compared whole: a list of chosen fields left the login out, and would have
+/// kept a publisher sending in the clear after TLS was switched on.
+fn mqtt_publish_fingerprint(cfg: &Config) -> (bool, Option<String>) {
+    let broker = cfg
+        .notifications
+        .mqtt
+        .as_ref()
+        .map(|m| serde_json::to_string(m).unwrap_or_default());
+    (cfg.features.enable_mqtt_publish, broker)
 }
 
 /// Map a WeatherField list to its canonical override names, dropping any field
@@ -1543,6 +1541,7 @@ mod tests {
             ControllerKind::MqttCommand(MqttCommandConfig {
                 broker_host: "broker.local".into(),
                 broker_port: 1883,
+                tls: false,
                 username: None,
                 password: None,
                 client_id: None,
@@ -2811,6 +2810,33 @@ mod tests {
             h.watering_policy.load().timezone_name.as_deref(),
             Some("Australia/Sydney")
         );
+    }
+
+    /// The publisher connects once at boot, so switching encryption on, or
+    /// changing the login, must say that the running connection is the old one.
+    #[test]
+    fn a_changed_discovery_broker_connection_requires_restart() {
+        let mut cfg0 = cfg_two_live_sources(60, 90, &[]);
+        cfg0.notifications.mqtt = Some(
+            serde_json::from_value(serde_json::json!({ "host": "broker.local", "port": 8883 }))
+                .unwrap(),
+        );
+        let changed = |edit: fn(&mut crate::config::schema::MqttConfig)| {
+            let mut cfg1 = cfg0.clone();
+            edit(cfg1.notifications.mqtt.as_mut().unwrap());
+            apply_runtime_config(&handles_with(&cfg0), Some(&cfg0), &cfg1).restart_reasons
+        };
+        assert!(changed(|_| {}).is_empty());
+        for (what, reasons) in [
+            ("tls", changed(|m| m.tls = true)),
+            ("username", changed(|m| m.username = Some("sky".into()))),
+            ("password", changed(|m| m.password = Some("changed".into()))),
+        ] {
+            assert!(
+                reasons.iter().any(|r| r.contains("MQTT discovery")),
+                "{what}: {reasons:?}"
+            );
+        }
     }
 
     #[test]

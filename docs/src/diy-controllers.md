@@ -108,6 +108,10 @@ state_topic = "localsky-irrig/switch/zone_1/state"     # board -> LocalSky
 # state_on_payload defaults to on_payload; matching is case-insensitive
 ```
 
+For a broker that accepts TLS, set `broker_port` (usually 8883) and `tls = true`.
+A certificate from your own authority needs
+[`LOCALSKY_EXTRA_CA_CERTS`](notifications.md#your-own-certificate-authority).
+
 Without a `state_topic`, LocalSky reports running state from its own run log.
 With it, the dashboard reflects what the board actually says.
 

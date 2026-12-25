@@ -40,13 +40,6 @@ pub fn from_reqwest(error: &reqwest::Error, operation: &'static str) -> SourceFa
         SourceFailure::new(code, operation)
     };
     append_causes(&mut failure, error);
-    // Only here, not in `from_tls`: the variable reaches the HTTP clients,
-    // not the MQTT and WebSocket connections that share those causes.
-    for cause in &mut failure.causes {
-        if cause.tls_reason == Some("unknown_issuer") {
-            cause.next_step = UNKNOWN_ISSUER_NEXT_STEP;
-        }
-    }
     failure
 }
 
@@ -119,6 +112,9 @@ fn from_tls(error: &rustls::Error, operation: &'static str) -> SourceFailure {
     };
     let mut failure = SourceFailure::new(code, operation);
     failure.tls_reason = Some(reason);
+    if reason == "unknown_issuer" {
+        failure.next_step = UNKNOWN_ISSUER_NEXT_STEP;
+    }
     failure
 }
 

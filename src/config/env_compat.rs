@@ -245,6 +245,7 @@ pub fn synthesize() -> (Config, crate::config::ledger::Ledger) {
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(1883),
+                tls: false,
                 username: env::var("MQTT_USER").ok(),
                 password: env::var("MQTT_PASSWORD").ok(),
                 discovery_prefix: env::var("MQTT_DISCOVERY_PREFIX")

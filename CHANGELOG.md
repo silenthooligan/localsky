@@ -2,10 +2,10 @@
 
 All notable changes to LocalSky are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.1] - 2026-12-24
+## [1.2.2] - 2026-12-24
 
-1.2.0 was tagged but not published. This release carries everything that was
-prepared for it.
+1.2.0 and 1.2.1 were tagged but not published. This release carries everything
+that was prepared for them.
 
 ### Added
 
@@ -23,7 +23,12 @@ prepared for it.
   replace or remove the token there.
 - `LOCALSKY_EXTRA_CA_CERTS`: trust your own certificate authority. Mount its
   root certificate and name the file in this variable; LocalSky trusts it in
-  addition to the system's authorities for its HTTPS requests.
+  addition to the system's authorities for every encrypted connection it
+  opens: HTTPS, MQTT, the live Home Assistant connection and Web Push.
+- MQTT over TLS: **Encrypted connection (TLS)** for MQTT sources, MQTT
+  controllers and Home Assistant discovery (`tls = true` in the configuration
+  file). Until now every MQTT connection was unencrypted, although the port
+  field of Home Assistant discovery named 8883 for TLS.
 - Feedback: **Include a settings summary**, off by default, adds the kinds of
   devices and services in use, what is switched on and the state of the health
   checks to the issue. The sheet shows the exact lines first, and they hold no
@@ -109,6 +114,10 @@ prepared for it.
 
 ### Fixed
 
+- Setup: going through the Notifications step again keeps the saved MQTT
+  broker's port and login. It put back port 1883 and removed the login.
+- Home Assistant discovery: a changed broker login asks for the restart it
+  needs. Until now it was saved without a word and used after the next restart.
 - Weather: the page below the radar map no longer moves down by a line when the
   radar's time appears. Two lines are held for it from the start.
 - Radar: the rain picture is drawn over the base map again. The base map, which
@@ -149,10 +158,15 @@ prepared for it.
   names wrap inside their card. On a narrow phone the two
   rain readings stack instead of being cut off.
 
+## [1.2.1] - 2026-12-24
+
+Tagged, not published: a test in the release checks did not pass on macOS.
+Everything it held is in 1.2.2.
+
 ## [1.2.0] - 2026-12-24
 
-Tagged, not published: one test in the release checks did not pass on macOS,
-so this version has no release and no image. Everything it held is in 1.2.1.
+Tagged, not published: a test in the release checks did not pass on macOS.
+Everything it held is in 1.2.2.
 
 ## [1.1.3] - 2026-11-20
 

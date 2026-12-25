@@ -29,11 +29,13 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
-**2.7.0** (LocalSky 1.2.1). Additive only. New endpoint
+**2.7.0** (LocalSky 1.2.2). Additive only. New endpoint
 `POST /api/v1/notifications/test` sends one test message through ntfy or Slack
 ([details](api-admin.md#post-apiv1notificationstest)). The diagnostics bundle
 adds `extra_ca_certs`: `null` when `LOCALSKY_EXTRA_CA_CERTS` is not set,
-otherwise `{ path, certificates, failure }`. New endpoint
+otherwise `{ path, certificates, failure }`. The MQTT source, the
+`mqtt_command` controller and `notifications.mqtt` take `tls` (default `false`).
+New endpoint
 `GET /api/v1/diagnostics/summary` answers a short settings summary for a public
 issue ([details](api-errors.md#health-and-support-bundle)), under the same
 access rule as the bundle.

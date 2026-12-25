@@ -67,7 +67,18 @@ pub fn controller_fields(kind: &str) -> Vec<FieldSpec> {
                 true,
                 "192.0.2.10",
             ),
-            FieldSpec::int("broker_port", "Broker port", "Default 1883.", 1883.0),
+            FieldSpec::int(
+                "broker_port",
+                "Broker port",
+                "Default 1883. Brokers usually take encrypted connections on 8883.",
+                1883.0,
+            ),
+            FieldSpec::boolean(
+                "tls",
+                "Encrypted connection (TLS)",
+                "For a broker that accepts TLS, usually on port 8883. Its certificate must come from a public authority or your own, set with LOCALSKY_EXTRA_CA_CERTS.",
+                false,
+            ),
             FieldSpec::text(
                 "username",
                 "Username",

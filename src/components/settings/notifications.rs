@@ -78,6 +78,7 @@ fn not_saved(
 pub fn SettingsNotifications() -> impl IntoView {
     let mqtt_host = RwSignal::new(String::new());
     let mqtt_port = RwSignal::new(1883u16);
+    let mqtt_tls = RwSignal::new(false);
     let mqtt_username = RwSignal::new(String::new());
     let mqtt_password = RwSignal::new(String::new());
     let mqtt_discovery_prefix = RwSignal::new("homeassistant".to_string());
@@ -132,6 +133,7 @@ pub fn SettingsNotifications() -> impl IntoView {
     let draft = move || NotificationsDraft {
         mqtt_host: mqtt_host.get(),
         mqtt_port: mqtt_port.get(),
+        mqtt_tls: mqtt_tls.get(),
         mqtt_username: mqtt_username.get(),
         mqtt_password: mqtt_password.get(),
         mqtt_discovery_prefix: mqtt_discovery_prefix.get(),
@@ -176,6 +178,7 @@ pub fn SettingsNotifications() -> impl IntoView {
     let fill = move |d: NotificationsDraft| {
         mqtt_host.set(d.mqtt_host);
         mqtt_port.set(d.mqtt_port);
+        mqtt_tls.set(d.mqtt_tls);
         mqtt_username.set(d.mqtt_username);
         mqtt_password.set(d.mqtt_password);
         mqtt_discovery_prefix.set(d.mqtt_discovery_prefix);
@@ -543,7 +546,7 @@ pub fn SettingsNotifications() -> impl IntoView {
 
                     <FormField
                         label="Port".to_string()
-                        helptext="Default 1883 (unencrypted). 8883 for TLS.".to_string()
+                        helptext="Default 1883. Brokers usually take encrypted connections on 8883.".to_string()
                         error=Signal::derive(|| None::<String>)
                     >
                         <input
@@ -610,6 +613,11 @@ pub fn SettingsNotifications() -> impl IntoView {
                 </div>
 
                 <Toggle
+                    checked=mqtt_tls
+                    label="Encrypted connection (TLS)".to_string()
+                    helptext="For a broker that accepts TLS, usually on port 8883. Its certificate must come from a public authority or your own, set with LOCALSKY_EXTRA_CA_CERTS.".to_string()
+                />
+                <Toggle
                     checked=mqtt_publish_enabled
                     label="Publish discovery + state".to_string()
                     helptext="Off disables sensor publishes without removing the broker config.".to_string()
@@ -650,6 +658,7 @@ pub fn SettingsNotifications() -> impl IntoView {
 struct NotificationsDraft {
     mqtt_host: String,
     mqtt_port: u16,
+    mqtt_tls: bool,
     mqtt_username: String,
     mqtt_password: String,
     mqtt_discovery_prefix: String,
@@ -679,6 +688,7 @@ async fn fetch_notifications() -> Result<NotificationsDraft, String> {
     Ok(NotificationsDraft {
         mqtt_host: get_str(&mqtt, "host").to_string(),
         mqtt_port: mqtt.get("port").and_then(|v| v.as_u64()).unwrap_or(1883) as u16,
+        mqtt_tls: mqtt.get("tls").and_then(|v| v.as_bool()).unwrap_or(false),
         mqtt_username: get_str(&mqtt, "username").to_string(),
         mqtt_password: get_str(&mqtt, "password").to_string(),
         mqtt_discovery_prefix: if mqtt.get("discovery_prefix").is_some() {
@@ -745,6 +755,7 @@ async fn save_notifications(d: NotificationsDraft) -> Result<(), String> {
         serde_json::json!({
             "host": d.mqtt_host,
             "port": d.mqtt_port,
+            "tls": d.mqtt_tls,
             "username": if d.mqtt_username.is_empty() { serde_json::Value::Null } else { serde_json::json!(d.mqtt_username) },
             "password": if d.mqtt_password.is_empty() { serde_json::Value::Null } else { serde_json::json!(d.mqtt_password) },
             "discovery_prefix": d.mqtt_discovery_prefix,

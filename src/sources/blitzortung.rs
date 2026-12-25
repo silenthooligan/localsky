@@ -40,7 +40,7 @@ use futures::{SinkExt, StreamExt};
 use rand::RngExt;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use serde::Deserialize;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use crate::config::schema::{
@@ -637,7 +637,9 @@ async fn connect_and_stream(
     beat: &mut Heartbeat,
     frames: &mut u64,
 ) -> anyhow::Result<()> {
-    let (mut ws, _) = connect_async(url).await.context("websocket connect")?;
+    let mut ws = crate::net::websocket(url)
+        .await
+        .context("websocket connect")?;
     ws.send(Message::Text(SUBSCRIBE_MSG.into()))
         .await
         .context("send subscription")?;
