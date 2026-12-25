@@ -1,6 +1,6 @@
 # LocalSky guide
 
-Service 1.2.0; API 2.7.0.
+Service 1.2.1; API 2.7.0.
 
 
 ---
@@ -10,7 +10,7 @@ Source: https://localsky.io/docs/introduction.html
 # The LocalSky guide
 
 <div class="ls-doc-hero">
-<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.0</p>
+<p class="ls-eyebrow">THE LOCALSKY GUIDE · v1.2.1</p>
 <p class="ls-doc-tagline">Know your weather.<br><em>Understand your watering.</em></p>
 <p>LocalSky brings weather, soil conditions, and irrigation into one app on your own hardware. See what happened today, what is planned next, and why.</p>
 <a class="ls-doc-primary" href="getting-started.html">Install LocalSky →</a>
@@ -869,7 +869,7 @@ Source: https://localsky.io/docs/devices.html
 **Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. It has three views:
 
 - **Your devices**: your own weather sources and controllers. Each row shows its state and the age of its last report, with its on/off switch, **Edit**, and what else you can do with it.
-- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#forecast-tracks) are at the end.
+- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#extra-forecast-models) are at the end.
 - **Reading priority**: which source provides each reading, and which provides the forecast. [Reading sources](sources.md).
 
 The Sensors page shows discovered channels and their latest readings.
@@ -2890,7 +2890,7 @@ Back up, update the server, then update the Home Assistant companion if you use 
 
 Download a bundle from **Settings > Advanced > Backup and restore**. Keep it outside the LocalSky host. Copy zone photos and the Web Push private key separately if you need them; the bundle excludes both.
 
-Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.2.0`.
+Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:v1.2.1`.
 
 ## Docker Compose
 
@@ -3689,7 +3689,7 @@ Source: https://localsky.io/docs/api.html
 
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.0** uses response contract **2.7.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.1** uses response contract **2.7.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
 
@@ -4376,7 +4376,7 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
-**2.7.0** (LocalSky 1.2.0). Additive only. New endpoint
+**2.7.0** (LocalSky 1.2.1). Additive only. New endpoint
 `POST /api/v1/notifications/test` sends one test message through ntfy or Slack
 ([details](api-admin.md#post-apiv1notificationstest)). The diagnostics bundle
 adds `extra_ca_certs`: `null` when `LOCALSKY_EXTRA_CA_CERTS` is not set,

@@ -197,6 +197,16 @@ mod tests {
         let failure = crate::net::source_failure::from_reqwest(&error, "test request");
         let tls = failure.causes.first().expect("the TLS error is recorded");
         assert_eq!(tls.code.as_str(), "LS_TLS_CERTIFICATE");
+        // A build that runs on macOS itself has Apple's verifier check the
+        // certificate. It reports a root nobody trusts without a kind, and it
+        // holds a private authority to Apple's own limits, 825 days of
+        // validity among them, which these long-lived fixtures do not meet.
+        // On a Mac LocalSky runs in a Linux container, so the reason, the
+        // next step and the acceptance are asserted where the rustls verifier
+        // decides. Up to here the test holds on every platform.
+        if cfg!(target_vendor = "apple") {
+            return;
+        }
         assert_eq!(tls.tls_reason, Some("unknown_issuer"));
         assert!(
             tls.next_step.contains(VARIABLE),

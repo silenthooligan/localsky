@@ -2,7 +2,10 @@
 
 All notable changes to LocalSky are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0] - 2026-12-24
+## [1.2.1] - 2026-12-24
+
+1.2.0 was tagged but not published. This release carries everything that was
+prepared for it.
 
 ### Added
 
@@ -145,6 +148,11 @@ All notable changes to LocalSky are documented here. Format follows [Keep a Chan
   an empty restrictions list shows its whole hint. Home Assistant's entity
   names wrap inside their card. On a narrow phone the two
   rain readings stack instead of being cut off.
+
+## [1.2.0] - 2026-12-24
+
+Tagged, not published: one test in the release checks did not pass on macOS,
+so this version has no release and no image. Everything it held is in 1.2.1.
 
 ## [1.1.3] - 2026-11-20
 

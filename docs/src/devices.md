@@ -3,7 +3,7 @@
 **Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. It has three views:
 
 - **Your devices**: your own weather sources and controllers. Each row shows its state and the age of its last report, with its on/off switch, **Edit**, and what else you can do with it.
-- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#forecast-tracks) are at the end.
+- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#extra-forecast-models) are at the end.
 - **Reading priority**: which source provides each reading, and which provides the forecast. [Reading sources](sources.md).
 
 The Sensors page shows discovered channels and their latest readings.
