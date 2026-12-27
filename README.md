@@ -7,9 +7,9 @@
 <a href="https://localsky.io/docs/developers">Build an integration</a>
 </p>
 <p align="center">
-<a href="https://github.com/silenthooligan/localsky/releases/latest"><img src="https://img.shields.io/github/v/release/silenthooligan/localsky?label=release" alt="Latest release"></a>
+<a href="https://github.com/silenthooligan/localsky/releases/latest"><img src="docs/assets/badges/release.svg" alt="Latest release"></a>
 <a href="https://github.com/silenthooligan/localsky/actions/workflows/ci.yml"><img src="https://github.com/silenthooligan/localsky/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="Apache 2.0 license"></a>
+<a href="LICENSE"><img src="docs/assets/badges/license.svg" alt="Apache 2.0 license"></a>
 </p>
 
 LocalSky brings your weather, soil conditions, and irrigation into one app. It decides when each zone needs water, accounts for recent rain and watering, and looks ahead before scheduling the next run. You can see what happened today, what is planned next, and the reason behind each decision.
@@ -47,8 +47,8 @@ with light and dark reading themes, search, and mobile navigation.
 |---|---|
 | See the app before installing | [Live demo](https://demo.localsky.io) |
 | Run LocalSky with Docker | [Installation guide](https://localsky.io/docs/getting-started) |
-| Run it on Home Assistant OS | [LocalSky app](https://github.com/silenthooligan/localsky-apps) |
-| Add LocalSky entities to Home Assistant | [Companion integration](https://github.com/silenthooligan/localsky-ha) |
+| Run it on Home Assistant OS | [LocalSky app](https://github.com/silenthooligan/localsky-apps#readme) |
+| Add LocalSky entities to Home Assistant | [Companion integration](https://github.com/silenthooligan/localsky-ha#readme) |
 | Check my controller or weather station | [Controllers](https://localsky.io/docs/controllers) · [Weather and sensors](https://localsky.io/docs/sensors) |
 | Connect an automation, dashboard, or AI tool | [Developer guide](https://localsky.io/docs/developers) |
 
