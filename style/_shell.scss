@@ -60,14 +60,43 @@
     // env(safe-area-inset-top): viewport-fit=cover is set, so on a notched /
     // Dynamic-Island phone the sticky brand bar would otherwise slide under the
     // status bar. Matches the pattern already on .mobile-tab-bar.
-    padding: calc(0.85rem + env(safe-area-inset-top)) 1rem 0.85rem;
+    height: calc(var(--app-bar-h) + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 1rem 0;
     background: var(--surface-frosted);
     -webkit-backdrop-filter: var(--blur-chrome);
     backdrop-filter: var(--blur-chrome);
     border-bottom: 1px solid var(--border);
     position: sticky;
     top: var(--watering-mode-offset);
-    z-index: var(--z-raised);
+    z-index: var(--z-nav);
+  }
+
+  // The display controls stand in the bar, where there is room, instead of
+  // taking the page's first line.
+  .page-header {
+    position: fixed;
+    top: calc(var(--watering-mode-offset) + env(safe-area-inset-top));
+    right: calc(1rem + env(safe-area-inset-right));
+    z-index: calc(var(--z-nav) + 1);
+    height: var(--app-bar-h);
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    margin: 0;
+    // Trouble with the connection hangs under the bar.
+    .conn-pill { position: absolute; top: calc(100% + var(--space-2)); right: 0; }
+  }
+  // The narrowest phones have room for the mark, not for the name beside it.
+  @media (max-width: 345px) { .mobile-app-bar .header-brand__mark + span { display: none; } }
+  // The icon says which mode is on; the list opens from all of it.
+  .appearance-control {
+    justify-content: center;
+    width: 44px; height: 44px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--elev-1);
+    &:focus-within { @include focus-ring; }
+    > svg { position: static; }
+    select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
   }
 
   // Desktop-only nav: on phones the bottom tab-bar (MobileNav) is the sole
@@ -91,7 +120,7 @@
   border: 1px solid var(--input-border);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--text-body-sm);
   line-height: 1.45;
   color: var(--text);
   resize: vertical;
@@ -133,8 +162,11 @@ a { color: var(--accent); }
 // inside .page; a one-shot entrance keyframe on the route roots makes
 // the swap feel composed instead of abrupt. Progressive enhancement
 // only (animation, no layout), disabled under prefers-reduced-motion.
+// It must not hold its last frame: a held transform, even one that moves
+// nothing, lays every sheet inside the page out over the page's height
+// instead of over the window.
 .page > :not(.page-header):not(.health-banner) {
-  animation: route-enter var(--motion-base) ease-out both;
+  animation: route-enter var(--motion-base) ease-out;
 }
 @keyframes route-enter {
   from { opacity: 0; transform: translateY(6px); }
@@ -184,12 +216,13 @@ a { color: var(--accent); }
 .geo-map__canvas .leaflet-tile-pane { filter: var(--radar-basemap-filter); }
 .geo-map__hint { margin: var(--space-1) 0 0; font-size: var(--text-meta); line-height: 1.5; color: var(--text-faint); }
 .geo-pin { background: none; border: 0; }
-.geo-pin__dot { display: block; width: 28px; height: 28px; box-sizing: border-box; border-radius: 50%; border: 4px solid var(--accent); background: color-mix(in srgb, var(--accent) 35%, transparent); box-shadow: 0 0 0 2px var(--bg-deep); }
+.geo-pin__dot { display: block; width: 28px; height: 28px; box-sizing: border-box; border-radius: 50%; border: 4px solid var(--accent); background: color-mix(in srgb, var(--accent) 35%, transparent); outline: 2px solid var(--bg-deep); }
 
 // Login page: centered card, full-viewport.
-.login-page { display: flex; align-items: center; justify-content: center; min-height: 70vh; padding: var(--space-5); }
+// From the top: the card grows with its form and with an error, and must not move.
+.login-page { display: flex; align-items: flex-start; justify-content: center; min-height: 70vh; padding: max(var(--space-5), 14vh) var(--space-5) var(--space-5); }
 .login-card { display: flex; flex-direction: column; gap: var(--space-3); width: min(380px, 100%); padding: var(--space-6) var(--space-5); @include surface($border: (1px solid var(--elev-border-strong)), $shadow: (var(--shadow-2)));    }
-.login-card__brand { display: flex; align-items: center; gap: var(--space-3); justify-content: center; font-family: var(--font-display); font-weight: 800; font-size: 1.4rem; color: var(--text-bright); margin-bottom: var(--space-2); }
+.login-card__brand { display: flex; align-items: center; gap: var(--space-3); justify-content: center; font-family: var(--font-display); font-weight: 800; font-size: var(--text-h2); color: var(--text-bright); margin-bottom: var(--space-2); }
 .login-card__title { margin: 0 0 var(--space-2); font-size: var(--text-h2); color: var(--text-bright); text-align: center; }
 .login-card__submit { width: 100%; margin-top: var(--space-2); }
 .login-card__error { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--verdict-skip); font-size: var(--text-body-sm); }
@@ -200,7 +233,7 @@ a { color: var(--accent); }
 .account-row__who svg { color: var(--verdict-run); }
 .token-reveal { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); margin-bottom: var(--space-3); background: color-mix(in oklab, var(--accent) 10%, var(--elev-2)); border: 1px solid color-mix(in oklab, var(--accent) 40%, transparent); border-radius: var(--radius-md); }
 .token-reveal__note { margin: 0; font-size: var(--text-meta); font-weight: 700; color: var(--text-bright); }
-.token-reveal__value { font-family: var(--font-mono); font-size: 0.85rem; word-break: break-all; color: var(--text-bright); background: var(--elev-0); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); }
+.token-reveal__value { font-family: var(--font-mono); font-size: var(--text-body-sm); word-break: break-all; color: var(--text-bright); background: var(--elev-0); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); }
 .token-create { display: flex; gap: var(--space-2); margin-bottom: var(--space-3); }
 .token-create .ui-input { flex: 1; }
 .token-list { list-style: none; margin: 0; padding: 0; }
@@ -242,13 +275,13 @@ a { color: var(--accent); }
   // A pending setup can have several reasons. Keep the notice available
   // without covering the form.
   .health-banner--sticky {
-    top: calc(var(--watering-mode-offset) + 4.25rem + env(safe-area-inset-top));
+    top: calc(var(--watering-mode-offset) + var(--app-bar-h) + env(safe-area-inset-top));
     max-height: 35dvh;
     overflow-y: auto;
   }
   // Native focus and scroll-into-view must leave room for both sticky bars.
   html:has(.health-banner--sticky) {
-    scroll-padding-top: calc(var(--watering-mode-offset) + 4.25rem + env(safe-area-inset-top) + 35dvh + 1rem);
+    scroll-padding-top: calc(var(--watering-mode-offset) + var(--app-bar-h) + env(safe-area-inset-top) + 35dvh + 1rem);
     scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
   }
 }

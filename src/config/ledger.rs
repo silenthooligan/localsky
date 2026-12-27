@@ -101,7 +101,7 @@ impl Ledger {
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::config::store::write_atomic_durable(path, text.as_bytes())
+        crate::config::durable::write_atomic_durable(path, text.as_bytes())
     }
 }
 

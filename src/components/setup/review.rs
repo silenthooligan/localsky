@@ -19,7 +19,7 @@ use crate::components::settings::data_sources::{Restart, RestartOverlay};
 use crate::components::settings::RestartBanner;
 use crate::components::setup::shell::{use_setup, SetupFooter};
 use crate::components::sources_form::friendly_source_name;
-use crate::components::ui::Button;
+use crate::components::ui::{Button, SkeletonRows};
 
 /// How watering decides, in one sentence. Nothing without zones: then there is
 /// no watering to decide on.
@@ -173,12 +173,14 @@ fn summary_rows(
     ]
     .iter()
     .filter(|(key, _)| {
+        if *key == "web_push" {
+            // One switch; the server makes its key by itself.
+            return notif
+                .get("web_push_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+        }
         notif.get(*key).map(|v| !v.is_null()).unwrap_or(false)
-            && (*key != "web_push"
-                || notif
-                    .get("web_push_enabled")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true))
     })
     .map(|(_, label)| *label)
     .collect();
@@ -202,7 +204,7 @@ fn summary_rows(
                 "/setup/rules",
             ),
             ("Soil probes", sensors_text, "/setup/sensors"),
-            ("AI advisor", llm_text, "/setup/llm"),
+            ("AI explanations", llm_text, "/setup/llm"),
         ]);
     }
     rows.push(("Notifications", notif_text, "/setup/notifications"));
@@ -258,6 +260,8 @@ pub fn ReviewStep() -> impl IntoView {
     let applying = RwSignal::new(false);
     let problem = RwSignal::new(String::new());
     let draft = RwSignal::new(serde_json::Value::Null);
+    // The settings to look over are here, or did not come.
+    let asked = RwSignal::new(false);
     // The shared restart banner's two signals, wired as the settings pages wire
     // them: an empty `reasons` keeps it hidden, and `dismissed` resets on each
     // apply so a fresh restart-required answer re-shows it.
@@ -267,6 +271,9 @@ pub fn ReviewStep() -> impl IntoView {
     // Latched once the apply succeeds. The apply CONSUMES the draft, so a
     // second click can only fail, and an earlier step has nothing to show.
     let applied = RwSignal::new(false);
+    // The settings are not the ones this setup was started from, and the page
+    // says so: another Save and finish replaces them.
+    let replace = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -274,6 +281,7 @@ pub fn ReviewStep() -> impl IntoView {
             if let Some(d) = crate::components::setup::draft::fetch().await {
                 draft.set(d);
             }
+            asked.set(true);
         });
     });
 
@@ -287,7 +295,9 @@ pub fn ReviewStep() -> impl IntoView {
         problem.set(String::new());
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            match call_apply().await {
+            let started_from = draft.with_untracked(|d| d["based_on"].as_str().map(str::to_string));
+            let started_from = started_from.filter(|_| !replace.get_untracked());
+            match call_apply(started_from).await {
                 Ok(body) => {
                     applied.set(true);
                     // Arm the one-time "start here" card on the Weather home
@@ -312,6 +322,10 @@ pub fn ReviewStep() -> impl IntoView {
                         AfterApply::Ask(reasons) => ask(reasons),
                     }
                 }
+                Err(e) if e == CHANGED_SINCE => {
+                    replace.set(true);
+                    problem.set(e);
+                }
                 Err(e) => problem.set(e),
             }
             applying.set(false);
@@ -319,11 +333,15 @@ pub fn ReviewStep() -> impl IntoView {
         // SSR path: no-op; the button is only meaningfully interactive
         // after hydrate.
         #[cfg(not(feature = "hydrate"))]
-        applying.set(false);
+        {
+            applying.set(false);
+            let _ = replace;
+        }
     };
 
     view! {
-        <div class="setup-step">
+        // The buttons wait for the settings they save (`_setup.scss`).
+        <div class="setup-step" class:is-loading=move || !asked.get()>
             // In the page flow while the app-level notice, which takes over,
             // is on its way.
             <RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
@@ -337,6 +355,10 @@ pub fn ReviewStep() -> impl IntoView {
                 }}
             </p>
 
+            {move || (!asked.get()).then(|| view! {
+                <p class="sr-only" role="status">"Loading your settings\u{2026}"</p>
+                <SkeletonRows count=5/>
+            })}
             {move || {
                 let d = draft.get();
                 (!d.is_null()).then(|| {
@@ -384,11 +406,20 @@ pub fn ReviewStep() -> impl IntoView {
     }
 }
 
-/// POST the apply and hand back its body, which says what is left to do.
+/// What the step says when the setup would go over settings it does not know.
 #[cfg(feature = "hydrate")]
-async fn call_apply() -> Result<serde_json::Value, String> {
+const CHANGED_SINCE: &str = "Nothing is saved yet. The settings changed since you opened setup, or LocalSky restarted. What you entered is still here. Save and finish again to replace the current settings.";
+
+/// POST the apply and hand back its body, which says what is left to do.
+/// `started_from` is the revision of the settings the draft replaces.
+#[cfg(feature = "hydrate")]
+async fn call_apply(started_from: Option<String>) -> Result<serde_json::Value, String> {
     use gloo_net::http::Request;
-    match Request::post("/api/wizard/apply").send().await {
+    let mut req = Request::post("/api/wizard/apply");
+    if let Some(revision) = started_from {
+        req = req.header(crate::config::REVISION_HEADER, &revision);
+    }
+    match req.send().await {
         Ok(r) if r.ok() => {
             // A 2xx whose body will not parse reads as "nothing to restart",
             // the same safe default the shared config client takes.
@@ -398,6 +429,10 @@ async fn call_apply() -> Result<serde_json::Value, String> {
         Ok(r) => {
             let status = r.status();
             let body = r.text().await.unwrap_or_default();
+            let refusal = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+            if refusal["error"] == "config_changed" {
+                return Err(CHANGED_SINCE.to_string());
+            }
             Err(format!("Apply failed (HTTP {status}): {body}"))
         }
         Err(e) => Err(format!("Network error: {e}")),

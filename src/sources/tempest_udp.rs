@@ -284,7 +284,7 @@ fn hub_matches(cfg: &TempestUdpConfig, hub_sn: &str) -> bool {
 /// integrates it on the deployment's calendar.
 ///
 /// The lightning distance is the one channel where the STORE, not this
-/// function, owns the no-reading encoding: `live_store` keeps
+/// function, owns the no-reading encoding: the live store keeps
 /// `lightning_avg_dist_mi` only while the value is above zero, because 0
 /// miles on a distance channel would read as overhead. So a quiet minute
 /// (a reported count of zero) publishes no distance at all, and a minute
@@ -346,7 +346,7 @@ fn observation_fields(obs: &ObsSt) -> Vec<(WeatherField, f64)> {
         // A minute that detected nothing has no average distance, so a
         // quiet minute sends none. A minute that DID detect strikes sends
         // one either way: the packet's own zero when the distance slot was
-        // null, which `live_store`'s `(v > 0.0).then_some(v)` turns back
+        // null, which the live store's `(v > 0.0).then_some(v)` turns back
         // into "no reading". Omitting it there instead would leave the
         // PREVIOUS minute's distance in the snapshot beside this minute's
         // fresh count, which is the stale-reading-as-current failure this

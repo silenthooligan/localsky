@@ -6,6 +6,7 @@
 //
 // Endpoints (under /api/v1):
 //   GET  /info                       service + API version
+//   GET  /openapi.json               what every route takes and answers
 //   GET  /snapshot                   current Tempest snapshot
 //   GET  /stream                     SSE feed of Tempest snapshots
 //   GET  /irrigation/snapshot        current irrigation snapshot
@@ -43,6 +44,7 @@
 pub mod auth;
 pub mod backup;
 pub mod config;
+pub mod describe;
 pub mod devices;
 pub mod diagnostics;
 pub mod diagnostics_summary;
@@ -73,10 +75,10 @@ pub mod wizard;
 #[cfg(test)]
 mod snapshot_tests;
 
-use crate::forecast::ForecastStore;
+use crate::forecast_feed::ForecastStore;
+use crate::live_weather::TempestStore;
 use crate::llm::AdvisorState;
 use crate::refresher::{IrrigationStore, SnapshotSource};
-use crate::tempest::state::TempestStore;
 use axum::{
     extract::{OriginalUri, State},
     response::{
@@ -87,9 +89,7 @@ use axum::{
     Router,
 };
 use futures::stream::Stream;
-use rusqlite::Connection;
 use std::{convert::Infallible, sync::Arc, time::Duration};
-use tokio::sync::Mutex;
 
 /// Everything the core API routers read, built once by the boot and
 /// mounted at both `/api` and `/api/v1` from one `router()` call.
@@ -99,7 +99,7 @@ pub struct ApiState {
     pub irrigation: Arc<IrrigationStore>,
     pub forecast: Arc<ForecastStore>,
     pub advisor: AdvisorState,
-    pub history: Option<Arc<Mutex<Connection>>>,
+    pub history: Option<crate::persistence::Database>,
     /// Routes the POST /action vacation-pause + one-day override to local
     /// state (native) vs HA helpers (HA).
     pub source: SnapshotSource,
@@ -110,7 +110,7 @@ pub struct ApiState {
     pub sprinkler_prefix: String,
     /// Config store for the manifest's capability gates and for POST
     /// /action's threshold writes.
-    pub cfg_store: Arc<crate::config::FileConfigStore>,
+    pub cfg_store: Arc<crate::config_files::FileConfigStore>,
     /// The live watering policy: POST /action reads the adoption markers
     /// off the same handle the refresher reads them from.
     pub watering_policy: Arc<arc_swap::ArcSwap<crate::refresher::WateringPolicy>>,
@@ -155,6 +155,7 @@ pub fn router(st: ApiState) -> Router {
     // entities, so it borrows the IrrigationStore Arc before we hand it
     // off to the irrigation routes' nested router.
     let manifest_router = manifest::router(irrigation.clone(), cfg_store.clone());
+    let answering = irrigation.clone();
     // The devices list and the per-source readings hide retired pre-1.1.0
     // zone soil channels, which takes the config.
     let readings_cfg = cfg_store.clone();
@@ -180,9 +181,15 @@ pub fn router(st: ApiState) -> Router {
         )
         .nest(
             "/devices",
-            devices::router(devices, history.clone(), Some(readings_cfg.clone())),
+            devices::router(
+                devices,
+                history.clone(),
+                Some(readings_cfg.clone()),
+                answering,
+            ),
         )
         .merge(info::router(started))
+        .merge(describe::router())
         .merge(sources::router())
         .merge(manifest_router);
 
@@ -227,7 +234,7 @@ impl Unknowns {
 impl LiveState {
     fn served(&self, unknowns: Unknowns) -> crate::tempest::state::Snapshot {
         let now = chrono::Utc::now().timestamp();
-        let mut served = crate::weather::sky::served(&self.store, &self.forecast, now);
+        let mut served = crate::live_weather::sky::served(&self.store, &self.forecast, now);
         if unknowns == Unknowns::Zero {
             served.zero_unknowns();
         }

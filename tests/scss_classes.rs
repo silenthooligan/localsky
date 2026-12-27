@@ -580,8 +580,7 @@ struct Corpus {
 impl Corpus {
     fn load() -> Self {
         let mut tokens = std::collections::HashSet::new();
-        let mut files = Vec::new();
-        rust_files(&root().join("src"), &mut files, "rs");
+        let files = localsky::engine::clock::program_sources("");
         for f in &files {
             let t = strip_code_comments(&std::fs::read_to_string(f).unwrap(), false);
             for lit in rust_string_literals(&t) {
@@ -673,8 +672,7 @@ fn every_scss_rule_styles_markup_something_emits() {
 
 #[test]
 fn every_dynamic_prefix_is_still_built_somewhere() {
-    let mut files = Vec::new();
-    rust_files(&root().join("src"), &mut files, "rs");
+    let mut files = localsky::engine::clock::program_sources("");
     rust_files(&root().join("public"), &mut files, "js");
     let text: String = files
         .iter()

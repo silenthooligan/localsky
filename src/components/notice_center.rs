@@ -138,7 +138,7 @@ pub(crate) fn build_queue(
                 title: SOIL_TITLE,
                 lines: soil_lines(f),
                 link_href: "/settings/engine",
-                link_label: "Open Engine settings",
+                link_label: "Open Watering method",
                 can_snooze: true,
             });
         }

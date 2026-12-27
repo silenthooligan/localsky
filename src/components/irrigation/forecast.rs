@@ -2,6 +2,7 @@
 // a larger forecast is neither fallen rain nor evidence of a faulty gauge.
 // The water balance compares measured rain with the full-day ET budget.
 
+use crate::components::ui::Fact;
 use crate::components::units_fmt::{
     depth_unit, depth_value_in, depth_value_mm, fmt_optional_rain_amount, fmt_optional_wind,
     fmt_rain_amount, fmt_rain_amount_mm, fmt_rain_rate, fmt_temp_short, fmt_wind, temp_unit,
@@ -156,13 +157,13 @@ fn BalanceHeadline(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     }
 }
 
-/// At-a-glance stress flags: heat, freeze, and wind. Each tile stays quiet until
+/// At-a-glance stress flags: heat, freeze, and wind. Each line stays quiet until
 /// its rule actually trips, then goes loud so the homeowner sees the one thing
 /// affecting tonight's run without reading the full skip-check breakdown.
 #[component]
 fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
-    // Each tile asks the ENGINE whether its gate tripped, by the gate's
+    // Each line asks the ENGINE whether its gate tripped, by the gate's
     // own id in the decision trace, instead of re-testing the readings
     // against thresholds of its own. Re-testing is how these three drifted
     // in the first place: the wind tile compared against the bare wind
@@ -187,9 +188,9 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     view! {
         <div class="forecast-block fc-stress">
             <div class="forecast-block-title">"Conditions & stress"</div>
-            <div class="stress-tiles">
+            <dl class="facts">
                 {view! {
-                    <StressTile
+                    <StressFact
                         label="Heat index"
                         value=Signal::derive(move || forecast_temperature(snap.get().forecast.heat_index_now_f, prefs.get()))
                         sub=Signal::derive(move || format!("peak {}", forecast_temperature(snap.get().forecast.heat_index_max_3day_f, prefs.get())))
@@ -198,7 +199,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     />
                 }.into_any()}
                 {view! {
-                    <StressTile
+                    <StressFact
                         label="Overnight low"
                         value=Signal::derive(move || forecast_temperature(snap.get().forecast.temp_min_24h_f, prefs.get()))
                         sub=Signal::derive(move || format!("freeze < {}{}", temp_value(snap.get().skip_check.min_temp_f, prefs.get()), temp_unit(prefs.get())))
@@ -207,7 +208,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     />
                 }.into_any()}
                 {view! {
-                    <StressTile
+                    <StressFact
                         label="Peak wind"
                         value=Signal::derive(move || fmt_optional_wind(snap.get().forecast.wind_max_today_mph, prefs.get()))
                         sub=Signal::derive(move || format!("skip > {}", fmt_wind(snap.get().skip_check.max_wind_mph, prefs.get())))
@@ -223,7 +224,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 {move || {
                     let f = snap.get().forecast;
                     (f.vpd_now_kpa > 0.0 || f.vpd_max_today_kpa > 0.0).then(|| view! {
-                        <StressTile
+                        <StressFact
                             label="Transpiration (VPD)"
                             value=Signal::derive(move || format!("{:.2} kPa", snap.get().forecast.vpd_now_kpa))
                             sub=Signal::derive(move || format!("peak {:.2} kPa today", snap.get().forecast.vpd_max_today_kpa))
@@ -232,7 +233,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         />
                     }.into_any())
                 }}
-            </div>
+            </dl>
         </div>
     }
 }
@@ -247,22 +248,22 @@ fn forecast_temperature(value: Option<f64>, prefs: UnitPrefs) -> String {
 }
 
 #[component]
-fn StressTile(
+fn StressFact(
     label: &'static str,
     value: Signal<String>,
     sub: Signal<String>,
     flagged: Signal<bool>,
     flag_note: &'static str,
 ) -> impl IntoView {
-    view! {
-        <div class=move || if flagged.get() { "stress-tile is-flagged" } else { "stress-tile" }>
-            <span class="stress-tile__k">{label}</span>
-            <span class="stress-tile__v">{move || value.get()}</span>
-            <span class="stress-tile__sub">
-                {move || if flagged.get() { flag_note.to_string() } else { sub.get() }}
-            </span>
-        </div>
-    }
+    let note = Signal::derive(move || {
+        if flagged.get() {
+            flag_note.to_string()
+        } else {
+            sub.get()
+        }
+    });
+    let tone = Signal::derive(move || if flagged.get() { "is-warn" } else { "" });
+    view! { <Fact label value note tone/> }
 }
 
 /// Live "raining now" badge that lights up green ONLY when a LIVE source is
@@ -507,7 +508,7 @@ fn MultiDayRainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
     view! {
         <div class="forecast-block nerd-only">
-            <div class="forecast-block-title">"Forecast intelligence"</div>
+            <div class="forecast-block-title">"Rain forecast"</div>
             <div class="rain-row">
                 <RainBar
                     label="Next 4h (hourly)"
@@ -581,58 +582,34 @@ fn BalanceBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     view! {
         <div class="forecast-block nerd-only">
             <div class="forecast-block-title">"Water budget"</div>
-            <div class="kv-grid">
-                <div class="kv">
-                    <span class="k">"Full-day ET₀ budget"</span>
-                    <span class="v">
-                        {move || match eto_today() {
-                            Some(v) => fmt_rain_amount_mm(v, prefs.get()),
-                            None => "-".to_string(),
-                        }}
-                    </span>
-                </div>
-                <div class="kv">
-                    <span class="k">"Measured rain today"</span>
-                    <span class="v">{move || fmt_rain_amount_mm(rain_today_mm(), prefs.get())}</span>
-                </div>
-                <div class="kv">
-                    <span class="k">"Rain minus ET₀ budget"</span>
-                    <span class=move || {
-                        match net() {
-                            Some(n) if n < 0.0 => "v v-neg",
-                            Some(_) => "v v-pos",
-                            None => "v",
-                        }
-                    }>
-                        {move || {
-                            let p = prefs.get();
-                            match net() {
-                                Some(n) => {
-                                    let sign = if n >= 0.0 { "+" } else { "-" };
-                                    format!("{sign}{}{}", depth_value_mm(n.abs(), p), depth_unit(p))
-                                }
-                                None => "-".to_string(),
-                            }
-                        }}
-                    </span>
-                </div>
-                <div class="kv">
-                    <span class="k">"ET₀ tomorrow"</span>
-                    <span class="v">{move || fmt_rain_amount_mm(eto_tomorrow(), prefs.get())}</span>
-                </div>
-                <div class="kv">
-                    <span class="k">"ET₀ 3-day avg"</span>
-                    <span class="v">{move || fmt_rain_amount_mm(eto_3day(), prefs.get())}</span>
-                </div>
-                <div class="kv">
-                    <span class="k">"Additional ET adjustment"</span>
-                    <span class=move || {
-                        if snap.get().forecast.heat_multiplier > 1.05 { "v v-warn" } else { "v" }
-                    }>
-                        {move || format!("{:.2}×", snap.get().forecast.heat_multiplier)}
-                    </span>
-                </div>
-            </div>
+            <dl class="facts">
+                <Fact label="Full-day ET₀ budget" value=Signal::derive(move || {
+                    eto_today().map_or_else(|| "-".to_string(), |v| fmt_rain_amount_mm(v, prefs.get()))
+                })/>
+                <Fact label="Measured rain today" value=Signal::derive(move || fmt_rain_amount_mm(rain_today_mm(), prefs.get()))/>
+                <Fact
+                    label="Rain minus ET₀ budget"
+                    value=Signal::derive(move || {
+                        let p = prefs.get();
+                        net().map_or_else(|| "-".to_string(), |n| {
+                            let sign = if n >= 0.0 { "+" } else { "-" };
+                            format!("{sign}{}{}", depth_value_mm(n.abs(), p), depth_unit(p))
+                        })
+                    })
+                    tone=Signal::derive(move || match net() {
+                        Some(n) if n < 0.0 => "is-need",
+                        Some(_) => "is-good",
+                        None => "",
+                    })
+                />
+                <Fact label="ET₀ tomorrow" value=Signal::derive(move || fmt_rain_amount_mm(eto_tomorrow(), prefs.get()))/>
+                <Fact label="ET₀ 3-day avg" value=Signal::derive(move || fmt_rain_amount_mm(eto_3day(), prefs.get()))/>
+                <Fact
+                    label="Additional ET adjustment"
+                    value=Signal::derive(move || format!("{:.2}×", snap.get().forecast.heat_multiplier))
+                    tone=Signal::derive(move || if snap.get().forecast.heat_multiplier > 1.05 { "is-warn" } else { "" })
+                />
+            </dl>
         </div>
     }
 }
@@ -661,25 +638,16 @@ fn ModelSoilBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     move || {
         has_data().then(|| view! {
             <div class="forecast-block nerd-only">
-                <div class="forecast-block-title">"Model soil (advisory)"</div>
-                <div class="kv-grid">
-                    <div class="kv">
-                        <span class="k">"Root zone moisture (3-9cm)"</span>
-                        <span class="v">{move || format!("{:.0}%", now_pct())}</span>
-                    </div>
-                    <div class="kv">
-                        <span class="k">"48h trend"</span>
-                        <span class=move || {
-                            if later_pct() < now_pct() - 1.0 { "v v-warn" } else { "v" }
-                        }>{trend}</span>
-                    </div>
-                    <div class="kv">
-                        <span class="k">"Soil temp (6cm)"</span>
-                        <span class="v">
-                            {move || fmt_temp_short(snap.get().forecast.soil_temp_6cm_now_f, prefs.get())}
-                        </span>
-                    </div>
-                </div>
+                <div class="forecast-block-title">"Soil moisture in the forecast (for reference)"</div>
+                <dl class="facts">
+                    <Fact label="Root zone moisture (3-9cm)" value=Signal::derive(move || format!("{:.0}%", now_pct()))/>
+                    <Fact
+                        label="48h trend"
+                        value=Signal::derive(trend)
+                        tone=Signal::derive(move || if later_pct() < now_pct() - 1.0 { "is-warn" } else { "" })
+                    />
+                    <Fact label="Soil temp (6cm)" value=Signal::derive(move || fmt_temp_short(snap.get().forecast.soil_temp_6cm_now_f, prefs.get()))/>
+                </dl>
                 <div class="forecast-block-foot">
                     "Weather-model estimate for context; zone probes stay authoritative."
                 </div>
@@ -697,40 +665,24 @@ fn DayBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     view! {
         <div class="forecast-block nerd-only">
             <div class="forecast-block-title">"Today"</div>
-            <div class="kv-grid">
-                <div class="kv">
-                    <span class="k">"Temp range"</span>
-                    <span class="v">
-                        {move || {
-                            let f = snap.get().forecast;
-                            let p = prefs.get();
-                            // None = no forecast temps resolved: dash, never
-                            // a fabricated 0/0 range.
-                            match (f.temp_min_today_f, f.temp_max_today_f) {
-                                (Some(lo), Some(hi)) => {
-                                    format!("{} / {}", fmt_temp_short(lo, p), fmt_temp_short(hi, p))
-                                }
-                                _ => "-".to_string(),
-                            }
-                        }}
-                    </span>
-                </div>
-                <div class="kv">
-                    <span class="k">"Peak wind"</span>
-                    <span class="v">
-                        {move || fmt_optional_wind(snap.get().forecast.wind_max_today_mph, prefs.get())}
-                    </span>
-                </div>
-                <div class="kv">
-                    <span class="k">"Mean humidity"</span>
-                    <span class="v">
-                        {move || match snap.get().forecast.humidity_mean_today_pct {
-                            Some(h) => format!("{h:.0}%"),
-                            None => "-".to_string(),
-                        }}
-                    </span>
-                </div>
-            </div>
+            <dl class="facts">
+                <Fact label="Temp range" value=Signal::derive(move || {
+                    let f = snap.get().forecast;
+                    let p = prefs.get();
+                    // None = no forecast temps resolved: dash, never
+                    // a fabricated 0/0 range.
+                    match (f.temp_min_today_f, f.temp_max_today_f) {
+                        (Some(lo), Some(hi)) => {
+                            format!("{} / {}", fmt_temp_short(lo, p), fmt_temp_short(hi, p))
+                        }
+                        _ => "-".to_string(),
+                    }
+                })/>
+                <Fact label="Peak wind" value=Signal::derive(move || fmt_optional_wind(snap.get().forecast.wind_max_today_mph, prefs.get()))/>
+                <Fact label="Mean humidity" value=Signal::derive(move || {
+                    snap.get().forecast.humidity_mean_today_pct.map_or_else(|| "-".to_string(), |h| format!("{h:.0}%"))
+                })/>
+            </dl>
         </div>
     }
 }
@@ -783,7 +735,7 @@ mod stress_flag_tests {
         assert_eq!(super::forecast_temperature(Some(32.0), METRIC), "0°C");
     }
 
-    /// The three stress tiles read the engine's own gate outcomes by id,
+    /// The three stress lines read the engine's own gate outcomes by id,
     /// so those ids have to be ids the engine actually emits. They used to
     /// re-test the readings against thresholds of their own and drifted:
     /// the wind tile ignored the forecast gate's slack margin and the heat

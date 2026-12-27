@@ -1,16 +1,19 @@
-# Display units
+# Units
 
-Open **Settings > Units**. Choose whether a change applies to the household or this browser.
+Choose Fahrenheit or Celsius, inches or millimeters, and the clock.
 
-| Scope | Behavior |
-|---|---|
-| Household default | Saved to the server with **Save changes**. Devices following the household update with it. |
-| This device | Saved immediately in this browser. Other devices keep their preferences. |
+## Change the units
 
-Choose Imperial or Metric, or use the device's Custom option for individual measurements. Temperature, rainfall, wind, pressure, distance, and zone area have separate unit choices.
+1. Open <kbd>Settings</kbd>, **Units**.
+2. Under **Applies to**, choose **Household default** or **This device only**.
+3. Choose **Imperial** or **Metric**. For one device you can also choose **Custom** and set each measurement.
+4. For the household, press <kbd>Save changes</kbd>. For one device the choice is kept at once.
 
-Switching display units does not change watering logic. When entering a setting, use the unit shown beside that field; some threshold inputs remain in imperial units.
+Every page shows the new units. Devices that follow the household change with it.
 
-API units follow field names such as `temp_f`, `precip_in`, and `demand_mm`. A display preference does not convert those values.
+The units do not change how LocalSky waters. When you type a value, use the unit written beside the field.
 
-Choose **Household default** to clear the device override. Clearing browser site data also removes local preferences.
+To let a device follow the household again, choose **Household default** on that device.
+
+> [!NOTE]
+> Programs that read LocalSky get the unit in the field's name, such as `temp_f` or `precip_in`, whatever you choose here.

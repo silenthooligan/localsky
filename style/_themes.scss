@@ -23,6 +23,7 @@
 // extending the same placeholder from both produces an error). Mixin
 // inclusion is duplication-by-design and works in any context.
 @mixin localsky-light-tokens {
+  color-scheme: light;
   --bg-deep: #eeefe5;
   --bg-panel: #ffffff;
   --bg-panel-soft: #e3ece5;
@@ -258,6 +259,10 @@ body {
   user-select: none;
 }
 
+// A browser gives form controls a typeface of their own. The size stays what
+// each control sets.
+button, input, select, textarea { font-family: inherit; }
+
 // Text entry and explicitly-flagged content stay selectable / long-press
 // capable; everything else (the chrome) keeps the app feel above.
 input, textarea, select, [contenteditable="true"] {
@@ -290,7 +295,7 @@ html[data-demo="true"]::after {
   z-index: var(--z-toast);
   min-height: var(--mode-notice-h);
   padding: 0.3rem 1rem;
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   line-height: 1.35;
   text-wrap: balance;
   text-align: center;
@@ -311,11 +316,16 @@ html[data-dry-run="true"][data-demo="true"]::after { top: var(--mode-notice-h); 
 // Everything that starts or sticks at the top of the window starts below the
 // notices: the page here, the sidebar, the phone's app bar and the running
 // strip through the same offset. On a phone the text takes two lines.
-html { --mode-notice-h: 2.2rem; --watering-mode-offset: 0px; }
+// The kiosk's one line hangs below the others.
+html {
+  --mode-notice-h: 2.2rem; --mode-notices-h: 0px; --kiosk-notice-h: 0px;
+  --watering-mode-offset: calc(var(--mode-notices-h) + var(--kiosk-notice-h));
+}
 @include phone { html { --mode-notice-h: 2.8rem; } }
-html[data-demo="true"], html[data-dry-run="true"] { --watering-mode-offset: var(--mode-notice-h); }
-html[data-demo="true"][data-dry-run="true"] { --watering-mode-offset: calc(2 * var(--mode-notice-h)); }
-html:is([data-demo="true"], [data-dry-run="true"]) body { padding-top: var(--watering-mode-offset); }
+html[data-demo="true"], html[data-dry-run="true"] { --mode-notices-h: var(--mode-notice-h); }
+html[data-demo="true"][data-dry-run="true"] { --mode-notices-h: calc(2 * var(--mode-notice-h)); }
+html[data-readonly="true"] { --kiosk-notice-h: 1.8rem; }
+html:is([data-demo="true"], [data-dry-run="true"], [data-readonly="true"]) body { padding-top: var(--watering-mode-offset); }
 
 // Quiet page surfaces keep attention on measurements and controls.
 
@@ -367,7 +377,7 @@ html:is([data-demo="true"], [data-dry-run="true"]) body { padding-top: var(--wat
   font-family: var(--font-display);
   font-weight: 800;
   letter-spacing: -0.005em;
-  font-size: 1.55rem;
+  font-size: var(--text-h2);
   color: var(--text);
   text-decoration: none;
 
@@ -478,7 +488,7 @@ html:is([data-demo="true"], [data-dry-run="true"]) body { padding-top: var(--wat
       top: 0.32rem;
       bottom: 0.32rem;
       width: 2px;
-      border-radius: 2px;
+      border-radius: 999px;
       background: var(--accent);
     }
   }
@@ -494,8 +504,8 @@ html:is([data-demo="true"], [data-dry-run="true"]) body { padding-top: var(--wat
 }
 .sidebar-link-label { flex: 1; }
 
-// Suggestions count on a nav entry (the Zones link): entity-badge
-// geometry tinted --attention, fed by the app-level tuning summary.
+// Suggestions count on a nav entry (the Zones link): a small pill
+// tinted --attention, fed by the app-level tuning summary.
 // The component renders no element at zero, so this only ever styles a
 // real count; no hiding rules needed here.
 .sidebar-link-badge {

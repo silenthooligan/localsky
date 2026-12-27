@@ -12,8 +12,9 @@
 
 use leptos::prelude::*;
 
+use super::detail::PanelTitle;
 use crate::components::ui::{Button, ConfirmSheet, Icon, SkeletonRows};
-use crate::history::types::{TuningRecommendation, TuningReport};
+use crate::history::types::{TuningRecommendation, TuningReport, ZoneTuning};
 // use_toast is referenced fully qualified inside the hydrate-only apply
 // continuation, so no import goes unused on the ssr build.
 
@@ -58,9 +59,15 @@ pub struct TuningSummary {
 }
 
 impl TuningSummary {
+    /// Starts with the report the page brought, if it did.
     pub fn new() -> Self {
+        use crate::first_frame::PageRows;
+        let brought = match PageRows::brought() {
+            Some(PageRows::Irrigation(rows)) => rows.suggestions,
+            _ => None,
+        };
         Self {
-            report: RwSignal::new(None),
+            report: RwSignal::new(brought),
             generation: StoredValue::new(0),
         }
     }
@@ -132,12 +139,12 @@ pub fn refresh_tuning_report() {
 /// mounts via `refresh_tuning_report`), and re-fetches when the document
 /// becomes visible again, so a long-lived PWA tab picks up server-side
 /// changes on re-focus. SSR provides the same contexts but never
-/// fetches, so the SSR first frame and hydrate's first frame agree (no
-/// badge, no count) until the client fetch resolves. A fetch error keeps
-/// the last loaded report (or None on the first load), so consumers
-/// render their no-report state, never a spinner. Every fetch runs under
-/// the generation guard: an older response can never overwrite a newer
-/// one.
+/// fetches: both first frames show the report the page brought
+/// (`first_frame`), or no badge and no count until the client fetch
+/// resolves. A fetch error keeps the last loaded report (or None on the
+/// first load), so consumers render their no-report state, never a
+/// spinner. Every fetch runs under the generation guard: an older
+/// response can never overwrite a newer one.
 pub fn provide_tuning_summary() {
     let epoch = TuningEpoch(RwSignal::new(0));
     let summary = TuningSummary::new();
@@ -228,8 +235,8 @@ pub fn use_tuning_report() -> RwSignal<Option<TuningReport>> {
 /// Count of zones with an ACTIVE suggestion (the server strips dismissed
 /// and snoozed ones from `recommendation` before it answers, so
 /// `recommendation_count` already means active-only), for the nav
-/// badges. Zero until the shared report loads and zero when no summary
-/// context exists, so SSR and hydrate's first frame both render no badge.
+/// badges. Zero until the shared report is there and zero when no summary
+/// context exists.
 pub fn use_suggestion_count() -> Signal<usize> {
     let shared = use_context::<TuningSummary>();
     Signal::derive(move || {
@@ -326,31 +333,74 @@ fn fmt_rec_value(
     }
 }
 
-/// The Tuning panel on the zone detail. Fetch keyed on the slug plus a
-/// refetch counter bumped after an Apply, so the panel re-reads the
-/// regenerated report (the applied zone drops to its ok state).
+/// What the Tuning panel says.
+#[derive(Debug, Clone, PartialEq)]
+enum Tuning {
+    Loading,
+    Failed(String),
+    NoData,
+    Zone {
+        zone: Box<ZoneTuning>,
+        window_days: u32,
+    },
+}
+
+impl Tuning {
+    fn of(report: Option<&Result<TuningReport, String>>, slug: &str) -> Self {
+        let rep = match report {
+            None => return Self::Loading,
+            Some(Err(e)) => return Self::Failed(e.clone()),
+            Some(Ok(rep)) => rep,
+        };
+        let want = slug.replace('-', "_");
+        rep.zones
+            .iter()
+            .find(|z| z.slug.replace('-', "_") == want)
+            .map_or(Self::NoData, |zone| Self::Zone {
+                zone: Box::new(zone.clone()),
+                window_days: rep.window_days,
+            })
+    }
+}
+
+/// The Tuning panel on the zone detail. It reads the report when the detail
+/// opens and again after an Apply (`refetch`), when the regenerated report
+/// drops the applied zone to its ok state. It also follows the app's
+/// `TuningEpoch`, so a page left open says what the badge says. A report that
+/// says the same about this zone draws nothing.
 #[component]
-pub fn ZoneTuningPanel(slug: Signal<String>) -> impl IntoView {
+pub fn ZoneTuningPanel(
+    slug: String,
+    /// The zone is the page, not the pane beside the list.
+    alone: bool,
+) -> impl IntoView {
     let report: RwSignal<Option<Result<TuningReport, String>>> = RwSignal::new(None);
     let refetch: RwSignal<u32> = RwSignal::new(0);
     let applying: RwSignal<bool> = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
     {
-        // The panel's own generation guard: a slug switch or an Apply
-        // refetch can start a second fetch while the first is in
-        // flight, and the older response must not win.
+        // The panel's own generation guard: an Apply refetch can start a
+        // second fetch while the first is in flight, and the older response
+        // must not win.
         let shared = use_context::<TuningSummary>();
+        let epoch = use_context::<TuningEpoch>();
         let generation: StoredValue<u32> = StoredValue::new(0);
-        Effect::new(move |_| {
-            let _ = slug.get();
-            let _ = refetch.get();
-            report.set(None);
+        Effect::new(move |applied: Option<u32>| {
+            let asked = refetch.get();
+            if let Some(epoch) = epoch {
+                epoch.0.track();
+            }
+            // What was applied is out of date. What a routine read may confirm
+            // stays on the page until the answer is there.
+            if applied != Some(asked) {
+                report.set(None);
+            }
             let Some(token) = generation.try_update_value(|g| {
                 *g += 1;
                 *g
             }) else {
-                return;
+                return asked;
             };
             leptos::task::spawn_local(async move {
                 let result = fetch_report().await;
@@ -367,99 +417,95 @@ pub fn ZoneTuningPanel(slug: Signal<String>) -> impl IntoView {
                 if let (Some(s), Ok(rep)) = (shared, result.as_ref()) {
                     s.write_fresh(rep.clone());
                 }
-                let _ = report.try_set(Some(result));
+                let _ = report.try_update(|last| {
+                    // A read that failed does not take back a report.
+                    if result.is_ok() || !matches!(last, Some(Ok(_))) {
+                        *last = Some(result);
+                    }
+                });
             });
+            asked
         });
     }
+    let shown = Memo::new(move |_| report.with(|r| Tuning::of(r.as_ref(), &slug)));
     view! {
         <section class="zone-detail__panel zone-tuning">
-            <h2 class="zone-detail__panel-title">"Tuning"</h2>
-            {move || match report.get() {
-                None => view! { <SkeletonRows count=3/> }.into_any(),
-                Some(Err(e)) => view! {
-                    <p class="zone-tuning__line zone-tuning__line--muted">
+            <PanelTitle alone>"Tuning"</PanelTitle>
+            {move || match shown.get() {
+                Tuning::Loading => view! { <SkeletonRows count=3/> }.into_any(),
+                Tuning::Failed(e) => view! {
+                    <p class="empty-note">
                         {format!("Tuning report unavailable: {e}")}
                     </p>
                 }
                 .into_any(),
-                Some(Ok(rep)) => {
-                    let want = slug.get().replace('-', "_");
-                    let zone = rep
-                        .zones
-                        .iter()
-                        .find(|z| z.slug.replace('-', "_") == want)
-                        .cloned();
-                    match zone {
-                        None => view! {
-                            <p class="zone-tuning__line zone-tuning__line--muted">
-                                "No tuning data for this zone yet."
-                            </p>
-                        }
-                        .into_any(),
-                        Some(zt) => {
-                            // Density: the first line (the watering-cadence
-                            // line when the zone has runs) leads; the
-                            // probe-availability and insufficient-data lines
-                            // collapse into ONE quiet disclosure. When the
-                            // zone's suggestion is dismissed/snoozed the
-                            // server appends the muted annotation last; pull
-                            // it out of the notes so it renders in place
-                            // with its Undo.
-                            let mut all_lines = zt.lines.clone();
-                            let dismissed_note = if zt.dismissed {
-                                all_lines.pop()
-                            } else {
-                                None
-                            };
-                            let mut lines = all_lines.into_iter();
-                            let lead = lines.next();
-                            // The soil-vs-weekly comparison surfaces
-                            // beside the lead when the two models
-                            // DIVERGE (its line starts with the
-                            // divergence prefix); agreement stays a
-                            // quiet data note. Decision support does
-                            // not belong behind the disclosure the
-                            // provenance rows live in.
-                            let (compare, notes): (Vec<String>, Vec<String>) = lines.partition(|l| {
-                                l.starts_with(crate::model::SOIL_DIVERGENCE_PREFIX)
-                            });
-                            let window_days = rep.window_days;
-                            let card = zt.recommendation.clone().map(|rec| {
-                                let zone_slug = zt.slug.clone();
-                                let zone_name = zt.display_name.clone();
-                                view! { <TuningRecommendationCard rec zone_slug zone_name window_days applying refetch/> }
-                            });
-                            let undo = dismissed_note.map(|note| {
-                                let zone_slug = zt.slug.clone();
-                                let fields = zt.dismissed_fields.clone();
-                                view! { <DismissedNote note zone_slug fields refetch/> }
-                            });
-                            view! {
-                                {lead.map(|l| view! {
-                                    <p class="zone-tuning__line zone-tuning__line--lead">{l}</p>
-                                })}
-                                {compare
+                Tuning::NoData => view! {
+                    <p class="empty-note">
+                        "No tuning data for this zone yet."
+                    </p>
+                }
+                .into_any(),
+                Tuning::Zone { zone: zt, window_days } => {
+                    // Density: the first line (the watering-cadence
+                    // line when the zone has runs) leads; the
+                    // probe-availability and insufficient-data lines
+                    // collapse into ONE quiet disclosure. When the
+                    // zone's suggestion is dismissed/snoozed the
+                    // server appends the muted annotation last; pull
+                    // it out of the notes so it renders in place
+                    // with its Undo.
+                    let mut all_lines = zt.lines.clone();
+                    let dismissed_note = if zt.dismissed {
+                        all_lines.pop()
+                    } else {
+                        None
+                    };
+                    let mut lines = all_lines.into_iter();
+                    let lead = lines.next();
+                    // The soil-vs-weekly comparison surfaces
+                    // beside the lead when the two models
+                    // DIVERGE (its line starts with the
+                    // divergence prefix); agreement stays a
+                    // quiet data note. Decision support does
+                    // not belong behind the disclosure the
+                    // provenance rows live in.
+                    let (compare, notes): (Vec<String>, Vec<String>) = lines.partition(|l| {
+                        l.starts_with(crate::model::SOIL_DIVERGENCE_PREFIX)
+                    });
+                    let card = zt.recommendation.clone().map(|rec| {
+                        let zone_slug = zt.slug.clone();
+                        let zone_name = zt.display_name.clone();
+                        view! { <TuningRecommendationCard rec zone_slug zone_name window_days applying refetch/> }
+                    });
+                    let undo = dismissed_note.map(|note| {
+                        let zone_slug = zt.slug.clone();
+                        let fields = zt.dismissed_fields.clone();
+                        view! { <DismissedNote note zone_slug fields refetch/> }
+                    });
+                    view! {
+                        {lead.map(|l| view! {
+                            <p class="zone-tuning__line zone-tuning__line--lead">{l}</p>
+                        })}
+                        {compare
+                            .into_iter()
+                            .map(|l| view! {
+                                <p class="zone-tuning__line zone-tuning__line--compare">
+                                    {l}
+                                </p>
+                            })
+                            .collect_view()}
+                        {(!notes.is_empty()).then(|| view! {
+                            <crate::components::ui::Disclosure label="Data notes" meta=notes.len().to_string()>
+                                {notes
                                     .into_iter()
-                                    .map(|l| view! {
-                                        <p class="zone-tuning__line zone-tuning__line--compare">
-                                            {l}
-                                        </p>
-                                    })
+                                    .map(|l| view! { <p>{l}</p> })
                                     .collect_view()}
-                                {(!notes.is_empty()).then(|| view! {
-                                    <crate::components::ui::Disclosure label="Data notes" meta=notes.len().to_string()>
-                                        {notes
-                                            .into_iter()
-                                            .map(|l| view! { <p>{l}</p> })
-                                            .collect_view()}
-                                    </crate::components::ui::Disclosure>
-                                })}
-                                {card}
-                                {undo}
-                            }
-                            .into_any()
-                        }
+                            </crate::components::ui::Disclosure>
+                        })}
+                        {card}
+                        {undo}
                     }
+                    .into_any()
                 }
             }}
         </section>
@@ -878,7 +924,7 @@ pub fn RainDecisionSummary() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::types::{TuningScorecard, ZoneTuning};
+    use crate::history::types::TuningScorecard;
     use serde_json::json;
 
     fn rec(
@@ -1056,6 +1102,28 @@ mod tests {
             "the pre-write-through epoch fetch must be discarded"
         );
         assert!(recommended_slugs(&summary.report().get_untracked().unwrap()).contains("fresh"));
+    }
+
+    /// The panel is drawn again for news about its own zone, not for a report
+    /// made a little later or for what another zone was told.
+    #[test]
+    fn a_report_that_says_the_same_about_the_zone_draws_nothing() {
+        assert_eq!(Tuning::of(None, "a"), Tuning::Loading);
+        let failed = Err("no answer".to_string());
+        assert_eq!(
+            Tuning::of(Some(&failed), "a"),
+            Tuning::Failed("no answer".into())
+        );
+        let first = Ok(report(vec![("front_yard", false)], None, None));
+        assert_eq!(Tuning::of(Some(&first), "back-yard"), Tuning::NoData);
+        let mut later = report(vec![("back_yard", true), ("front_yard", false)], None, None);
+        later.generated_epoch = 1_788_000_000;
+        let later = Ok(later);
+        assert_eq!(
+            Tuning::of(Some(&later), "front-yard"),
+            Tuning::of(Some(&first), "front-yard")
+        );
+        assert_ne!(Tuning::of(Some(&later), "back-yard"), Tuning::NoData);
     }
 
     #[test]

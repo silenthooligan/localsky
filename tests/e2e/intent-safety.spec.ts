@@ -1,6 +1,7 @@
 import visualDemo from "./fixtures/visual-demo.json";
 import { test, expect, Page } from "@playwright/test";
 import { LIVE, live, liveFrom, startEmpty } from "./fixtures/live";
+import { animationsOver, taken } from "./fixtures/settled";
 
 // Run against an isolated configured demo/fresh-install instance. All writes,
 // including vendor scans, are intercepted; no action can reach a valve.
@@ -78,12 +79,13 @@ async function fixture(page: Page, restartReasons?: string[]) {
 
 test("address parity saves when selected without an unrelated restriction edit", async ({ page }) => {
   const writes = await fixture(page);
+  const read = page.waitForResponse(/\/api\/(v1\/)?config$/);
   await open(page, "/settings/restrictions");
   const parity = page.getByRole("radiogroup", { name: "Address parity" });
   await expect(parity).toBeVisible();
   await expect(page.getByRole("radio", { name: "N/A", exact: true })).toHaveAttribute("aria-checked", "true");
   // Let the delayed config read complete before changing the form.
-  await page.waitForTimeout(400);
+  await taken(page, read);
   await parity.getByRole("radio", { name: "Odd", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0].deployment.address_parity).toBe("odd");
@@ -160,7 +162,7 @@ for (const width of [1280, 390]) {
     const drawer = page.locator(".zone-editor-host .sheet--drawer");
     await expect(drawer).toHaveClass(/sheet--open/);
     await expect(drawer.getByPlaceholder("Back Yard")).toHaveValue("Fixture lawn");
-    await page.waitForTimeout(400);
+    await animationsOver(page);
     const bounds = await drawer.locator(":scope > .sheet__panel").boundingBox();
     expect(bounds!.width).toBeGreaterThan(width === 390 ? 360 : 450);
     expect(bounds!.height).toBeGreaterThan(650);
@@ -300,11 +302,11 @@ test("All months restores older runs and the daily log includes waterless mornin
   });
   await open(page, "/history");
   await expect(page.locator(".hist-panel").first()).toContainText("old garden");
-  await page.getByRole("group", { name: "Run log range" }).getByRole("button", { name: "7d", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "Run log range" }).getByRole("radio", { name: "7d", exact: true }).click();
   await expect(page.locator(".hist-panel").first()).not.toContainText("old garden");
   await page.getByLabel("Jump to a month").selectOption("");
   await expect(page.locator(".hist-panel").first()).toContainText("old garden");
-  await page.getByRole("group", { name: "History view" }).getByRole("button", { name: "Daily log", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "History view" }).getByRole("radio", { name: "Daily log", exact: true }).click();
   const daily = page.locator(".daily-log");
   await daily.locator("summary").filter({ hasText: "Saturday, Sep 12" }).click();
   await expect(daily).toContainText("Recent measured rain filled the root zone");
@@ -430,7 +432,7 @@ test("HA optional weather mappings save and reload with honest restart and rain 
 });
 
 for (const action of ["disable", "remove"] as const) {
-  test(`Tempest ${action} confirmation preserves the server restart requirement`, async ({ page }) => {
+  test(`Tempest ${action} says what the server still needs a restart for`, async ({ page }) => {
     const { writes, unexpected } = await sourceFixture(page, {
       id: "fixture_tempest", kind: "tempest_udp", enabled: true, priority: 100,
       config: { bind_addr: "127.0.0.1:50222" },
@@ -438,8 +440,7 @@ for (const action of ["disable", "remove"] as const) {
     await open(page, "/settings?section=devices");
     if (action === "remove") {
       await page.getByRole("button", { name: "Remove Fixture Tempest", exact: true }).click();
-      await page.getByRole("dialog", { name: "Remove this source?" })
-        .getByRole("button", { name: "Remove source", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
     } else {
       await page.locator("li.device-row")
         .filter({ has: page.getByText("Fixture Tempest", { exact: true }) })
@@ -448,7 +449,7 @@ for (const action of ["disable", "remove"] as const) {
     await expect.poll(() => writes.length).toBe(1);
     if (action === "remove") expect(writes[0].sources).toEqual([]);
     else expect(writes[0].sources[0].enabled).toBe(false);
-    const result = action === "remove" ? "Source removed." : "Source turned off.";
+    const result = action === "remove" ? "Fixture Tempest removed." : "Source turned off.";
     await expect(page.getByText(`${result} Restart LocalSky to finish applying this change.`, { exact: true })).toBeVisible();
     await expect(page.getByText("Weather source connections changed.", { exact: true })).toBeVisible();
     if (action === "disable") {
@@ -514,7 +515,7 @@ for (const [path, selector, kind] of [
     await expect(confirmation).toContainText("no valve starts now");
     // The SSE fixture reconnects with fresh snapshots. A card can rebuild
     // while its page-owned confirmation remains open.
-    await page.waitForTimeout(1500);
+    await taken(page, page.waitForResponse(LIVE));
     await expect(confirmation).toBeVisible();
     expect(writes).toEqual([]);
     await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -577,10 +578,10 @@ test("watering sessions group cycles and observations across midnight without in
   await expect(first).toContainText("cycle 1 of 2");
   await expect(first).toContainText("cycle 2 of 2");
   await expect(first).not.toContainText("cycle 3");
-  const sessionTile = page.locator(".hist-kpis .stat-tile").filter({ hasText: "Watering sessions" });
-  await expect(sessionTile.locator(".stat-tile__value")).toHaveText("3");
-  const waterTile = page.locator(".hist-kpis .stat-tile").filter({ hasText: "Watering time" });
-  await expect(waterTile.locator(".stat-tile__value")).toHaveText("26");
+  const sessionTile = page.locator(".hist-kpis > div").filter({ hasText: "Watering sessions" });
+  await expect(sessionTile.locator("dd")).toHaveText("3");
+  const waterTile = page.locator(".hist-kpis > div").filter({ hasText: "Watering time" });
+  await expect(waterTile.locator("dd")).toHaveText("26 min");
   expect(writes).toEqual([]);
 });
 
@@ -671,7 +672,7 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
   const detail = page.locator("details.wind-evidence");
   await expect(detail.locator("summary")).toHaveText("Average: National Weather Service · measured · 5m old");
   await expect(page.locator(".wind-bar-live")).toHaveCount(0);
-  await expect(page.locator(".wind-bar-hot .wind-bar-value")).toHaveText("—");
+  await expect(page.locator(".wind-bar-hot .wind-bar-value")).toHaveText("-");
   await expect(page.locator(".compass")).toHaveAttribute("aria-label", "Wind direction unavailable");
   await detail.locator("summary").click();
   await expect(detail).toHaveAttribute("open", "");
@@ -692,7 +693,7 @@ test("Wind distinguishes measured average from estimated fallback and keeps deta
   const previous = deliveries;
   empty = true;
   await expect.poll(() => deliveries, { timeout: 15000 }).toBeGreaterThan(previous);
-  await expect(page.locator(".wind-bar-mid .wind-bar-value")).toHaveText("—");
+  await expect(page.locator(".wind-bar-mid .wind-bar-value")).toHaveText("-");
   await expect(page.locator(".wind-bar-live")).toHaveCount(0);
   expect(unexpected).toEqual([]);
 });

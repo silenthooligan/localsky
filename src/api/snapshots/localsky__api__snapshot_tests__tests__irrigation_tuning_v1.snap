@@ -11,7 +11,7 @@ expression: report
       "display_name": "Back Yard",
       "status": "recommendation",
       "lines": [
-        "Watered 5 time(s) in the last 14 days."
+        "Watered 5 times in the last 14 days."
       ],
       "recommendation": {
         "id": "0000000000000000",
@@ -38,7 +38,7 @@ expression: report
       "display_name": "Front Yard",
       "status": "ok",
       "lines": [
-        "Watered 4 time(s) in the last 14 days.",
+        "Watered 4 times in the last 14 days.",
         "A soil probe would unlock the drying-rate and sprinkler-rate checks for this zone."
       ],
       "recommendation": null,

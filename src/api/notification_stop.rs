@@ -20,9 +20,32 @@ pub fn router(store: Arc<IrrigationStore>, dispatch: Option<DispatchState>) -> R
         .with_state(StopState { store, dispatch })
 }
 
+/// In a task of its own: a phone that goes back to sleep drops the request,
+/// and the stop must still reach the valve and the ledger.
 async fn stop(
     State(state): State<StopState>,
     Json(request): Json<NotificationRun>,
+) -> (StatusCode, Json<Value>) {
+    let gate = crate::scheduler::dispatch_gate::StopToken::capture();
+    tokio::spawn(stop_now(state, request, gate))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "notification stop task failed");
+            unconfirmed()
+        })
+}
+
+fn unconfirmed() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({"error":"Stop wasn't confirmed. Open LocalSky to retry."})),
+    )
+}
+
+async fn stop_now(
+    state: StopState,
+    request: NotificationRun,
+    gate: crate::scheduler::dispatch_gate::StopToken,
 ) -> (StatusCode, Json<Value>) {
     let Some(dispatch) = state.dispatch else {
         return (
@@ -31,11 +54,18 @@ async fn stop(
         );
     };
     let locks = dispatch.registry.zone_locks();
-    let barrier = locks.command_order();
-    let _command = barrier.write().await;
+    let issued_for = locks
+        .notification_runs
+        .controller(&request, chrono::Utc::now().timestamp());
+    let order = locks.controller_order(issued_for.as_deref().unwrap_or_default());
+    let _alone = order.write().await;
+    // Judged again with the lock held: a run that was in flight has retired it.
     let now = chrono::Utc::now().timestamp();
     let snapshot = state.store.snapshot();
-    let controller_id = locks.notification_runs.controller(&request, now);
+    let controller_id = locks
+        .notification_runs
+        .controller(&request, now)
+        .filter(|id| Some(id) == issued_for.as_ref());
     let zone = snapshot.zones.iter().find(|z| z.slug == request.zone);
     let valid = zone.is_some_and(|z| {
         z.is_running_or_unconfirmed() && z.controller_id.as_ref() == controller_id.as_ref()
@@ -52,25 +82,33 @@ async fn stop(
         );
     };
     // Only a current, authorized action cancels the scheduler/Quick Run queue.
-    crate::scheduler::dispatch_gate::request_stop();
+    gate.request();
     let dispatcher = Dispatcher::new(locks, dispatch.runs.as_ref(), dispatch.active_runs.as_ref());
-    match tokio::time::timeout(
+    let stopped = tokio::time::timeout(
         std::time::Duration::from_secs(25),
         dispatcher.stop_locked(&controller, &request.zone, now),
     )
-    .await
-    {
+    .await;
+    let (status, Json(mut answer)) = match stopped {
         Ok(Ok(scope)) => (
             StatusCode::OK,
             Json(
                 json!({"ok":true, "scope":if matches!(scope, crate::controllers::dispatch::StopScope::Device) { "device" } else { "zone" }, "message":"Stop sent. Remaining queued zones were cancelled."}),
             ),
         ),
-        _ => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error":"Stop wasn't confirmed. Open LocalSky to retry."})),
-        ),
+        _ => unconfirmed(),
+    };
+    let runs = dispatch.runs.as_ref();
+    if let Some(unsaved) = crate::scheduler::smart_morning::call_off(runs).await {
+        let sentence = if status.is_success() {
+            "message"
+        } else {
+            "error"
+        };
+        let said = answer[sentence].as_str().unwrap_or_default();
+        answer[sentence] = json!(format!("{said} {unsaved}"));
     }
+    (status, Json(answer))
 }
 
 #[cfg(test)]
@@ -89,6 +127,11 @@ mod tests {
     struct Probe {
         stops: AtomicUsize,
         fail: AtomicBool,
+        /// Set, `stop_zone` waits for `release` before it answers.
+        slow: AtomicBool,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        closed: AtomicUsize,
     }
     #[async_trait::async_trait]
     impl IrrigationController for Probe {
@@ -119,9 +162,14 @@ mod tests {
         }
         async fn stop_zone(&self, _: &str) -> ControllerResult<()> {
             self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.slow.load(Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
             if self.fail.load(Ordering::SeqCst) {
                 Err(ControllerError::Offline)
             } else {
+                self.closed.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
         }
@@ -197,6 +245,60 @@ mod tests {
                 StatusCode::CONFLICT
             );
             assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
+        })
+        .await;
+    }
+
+    /// A later start must not take the morning up again, whether the controller
+    /// confirmed the stop or not. The answer says when that is not certain.
+    #[tokio::test]
+    async fn a_stop_closes_the_plan_of_the_morning() {
+        use crate::persistence::morning_plan::{tests::plan, PlanState};
+        let day = "2026-06-25";
+        for (controller_fails, disk_full) in [(false, false), (true, false), (false, true)] {
+            let (mut state, request, probe) = fixture();
+            let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+            crate::persistence::run_migrations(&mut conn).unwrap();
+            if disk_full {
+                let trigger = "CREATE TRIGGER full BEFORE UPDATE ON morning_plans
+                               BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
+                conn.execute_batch(trigger).unwrap();
+            }
+            let conn = Arc::new(tokio::sync::Mutex::new(conn));
+            let runs = crate::persistence::RunsStore::new(conn);
+            let plans = runs.morning_plans();
+            assert!(plans.create(plan(day, &["lawn", "back"])).await.unwrap());
+            state.dispatch.as_mut().unwrap().runs = Some(runs);
+            probe.fail.store(controller_fails, Ordering::SeqCst);
+
+            let stopped = dispatch_gate::isolated(stop(State(state), Json(request)));
+            let (status, Json(answer)) = stopped.await;
+            assert_eq!(status.is_success(), !controller_fails, "{answer}");
+            assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
+            let said = answer.to_string().contains("could not save");
+            assert_eq!(said, disk_full, "{answer}");
+            let closed = plans.up_to(day).await.unwrap()[0].state == PlanState::Closed;
+            assert_eq!(closed, !disk_full);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_request_still_sees_the_stop_through() {
+        dispatch_gate::isolated(async {
+            let (state, request, probe) = fixture();
+            probe.slow.store(true, Ordering::SeqCst);
+            tokio::select! {
+                _ = stop(State(state), Json(request)) => panic!("the controller has not answered"),
+                _ = probe.entered.notified() => {}
+            }
+            probe.release.notify_one();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while probe.closed.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the stop is seen through after the request is gone");
         })
         .await;
     }

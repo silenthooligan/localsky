@@ -159,7 +159,22 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "sensor_readings",
         sql: include_str!("migrations/M0028_sensor_readings.sql"),
     },
+    Migration {
+        version: "M0029",
+        name: "controller_watch",
+        sql: include_str!("migrations/M0029_controller_watch.sql"),
+    },
+    Migration {
+        version: "M0030",
+        name: "morning_plan",
+        sql: include_str!("migrations/M0030_morning_plan.sql"),
+    },
 ];
+
+/// Rows in `schema_migrations` that are not migrations: marks of tables older
+/// than this runner. `backfill_legacy` writes the second; the first comes from
+/// a build before the first release that had this runner.
+const LEGACY_MARKERS: [&str; 2] = ["M0003_legacy", "M0007_legacy"];
 
 #[derive(Debug, Error)]
 pub enum MigrationError {
@@ -171,6 +186,44 @@ pub enum MigrationError {
         #[source]
         detail: Box<crate::failure::Failure>,
     },
+    #[error(
+        "the database was written by a newer LocalSky: this version does not know its \
+         migration {version}. {next_step}",
+        next_step = NEWER_NEXT_STEP
+    )]
+    Newer {
+        version: String,
+        #[source]
+        detail: Box<crate::failure::Failure>,
+    },
+}
+
+const NEWER_NEXT_STEP: &str =
+    "Run the newer LocalSky version, or restore the backup taken before the update.";
+
+/// Refuse a database that holds a migration this program does not know: its
+/// tables may have changed in ways this program was not written for.
+fn refuse_newer(applied: &[String]) -> Result<(), MigrationError> {
+    let unknown = applied
+        .iter()
+        .filter(|v| !LEGACY_MARKERS.contains(&v.as_str()))
+        .filter(|v| !MIGRATIONS.iter().any(|m| m.version == v.as_str()))
+        .max();
+    let Some(version) = unknown else {
+        return Ok(());
+    };
+    // The log prints this part, so it carries the message as well.
+    let mut detail = crate::failure::Failure::new(
+        crate::failure::FailureCode::SqliteShape,
+        "database version check",
+    )
+    .with_resource(version);
+    detail.message = "the database was written by a newer LocalSky";
+    detail.next_step = NEWER_NEXT_STEP;
+    Err(MigrationError::Newer {
+        version: version.clone(),
+        detail: Box::new(detail),
+    })
 }
 
 /// Compile-time-ish guarantee that MIGRATIONS is monotonically ordered
@@ -187,6 +240,41 @@ fn assert_monotonic() {
             w[1].version,
         );
     }
+}
+
+fn applied_versions(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT version FROM schema_migrations")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+/// The last migration of a database that `run` is about to change. None where it
+/// changes nothing: a new file, one that is up to date, and one that is refused.
+/// `M0000` stands for a file from before the migrations were counted.
+pub(super) fn updates_from(conn: &Connection) -> Result<Option<String>, MigrationError> {
+    const UNCOUNTED: &str = "M0000";
+    let (tables, counted): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COUNT(CASE WHEN name = 'schema_migrations' THEN 1 END)
+           FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if tables == 0 {
+        return Ok(None);
+    }
+    if counted == 0 {
+        return Ok(Some(UNCOUNTED.to_string()));
+    }
+    let applied = applied_versions(conn)?;
+    let has = |m: &&Migration| applied.iter().any(|v| v == m.version);
+    if refuse_newer(&applied).is_err() || MIGRATIONS.iter().all(|m| has(&m)) {
+        return Ok(None);
+    }
+    let last = MIGRATIONS
+        .iter()
+        .rfind(has)
+        .map_or(UNCOUNTED, |m| m.version);
+    Ok(Some(last.to_string()))
 }
 
 /// Run all pending migrations. Returns the list of versions newly applied
@@ -214,13 +302,11 @@ pub fn run(conn: &mut Connection) -> Result<Vec<String>, MigrationError> {
         backfill_legacy(conn)?;
     }
 
-    let applied_versions: Vec<String> = conn
-        .prepare("SELECT version FROM schema_migrations")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<_, _>>()?;
+    let applied = applied_versions(conn)?;
+    refuse_newer(&applied)?;
 
     for m in MIGRATIONS {
-        if applied_versions.iter().any(|v| v == m.version) {
+        if applied.iter().any(|v| v == m.version) {
             continue;
         }
         let tx = conn.transaction()?;
@@ -249,7 +335,7 @@ fn apply(tx: &Transaction, m: &Migration) -> Result<(), MigrationError> {
 
 /// Pre-runner v0.1 databases have `runs` and `push_subscriptions` tables
 /// created by ad-hoc CREATE-IF-NOT-EXISTS statements in
-/// history/ingest.rs and push/store.rs. Mark those as if the eventual
+/// run_history/ingest.rs and push/store.rs. Mark those as if the eventual
 /// migrations (M0003 runs, M0007 push_subscriptions) had already run,
 /// so the runner doesn't try to re-create them with different schemas.
 /// Phase 4B+ will add explicit migrations for new columns.
@@ -345,6 +431,8 @@ mod tests {
                 "M0026".to_string(),
                 "M0027".to_string(),
                 "M0028".to_string(),
+                "M0029".to_string(),
+                "M0030".to_string(),
             ]
         );
     }
@@ -359,6 +447,54 @@ mod tests {
             "second run should be no-op, got {:?}",
             again
         );
+    }
+
+    #[test]
+    fn a_database_from_a_newer_version_is_refused() {
+        let mut c = fresh_conn();
+        run(&mut c).unwrap();
+        // One migration is still to come, to see that nothing is applied.
+        c.execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 'M0028';
+             INSERT INTO schema_migrations(version, name, applied_at)
+                 VALUES ('M9999', 'future', 1);",
+        )
+        .unwrap();
+
+        let error = anyhow::Error::from(run(&mut c).unwrap_err());
+        // What a caller sees, and what the start writes to the log.
+        let logged = crate::diagnostics::from_anyhow(&error, "startup history database");
+        for text in [error.to_string(), logged.to_string()] {
+            for part in [
+                "the database was written by a newer LocalSky",
+                "M9999",
+                "Run the newer LocalSky version, or restore the backup taken before the update.",
+            ] {
+                assert!(text.contains(part), "{part:?} is missing in {text:?}");
+            }
+        }
+        let applied: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 'M0028'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(applied, 0, "a refused database must stay as it was");
+    }
+
+    #[test]
+    fn a_current_database_with_legacy_markers_opens() {
+        let mut c = fresh_conn();
+        run(&mut c).unwrap();
+        for marker in LEGACY_MARKERS {
+            c.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, 'legacy', 1)",
+                params![marker],
+            )
+            .unwrap();
+        }
+        assert!(run(&mut c).unwrap().is_empty());
     }
 
     #[test]

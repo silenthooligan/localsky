@@ -1,9 +1,7 @@
 //! Persistent app-wide watering controls, including gaps between Quick Run zones.
 use super::quick_run_client::QuickRunClient;
-use crate::{
-    components::ui::{Button, Icon},
-    model::{quick_run::QuickRunPhase, IrrigationSnapshot},
-};
+use crate::components::ui::{Button, Icon};
+use crate::model::{quick_run::QuickRunPhase, IrrigationSnapshot};
 use leptos::prelude::*;
 
 #[component]
@@ -142,6 +140,8 @@ pub fn RunningBanner(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 {
                     sent.set(if body["scope"] == "device" {
                         "Stop sent for all zones on this controller".into()
+                    } else if let Some(note) = body["note"].as_str() {
+                        note.into()
                     } else {
                         "Stop sent · waiting for the controller".into()
                     })
@@ -169,7 +169,9 @@ pub fn RunningBanner(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         } else {
             serde_json::json!({"kind":"stop", "zone":first.slug})
         };
-        super::controls::post_action_body_then(body, done);
+        super::controls::post_action_body_then(body, move |answer| {
+            let _ = done.try_run(answer);
+        });
     });
     view! {
         <Show when=visible>

@@ -15,7 +15,12 @@ pub fn WelcomeStep() -> impl IntoView {
     // not a gate, so reaching this step is the acceptance. The server refuses
     // to finish a setup without it. Nothing is written before the draft is
     // loaded, or the loaded `false` would win.
+    // The demo keeps no draft.
+    let demo = crate::install_facts::InstallFacts::current().demo;
     let store = move || {
+        if demo {
+            return;
+        }
         let mut changed = false;
         draft.update(|d| {
             let Some(d) = d.as_object_mut() else {

@@ -5,8 +5,8 @@
 //! Hydrawise / http_generic / ha_service_call) cannot be pointed at a local mock
 //! server. Their wire methods stay covered by the per-adapter response-parsing
 //! unit tests, not here. This harness pins the `IrrigationController` trait
-//! CONTRACT end-to-end for adapters that operate with no network -- today that is
-//! `DryRunController`.
+//! CONTRACT end-to-end for adapters that operate with no network
+//! (`DryRunController`) or with a peer inside the test (`EsphomeNative`).
 //!
 //! To make the HTTP adapters conformance-testable, the codebase needs a transport
 //! seam: an injectable `reqwest::Client` / request trait, or a test-only loopback
@@ -14,6 +14,57 @@
 //! visible rather than silently uncovered.
 
 use crate::ports::irrigation_controller::{ControllerError, IrrigationController};
+
+/// A run that fails says whether its command went out. Nobody listens, or the
+/// connection never finishes opening: it did not. The connection is open and
+/// nobody answers: it may have. `at` builds the adapter for a server's address.
+/// The caller pauses the clock.
+pub(super) async fn assert_a_run_says_whether_it_was_sent<C, F>(
+    at: impl Fn(String) -> F,
+    zone: &str,
+) where
+    C: IrrigationController,
+    F: std::future::Future<Output = C>,
+{
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nobody = gone.local_addr().unwrap();
+    let silence = silent.local_addr().unwrap();
+    drop(gone);
+    for (base, connects, sent) in [
+        (format!("http://{nobody}"), false, false),
+        (format!("https://{silence}"), true, false),
+        (format!("http://{silence}"), true, true),
+    ] {
+        let controller = at(base.clone()).await;
+        // The clock jumps to the next time limit as soon as every task waits,
+        // also for a connection that is still opening. It stands still while a
+        // blocking task runs, and this one ends with the open connection.
+        let _open = connects.then(|| {
+            let server = silent.try_clone().unwrap();
+            tokio::task::spawn_blocking(move || accepted(&server))
+        });
+        let error = controller.run_zone(zone, 60).await.unwrap_err();
+        assert_eq!(
+            super::dispatch::valve_may_have_opened(&error),
+            sent,
+            "{base}: {error:?}"
+        );
+    }
+}
+
+/// The next connection, which stays open while it is held.
+fn accepted(server: &std::net::TcpListener) -> std::net::TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let began = std::time::Instant::now();
+    loop {
+        if let Ok((connection, _)) = server.accept() {
+            return connection;
+        }
+        assert!(began.elapsed().as_secs() < 20, "nobody connected");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
 
 /// Drive the offline trait contract against an operable controller.
 /// `live_zone` is a slug the controller accepts. When `expects_zone_unknown` is
@@ -107,5 +158,15 @@ async fn dry_run_is_conformant() {
     );
     assert_conformant(&c, "front_yard", false, "ghost_zone_xyz").await;
     // DryRun's stop_zone is genuinely per-zone; the cap must say so.
+    assert!(c.supports().per_zone_stop);
+}
+
+#[tokio::test(start_paused = true)]
+async fn esphome_native_is_conformant() {
+    use crate::controllers::esphome_native::tests::{Node, KEY};
+    let node = Node::start(Some(KEY)).await;
+    let c = node.controller(Some(KEY));
+    c.status().await.expect("connected");
+    assert_conformant(&c, "front", true, "ghost_zone_xyz").await;
     assert!(c.supports().per_zone_stop);
 }

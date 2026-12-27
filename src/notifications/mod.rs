@@ -145,6 +145,14 @@ mod fanout {
                 ),
                 at_epoch: now_epoch,
             },
+            PushEvent::ValveCheckStopped { silent_s } => NotificationEvent::AnomalyDetected {
+                severity: "critical".into(),
+                description: format!(
+                    "LocalSky stopped checking that valves close. {}",
+                    super::valve_check_stopped(*silent_s)
+                ),
+                at_epoch: now_epoch,
+            },
             PushEvent::FlowWithoutCommand { gpm } => NotificationEvent::AnomalyDetected {
                 severity: "warning".into(),
                 description: format!(
@@ -207,6 +215,16 @@ mod fanout {
             } => (format!("LocalSky {severity}"), description.clone()),
         }
     }
+}
+
+/// What a stopped valve check means and what to do, shared by push and the
+/// sinks.
+#[cfg(feature = "ssr")]
+pub(crate) fn valve_check_stopped(silent_s: u64) -> String {
+    format!(
+        "The last check was {} min ago, and a valve that stays open would not be noticed. Make sure no valve is open, then restart LocalSky.",
+        silent_s / 60
+    )
 }
 
 /// Finished-run wording shared by push and the sinks. A run stopped within
@@ -329,7 +347,7 @@ mod tests {
     /// product breaks quietly.
     #[test]
     fn every_notification_field_has_a_reader() {
-        let schema = std::fs::read_to_string("src/config/schema.rs").unwrap();
+        let schema = std::fs::read_to_string("crates/localsky-model/src/config/schema.rs").unwrap();
         let start = schema.find("pub struct Notifications {").unwrap();
         let end = schema[start..].find("\n}\n").unwrap() + start;
         let fields: Vec<String> = schema[start..end]

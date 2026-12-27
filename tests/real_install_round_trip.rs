@@ -201,7 +201,7 @@ async fn a_pre_090_config_migrates_to_the_ledger() {
             std::env::set_var(var, "test");
         }
     }
-    let store = localsky::config::FileConfigStore::new(&path);
+    let store = localsky::config_files::FileConfigStore::new(&path);
     let cfg = store
         .load()
         .await

@@ -2,7 +2,9 @@
 // rolling buffer the listener maintains. Up arrow / flat / down arrow
 // derived from the slope across the last hour.
 
-use crate::components::units_fmt::{pressure_unit, pressure_value, use_unit_prefs, UnitPrefs};
+use crate::components::units_fmt::{
+    pressure_unit, pressure_value, use_unit_prefs, UnitPrefs, UNKNOWN,
+};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 
@@ -19,7 +21,7 @@ fn chronological_readings(raw: &[(i64, f64)]) -> Vec<(i64, f64)> {
 
 fn trend(pts: &[(i64, f64)]) -> (&'static str, &'static str) {
     if pts.len() < 2 {
-        return ("—", "collecting");
+        return (UNKNOWN, "collecting");
     }
     let last = pts.last().copied().unwrap();
     let earlier = pts

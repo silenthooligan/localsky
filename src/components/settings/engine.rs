@@ -52,11 +52,6 @@ pub fn SettingsEngine() -> impl IntoView {
         seasonal_adjust_pct: seasonal_adjust_pct.get(),
         scheduling_model: scheduling_model.get(),
     });
-    // An unset config (absent key = follow the shipped default) must stay
-    // unset across saves of unrelated knobs, or every install would stamp an
-    // explicit model indistinguishable from a deliberate choice (the 0.7.9
-    // GET-PUT round-trip lesson). So the field rides a save ONLY when the
-    // operator changed it on this page.
     let model_changed = move || {
         form.stored()
             .is_some_and(|stored| stored.scheduling_model != scheduling_model.get_untracked())
@@ -73,10 +68,11 @@ pub fn SettingsEngine() -> impl IntoView {
         Effect::new(move |_| {
             let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_engine().await {
-                    Ok(d) => {
-                        fill(d);
-                        form.loaded();
+                match crate::components::config_client::get_config().await {
+                    Ok(cfg) => {
+                        let d = engine_of(&cfg);
+                        fill(d.clone());
+                        form.loaded(d);
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -95,10 +91,7 @@ pub fn SettingsEngine() -> impl IntoView {
     let confirm_open = RwSignal::new(false);
     let do_save = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
-        {
-            let model_changed = model_changed();
-            form.save(move |d| patch_engine(d, model_changed));
-        }
+        form.save(fill, engine_of, write_engine, |_| crate::voice::SAVED_LIVE);
     });
     let on_save = Callback::new(move |()| {
         if model_changed() {
@@ -110,7 +103,7 @@ pub fn SettingsEngine() -> impl IntoView {
 
     view! {
         <SettingsPage
-            title="Engine"
+            title="Watering method"
             help="irrigation-engine"
             intro="How LocalSky sizes and times the watering it runs."
         >
@@ -122,9 +115,9 @@ pub fn SettingsEngine() -> impl IntoView {
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
 
-            <Panel title="Scheduling model".to_string()>
+            <Panel title="Soil or weekly".to_string()>
                 <FormField
-                    label="Model"
+                    label="Method"
                     helptext="Soil waters a zone when it is dry enough. Weekly splits a fixed amount into sessions."
                 >
                     <SegmentedControl
@@ -133,16 +126,16 @@ pub fn SettingsEngine() -> impl IntoView {
                             ("soil".into(), "Soil".into()),
                             ("weekly".into(), "Weekly".into()),
                         ]
-                        aria_label="Scheduling model".to_string()
+                        aria_label="Watering method".to_string()
                     />
                     <p class="form-effect">
                         {move || {
                             if scheduling_model.get() == "soil" {
-                                "Every zone waters by its own soil deficit unless it pins the \
-                                 weekly model."
+                                "Every zone waters by its own soil deficit unless it is set to \
+                                 Weekly."
                             } else {
-                                "Every zone waters toward its weekly target unless it pins the \
-                                 soil model."
+                                "Every zone waters toward its weekly target unless it is set to \
+                                 Soil."
                             }
                         }}
                     </p>
@@ -225,7 +218,7 @@ pub fn SettingsEngine() -> impl IntoView {
 
             <ConfirmSheet
                 visible=confirm_open
-                title="Switch the scheduling model?"
+                title="Switch the watering method?"
                 body=Signal::derive(move || {
                     model_flip_summary(scheduling_model.get() == "soil").to_string()
                 })
@@ -289,13 +282,11 @@ mod tests {
     }
 }
 
-/// Load the engine knobs off the shared config document. The GET goes
-/// through the shared client; only the engine-table parsing lives here.
+/// The engine knobs in the shared config document.
 #[cfg(feature = "hydrate")]
-async fn fetch_engine() -> Result<EngineDraft, String> {
-    let val = crate::components::config_client::get_config().await?;
-    let engine = val.get("engine");
-    Ok(EngineDraft {
+fn engine_of(cfg: &serde_json::Value) -> EngineDraft {
+    let engine = cfg.get("engine");
+    EngineDraft {
         soak_minutes: engine
             .and_then(|e| e.get("soak_minutes"))
             .and_then(|v| v.as_u64())
@@ -317,16 +308,20 @@ async fn fetch_engine() -> Result<EngineDraft, String> {
             .and_then(|v| v.as_str())
             .unwrap_or("soil")
             .to_string(),
-    })
+    }
 }
 
-/// Read-merge-write of the engine knobs through the shared client. Every
-/// knob here hot-reloads through the watering policy, so the PUT's
-/// restart reasons are not surfaced: this page's save toast already says
-/// "applies on the next evaluation".
+/// Put the engine knobs back into a config document. Every knob here
+/// hot-reloads through the watering policy, so a save's restart reasons are
+/// not surfaced.
+///
+/// An unset scheduling model (absent key = follow the shipped default) stays
+/// unset across saves of unrelated knobs, or every install would stamp an
+/// explicit model indistinguishable from a deliberate choice (the 0.7.9
+/// GET-PUT round-trip lesson): `FormDraft::save` stores only what changed on
+/// the page.
 #[cfg(feature = "hydrate")]
-async fn patch_engine(d: EngineDraft, model_changed: bool) -> Result<&'static str, String> {
-    let mut cfg = crate::components::config_client::get_config().await?;
+fn write_engine(cfg: &mut serde_json::Value, d: EngineDraft) -> Result<(), String> {
     let engine = cfg
         .as_object_mut()
         .and_then(|c| c.get_mut("engine"))
@@ -337,7 +332,7 @@ async fn patch_engine(d: EngineDraft, model_changed: bool) -> Result<&'static st
     // Merge ONLY the three keys this page edits into the fetched engine
     // object (never replace it wholesale): skip_rules, restrictions, and any
     // key this page does not know about must survive a save (same round-trip
-    // discipline as patch_skip_rules).
+    // discipline as write_skip_rules).
     engine_obj.insert("soak_minutes".into(), serde_json::json!(d.soak_minutes));
     engine_obj.insert(
         "interleave_cycles".into(),
@@ -347,18 +342,9 @@ async fn patch_engine(d: EngineDraft, model_changed: bool) -> Result<&'static st
         "seasonal_adjust_pct".into(),
         serde_json::json!(d.seasonal_adjust_pct),
     );
-    // The scheduling model writes ONLY when the operator changed it on
-    // this page: an untouched install keeps its absent key (follow the
-    // shipped default) instead of getting the default stamped in as an
-    // explicit choice on every unrelated save. A previously explicit
-    // value round-trips through the fetched config untouched.
-    if model_changed {
-        engine_obj.insert(
-            "scheduling_model".into(),
-            serde_json::json!(d.scheduling_model),
-        );
-    }
-    crate::components::config_client::put_config(&cfg)
-        .await
-        .map(|_| crate::voice::SAVED_LIVE)
+    engine_obj.insert(
+        "scheduling_model".into(),
+        serde_json::json!(d.scheduling_model),
+    );
+    Ok(())
 }

@@ -70,8 +70,8 @@ fn Tab(
     href: &'static str,
     icon: &'static str,
     label: &'static str,
-    /// Optional count badge riding the glyph's corner (--attention tint,
-    /// entity-badge geometry). Renders NOTHING at zero, matching the
+    /// Optional count badge riding the glyph's corner (a small pill,
+    /// --attention tint). Renders NOTHING at zero, matching the
     /// desktop sidebar's rule, so SSR and hydrate's first frame agree.
     #[prop(optional)]
     badge: Option<Signal<usize>>,

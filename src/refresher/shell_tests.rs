@@ -6,9 +6,9 @@ use crate::engine::sizing::*;
 use crate::engine::skip_rules::{self as skip_logic, et_heat_multiplier, Inputs};
 use crate::engine::skip_rules::{LiveReadings, ZoneSoil};
 use crate::forecast::snapshot::ForecastSnapshot;
-use crate::forecast::ForecastStore;
-use crate::history::IngestState;
+use crate::forecast_feed::ForecastStore;
 use crate::integrations::home_assistant::rest::HaClient;
+use crate::live_weather::TempestStore;
 use crate::model::{DayVerdict, IrrigationSnapshot, RuleEval, SoilForecast, WaterBudget};
 use crate::refresher::evidence::*;
 use crate::refresher::observers::*;
@@ -16,7 +16,7 @@ use crate::refresher::policy::*;
 use crate::refresher::shell::*;
 use crate::refresher::store::IrrigationStore;
 use crate::refresher::*;
-use crate::tempest::state::TempestStore;
+use crate::run_history::IngestState;
 use arc_swap::ArcSwap;
 use chrono::Utc;
 use rusqlite::Connection;
@@ -428,6 +428,64 @@ mod watchdog_tests {
             b.needed_mm
         );
         assert!((b.applied_mm - 12.7).abs() < 1e-6, "got {}", b.applied_mm);
+    }
+
+    /// The morning's plan knows a run that only the controller recorded:
+    /// without it the zone gets a session, with it the day is spaced out.
+    #[tokio::test]
+    async fn a_run_read_back_from_the_controller_spaces_the_next_session() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::persistence::run_migrations(&mut conn).unwrap();
+        let runs = crate::persistence::RunsStore::new(Arc::new(Mutex::new(conn)));
+        let policy = one_zone_balance_policy(1.5, 2);
+        let fc = dry_budget_forecast();
+        let now = chrono::Utc::now().timestamp();
+        let plan = |rows: Vec<crate::persistence::RunRow>| {
+            let tick = BalanceTick {
+                soil: SoilTickEvidence::default(),
+                observed_rain_mm: 0.0,
+                observed_rain_source: "none".into(),
+                observed_rain_days_mm: Vec::new(),
+                bias: crate::engine::BiasModel::identity(),
+                per_zone: build_zone_run_evidence(&rows, now - 7 * 86_400, now),
+                runs_degraded: false,
+            };
+            compute_water_budgets(
+                &fc,
+                &policy.zone_runtime,
+                policy.defer_threshold_in(),
+                None,
+                &policy.budget_zones,
+                Some(&tick),
+                crate::engine::calendar::Calendar::utc(),
+                now,
+            )
+            .remove(0)
+        };
+        let before = plan(runs.window(0, now).await.unwrap());
+        assert!(before.today_seconds > 0, "{}", before.today_reason);
+
+        let missed = crate::persistence::NewRun {
+            session_id: None,
+            zone_slug: "front".into(),
+            start_epoch: now - 86_400 - 1_800,
+            source: crate::run_history::read_back::SOURCE.into(),
+            controller_id: "rachio".into(),
+            planned_duration_s: 1_800,
+            skip_reason: None,
+            et0_mm: None,
+            etc_mm: None,
+            cycle_index: None,
+            cycle_count: None,
+        };
+        let added = runs
+            .insert_read_back(vec![(missed, None)], "recorded by Rachio".into())
+            .await;
+        assert_eq!(added.unwrap(), 1);
+        let after = plan(runs.window(0, now).await.unwrap());
+        assert_eq!(after.today_seconds, 0, "{}", after.today_reason);
+        assert_eq!(after.last_run_epoch, now - 86_400);
+        assert!((after.applied_mm - 12.7).abs() < 1e-6);
     }
 
     /// `engine.session_rain_defer_in` reaches the live balance. The knob
@@ -1613,7 +1671,7 @@ mod snapshot_assembly_tests {
             None, // forecast_obs
             balance,
             control,
-            Vec::new(),
+            (false, Vec::new()),
         )
         .await;
         finalize.apply(&mut snap, &policy);
@@ -2966,7 +3024,7 @@ mod snapshot_assembly_tests {
             None,
             None,
             None,
-            Vec::new(),
+            (false, Vec::new()),
         )
         .await;
         let math = snap.zones[0]

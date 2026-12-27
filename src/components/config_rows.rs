@@ -1,8 +1,12 @@
 //! Rows of a list that is kept in the configuration: watering rules,
-//! restrictions, manual schedules. A deleted row goes at once and can come
-//! back for as long as its notice is there, on whichever page the user is.
+//! restrictions, manual schedules, sources, zones and soil probes. A deleted row
+//! goes at once and can come back for as long as its notice is there, on
+//! whichever page the user is.
 
-use crate::components::ui::{use_toast, with_move, Move, ToastHub};
+use crate::components::config_client::rebased;
+use crate::components::settings_ui::SettingsResult;
+use crate::components::ui::{use_toast, with_move, Button, Move, ToastHub};
+use crate::config::put_back::{take_out, Removable};
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -83,16 +87,105 @@ impl DeletedRow {
     /// again.
     #[cfg(feature = "hydrate")]
     pub async fn bring_back(self, toast: ToastHub, came_back: CameBack) {
-        use crate::components::config_client::{get_config, put_config};
-        let saved = async {
-            let mut cfg = get_config().await?;
-            self.put_back(&mut cfg);
-            put_config(&cfg).await
-        };
+        let saved = crate::components::config_client::change(|cfg| {
+            self.put_back(cfg);
+            Ok(())
+        });
         match saved.await {
-            Ok(outcome) => {
+            Ok((_, outcome)) => {
                 came_back.0.update(|n| *n += 1);
                 toast.success(outcome.confirmation(&format!("{} is back.", self.name())));
+            }
+            Err(e) => toast.error(e),
+        }
+    }
+}
+
+/// The restart message of a page.
+#[derive(Clone, Copy)]
+pub struct RestartNote {
+    pub reasons: RwSignal<Vec<String>>,
+    pub dismissed: RwSignal<bool>,
+}
+
+impl RestartNote {
+    /// Show what the last save left waiting for a restart.
+    pub fn show(self, reasons: Vec<String>) {
+        self.dismissed.set(false);
+        self.reasons.set(reasons);
+    }
+}
+
+/// A source, a zone or a soil probe that a page removes. A password never came to
+/// the browser and other settings point to the thing, so the server puts it
+/// back, from the configuration it kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Removed {
+    pub kind: Removable,
+    pub id: String,
+    /// What the page calls it.
+    pub name: String,
+}
+
+impl Removed {
+    /// Take it out of the configuration a page holds.
+    pub fn take_out(&self, cfg: &mut Value) {
+        take_out(cfg, self.kind, &self.id);
+    }
+
+    /// Save the configuration without it, say so and offer to put it back.
+    /// The answer is what was saved. When the save is refused, the page brings
+    /// its row back.
+    #[cfg(feature = "hydrate")]
+    pub async fn save(
+        self,
+        note: RestartNote,
+        toast: ToastHub,
+        came_back: CameBack,
+    ) -> Result<Value, String> {
+        let (cfg, outcome) = crate::components::config_client::change(|cfg| {
+            self.take_out(cfg);
+            Ok(())
+        })
+        .await?;
+        let said = outcome.confirmation(&format!("{} removed.", self.name));
+        note.show(outcome.restart_reasons);
+        self.offer_undo(said, Some(note), toast, came_back);
+        Ok(cfg)
+    }
+
+    /// The same for a soil probe. The server frees its zone and hides it at
+    /// once, and deletes its readings when Undo is over.
+    #[cfg(feature = "hydrate")]
+    pub async fn remove_probe(self, toast: ToastHub, came_back: CameBack) -> Result<(), String> {
+        let gateway = crate::components::config_client::remove_soil_probe(&self.id).await?;
+        let said = format!("{} removed. {gateway}", self.name);
+        self.offer_undo(said.trim_end().to_string(), None, toast, came_back);
+        Ok(())
+    }
+
+    #[cfg(feature = "hydrate")]
+    fn offer_undo(
+        self,
+        said: String,
+        note: Option<RestartNote>,
+        toast: ToastHub,
+        came_back: CameBack,
+    ) {
+        toast.undo(said, move || {
+            leptos::task::spawn_local(self.clone().bring_back(note, toast, came_back));
+        });
+    }
+
+    #[cfg(feature = "hydrate")]
+    async fn bring_back(self, note: Option<RestartNote>, toast: ToastHub, came_back: CameBack) {
+        match crate::components::config_client::put_back(self.kind, &self.id).await {
+            Ok(outcome) => {
+                came_back.0.update(|n| *n += 1);
+                toast.success(outcome.confirmation(&format!("{} is back.", self.name)));
+                if let Some(note) = note {
+                    note.show(outcome.restart_reasons);
+                }
             }
             Err(e) => toast.error(e),
         }
@@ -137,8 +230,15 @@ pub struct ConfigRows {
     pub busy: RwSignal<bool>,
     /// A change came while a request was out, so one more save follows it.
     again: RwSignal<bool>,
+    /// The settings the page's copy was made from.
+    base: RwSignal<Value>,
+    /// Somebody else changed what was changed here: the settings as they were
+    /// then, and the same with what was entered here.
+    mine: RwSignal<Option<(Value, Value)>>,
     /// What the page adds to the document on its way out.
     finish: Option<Callback<Value, Value>>,
+    /// What the page takes from a document before it draws it.
+    loaded: RwSignal<Option<Callback<Value>>>,
     toast: ToastHub,
     came_back: CameBack,
 }
@@ -153,7 +253,10 @@ impl ConfigRows {
             result_ok: RwSignal::new(false),
             busy: RwSignal::new(false),
             again: RwSignal::new(false),
+            base: RwSignal::new(Value::Null),
+            mine: RwSignal::new(None),
             finish,
+            loaded: RwSignal::new(None),
             toast: use_toast(),
             came_back: use_came_back(),
         }
@@ -161,7 +264,9 @@ impl ConfigRows {
 
     /// Load the list now, and again when a row came back. `loaded` sees every
     /// configuration before the page draws it.
-    pub fn load(self, loaded: impl Fn(&Value) + Copy + 'static) {
+    pub fn load(self, loaded: impl Fn(&Value) + Send + Sync + 'static) {
+        self.loaded
+            .set(Some(Callback::new(move |cfg| loaded(&cfg))));
         #[cfg(feature = "hydrate")]
         Effect::new(move |before: Option<u32>| {
             let count = self.came_back.count();
@@ -169,8 +274,11 @@ impl ConfigRows {
             leptos::task::spawn_local(async move {
                 match crate::components::config_client::get_config().await {
                     Ok(_) if self.gone() => return,
+                    // Something was changed here meanwhile. It is saved next,
+                    // into these settings, and that answer shows both.
+                    Ok(_) if before.is_some() && self.again.get_untracked() => {}
                     Ok(cfg) => {
-                        loaded(&cfg);
+                        self.read(&cfg);
                         if before.is_some() {
                             self.show(cfg);
                         } else {
@@ -183,8 +291,69 @@ impl ConfigRows {
             });
             count
         });
-        #[cfg(not(feature = "hydrate"))]
-        let _ = loaded;
+    }
+
+    /// The page goes on from this copy of the settings.
+    #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+    fn read(self, cfg: &Value) {
+        self.base.set(cfg.clone());
+        self.tell(cfg);
+    }
+
+    fn tell(self, cfg: &Value) {
+        if let Some(Some(loaded)) = self.loaded.try_get_untracked() {
+            loaded.run(cfg.clone());
+        }
+    }
+
+    /// The document as a save sends it.
+    fn finished_off(self, cfg: Value) -> Value {
+        match self.finish {
+            Some(finish) => finish.run(cfg),
+            None => cfg,
+        }
+    }
+
+    /// What the last save answered, under the list. When somebody else changed
+    /// the same thing, the list shows theirs, and what was entered here can
+    /// still go in.
+    pub fn result(self) -> impl IntoView {
+        let save_mine = Callback::new(move |_| {
+            let mine = self.mine.get_untracked();
+            self.mine.set(None);
+            let shown = self.config.get_untracked();
+            let doc = mine.and_then(|(then, mine)| rebased(&then, &mine, &shown, true));
+            if let Some(doc) = doc {
+                self.tell(&doc);
+                self.show(doc);
+                self.save();
+            }
+        });
+        let changed = move || self.mine.with(Option::is_some);
+        view! {
+            <SettingsResult result_msg=self.result_msg result_ok=self.result_ok/>
+            // Always in the page, so a screen reader hears it when it fills.
+            <p
+                role="status"
+                class:setup-result=changed
+                class:setup-result--err=changed
+                class:sr-only=move || !changed()
+            >
+                {move || changed().then(|| {
+                    format!("{} The list shows the current ones.", crate::voice::CHANGED_ELSEWHERE)
+                })}
+            </p>
+            {move || changed().then(|| view! {
+                <div class="settings-actions">
+                    <Button variant="secondary" disabled=self.busy on_click=save_mine>
+                        "Save what I entered instead"
+                    </Button>
+                    <Button variant="ghost" on_click=Callback::new(move |_| self.mine.set(None))>
+                        "Keep the current ones"
+                    </Button>
+                </div>
+            })}
+        }
     }
 
     /// Save what the page holds now.
@@ -215,25 +384,38 @@ impl ConfigRows {
         with_move(Move::Rows, move || self.config.set(cfg));
     }
 
-    fn send(self, cfg: Value, deleted: Option<DeletedRow>) {
-        let cfg = match self.finish {
-            Some(finish) => finish.run(cfg),
-            None => cfg,
-        };
+    fn send(self, asked: Value, deleted: Option<DeletedRow>) {
+        let cfg = self.finished_off(asked.clone());
         self.result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
         {
             self.busy.set(true);
+            let base = self.base.get_untracked();
             leptos::task::spawn_local(async move {
-                match crate::components::config_client::put_config(&cfg).await {
-                    Ok(outcome) => match deleted {
-                        Some(row) => {
-                            let said = format!("{} deleted.", row.name());
-                            self.toast
-                                .undo(outcome.confirmation(&said), move || self.undo(row.clone()));
+                use crate::components::config_client::{adopt, save_change};
+                match save_change(&base, &cfg).await {
+                    Ok((stored, outcome)) => {
+                        let waits = self.again.try_get_untracked() == Some(true);
+                        if !waits && adopt(self.config, &asked, stored.clone()) {
+                            self.read(&stored);
+                        } else {
+                            // The next save is on its way, with what is newer,
+                            // some of it in the page's own fields.
+                            self.base.set(cfg);
                         }
-                        None => self.toast.success(crate::voice::SAVED_LIVE),
-                    },
+                        match deleted {
+                            Some(row) => {
+                                let said = format!("{} deleted.", row.name());
+                                self.toast.undo(outcome.confirmation(&said), move || {
+                                    self.undo(row.clone())
+                                });
+                            }
+                            None => self.toast.success(crate::voice::SAVED_LIVE),
+                        }
+                    }
+                    Err(e) if e == crate::voice::CHANGED_ELSEWHERE => {
+                        self.catch_up(&base, deleted).await;
+                    }
                     Err(e) => {
                         if let Some((row, mut cfg)) = deleted.zip(self.config.try_get_untracked()) {
                             row.put_back(&mut cfg);
@@ -259,6 +441,42 @@ impl ConfigRows {
 impl ConfigRows {
     fn gone(self) -> bool {
         self.busy.try_get_untracked().is_none()
+    }
+
+    /// Somebody else changed what was changed here. The list shows the
+    /// settings as they are now, and what was entered here is kept.
+    async fn catch_up(self, base: &Value, deleted: Option<DeletedRow>) {
+        let now = match crate::components::config_client::get_config().await {
+            Ok(now) => now,
+            Err(e) => return self.refused(e),
+        };
+        let Some(shown) = self.config.try_get_untracked() else {
+            return;
+        };
+        let mut mine = self.finished_off(shown);
+        if let Some(row) = &deleted {
+            row.put_back(&mut mine);
+            self.refused(format!(
+                "{} The list shows the current ones. Delete {} again if it should go.",
+                crate::voice::CHANGED_ELSEWHERE,
+                row.name()
+            ));
+        }
+        self.read(&now);
+        match rebased(base, &mine, &now, false) {
+            Some(joined) => {
+                self.again
+                    .set(deleted.is_none() || self.again.get_untracked());
+                self.tell(&joined);
+                self.show(joined);
+            }
+            None => {
+                self.again.set(false);
+                let mine = rebased(base, &mine, &now, true);
+                self.mine.set(mine.map(|mine| (now.clone(), mine)));
+                self.show(now);
+            }
+        }
     }
 
     fn undo(self, row: DeletedRow) {

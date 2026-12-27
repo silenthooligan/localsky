@@ -1,5 +1,5 @@
 # Keep the Docker build context lean. The Dockerfile copies Cargo.toml/lock,
-# src, style, public, and docs (docs/src is rendered by `mdbook build docs`
+# crates, src, style, public, and docs (docs/src is rendered by `mdbook build docs`
 # inside the builder). Everything below is a build/runtime artifact or local
 # state that the image build does not need.
 

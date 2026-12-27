@@ -13,17 +13,6 @@
 
 use std::path::Path;
 
-fn rust_files(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push(path);
-        }
-    }
-}
-
 /// The source with every test module blanked, so the code after one is read
 /// too and the line numbers stay. The brace that closes a top-level module
 /// stands alone at the start of its line.
@@ -66,8 +55,7 @@ fn lines(files: &[std::path::PathBuf], wrong: impl Fn(&str) -> bool) -> String {
 /// Every source file, the views first and the rest second.
 fn sources() -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    let mut files = localsky::engine::clock::program_sources("");
     let shared = ["timefmt.rs", "first_frame.rs"].map(|name| src.join(name));
     files.retain(|file| !shared.contains(file));
     files

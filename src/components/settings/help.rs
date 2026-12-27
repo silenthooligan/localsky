@@ -1,11 +1,11 @@
-// SettingsHelp. Documentation and support links, one click from any
-// settings session. External docs open in a new tab; the wizard link
-// stays in-app.
+// SettingsHelp. How to read the charts, and the guides by subject. The guide
+// ships inside the image and is served from this installation, so every guide
+// row opens without the internet and matches the running version.
 
 use leptos::prelude::*;
 
 use super::page::SettingsPage;
-use crate::components::ui::{ChartKey, Icon, Panel};
+use crate::components::ui::{ChartKey, LinkRow, Panel};
 use crate::docs::{doc_url, ISSUES_URL, REPO_URL};
 
 #[component]
@@ -13,7 +13,7 @@ pub fn SettingsHelp() -> impl IntoView {
     view! {
         <SettingsPage
             title="Help & documentation"
-            intro="Guides for every stage, from first install to deep tuning."
+            intro="How to read the charts, and the guide by subject."
         >
             <Panel title="Reading your dashboard">
                 <p>"The key beside each plot names its measurement and units. Trend charts keep the same colors across screens."</p>
@@ -27,54 +27,74 @@ pub fn SettingsHelp() -> impl IntoView {
                     <ChartKey label="Plant water use (ET)" color="var(--chart-et)"/>
                 </div>
                 <p>"Rain is teal before the threshold and amber beyond it. Rain beyond the ET goal is green. The watering status explains the final decision."</p>
-                <p>"Blue: watering. Green: completed. Amber: skipped or paused. Gray: off or unknown. Red: a device fault. Card header colors identify sections."</p>
+                <p>"Blue: watering. Green: completed. Amber: skipped or paused. Gray: off or unknown. Red: a device fault."</p>
                 <p>"Forecasts and projections are estimates. A missing reading is not zero. Radar and UV use their own labeled weather scales."</p>
                 <p>"Explore History charts with a pointer or focus the plot and use the arrow keys. Home and End jump to the first and last day."</p>
             </Panel>
-            <div class="about-links">
-                <a class="about-link" href=doc_url("getting-started") target="_blank" rel="noopener">
-                    <Icon name="download" size=18/>
-                    <strong>"Installation guide"</strong>
-                    <span>"Docker, first boot, the wizard"</span>
-                </a>
-                <a class="about-link" href=doc_url("faq") target="_blank" rel="noopener">
-                    <Icon name="info" size=18/>
-                    <strong>"FAQ and glossary"</strong>
-                    <span>"Quick answers and the vocabulary"</span>
-                </a>
-                <a class="about-link" href=doc_url("irrigation-engine") target="_blank" rel="noopener">
-                    <Icon name="gauge" size=18/>
-                    <strong>"How watering decisions work"</strong>
-                    <span>"ET, the weekly water balance, rules, scheduling"</span>
-                </a>
-                <a class="about-link" href=doc_url("migrating-from-ha") target="_blank" rel="noopener">
-                    <Icon name="home" size=18/>
-                    <strong>"Migrating from Home Assistant"</strong>
-                    <span>"Move the watering brain here safely"</span>
-                </a>
-                <a class="about-link" href=doc_url("api") target="_blank" rel="noopener">
-                    <Icon name="advanced" size=18/>
-                    <strong>"API reference"</strong>
-                    <span>"REST + SSE for builders"</span>
-                </a>
-                // Bundled, same-origin manual: offline-safe and matched to
-                // the running build (see docs.rs).
-                <a class="about-link" href=doc_url("index") target="_blank" rel="noopener">
-                    <Icon name="external" size=18/>
-                    <strong>"All documentation"</strong>
-                    <span>"The full manual, bundled with this install"</span>
-                </a>
-                <a class="about-link" href=ISSUES_URL target="_blank" rel="noopener">
-                    <Icon name="alert-triangle" size=18/>
-                    <strong>"Report a problem"</strong>
-                    <span>"Bugs and feature requests on GitHub"</span>
-                </a>
-                <a class="about-link" href=REPO_URL target="_blank" rel="noopener">
-                    <Icon name="info" size=18/>
-                    <strong>"Source code"</strong>
-                    <span>"Apache-2.0 on GitHub"</span>
-                </a>
-            </div>
+            <Panel title="The guide">
+                <div class="link-rows">
+                    <LinkRow
+                        href=doc_url("getting-started")
+                        icon="download"
+                        title="Install and first start"
+                        subtitle="Docker, the first start and the setup wizard."
+                        outside=true
+                    />
+                    <LinkRow
+                        href=doc_url("irrigation-engine")
+                        icon="gauge"
+                        title="How watering is decided"
+                        subtitle="Plant water use, the weekly water budget and your rules."
+                        outside=true
+                    />
+                    <LinkRow
+                        href=doc_url("migrating-from-ha")
+                        icon="home"
+                        title="Moving from Home Assistant"
+                        subtitle="Take over the watering from Home Assistant step by step."
+                        outside=true
+                    />
+                    <LinkRow
+                        href=doc_url("faq")
+                        icon="info"
+                        title="Questions and words"
+                        subtitle="Short answers, and what the words in the app mean."
+                        outside=true
+                    />
+                    <LinkRow
+                        href=doc_url("index")
+                        icon="search"
+                        title="The whole guide"
+                        subtitle="Every page. This copy came with your installation."
+                        outside=true
+                    />
+                </div>
+            </Panel>
+            <Panel title="For developers and problems">
+                <div class="link-rows">
+                    <LinkRow
+                        href=doc_url("api")
+                        icon="advanced"
+                        title="API reference"
+                        subtitle="Read LocalSky's data and control it from your own programs."
+                        outside=true
+                    />
+                    <LinkRow
+                        href=ISSUES_URL
+                        icon="alert-triangle"
+                        title="Report a problem"
+                        subtitle="Opens LocalSky's list of known problems on GitHub."
+                        outside=true
+                    />
+                    <LinkRow
+                        href=REPO_URL
+                        icon="external"
+                        title="Source code"
+                        subtitle="Apache-2.0, on GitHub."
+                        outside=true
+                    />
+                </div>
+            </Panel>
         </SettingsPage>
     }
 }

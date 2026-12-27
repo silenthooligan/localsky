@@ -12,7 +12,7 @@
 //
 // What the old start had open does not reach the new one. The listener, the
 // stations' UDP sockets, the mDNS sockets and SQLite's files are all opened
-// close-on-exec (std, tokio, socket2, SQLite and curl do that themselves), so
+// close-on-exec (std, tokio, socket2 and SQLite do that themselves), so
 // the ports are free and SQLite's file locks are gone with their files.
 // `tests/restart.rs` checks that on the real binary.
 //
@@ -60,7 +60,9 @@ pub fn router(db: Option<Arc<Mutex<Connection>>>, restart: RestartSignal) -> Rou
 }
 
 #[derive(serde::Deserialize, Default)]
-struct RestartReq {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Restart"))]
+pub(super) struct RestartReq {
     /// Restart even while a zone is actively watering. The backstops close
     /// valves across restarts, but this is never the default.
     #[serde(default)]
@@ -68,7 +70,9 @@ struct RestartReq {
 }
 
 #[derive(serde::Serialize)]
-struct RestartResp {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Restarting"))]
+pub(super) struct RestartResp {
     /// Always "in_place" since 1.2.4: the process replaces itself.
     mode: &'static str,
 }
@@ -96,7 +100,7 @@ async fn ask_for_restart(
                     Json(serde_json::json!({
                         "error": "watering_in_progress",
                         "detail": format!(
-                            "zone(s) currently watering: {}. Stop them first, or pass force=true \
+                            "watering right now: {}. Stop it first, or pass force=true \
                              (valves are closed by the shut-off backstop and reconciled at boot).",
                             zones.join(", ")
                         ),
@@ -117,9 +121,9 @@ async fn ask_for_restart(
 /// by design: the forecast cache persists on every write, SQLite runs in WAL
 /// and valves are reconciled at boot.
 pub async fn start_again(db: Option<&Mutex<Connection>>) -> ! {
-    // No write on this connection is cut off. The readings are stored on
-    // connections of their own: SQLite takes an unfinished batch back, and it
-    // is a second of readings.
+    // No write on this connection is cut off. Only the move of old readings
+    // (`boot::sources`) has one of its own: SQLite takes an unfinished batch
+    // back, and the next start moves it again.
     let _quiet = match db {
         Some(db) => tokio::time::timeout(Duration::from_secs(2), db.lock())
             .await

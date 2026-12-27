@@ -47,7 +47,15 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
+      testIgnore: /webkit\.spec\.ts/,
       use: { ...devices["Desktop Chrome"] },
+    },
+    // The engine of every browser on an iPhone, for a short list of its own.
+    // The launch options above are Chromium's.
+    {
+      name: "webkit",
+      testMatch: /webkit\.spec\.ts/,
+      use: { ...devices["iPhone 15"], launchOptions: {} },
     },
   ],
 });

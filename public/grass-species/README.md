@@ -5,7 +5,7 @@ Drop one JPG per species here, browser-accessible at `/grass-species/<slug>.jpg`
 ## Convention
 
 - 1200x800 (3:2 landscape), JPG, under 200 KB after optimization
-- Filename matches the species slug used in `src/config/schema.rs`:
+- Filename matches the species slug used in `crates/localsky-model/src/config/schema.rs`:
   - `st_augustine.jpg`, `bermuda.jpg`, `zoysia.jpg`, `bahia.jpg`, `centipede.jpg`
   - `kentucky_bluegrass.jpg`, `tall_fescue.jpg`, `perennial_ryegrass.jpg`
   - `ornamental_shrubs.jpg`, `vegetable_garden.jpg`, `drip_xeriscape.jpg`, `other.jpg`

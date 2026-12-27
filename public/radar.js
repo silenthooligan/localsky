@@ -2,7 +2,7 @@
 //
 // The layer menu is built DYNAMICALLY from two JSON attributes that the
 // server renders on #radar-map from the Rust radar catalog
-// (src/radar_catalog.rs):
+// (crates/localsky-model/src/radar_catalog.rs):
 //
 //   data-radar-providers : effective provider descriptors (config-resolved
 //                          or recommended-by-region). kind "rainviewer"
@@ -1025,15 +1025,17 @@
       }, function () {});
     }
 
-    // The notice stands while a frame is failed or plays with holes, and
-    // while the frame on screen waits out a pause (a map built during a
-    // pause it inherited has nothing to show yet). A switched-off layer
-    // has nothing to say.
+    // The notice stands from a frame's failure until that frame has drawn
+    // whole, also while it is being drawn again: taken off for the length of
+    // a retry, it made the line under the map shorter and the page jump. It
+    // stands too while the frame on screen waits out a pause (a map built
+    // during a pause it inherited has nothing to show yet). A switched-off
+    // layer has nothing to say.
     function updateNotice() {
       var on = !!radarLayer && map.hasLayer(radarLayer) && radarFrames.length > 0;
       var anchor = radarFrames[anchorFrame()];
       var trying = on && (
-        radarFrames.some(function (fr) { return fr.state === 'failed' || fr.gaps; }) ||
+        radarFrames.some(function (fr) { return !!fr.lastBad; }) ||
         (nowMs() < frameHoldUntil && !!anchor && anchor.state !== 'ready'));
       radarNotice = trying ? ' · some radar tiles did not load, trying again' : '';
     }
@@ -1392,26 +1394,48 @@
       return windGap && map.hasLayer(windGroup) ? gapNotice('wind') : '';
     }
 
+    // What the time line says while this frame is on screen.
+    function frameText(idx) {
+      if (idx < radarFrames.length) {
+        var f = radarFrames[idx];
+        var tag = '';
+        if (idx === radarPastCount - 1) tag = observedTag(f.time);
+        else if (idx >= radarPastCount) tag = forecastTag(f.time);
+        return clockLabel(f.time) + tag + radarProviderStatus +
+          (sourceNotice() || radarNotice) + windNotice();
+      }
+      var pf = precipOverlays[idx - radarFrames.length];
+      return clockLabel(pf.time) + ' (+' + pf.lead_min + 'm forecast)' +
+        (pf.gap ? gapNotice('forecast') : '') + windNotice();
+    }
+
+    // The text is longer on some frames than on others, so in a narrow card
+    // it wrapped to one more line for part of every loop, and the row grew and
+    // shrank with it. The longest text of the loop holds the room for all of
+    // them (.radar-time in _controls.scss draws it unseen).
+    function writeTimeLine(text) {
+      var timeEl = document.getElementById('radar-time');
+      if (!timeEl) return;
+      var longest = text;
+      for (var i = 0; i < totalFrames(); i++) {
+        var other = frameText(i);
+        if (other.length > longest.length) longest = other;
+      }
+      timeEl.textContent = text;
+      timeEl.dataset.longest = longest;
+    }
+
     function showRadarFrame(idx) {
-      var nowN = radarPastCount; // observed count; nowN-1 is "now"
       var tileN = radarFrames.length; // observed + any radar nowcast tiles
       var timeEl = document.getElementById('radar-time');
       if (timeEl && activeRadarProvider) timeEl.dataset.provider = activeRadarProvider.id;
       if (idx < tileN) {
-        // A radar tile: observed (idx < nowN) or real nowcast (idx >= nowN).
+        // A radar tile: observed, or a real nowcast past radarPastCount.
         var visibleOp = rvOpacityForZoom(map.getZoom());
         radarFrames.forEach(function (fr, i) {
           fr.layer.setOpacity(i === idx ? visibleOp : 0);
         });
         precipOverlays.forEach(function (p) { if (p.overlay) p.overlay.setOpacity(0); });
-        var f = radarFrames[idx];
-        if (f && timeEl) {
-          var tag = '';
-          if (idx === nowN - 1) tag = observedTag(f.time);
-          else if (idx >= nowN) tag = forecastTag(f.time);
-          timeEl.textContent = clockLabel(f.time) + tag + radarProviderStatus +
-            (sourceNotice() || radarNotice) + windNotice();
-        }
       } else {
         // Open-Meteo model overlay (where the provider has no radar
         // nowcast); its color already carries per-pixel transparency.
@@ -1420,12 +1444,8 @@
         precipOverlays.forEach(function (p, i) {
           if (p.overlay) p.overlay.setOpacity(i === pidx ? 1 : 0);
         });
-        var pf = precipOverlays[pidx];
-        if (pf && timeEl) {
-          timeEl.textContent = clockLabel(pf.time) + ' (+' + pf.lead_min + 'm forecast)' +
-            (pf.gap ? gapNotice('forecast') : '') + windNotice();
-        }
       }
+      if (idx < totalFrames()) writeTimeLine(frameText(idx));
       paintTimeline();
     }
 
@@ -2717,7 +2737,7 @@
         // forecast frame's text; its notice goes with the layer.
         var timeEl = document.getElementById('radar-time');
         if (timeEl && !totalFrames()) {
-          timeEl.textContent = timeEl.textContent.replace(gapNotice('forecast'), '');
+          writeTimeLine(timeEl.textContent.replace(gapNotice('forecast'), ''));
         }
       }
       // Data features fetch lazily: nothing is requested while the layer
@@ -2776,8 +2796,7 @@
           sourceSilent = true;
           // The frames on the map stay, with their age.
           if (radarFrames.length) { showRadarFrame(radarCurrent); return; }
-          var timeEl = document.getElementById('radar-time');
-          if (timeEl) timeEl.textContent = 'Radar unavailable';
+          writeTimeLine('Radar unavailable');
         });
     }
 

@@ -225,7 +225,7 @@ fn build_snapshot(resp: &OneCallResponse, now_epoch: i64) -> ForecastSnapshot {
                     .map(|p| ((p * 100.0).round() as i64).clamp(0, 100) as u32),
                 wind_max_mph: d.wind_speed.filter(|w| w.is_finite() && *w >= 0.0),
                 wind_gust_max_mph: d.wind_gust.unwrap_or(0.0),
-                uv_index_max: d.uvi.unwrap_or(0.0),
+                uv_index_max: d.uvi.filter(|uv| uv.is_finite() && *uv >= 0.0),
                 sunrise_epoch: d.sunrise.unwrap_or(0),
                 sunset_epoch: d.sunset.unwrap_or(0),
                 ..Default::default()
@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(d0.precip_probability_max, Some(60)); // 0.6 -> 60%
         assert!((d0.wind_max_mph.unwrap() - 9.0).abs() < 0.001);
         assert!((d0.wind_gust_max_mph - 18.0).abs() < 0.001);
-        assert!((d0.uv_index_max - 7.2).abs() < 0.001);
+        assert!((d0.uv_index_max.unwrap() - 7.2).abs() < 0.001);
         assert_eq!(d0.sunrise_epoch, 1699970000);
         assert_eq!(d0.sunset_epoch, 1700010000);
 

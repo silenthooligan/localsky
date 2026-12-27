@@ -9,6 +9,8 @@ use std::net::Ipv4Addr;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FoundController"))]
 pub struct DiscoveredController {
     /// "opensprinkler".
     pub vendor: String,

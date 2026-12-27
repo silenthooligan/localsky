@@ -18,7 +18,9 @@ use super::{
     SettingsRestrictions, SettingsSchedules, SettingsSensors, SettingsSkipRules, SettingsTheme,
     SettingsUnits, SettingsZones,
 };
-use crate::components::ui::Icon;
+use crate::components::controllers_form::controller_kind_pretty;
+use crate::components::ui::{Button, Fact, Icon, PageHead};
+use crate::config::kind_labels::friendly_source_name;
 
 pub(super) struct SectionLink {
     pub(super) key: &'static str,
@@ -90,8 +92,8 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             },
             SectionLink {
                 key: "engine",
-                label: "Engine",
-                helptext: "Cycle-and-soak pacing and the seasonal water budget",
+                label: "Watering method",
+                helptext: "Soil or weekly, soak pauses, and the seasonal adjustment",
                 icon: "droplet",
                 entity: None,
             },
@@ -111,8 +113,8 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             },
             SectionLink {
                 key: "llm",
-                label: "LLM advisor",
-                helptext: "Ollama, llama.cpp, OpenAI-compatible",
+                label: "AI explanations",
+                helptext: "Optional. Ollama, llama.cpp, OpenAI-compatible",
                 icon: "llm",
                 entity: None,
             },
@@ -261,13 +263,12 @@ pub fn SettingsHome() -> impl IntoView {
 
     view! {
         <div class="settings-page-wrap">
-            <header class="page-head">
-                <p class="page-eyebrow">"Configure"</p>
-                <h1 class="page-title">"Settings"</h1>
-                <p class="settings-hub__sub">
-                    "Devices, watering, and app preferences."
-                </p>
-            </header>
+            // An open section is the page then, with a title of its own.
+            <PageHead
+                title="Settings"
+                intro="Devices, watering, and app preferences."
+                behind=Signal::derive(move || selected.get().is_some())
+            />
 
             <super::search::SettingsSearch/>
             <div class="settings-shell" class:has-detail=move || selected.get().is_some()>
@@ -386,9 +387,9 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
             format!("{}m", uptime_s / 60)
         };
         let status_tone = match status.as_str() {
-            "ok" => "settings-overview__status is-ok",
-            "degraded" => "settings-overview__status is-warn",
-            _ => "settings-overview__status",
+            "ok" => "is-good",
+            "degraded" => "is-warn",
+            _ => "",
         };
 
         let sources = h
@@ -408,8 +409,7 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                 let id = s
                     .get("id")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-                    .to_string();
+                    .map_or_else(|| "?".to_string(), friendly_source_name);
                 let st = s.get("status").and_then(|v| v.as_str()).unwrap_or("?");
                 let state = super::source_status::presentation(
                     st,
@@ -439,13 +439,12 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                 let id = c
                     .get("id")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-                    .to_string();
+                    .map_or_else(|| "?".to_string(), friendly_source_name);
                 let kind = c
                     .get("kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                    .map(controller_kind_pretty)
+                    .unwrap_or_default();
                 let is_default = c.get("default").and_then(|v| v.as_bool()) == Some(true);
                 view! {
                     <li class="settings-overview__row">
@@ -533,10 +532,12 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                         </ul>
                     </div>
                 })}
-                <div class="settings-overview__stats">
-                    <crate::components::ui::StatTile layout="compact" label="Status" value=status value_class=status_tone/>
-                    <crate::components::ui::StatTile layout="compact" label="Version" value=version/>
-                    <crate::components::ui::StatTile layout="compact" label="Uptime" value=uptime/>
+                <div class="facts-room">
+                    <dl class="facts facts--columns settings-overview__stats">
+                        <Fact label="Status" value=status tone=status_tone/>
+                        <Fact label="Version" value=version/>
+                        <Fact label="Uptime" value=uptime/>
+                    </dl>
                 </div>
 
                 <div class="settings-overview__section">
@@ -546,8 +547,8 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                         // raw-JSON sources editor (legacy /settings/sources now
                         // redirects here anyway), so every "Edit" stays in one
                         // place inside the settings shell.
-                        <button type="button" class="settings-overview__jump"
-                            on:click=move |_| go.run("devices")>"Edit"</button>
+                        <Button variant="ghost" size="sm" class="settings-overview__jump"
+                            on_click=Callback::new(move |_| go.run("devices"))>"Edit"</Button>
                     </div>
                     <ul class="settings-overview__list">{source_rows}</ul>
                 </div>
@@ -557,11 +558,13 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                         <h3>"Controllers"</h3>
                         // Same: the Devices hub owns controllers too (the legacy
                         // /settings/controllers route redirects here).
-                        <button type="button" class="settings-overview__jump"
-                            on:click=move |_| go.run("devices")>"Edit"</button>
+                        <Button variant="ghost" size="sm" class="settings-overview__jump"
+                            on_click=Callback::new(move |_| go.run("devices"))>"Edit"</Button>
                     </div>
                     <ul class="settings-overview__list">{controller_rows}</ul>
                 </div>
+
+                {background_jobs(&h)}
 
                 // A faulted soil probe makes the status "degraded" while every
                 // source and controller above reads green, so name it here.
@@ -569,8 +572,8 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                     <div class="settings-overview__section">
                         <div class="settings-overview__section-head">
                             <h3>"Soil probes not reporting"</h3>
-                            <button type="button" class="settings-overview__jump"
-                                on:click=move |_| go.run("sensors")>"Review"</button>
+                            <Button variant="ghost" size="sm" class="settings-overview__jump"
+                                on_click=Callback::new(move |_| go.run("sensors"))>"Review"</Button>
                         </div>
                         <ul class="settings-overview__list">
                             {fault_rows.into_iter().map(|(probe, meta)| view! {
@@ -591,6 +594,55 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
         }
         .into_any()
     }
+}
+
+/// LocalSky's own jobs that stopped or failed. They make the status "degraded"
+/// while everything above reads green, so they are named here. Health names
+/// them in plain words, and lists none for somebody who is not signed in.
+pub(crate) fn background_jobs(health: &serde_json::Value) -> Option<impl IntoView> {
+    let rows: Vec<_> = health["tasks"]
+        .as_array()?
+        .iter()
+        .filter_map(|job| {
+            let (dot, words) = match job["status"].as_str()? {
+                "stale" if job["name"] == "valve_reaper" => (
+                    "settings-overview__dot is-offline",
+                    "Stopped. A valve left open would not be closed. Restart LocalSky.",
+                ),
+                "stale" => (
+                    "settings-overview__dot is-offline",
+                    "Stopped. Restart LocalSky.",
+                ),
+                "restarting" if job["running"] == true => (
+                    "settings-overview__dot is-stale",
+                    "Restarted after an error and is running again.",
+                ),
+                "restarting" => (
+                    "settings-overview__dot is-stale",
+                    "Stopped after an error. It starts again by itself.",
+                ),
+                _ => return None,
+            };
+            let name = job["label"].as_str()?.to_string();
+            Some(view! {
+                <li class="settings-overview__row">
+                    <span class=dot aria-hidden="true"></span>
+                    <span class="settings-overview__row-name">{name}</span>
+                    <span class="settings-overview__row-meta">{words}</span>
+                </li>
+            })
+        })
+        .collect();
+    (!rows.is_empty()).then(|| {
+        view! {
+            <div class="settings-overview__section">
+                <div class="settings-overview__section-head">
+                    <h3>"Background jobs"</h3>
+                </div>
+                <ul class="settings-overview__list">{rows}</ul>
+            </div>
+        }
+    })
 }
 
 /// The soil probes in a health response's `soil_probe_faults`, as (probe name,

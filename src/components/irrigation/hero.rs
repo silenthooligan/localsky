@@ -3,7 +3,8 @@
 // details remain separate from the persisted outcome and forecast projection.
 
 use crate::components::irrigation::advisor::AdvisorExplanation;
-use crate::components::units_fmt::{deficit_value_mm, depth_unit, use_unit_prefs};
+use crate::components::ui::Fact;
+use crate::components::units_fmt::{deficit_amount_mm, use_unit_prefs};
 use crate::model::IrrigationSnapshot;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
@@ -378,7 +379,7 @@ pub fn WateringDecisions(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                     <p class="hero-forced-warn" role="status">{format!("Force bypasses {guard}. Safety checks, watering restrictions, and pauses still apply.")}</p>
                 })}
                 <section class="decision-live">
-                    <header class="decision-section-heading"><h2>"Current decision and zone needs"</h2><span class="decision-live__badge">"Live"</span><p>"Conditions now · today’s recorded outcome is above."</p></header>
+                    <header class="decision-section-heading"><h2>"Current decision and zone needs"</h2><span class="plain-kind">"Live"</span><p>"Conditions now · today’s recorded outcome is above."</p></header>
                     <CurrentZoneNeeds snap/>
                     {view! { <DecisionExplainer snap/> }.into_any()}
                 </section>
@@ -395,8 +396,11 @@ fn CurrentZoneNeeds(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 let status = Memo::new(move |_| {
                     let z = zone.get();
                     let s = snap.get();
-                    if !z.running_known || z.ledger_running && !z.running { return ("off", "alert-triangle", "Checking valves", "Waiting for controller confirmation".to_string()); }
-                    if z.running { return ("run", "sprinkler", "Watering now", "Controller reports watering".into()); }
+                    if z.awaits_valve() { return ("off", "alert-triangle", "Checking valves", "Waiting for controller confirmation".to_string()); }
+                    if z.is_running_or_unconfirmed() {
+                        let who = if z.running_known { "Controller reports watering" } else { "LocalSky turned it on; the controller does not report it" };
+                        return ("run", "sprinkler", "Watering now", who.into());
+                    }
                     let verdict = z.verdict.as_ref().or_else(|| s.zone_verdicts.iter().find(|v| v.zone_slug == z.slug));
                     let Some(verdict) = verdict else { return ("off", "info", "Awaiting decision", "No zone decision available".into()); };
                     if s.zone_waters_next_run(&z) { return ("run", "sprinkler", "Watering planned", "Water balance calls for a run".into()); }
@@ -531,7 +535,7 @@ fn HeroStats(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             .zones
             .iter()
             .any(|z| z.verdict.is_some() || s.zone_verdicts.iter().any(|v| v.zone_slug == z.slug));
-        let tonight = if any_decided {
+        let planned = if any_decided {
             let secs: u32 = s
                 .zones
                 .iter()
@@ -566,27 +570,22 @@ fn HeroStats(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         // confident 0.00 (the guard used to be "are there any zones",
         // which on a seven-zone yard printed a fabricated zero).
         let measured: Vec<f64> = s.zones.iter().filter_map(|z| z.bucket_mm).collect();
-        let deficit_empty = measured.is_empty();
-        let deficit = if deficit_empty {
+        let deficit = if measured.is_empty() {
             "-".to_string()
         } else {
             let avg_mm = measured.iter().sum::<f64>() / measured.len() as f64;
             // Same display rule as the zone-card Deficit tiles: the label
             // carries the direction, the value is the magnitude, and the
             // sign column is reserved for a true surplus.
-            deficit_value_mm(avg_mm, p)
+            deficit_amount_mm(avg_mm, p)
         };
-        // No unit glyph for the placeholder so "-" reads clean.
-        let deficit_unit = if deficit_empty { "" } else { depth_unit(p) };
         view! {
-            <div class="ir-hero-stats">
-                <crate::components::ui::StatTile layout="hero" label="Next run" value=tonight unit="min"/>
-                <crate::components::ui::StatTile layout="hero" label="Zones watering" value=watering/>
-                {water_label.map(|label| view! {
-                    <crate::components::ui::StatTile layout="hero" label=label value=water unit=water_unit/>
-                })}
-                <crate::components::ui::StatTile layout="hero" label="Soil deficit" value=deficit unit=deficit_unit/>
-            </div>
+            <dl class="facts facts--columns ir-hero-stats">
+                <Fact label="Next run" value=format!("{planned} min")/>
+                <Fact label="Zones watering" value=watering/>
+                {water_label.map(|label| view! { <Fact label=label value=format!("{water}{water_unit}")/> })}
+                <Fact label="Soil deficit" value=deficit/>
+            </dl>
         }
     }
 }
@@ -678,7 +677,7 @@ fn SkipBreakdown(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 let rows = rows.get();
                 if rows.is_empty() {
                     return view! {
-                        <p class="sk-empty">"No decision yet. The first check lands within a minute of the forecast."</p>
+                        <p class="empty-note">"No decision yet. The first check lands within a minute of the forecast."</p>
                     }
                     .into_any();
                 }
@@ -795,8 +794,11 @@ mod next_run_state_tests {
     /// by a component, so none of them is prose nobody can see.
     #[test]
     fn every_next_run_voice_constant_is_rendered_somewhere() {
-        let voice =
-            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/voice.rs")).unwrap();
+        let voice = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/localsky-model/src/voice.rs"
+        ))
+        .unwrap();
         let mut consts = Vec::new();
         for module in ["pub mod next_run", "pub mod idle"] {
             let start = voice.find(module).expect(module);

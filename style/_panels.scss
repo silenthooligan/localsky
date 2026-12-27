@@ -47,29 +47,6 @@
 .panel__tools:has(> .btn) { margin-left: auto; }
 .panel__tools:empty { display: none; }
 
-.kv {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-  max-width: 22rem;
-  font-family: var(--font-mono);
-  .k {
-    font-family: var(--font-sans);
-    text-transform: uppercase;
-    font-size: 0.7rem;
-    letter-spacing: 0.08em;
-    color: var(--text-faint);
-  }
-  .v {
-    font-weight: 600;
-    color: var(--text);
-  }
-  .v.big {
-    font-size: 1.6rem;
-  }
-}
-
 // The last card of a home without a station: what one would add.
 .station-offer {
   display: flex;
@@ -99,7 +76,6 @@
   position: relative;
   width: 200px;
   height: 200px;
-  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.32));
 }
 
 .compass-svg { width: 100%; height: 100%; overflow: visible; }
@@ -133,7 +109,7 @@
   text-anchor: middle;
   dominant-baseline: central;
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: var(--text-body-sm);
   font-weight: 700;
   fill: var(--text);
   letter-spacing: 0.04em;
@@ -149,9 +125,6 @@
   transform-origin: 100px 100px;
   transition: transform 0.6s cubic-bezier(0.25, 1.5, 0.5, 1);
 }
-.compass-needle-n {
-  filter: drop-shadow(0 0 6px color-mix(in oklab, var(--accent) 55%, transparent));
-}
 .compass-needle-s {
   opacity: 0.85;
 }
@@ -165,7 +138,6 @@
 }
 .compass-hub-jewel {
   fill: var(--accent);
-  filter: drop-shadow(0 0 3px color-mix(in oklab, var(--accent) 70%, transparent));
 }
 
 .compass-readout {
@@ -177,13 +149,13 @@
   pointer-events: none;
   .compass-card {
     font-family: var(--font-mono);
-    font-size: 1.35rem;
+    font-size: var(--text-h2);
     font-weight: 700;
     color: var(--text);
   }
   .compass-deg {
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: var(--text-meta);
     color: var(--text-faint);
   }
 }
@@ -196,18 +168,18 @@
 
 .wind-bar {
   display: grid;
-  grid-template-columns: 60px 1fr 90px;
+  grid-template-columns: 4.5rem 1fr 90px;
   gap: 0.6rem;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--text-body-sm);
 }
 
 .wind-bar-label {
   font-family: var(--font-sans);
   color: var(--text-faint);
   text-transform: uppercase;
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.1em;
 }
 
@@ -240,7 +212,7 @@
 .rain-pill {
   align-self: flex-start;
   padding: 0.2rem 0.6rem;
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   text-transform: uppercase;
   letter-spacing: 0.1em;
   border-radius: 999px;
@@ -269,14 +241,7 @@
   height: 100%;
   // Water family -> blue, tracking the rain accent (was a bespoke cyan).
   background: linear-gradient(90deg, var(--accent-rain), var(--brand-blue-700));
-  box-shadow: 0 0 8px color-mix(in oklab, var(--accent-rain) 40%, transparent);
   transition: width 0.6s ease-out;
-}
-
-.rain-stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.4rem 1rem;
 }
 
 // ---------------- Lightning ----------------
@@ -302,7 +267,6 @@
 
 .strike-dot {
   fill: var(--accent-lightning);
-  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--accent-lightning) 70%, transparent));
   --pulse-max: 0.85;
   --pulse-min: 0.45;
   animation: pulse-fade 2.4s infinite ease-in-out;
@@ -311,7 +275,7 @@
 .lightning-stats {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: var(--space-3);
 }
 
 // Shown only while Blitzortung community strikes are in the buffer:
@@ -344,18 +308,14 @@
   padding: 0.2rem 0.55rem;
   border-radius: 999px;
   border: 1px solid var(--border);
-  font-size: 0.75rem;
+  font-size: var(--text-meta);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   &-rising  { color: var(--chart-pressure); border-color: var(--border); }
   &-falling { color: var(--chart-pressure); border-color: var(--border); }
   &-flat,
   &-steady { color: var(--text-dim); }
-  // The weather hero's pressure tendency uses the BEM modifiers.
-  &--up   { color: var(--chart-pressure); }
-  &--down { color: var(--chart-pressure); }
-  &--flat { color: var(--text-faint); }
-  .trend-arrow { font-size: 1rem; line-height: 1; }
+  .trend-arrow { font-size: var(--text-body); line-height: 1; }
 }
 
 .sparkline {
@@ -374,7 +334,7 @@
   display: flex;
   justify-content: space-between;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   color: var(--text-faint);
 }
 
@@ -402,14 +362,14 @@
 
 .uv-number {
   font-family: var(--font-mono);
-  font-size: clamp(2rem, 4vw, 2.6rem);
+  font-size: var(--text-h1);
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1;
 }
 
 .uv-label {
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   text-transform: uppercase;
   letter-spacing: 0.1em;
   margin-bottom: 0.4rem;
@@ -418,7 +378,7 @@
 .uv-bar {
   height: 4px;
   background: rgba(255, 255, 255, 0.08);
-  border-radius: 2px;
+  border-radius: 999px;
   overflow: hidden;
 }
 
@@ -426,12 +386,6 @@
   height: 100%;
   background: currentColor;
   transition: width 0.6s ease-out;
-}
-
-.solar-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
 }
 
 // ---------------- Radar ----------------
@@ -470,7 +424,7 @@
   border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--bg-deep) 82%, transparent);
   color: var(--text-dim);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   white-space: nowrap;
   a {
     color: var(--accent);
@@ -505,11 +459,11 @@
 .radar-timeline__seg {
   flex: 1 1 0;
   height: 2px;
-  border-radius: 1px;
+  border-radius: 999px;
   background: var(--text-dim);
   opacity: 0.4;
   // A hairline of the page color keeps a mark legible over any tile.
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--bg-deep) 70%, transparent);
+  outline: 1px solid color-mix(in oklab, var(--bg-deep) 70%, transparent);
   transition: height 160ms ease-out, opacity 160ms ease-out;
 
   &.is-ready {
@@ -569,7 +523,7 @@
   gap: 0.75rem;
   padding: 0.6rem 1.2rem 0.9rem;
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--text-meta);
   // A number, so the lines are as tall before the web font arrives as after.
   line-height: 1.3;
   color: var(--text-dim);
@@ -703,7 +657,7 @@ html { scroll-behavior: smooth; }
 }
 
 .advisor-label {
-  font-size: 0.6rem;
+  font-size: var(--text-micro);
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--accent-water);
@@ -713,7 +667,7 @@ html { scroll-behavior: smooth; }
 
 .advisor-body {
   flex: 1;
-  font-size: 0.85rem;
+  font-size: var(--text-body-sm);
   line-height: 1.45;
   color: var(--text);
 }
@@ -723,7 +677,7 @@ html { scroll-behavior: smooth; }
 }
 
 .advisor-state {
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.08em;
   text-transform: lowercase;
   color: var(--text-faint);
@@ -806,7 +760,7 @@ html { scroll-behavior: smooth; }
 }
 
 .verdict-strip-freshness {
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.04em;
   color: var(--text-faint);
   cursor: help;
@@ -852,11 +806,10 @@ html { scroll-behavior: smooth; }
     font-weight: 600;
   }
   &-glyph {
-    font-size: 1.7rem;
     line-height: 1;
   }
   &-temp {
-    font-size: 0.95rem;
+    font-size: var(--text-body-sm);
     color: var(--text-bright);
     font-weight: 700;
   }
@@ -895,7 +848,6 @@ html { scroll-behavior: smooth; }
   &-extended {
     border-color: color-mix(in oklab, var(--verdict-extend) 45%, transparent);
     background: color-mix(in oklab, var(--verdict-extend) 7%, transparent);
-    box-shadow: 0 0 18px color-mix(in oklab, var(--verdict-extend) 12%, transparent);
     .verdict-cell-tag {
       color: var(--verdict-extend);
       background: color-mix(in oklab, var(--verdict-extend) 15%, transparent);
@@ -953,7 +905,7 @@ html { scroll-behavior: smooth; }
 // Forecast & Weather panel: live raining-now badge, side-by-side
 // rain sources (Tempest + OpenMeteo), 3 horizontal rain bars
 // (today/tomorrow/3-day) with their skip thresholds marked, water
-// budget kv-grid (ET₀ vs rain), today's temp/wind/humidity row.
+// budget (ET₀ vs rain), today's temp/wind/humidity row.
 // ------------------------------------------------------------------
 
 .forecast-panel {
@@ -996,3 +948,13 @@ html { scroll-behavior: smooth; }
     margin-bottom: var(--space-5);
   }
 }
+
+// Laid out by the page around it; kept back until its height is known.
+.notify-page { display: contents; &.is-waiting { display: none; } }
+
+// What follows a list that is still loading waits with it, so it does not move.
+// The class says so, because `:has()` beside `*` would have the browser restyle
+// the whole page at every small change on any page.
+.cloud-weather.is-loading ~ *,
+.cloud-weather-step.is-loading > .ui-skel-rows ~ *,
+.cloud-weather-step.is-loading ~ * { visibility: hidden; }

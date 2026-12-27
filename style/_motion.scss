@@ -33,7 +33,7 @@
       position-anchor: --chosen;
       inset: anchor(top) anchor(right) anchor(bottom) anchor(left);
       z-index: -1;
-      border-radius: 7px;
+      border-radius: var(--radius-sm);
       pointer-events: none;
       transition: inset var(--motion-base) var(--ease-out);
     }
@@ -52,6 +52,41 @@
   animation: check-draw var(--motion-slow) var(--ease-out) 80ms backwards;
 }
 @keyframes check-draw { from { stroke-dashoffset: 24; } }
+
+// ── A tapped page that is still on its way ────────────────────────────
+// In the first seconds of a visit the seldom opened pages are still being
+// fetched (other_pages.rs). The old page stays, and this line says the tap was
+// taken. A wait shorter than a quarter second shows nothing.
+.page-wait {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 3px;
+  z-index: var(--z-toast);
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  &.is-on {
+    opacity: 1;
+    transition: opacity var(--motion-fast) linear 250ms;
+  }
+  // A still line where motion is not wanted, a moving piece of it elsewhere.
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--accent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    &.is-on::before {
+      width: 40%;
+      animation: page-wait 1.2s var(--ease-out) infinite;
+    }
+  }
+}
+@keyframes page-wait {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
 
 // ── Loading rows wait a moment ─────────────────────────────────────────
 // An answer that comes at once shows no ghost rows at all. The room is kept

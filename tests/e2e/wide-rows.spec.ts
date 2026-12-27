@@ -14,6 +14,10 @@ import { PAGES, open } from "./fixtures/pages";
 //
 // 3. On a tablet no text leaves the card or the control it stands in.
 //
+// 4. A short list of facts above a page's detail is one row where there is
+//    room, with its pairs close together. Where there is not, every line holds
+//    as many: a fact alone on a line looks forgotten.
+//
 // A new list of name and value belongs in `row-columns` (style/_mixins.scss),
 // which adds columns to a wide window where a plain list only adds distance.
 
@@ -21,13 +25,13 @@ test.use({ serviceWorkers: "block", contextOptions: { reducedMotion: "reduce" } 
 
 const APART = 340;
 const HEADINGS = [
-  ".hist-page__header", ".hist-panel__head-row", ".hist-insights-heading",
+  ".page-head", ".hist-panel__head-row", ".hist-insights-heading",
   ".panel__header", ".devices-bar", ".zone-detail__head", ".page-header",
   // The two ends of a chart's axis, and the ground a bar runs along.
   ".ui-line-chart__xaxis", ".sparkline-axis", ".wind-bar", ".hist-bar",
 ];
-// Setup and sign-in are one narrow card, and About is a centered letter.
-const WALK = PAGES.filter((p) => !/^\/(setup|login|about|settings\/)/.test(p))
+// Setup and sign-in are one narrow card.
+const WALK = PAGES.filter((p) => !/^\/(setup|login|settings\/)/.test(p))
   .concat("/history?view=daily", "/rules?tab=decisions");
 
 const farApart = (page: Page) => page.evaluate(([apart, headings]) => {
@@ -85,7 +89,8 @@ for (const width of [1920, 2560]) {
     for (const path of WALK) {
       await open(page, path, baseURL!);
       expect.soft(await farApart(page), `${path} at ${width}px`).toEqual([]);
-      const title = page.locator("main h1:visible").first();
+      // An open section of Settings has a title of its own beside the list's.
+      const title = page.locator("main .page-title:visible, main h1:visible").first();
       if (path !== "/" && path !== "/irrigation" && await title.count()) edges[path] = Math.round((await title.boundingBox())!.x);
     }
     expect(Object.keys(edges).length).toBeGreaterThan(20);
@@ -132,6 +137,83 @@ for (const width of [768, 1024]) {
     for (const path of WALK) {
       await open(page, path, baseURL!);
       expect.soft(await outside(page), `${path} at ${width}px`).toEqual([]);
+    }
+  });
+}
+
+const FACTS = [
+  { path: "/zones", list: ".zones-kpis", phone: [2, 2, 2] },
+  { path: "/zones", list: ".zone-detail__stats", phone: null },
+  { path: "/zones/back_yard", list: ".zone-detail__stats", phone: [2, 2] },
+  { path: "/settings", list: ".settings-overview__stats", phone: null },
+];
+
+/** How a list of facts stands: pairs per line, and the widest gaps in its ink. */
+const standing = (page: Page, list: string) => page.locator(list).evaluateAll((all) => {
+  const ink = (e: Element) => {
+    const words = document.createRange();
+    words.selectNodeContents(e);
+    return words.getBoundingClientRect();
+  };
+  const seen = all.find((e) => e.getClientRects().length);
+  if (!seen) return null;
+  const pairs = [...seen.children].map((pair) => {
+    const name = ink(pair.querySelector("dt")!), value = ink(pair.querySelector("dd")!);
+    return { top: pair.getBoundingClientRect().top, left: name.left, right: value.right, apart: value.left - name.right };
+  });
+  const lines: (typeof pairs)[] = [];
+  for (const pair of pairs) {
+    const line = lines.find(([first]) => Math.abs(first.top - pair.top) < 4);
+    if (line) line.push(pair); else lines.push([pair]);
+  }
+  const between = lines.flatMap((line) => line.slice(1).map((pair, i) => pair.left - line[i].right));
+  return {
+    facts: pairs.length,
+    lines: lines.map((line) => line.length),
+    between: Math.round(Math.max(0, ...between)),
+    apart: Math.round(Math.max(...pairs.map((pair) => pair.apart))),
+  };
+});
+
+for (const width of [1280, 1920, 2560]) {
+  test(`${width}px: a short list of facts is one row, close together`, async ({ page, baseURL }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 1200 });
+    for (const { path, list } of FACTS) {
+      await open(page, path, baseURL!);
+      const seen = await standing(page, list);
+      expect(seen, `${list} on ${path}`).not.toBeNull();
+      expect.soft(seen!.lines, `${list} on ${path}`).toEqual([seen!.facts]);
+      expect.soft(seen!.between, `from a value to the next name, ${list} on ${path}`).toBeLessThanOrEqual(40);
+      expect.soft(seen!.apart, `from a name to its value, ${list} on ${path}`).toBeLessThanOrEqual(16);
+    }
+  });
+}
+
+test("on a phone the facts stand two and two", async ({ page, baseURL }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const { path, list, phone } of FACTS) {
+    await open(page, path, baseURL!);
+    const seen = await standing(page, list);
+    // The open zone and the overview belong to the wide window.
+    if (!phone) { expect.soft(seen, `${list} on ${path}`).toBeNull(); continue; }
+    expect.soft(seen?.lines, `${list} on ${path}`).toEqual(phone);
+    expect.soft(seen?.apart, `from a name to its value, ${list} on ${path}`).toBeLessThanOrEqual(16);
+  }
+});
+
+for (const width of [768, 1024, 1101, 1440]) {
+  test(`${width}px: no fact is left alone on a line`, async ({ page, baseURL }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 1024 });
+    for (const { path, list } of [...FACTS, { path: "/history", list: ".hist-kpis" }]) {
+      await open(page, path, baseURL!);
+      const seen = await standing(page, list);
+      // Settings has its overview beside the list, where there is room for both.
+      if (!seen && path === "/settings" && width < 1024) continue;
+      expect(seen, `${list} on ${path}`).not.toBeNull();
+      expect.soft(new Set(seen!.lines).size, `${list} on ${path}: ${seen!.lines.join(" + ")}`).toBe(1);
     }
   });
 }

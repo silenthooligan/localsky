@@ -1,51 +1,38 @@
-# Local and offline operation
+# Running without Home Assistant
 
-LocalSky runs its app, irrigation engine, configuration, and history on your hardware. Home Assistant is optional.
-
-Whether a connection works without internet depends on the devices and services you select.
-
-## What stays local
-
-| Connection | Local path |
-|---|---|
-| Tempest | UDP broadcasts from the hub |
-| Supported Ecowitt gateways | LAN polling or custom upload |
-| OpenSprinkler | Direct controller API |
-| MQTT devices | Your reachable MQTT broker |
-| HTTP sensors and controllers | Your device's local endpoint |
-| Home Assistant passthrough and services | Your reachable HA API |
-| AI advisor | A model endpoint on your network, if configured |
-
-Check [sensor](sensors.md) and [controller](controllers.md) compatibility for each adapter.
+LocalSky runs on your own hardware: the app, the watering plan, the settings and the history. Home Assistant is optional. Whether you need internet depends on the devices and services you choose. There is no LocalSky account and no subscription.
 
 ## What needs internet
 
-Online forecast providers, external radar and map layers, vendor cloud controllers, remote notification services, and remote AI endpoints depend on their services. An optional update check contacts the release feed when enabled.
+| Needs internet | Works on your own network |
+|---|---|
+| Online weather services and their forecast | Tempest hub, supported Ecowitt gateways |
+| Radar and map pictures | MQTT and HTTP sensors |
+| Rachio, Hydrawise, B-hyve and Rain Bird | OpenSprinkler, MQTT valves, HTTP boards |
+| Notifications to your phone | The app, the history and Quick Run |
+| The check for new releases, when it is on | Home Assistant on your network |
 
-LocalSky does not require a LocalSky cloud account or subscription. That does not remove a connected provider's own account or network requirements.
+A device or service can ask for an account of its own. See [sensors](sensors.md) and [controllers](controllers.md).
 
-## During an outage
+## When the internet is down
 
-Already recorded history and the local interface remain on the server. Available local sensors can continue reporting.
+- The app and the history keep working.
+- Your own station keeps reporting.
+- The last forecast counts for up to six hours. After that LocalSky skips the automatic watering until a source answers. The reason is on the Irrigation page.
+- <kbd>Quick Run</kbd> still works with a controller on your own network.
 
-Forecast caches preserve the original fetch time. A restart or failed refresh does not turn an old forecast into a new one. Automatic plans need sufficient evidence; missing or stale required weather or rain coverage can hold watering.
+## Set up LocalSky without internet services
 
-A local controller can still be reachable while automatic watering is held for missing forecast data. Check the reason under **Watering decisions** rather than assuming that reachable hardware means a valid plan.
+1. Install LocalSky on a computer that stays on. [Install with Docker](getting-started.md).
+2. Add a weather station and a controller that work on your own network.
+3. Set up your zones and [water the first one](first-zone.md).
+4. Decide which online services you want, if any.
 
-## Set up a local installation
+Automatic watering needs weather data and a forecast. When they are missing, LocalSky can hold the watering and says so. You can still water by hand with <kbd>Quick Run</kbd>.
 
-1. Run LocalSky on a host that stays on.
-2. Add reachable local weather sources and controllers.
-3. Configure zones and verify controller bindings.
-4. Decide which online services, if any, you want.
-5. Review source freshness and required planning evidence before enabling automatic watering.
-
-For a station on another VLAN, configure routing and broadcast handling as needed. LAN discovery is not a substitute for network reachability.
+> [!NOTE]
+> Is your station on another network than LocalSky? LocalSky must be able to reach it. Finding devices by itself usually stops at the edge of a network; enter the address by hand.
 
 ## Add Home Assistant later
 
-The [companion integration](hacs.md) adds LocalSky's state and controls to HA without moving the engine. HA passthrough lets LocalSky consume sensors that HA already owns.
-
-Keep one owner for each automatic watering schedule. Disable overlapping schedules in the controller or other software when LocalSky takes over.
-
-[Install](getting-started.md) · [Sources](sources.md) · [Decision rules](irrigation-engine.md)
+You can [connect Home Assistant](home-assistant.md) at any time. LocalSky keeps planning the watering. Switch off other automatic watering, so that the yard is not watered twice.

@@ -1,6 +1,6 @@
 # Your first API request
 
-You need a reachable LocalSky instance and, if authentication is enabled, an API token from **Settings → Account**.
+You need a reachable LocalSky instance and, if authentication is enabled, an API token from Settings, **Account**.
 
 ## 1. Identify the server
 
@@ -8,7 +8,7 @@ You need a reachable LocalSky instance and, if authentication is enabled, an API
 curl --fail-with-body http://YOUR_SERVER:8090/api/v1/info
 ```
 
-Confirm `service: "localsky"`, inspect `api_version`, and note `auth_required`. The `/info` endpoint is public. LocalSky 0.9.2 uses API 2.4.0 at the existing `/api/v1` paths.
+Confirm `service: "localsky"`, inspect `api_version`, and note `auth_required`. The `/info` endpoint is public. LocalSky {{LOCALSKY_VERSION}} uses API {{LOCALSKY_API_VERSION}} at the `/api/v1` paths.
 
 ## 2. Authenticate
 

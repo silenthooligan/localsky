@@ -1,0 +1,16 @@
+# The same kind of node without encryption, beside the other one.
+esphome:
+  name: plain
+
+host:
+  mac_address: "06:35:69:ab:f6:80"
+
+logger:
+
+api:
+  port: 6054
+
+switch:
+  - platform: template
+    name: "Front Lawn"
+    optimistic: true

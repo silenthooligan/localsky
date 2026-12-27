@@ -1,0 +1,38 @@
+[package]
+name = "localsky-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "What the page and the server of LocalSky both compute with: the engine, the settings, the forecast and history types."
+publish = false
+
+[lints]
+workspace = true
+
+# Nothing here may open a file or a socket, or bring a web framework, a
+# database or an async runtime: this crate compiles for the browser too.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+base64.workspace = true
+chrono-tz = { workspace = true, optional = true }
+ipnet = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+
+[dev-dependencies]
+toml.workspace = true
+# Random input for tests/engine_rules.rs. Not its default features: they start
+# each test in a process of its own.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[features]
+default = []
+# What the server needs besides: the check of the settings, which knows every
+# timezone and reads network ranges, and the schema of the settings.
+ssr = ["dep:chrono-tz", "dep:ipnet", "dep:schemars"]
+# The schemas of what the API answers, and the reader of the sources that the
+# guards use. Only a test asks for it.
+test-support = ["ssr"]

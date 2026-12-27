@@ -39,7 +39,7 @@ def validate(root=Path('.'), *, verify_only=False):
     ref = os.environ['GITHUB_REF']
     if not verify_only and not ref.startswith('refs/tags/'):
         raise ValueError('Release requires a version tag; dispatch with --ref vX.Y.Z')
-    package = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    package = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
     tag = 'v' + package if verify_only else ref.removeprefix('refs/tags/')
     version_key(tag)
     if tag != 'v' + package:

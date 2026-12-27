@@ -4,11 +4,14 @@
 // `runs` history table: `runs` records what HAPPENED (via the run-edge observer);
 // `active_runs` records what is currently COMMANDED ON and when it must be closed.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use rusqlite::{params, Connection};
 use thiserror::Error;
 use tokio::sync::Mutex;
+
+use super::pool::Durable;
 
 #[derive(Debug, Error)]
 pub enum ActiveRunsError {
@@ -27,14 +30,144 @@ pub struct ActiveRun {
     pub off_deadline_epoch: i64,
 }
 
+/// A controller that has not confirmed the stop startup asked of it. Any of
+/// its valves may be open, armed row or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedStop {
+    pub controller_id: String,
+    pub since_epoch: i64,
+    /// No attempt before this time: a cloud's own poll interval, or the end
+    /// of a run the controller has accepted since.
+    pub not_before_epoch: i64,
+    /// The reaper does not ask again before this time. A run may: it asks for
+    /// the stop first, however long the reaper still waits.
+    pub retry_epoch: i64,
+    /// The wait that ends at `retry_epoch`. 0 until a first retry failed.
+    pub pause_s: i64,
+    /// The zones that were known to be closed at some time since. Whoever
+    /// opened one of them later did not leave it open from before.
+    pub closed: BTreeSet<String>,
+}
+
 #[derive(Clone)]
 pub struct ActiveRunsStore {
     conn: Arc<Mutex<Connection>>,
+    /// In memory on purpose: every start asks every controller to stop again.
+    owed: Arc<std::sync::Mutex<Vec<OwedStop>>>,
+    /// The rows, by zone and deadline, whose shutoff has failed. In memory for
+    /// the same reason.
+    failed: Arc<std::sync::Mutex<HashSet<(String, i64)>>>,
 }
 
 impl ActiveRunsStore {
+    /// The deadline rows live in the database, so every store on it sees them.
+    /// The stops a controller owes and the shutoffs that failed do not: only
+    /// clones of one store share them. The store made in `src/boot/control.rs`
+    /// is the one that knows them. Clone that one wherever they matter; a store
+    /// made here starts with none and never hears of any.
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            owed: Arc::default(),
+            failed: Arc::default(),
+        }
+    }
+
+    /// The reaper asked for this row's shutoff and the controller did not
+    /// confirm it. Returns whether that is the first time.
+    pub fn shutoff_failed(&self, run: &ActiveRun) -> bool {
+        let row = (run.zone_slug.clone(), run.off_deadline_epoch);
+        self.failed.lock().unwrap().insert(row)
+    }
+
+    pub fn has_failed(&self, run: &ActiveRun) -> bool {
+        let row = (run.zone_slug.clone(), run.off_deadline_epoch);
+        self.failed.lock().unwrap().contains(&row)
+    }
+
+    /// Forget the failures of rows that are not due anymore, however those were
+    /// settled, so the zone's next run is reported again.
+    pub fn forget_settled(&self, due: &[ActiveRun]) {
+        let is_due = |row: &(String, i64)| {
+            due.iter()
+                .any(|run| run.zone_slug == row.0 && run.off_deadline_epoch == row.1)
+        };
+        self.failed.lock().unwrap().retain(is_due);
+    }
+
+    pub fn owe_stop(&self, controller_id: &str, now_epoch: i64) {
+        self.stop_confirmed(controller_id);
+        self.owed.lock().unwrap().push(OwedStop {
+            controller_id: controller_id.into(),
+            since_epoch: now_epoch,
+            not_before_epoch: now_epoch,
+            retry_epoch: now_epoch,
+            pause_s: 0,
+            closed: BTreeSet::new(),
+        });
+    }
+
+    pub fn owed_stops(&self) -> Vec<OwedStop> {
+        self.owed.lock().unwrap().clone()
+    }
+
+    /// Whether the controller owes a stop that may be asked for now.
+    pub fn owed_stop_due(&self, controller_id: &str, now_epoch: i64) -> bool {
+        self.owed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|o| o.controller_id == controller_id && o.not_before_epoch <= now_epoch)
+    }
+
+    /// The stop this controller owes, if it is time to ask for it unprompted.
+    pub fn owed_stop_to_retry(&self, controller_id: &str, now_epoch: i64) -> Option<OwedStop> {
+        self.owed_stops().into_iter().find(|o| {
+            o.controller_id == controller_id && o.not_before_epoch.max(o.retry_epoch) <= now_epoch
+        })
+    }
+
+    /// An attempt failed. `next` turns the pause so far into the next one.
+    /// Returns whether this was the first failure since the stop is owed.
+    pub fn back_off_owed_stop(
+        &self,
+        controller_id: &str,
+        now_epoch: i64,
+        next: impl Fn(i64) -> i64,
+    ) -> bool {
+        let mut owed = self.owed.lock().unwrap();
+        let Some(owed) = owed.iter_mut().find(|o| o.controller_id == controller_id) else {
+            return false;
+        };
+        let first = owed.pause_s == 0;
+        owed.pause_s = next(owed.pause_s);
+        owed.retry_epoch = now_epoch + owed.pause_s;
+        first
+    }
+
+    pub fn postpone_owed_stop(&self, controller_id: &str, until_epoch: i64) {
+        for owed in self.owed.lock().unwrap().iter_mut() {
+            if owed.controller_id == controller_id {
+                owed.not_before_epoch = owed.not_before_epoch.max(until_epoch);
+            }
+        }
+    }
+
+    /// Keep which zones are known to have been closed since the stop is owed.
+    pub fn note_closed(&self, controller_id: &str, closed: BTreeSet<String>) {
+        for owed in self.owed.lock().unwrap().iter_mut() {
+            if owed.controller_id == controller_id {
+                owed.closed = closed.clone();
+            }
+        }
+    }
+
+    /// The controller confirmed that every one of its valves is closed.
+    pub fn stop_confirmed(&self, controller_id: &str) {
+        self.owed
+            .lock()
+            .unwrap()
+            .retain(|o| o.controller_id != controller_id);
     }
 
     /// Arm (or re-arm) a zone's shutoff deadline on a successful run_zone.
@@ -59,6 +192,7 @@ impl ActiveRunsStore {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             conn.execute(
                 "INSERT INTO active_runs
                     (zone_slug, controller_id, started_epoch, off_deadline_epoch)
@@ -86,12 +220,62 @@ impl ActiveRunsStore {
         })
     }
 
+    /// The zone's armed row, if it has one.
+    pub async fn armed_for(&self, zone_slug: &str) -> Result<Option<ActiveRun>, ActiveRunsError> {
+        let rows = self.armed().await?;
+        Ok(rows.into_iter().find(|r| r.zone_slug == zone_slug))
+    }
+
+    /// Set a zone's row to exactly this one, or to none. Unlike `arm` it can
+    /// move a deadline earlier, so only the dispatcher calls it, for the row
+    /// it wrote itself a moment ago under the zone's lock.
+    pub async fn put(
+        &self,
+        zone_slug: &str,
+        row: Option<ActiveRun>,
+    ) -> Result<(), ActiveRunsError> {
+        let Some(row) = row else {
+            return self.disarm(zone_slug).await;
+        };
+        let c = self.conn.clone();
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+            let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
+            conn.execute(
+                "INSERT OR REPLACE INTO active_runs
+                    (zone_slug, controller_id, started_epoch, off_deadline_epoch)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    row.zone_slug,
+                    row.controller_id,
+                    row.started_epoch,
+                    row.off_deadline_epoch
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| {
+            ActiveRunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "active_runs.put",
+            )))
+        })?
+        .map_err(|e| {
+            ActiveRunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "active_runs.put",
+            )))
+        })
+    }
+
     /// Disarm a zone: explicit Stop, or a successful reap.
     pub async fn disarm(&self, zone_slug: &str) -> Result<(), ActiveRunsError> {
         let c = self.conn.clone();
         let zone = zone_slug.to_string();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             conn.execute(
                 "DELETE FROM active_runs WHERE zone_slug = ?1",
                 params![zone],
@@ -206,6 +390,7 @@ impl ActiveRunsStore {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
             let sql = format!("DELETE FROM active_runs WHERE controller_id IN ({placeholders})");
             let n = conn.execute(&sql, rusqlite::params_from_iter(ids.iter()))?;
@@ -233,6 +418,7 @@ impl ActiveRunsStore {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             let n = conn.execute("DELETE FROM active_runs", [])?;
             Ok(n)
         })

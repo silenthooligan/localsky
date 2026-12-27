@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::engine::calendar::Calendar;
 use crate::history::types::{DailyDecision, DailyZoneDecision};
+use crate::tasks::Heartbeat;
 
 const ZONES: [(&str, &str, u32); 4] = [
     ("back_yard", "Back yard", 3600),
@@ -18,11 +19,14 @@ const ZONES: [(&str, &str, u32); 4] = [
     ("back_yard_shrubs", "Back yard shrubs", 1320),
 ];
 
-pub(super) async fn maintain(conn: Arc<Mutex<Connection>>) {
-    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+pub(super) const EVERY: Duration = Duration::from_secs(3600);
+
+pub(super) async fn maintain(beat: Heartbeat, conn: Arc<Mutex<Connection>>) {
+    let mut tick = tokio::time::interval(EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        beat.mark();
         let now = chrono::Utc::now().timestamp();
         let connection = conn.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -156,6 +160,7 @@ fn seed(conn: &mut Connection, now: i64, calendar: Calendar) -> rusqlite::Result
             epoch,
             kind: "scheduled".into(),
             zones,
+            note: None,
         };
         let json = serde_json::to_string(&decision)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;

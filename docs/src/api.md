@@ -1,13 +1,18 @@
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.4** uses response contract **2.9.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.5** uses response contract **2.10.0**. The path prefix and contract version are independent.
 
-Start with the [API quick start](api-quickstart.md), or download the [OpenAPI read profile](openapi.json). The profile covers selected read operations; the reference below also documents control and administration.
+Start with the [API quick start](api-quickstart.md). Every route, with its parameters, fields and refusals, is under [All routes](api-routes.md). Those pages are built from the description the server gives of itself, so they say what this version answers.
+
+The server sends that description at `GET /api/v1/openapi.json`, in the OpenAPI 3.1 format. The same file is [here](openapi-full.json), and a smaller one for clients that only read is the [read profile](openapi.json).
 
 ## Find an endpoint
 
-| Area | Reference |
+These pages say what the routes are for and how to read their answers:
+
+| Area | Page |
 |---|---|
+| Every route and field | [All routes](api-routes.md) |
 | Current weather, forecast windows, extra models, archive | [Weather and forecasts](api-weather.md) |
 | Plans, zone state, runs, skips, and commands | [Irrigation and history](api-irrigation.md) |
 | Devices, entity inventory, sensor history, ingest | [Devices and data ingest](api-devices.md) |
@@ -18,7 +23,7 @@ Start with the [API quick start](api-quickstart.md), or download the [OpenAPI re
 
 ## Authentication
 
-Create a token under **Settings → Account** and send:
+Create a token under Settings, **Account** and send:
 
 ```http
 Authorization: Bearer lsk_YOUR_TOKEN
@@ -53,27 +58,10 @@ API major versions signal breaking response changes; minor versions add compatib
 
 ## Client tooling
 
-[Python client](examples/localsky_client.py) · [JavaScript client](examples/localsky-client.mjs) · [OpenAPI](openapi.json) · [AI integration guide](ai-integrations.md) · [llms.txt](llms.txt)
+[Python client](examples/localsky_client.py) · [JavaScript client](examples/localsky-client.mjs) · [OpenAPI](openapi-full.json) · [OpenAPI, reading only](openapi.json) · [AI integration guide](ai-integrations.md) · [llms.txt](llms.txt)
 
+## Notifications for one browser
 
-## PWA notification preferences
+The [push routes](api-routes-settings.md#get-pushstatus) are also at the legacy `/api/push` prefix. A browser subscribes once; subscribing again keeps its choices. To read or change them, or to send it a test, send the `endpoint` and `keys` it subscribed with. The API does not give a list of subscriptions or another browser's keys.
 
-Both `/api/v1/push` and the legacy `/api/push` prefix expose these routes:
-
-| Method | Route | Behavior |
-|---|---|---|
-| GET | `/status` | `ready`, `enabled` and effective `timezone`; no private keys |
-| GET | `/vapid-key` | Public application-server key, or 503 when unavailable |
-| POST | `/subscribe` | Idempotent registration; existing choices are preserved |
-| POST | `/unsubscribe` | Remove a subscription |
-| POST | `/preferences/read` | Read choices for the supplied subscription |
-| POST | `/preferences` | Validate and save choices for the supplied subscription |
-| POST | `/test` | Send one message to the supplied subscription ([details](api-admin.md#post-apiv1pushtest)) |
-
-Preference and test requests require `endpoint` plus `keys: {p256dh, auth}` matching the
-stored subscription. A save also includes `preferences: {enabled, events,
-quiet_hours: {enabled, start, end, allow_urgent}, daily_outlook: {enabled, time}}`.
-Times use `HH:MM` in the returned location timezone. Invalid times or an enabled
-outlook inside quiet hours return 422; unmatched credentials return 404. These
-POST routes retain the normal owner/LAN authorization and Origin checks. The
-API does not expose a subscription list or another device's keys.
+Times use `HH:MM` in the time zone that `/push/status` names. Invalid times, or a daily outlook inside the quiet hours, are refused with 422.

@@ -24,9 +24,14 @@ impl Version {
     }
 }
 
-/// `on_restored` runs when another version has become the configuration.
+/// `on_restored` runs when another version has become the configuration,
+/// `retry` reads the list again, and `seen` holds the revision it was read at.
 #[component]
-pub(super) fn ConfigHistory(on_restored: Callback<()>) -> impl IntoView {
+pub(super) fn ConfigHistory(
+    on_restored: Callback<()>,
+    retry: RwSignal<u32>,
+    seen: RwSignal<Option<String>>,
+) -> impl IntoView {
     // None until the list has been read.
     let versions = RwSignal::new(None::<Result<Vec<Version>, String>>);
     let chosen = RwSignal::new(None::<Version>);
@@ -38,11 +43,20 @@ pub(super) fn ConfigHistory(on_restored: Callback<()>) -> impl IntoView {
     let read = move || {
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            let list = fetch_versions().await;
+            let list = match fetch_versions().await {
+                Ok((list, revision)) => {
+                    seen.try_set(revision);
+                    Ok(list)
+                }
+                Err(why) => Err(why),
+            };
             versions.try_set(Some(list));
         });
     };
-    Effect::new(move |_| read());
+    Effect::new(move |_| {
+        retry.track();
+        read();
+    });
 
     let go_back = Callback::new(move |()| {
         let Some(version) = chosen.get_untracked() else {
@@ -54,21 +68,25 @@ pub(super) fn ConfigHistory(on_restored: Callback<()>) -> impl IntoView {
         #[cfg(feature = "hydrate")]
         {
             busy.set(true);
+            let seen = seen.get_untracked();
             leptos::task::spawn_local(async move {
-                match crate::components::config_client::go_back_to(version.ts).await {
+                match crate::components::config_client::go_back_to(version.ts, seen).await {
                     Ok(outcome) => {
                         toast
                             .success(outcome.confirmation(&format!("Back to {}.", version.when())));
                         on_restored.try_run(());
-                        read();
                     }
+                    Err(e) if e == crate::voice::CHANGED_ELSEWHERE => toast.error(
+                        "Nothing was changed here, because the settings were changed somewhere else. The list is up to date now, so you can choose again.",
+                    ),
                     Err(e) => toast.error(format!("Nothing was changed. {e}")),
                 }
+                read();
                 busy.try_set(false);
             });
         }
         #[cfg(not(feature = "hydrate"))]
-        let _ = (version.ts, on_restored);
+        let _ = (version.ts, on_restored, seen);
     });
 
     let rows = move || {
@@ -83,7 +101,7 @@ pub(super) fn ConfigHistory(on_restored: Callback<()>) -> impl IntoView {
         }
         .into_any(),
         Some(Ok(list)) if list.is_empty() => view! {
-            <p class="settings-note">"No earlier version yet. The next save keeps the one before it."</p>
+            <p class="empty-note">"No earlier version yet. The next save keeps the one before it."</p>
         }
         .into_any(),
         Some(Ok(list)) => view! {
@@ -153,8 +171,9 @@ fn versions_from(body: &serde_json::Value) -> Vec<Version> {
         .collect()
 }
 
+/// The list, and the revision of the settings it was read at.
 #[cfg(feature = "hydrate")]
-async fn fetch_versions() -> Result<Vec<Version>, String> {
+async fn fetch_versions() -> Result<(Vec<Version>, Option<String>), String> {
     let resp = gloo_net::http::Request::get("/api/v1/config/snapshots")
         .send()
         .await
@@ -166,8 +185,9 @@ async fn fetch_versions() -> Result<Vec<Version>, String> {
             &body,
         ));
     }
+    let revision = crate::components::config_client::revision_of(&resp);
     let body = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(versions_from(&body))
+    Ok((versions_from(&body), revision))
 }
 
 #[cfg(test)]

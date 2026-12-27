@@ -76,5 +76,16 @@ expression: health
       "field": "Air temperature",
       "source": "Open-Meteo"
     }
+  ],
+  "tasks": [
+    {
+      "name": "valve_reaper",
+      "label": "Valve safety check",
+      "status": "ok",
+      "running": true,
+      "heartbeat_age_s": 0,
+      "stale_after_s": 300,
+      "restarts": 0
+    }
   ]
 }

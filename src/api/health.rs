@@ -11,12 +11,12 @@ use axum::{extract::State, response::Json};
 use serde::Serialize;
 
 use crate::config::schema::SourceKind;
-use crate::config::FileConfigStore;
-use crate::forecast::ForecastStore;
+use crate::config_files::FileConfigStore;
+use crate::forecast_feed::ForecastStore;
+use crate::live_weather::TempestStore;
 use crate::persistence::SensorHistoryStore;
 use crate::ports::config_store::ConfigStore;
 use crate::refresher::IrrigationStore;
-use crate::tempest::state::TempestStore;
 
 /// Compatibility freshness window for adapters with no explicit reachability
 /// verdict. Once an adapter reports reachability, both edges are authoritative:
@@ -340,14 +340,20 @@ pub struct HealthState {
     /// The shutoff-deadline ledger, for the one state worth a red banner:
     /// a valve past its deadline that nothing has confirmed closed.
     pub active_runs: Option<crate::persistence::ActiveRunsStore>,
+    /// The background tasks of this start.
+    pub tasks: Option<crate::tasks::Tasks>,
 }
 
 /// A valve past its shutoff deadline with no confirmed close.
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct UnclosedValve {
+    /// The zone, or `all` for a controller that has not confirmed a stop.
     pub zone_slug: String,
     pub controller_id: String,
+    /// When the valve should have closed.
     pub deadline_epoch: i64,
+    /// How long it is past that time.
     pub overdue_s: i64,
 }
 
@@ -364,50 +370,80 @@ pub fn unclosed_valves(rows: &[crate::persistence::ActiveRun], now: i64) -> Vec<
         .collect()
 }
 
+/// The controllers that have not confirmed the stop startup asked for. Which
+/// of their valves is open nobody knows, so the zone reads `all`.
+pub fn unclosed_controllers(owed: &[crate::persistence::OwedStop], now: i64) -> Vec<UnclosedValve> {
+    owed.iter()
+        .map(|o| UnclosedValve {
+            zone_slug: "all".into(),
+            controller_id: o.controller_id.clone(),
+            deadline_epoch: o.since_epoch,
+            overdue_s: now - o.since_epoch,
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HealthResponse {
-    /// Extra model diagnostics are advisory; these feeds cannot gate irrigation.
+    /// The extra forecast models, which are for comparison and never decide
+    /// about watering.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub forecast_tracks: Vec<crate::forecast::tracks::TrackStatus>,
+    pub forecast_tracks: Vec<crate::forecast::window::TrackStatus>,
+    /// `ok`, `degraded` when something listed below needs attention, or
+    /// `wizard` before setup is finished.
     pub status: &'static str,
+    /// There is a configuration file.
     pub config_present: bool,
-    /// A real place is configured. False on a fresh install and on a
+    /// A place is configured, and not 0, 0. False on a fresh install and on a
     /// config still at (0, 0); no forecast source is polled until it is
     /// true, and the sources below say so in their `note`.
     pub location_configured: bool,
+    /// The version of LocalSky that runs.
     pub version: &'static str,
+    /// The version of the configuration's form; null while none could be read.
     pub schema_version: Option<u32>,
     /// Valves past their shutoff deadline that LocalSky could not confirm
-    /// closed. Empty is the normal state; anything here means water may
+    /// closed, and controllers (zone `all`) that have not confirmed the stop
+    /// at startup. Empty is the normal state; anything here means water may
     /// be leaving the property with nothing stopping it, and the reaper
     /// is retrying every tick.
     pub valves_unclosed: Vec<UnclosedValve>,
+    /// How long the server has run, in seconds.
     pub uptime_s: u64,
     pub subsystems: SubsystemReport,
+    /// Every configured source, also those that are off.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceFreshness>,
+    /// Every configured controller.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<ControllerSummary>,
-    /// Configured soil probes with no valid reading for 24h+ (see the
+    /// Soil probes without a valid reading for a day or more (see the
     /// refresher's probe-fault detection). Non-empty marks the overall
     /// status degraded so the UI health banner surfaces the dead
     /// hardware. Same anonymous-caller trimming as sources/controllers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub soil_probe_faults: Vec<crate::model::SoilProbeFault>,
-    /// The Home Assistant relationship, both directions. None for
+    /// What LocalSky reads from Home Assistant and gives to it. None for
     /// anonymous callers on auth-required instances (same trimming as
     /// sources/controllers).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ha: Option<HaIntegration>,
-    /// Per-field current-conditions provenance: which source currently drives
-    /// each headline reading (temp/wind from a station, pressure from a gateway,
+    /// Which source each of the main readings comes from now (temp/wind from a station, pressure from a gateway,
     /// etc.). Lets the operator see the per-field merge at work. Same
     /// anonymous-caller trimming as sources/controllers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<ConditionsProvenance>,
+    /// LocalSky's background tasks: when each last gave a sign of life and how
+    /// often it was started again. One that is stale or cannot stay up marks
+    /// the overall status degraded, a weather source only through `sources`.
+    /// Same anonymous-caller trimming as sources/controllers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::tasks::TaskHealth>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ConditionsProvenance {
     /// Display name of the reading (e.g. "Air temperature", "Pressure").
     pub field: &'static str,
@@ -416,65 +452,70 @@ pub struct ConditionsProvenance {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HaIntegration {
-    /// HA_URL env present (the inbound snapshot bridge is configured).
+    /// `HA_URL` is set.
     pub env_configured: bool,
-    /// Last poll of HA succeeded (from the irrigation snapshot).
+    /// The last request to Home Assistant succeeded.
     pub reachable: bool,
-    /// Where the irrigation snapshot comes from: "home_assistant" |
-    /// "standalone" (deployment.mode resolved against the env).
+    /// Where the state of the watering comes from: `standalone` is LocalSky
+    /// itself. That is `deployment.mode` resolved against the env.
     pub snapshot_source: &'static str,
-    /// ha_passthrough sources: (id, mapped-field count). A zero count
-    /// means the source feeds nothing.
+    /// The sources that read Home Assistant: the id and how many readings are
+    /// mapped. A zero count means the source feeds nothing.
     pub passthrough_sources: Vec<(String, usize)>,
-    /// What the Tempest LAN listener is doing, including whether its port
-    /// is held by another program on this host.
+    /// Whether LocalSky listens for a Tempest station on the home network.
     ///
     /// The port is the one piece of a LocalSky install that another
     /// program can take, and until this existed the only evidence was a
     /// log line. An operator running Home Assistant on the same machine
     /// saw an empty station and no reason for it.
     pub tempest_listener: crate::tempest::status::ListenerStatus,
-    /// Controllers actuated through HA service calls.
+    /// The ids of the controllers that Home Assistant switches.
     pub service_call_controllers: Vec<String>,
-    /// Outbound: MQTT discovery publishing enabled.
+    /// LocalSky announces its readings to Home Assistant over MQTT.
     pub mqtt_discovery: bool,
-    /// Outbound: epoch of the HA integration's last contact (manifest
-    /// fetch at load, or live-stream connect). 0 = never this boot.
+    /// When the Home Assistant integration last asked for something; 0 when
+    /// it has not since this start.
     pub hacs_last_seen_epoch: i64,
-    /// Outbound: the integration is holding a live SSE stream right now.
+    /// The integration listens to a live stream now.
     pub hacs_streaming: bool,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SubsystemReport {
+    /// `ok`, `missing` before setup, or `error` when it cannot be read.
     pub config_store: &'static str,
     pub persistence: &'static str,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SourceFreshness {
-    /// Latest poll failure this boot; cleared by a successful poll. Only on
+    /// Why the last request to this source failed; gone after one that works. Only on
     /// privileged health/diagnostics, like the rest of source topology.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<crate::sources::bus_recorder::SourceFailureRecord>,
     pub id: String,
     pub kind: &'static str,
     pub enabled: bool,
-    /// Diagnostics, KEPT from the old model: the Observation last-seen epoch and
-    /// how long ago that was. No longer drive the status bucketing (the honest
+    /// When it last gave a reading; null when it has not. Diagnostics, kept
+    /// from the old model with how long ago that was. No longer drive the status bucketing (the honest
     /// taxonomy does), but stay on the wire for operators and dashboards.
     pub last_seen_epoch: Option<i64>,
     pub stale_for_s: Option<i64>,
-    /// The honest source-status taxonomy (spec 1.6), one of `active` /
-    /// `watching` / `standby` / `falling_through` / `offline`. Computed from
+    /// `active` gives a reading in use now, `watching` is reachable and quiet,
+    /// `standby` waits behind a source with a higher priority,
+    /// `falling_through` lost its reading to another source because its own
+    /// was too old, `offline` cannot be reached. Computed from
     /// Reachability + `field_sources` ownership + per-field freshness, NOT from
     /// `now - last_seen`. Only `offline` degrades the instance; the rest are
     /// calm. Congruent with the `status` field on each
     /// /api/config/source_catalog cloud entry (same `compute_source_status`).
     pub status: &'static str,
-    /// Why a source is idle when that is LocalSky's doing rather than the
-    /// source's: today only `UNLOCATED_NOTE`. Absent otherwise.
+    /// Why LocalSky does not ask this source, when it does not. Today only
+    /// `UNLOCATED_NOTE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
 }
@@ -483,6 +524,7 @@ pub struct SourceFreshness {
 pub const UNLOCATED_NOTE: &str = "not polled: no location is configured yet";
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ControllerSummary {
     pub id: String,
     pub kind: &'static str,
@@ -490,12 +532,14 @@ pub struct ControllerSummary {
     pub enabled: bool,
 }
 
-/// `?strict=1`: answer 503 unless the status is `ok`, so a monitor that
+/// `strict=1`: answer 503 unless the status is `ok`, so a monitor that
 /// only looks at the status code (a Docker healthcheck, an uptime pinger)
 /// alerts on `degraded` and not just on dead. Without it the answer is
 /// always 200 and the body says what is wrong.
 #[derive(Debug, Default, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HealthQuery {
+    /// With 1, the status code is 503 unless `status` is `ok`.
     #[serde(default)]
     pub strict: Option<u8>,
 }
@@ -509,6 +553,19 @@ pub fn status_code(status: &str, strict: bool) -> axum::http::StatusCode {
     }
 }
 
+/// Whether this caller sees what the installation is made of: everybody where
+/// nobody has to sign in, else who has signed in, sends a token or comes from a
+/// trusted network. Health and `/metrics` answer the others without names.
+pub fn sees_detail(caller: &axum::http::Extensions) -> bool {
+    use crate::auth::middleware::{AuthRequired, RequestIdentity};
+    let required = caller.get::<AuthRequired>().map(|a| a.0).unwrap_or(false);
+    let identified = matches!(
+        caller.get::<RequestIdentity>(),
+        Some(RequestIdentity::User(_)) | Some(RequestIdentity::TrustedNetwork)
+    );
+    !required || identified
+}
+
 pub async fn health(
     State(state): State<HealthState>,
     axum::extract::Query(q): axum::extract::Query<HealthQuery>,
@@ -517,20 +574,7 @@ pub async fn health(
     // Anonymous callers on an auth-required instance get liveness only:
     // status/version/uptime, no per-source detail (Docker healthchecks
     // and uptime monitors keep working without leaking topology).
-    let full_detail = {
-        use crate::auth::middleware::{AuthRequired, RequestIdentity};
-        let required = req
-            .extensions()
-            .get::<AuthRequired>()
-            .map(|a| a.0)
-            .unwrap_or(false);
-        let identified = matches!(
-            req.extensions().get::<RequestIdentity>(),
-            Some(RequestIdentity::User(_)) | Some(RequestIdentity::TrustedNetwork)
-        );
-        !required || identified
-    };
-    let report = health_report(state, full_detail).await;
+    let report = health_report(state, sees_detail(req.extensions())).await;
     (
         status_code(report.status, q.strict == Some(1)),
         Json(report),
@@ -885,6 +929,9 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
         .map(|s| s.snapshot().soil_probe_faults.clone())
         .unwrap_or_default();
 
+    let mut tasks = state.tasks.as_ref().map(|t| t.report()).unwrap_or_default();
+    let task_trouble = tasks.iter().any(|t| t.is_trouble());
+
     let status = match (config_present, config_status) {
         // A config with no place in it forecasts nothing: degraded, with
         // location_configured=false and the per-source notes saying why.
@@ -906,7 +953,7 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
                     && s.status == SourceStatus::Offline.as_str()
                     && !not_polled_ids.contains(&s.id)
             });
-            if any_offline || !soil_probe_faults.is_empty() {
+            if any_offline || !soil_probe_faults.is_empty() || task_trouble {
                 "degraded"
             } else {
                 "ok"
@@ -936,15 +983,18 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
         controller_summaries.clear();
         soil_probe_faults.clear();
         conditions.clear();
+        tasks.clear();
         schema_version = None;
         ha = None;
     }
 
     let valves_unclosed = match state.active_runs.as_ref() {
-        Some(ar) => match ar.armed().await {
-            Ok(rows) => unclosed_valves(&rows, chrono::Utc::now().timestamp()),
-            Err(_) => Vec::new(),
-        },
+        Some(ar) => {
+            let now = chrono::Utc::now().timestamp();
+            let mut open = unclosed_valves(&ar.armed().await.unwrap_or_default(), now);
+            open.extend(unclosed_controllers(&ar.owed_stops(), now));
+            open
+        }
         None => Vec::new(),
     };
     HealthResponse {
@@ -973,6 +1023,7 @@ pub async fn health_report(state: HealthState, full_detail: bool) -> HealthRespo
         soil_probe_faults,
         ha,
         conditions,
+        tasks,
     }
 }
 
@@ -1475,6 +1526,11 @@ mod strict_tests {
             "schema_version = 2\n[deployment.location]\nlat = 0.0\nlon = 0.0\n",
         )
         .unwrap();
+        // A controller that never confirmed the stop at startup is unclosed.
+        let ledger = crate::persistence::ActiveRunsStore::new(Arc::new(tokio::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        )));
+        ledger.owe_stop("mq", chrono::Utc::now().timestamp());
         let state = HealthState {
             started: Started::now(),
             config_store: Some(Arc::new(FileConfigStore::new(&path))),
@@ -1484,9 +1540,16 @@ mod strict_tests {
             irrigation_store: None,
             source_last_seen: None,
             source_reachable: None,
-            active_runs: None,
+            active_runs: Some(ledger.clone()),
+            tasks: None,
         };
         let report = health_report(state.clone(), true).await;
+        assert_eq!(report.valves_unclosed.len(), 1);
+        assert_eq!(report.valves_unclosed[0].controller_id, "mq");
+        assert_eq!(report.valves_unclosed[0].zone_slug, "all");
+        ledger.stop_confirmed("mq");
+        let report = health_report(state.clone(), true).await;
+        assert!(report.valves_unclosed.is_empty());
         assert_eq!(report.status, "degraded");
         assert!(!report.location_configured);
         assert_eq!(

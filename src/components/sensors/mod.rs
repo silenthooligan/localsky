@@ -7,14 +7,16 @@
 use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
+use crate::components::config_rows::{use_came_back, Removed};
 use crate::components::sources_form::{
     friendly_source_name, kind_caps, kind_pretty, SourceEditorPanel,
 };
-use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint};
+use crate::components::ui::{Button, Disclosure, PageHead, SkeletonRows};
 use crate::components::units_fmt::{
     fmt_distance_mi, fmt_pressure, fmt_rain_amount, fmt_rain_rate, fmt_reading, fmt_temp_short,
     fmt_wind, temp_unit, temp_value, use_unit_prefs, UnitPrefs, UNKNOWN,
 };
+use crate::config::put_back::Removable;
 use crate::model::{IrrigationSnapshot, SoilForecast};
 use crate::tempest::state::Snapshot;
 
@@ -222,6 +224,8 @@ pub fn SensorsPage(
     let has_irrigation = use_context::<crate::app::HasIrrigation>();
     let sources = RwSignal::new(Vec::<SourceRow>::new());
     let conditions = RwSignal::new(Vec::<ConditionsRow>::new());
+    // The first answer is in, or did not come: an empty list is then the truth.
+    let listed = RwSignal::new(false);
     // The station row and card describe a Tempest only when there is one.
     // Every other install sees its merged current conditions here: live
     // sources plus the forecast filling what they do not report.
@@ -242,20 +246,41 @@ pub fn SensorsPage(
     // Full config (for the inline editor's read-modify-write + assignment
     // cross-reference). Fetched on mount alongside health.
     let config = RwSignal::new(serde_json::Value::Null);
+    // A removed probe that comes back changes it, on whichever page Undo was.
+    let came_back = use_came_back();
     // Everything HA exposes that LocalSky could use, grouped by role.
     let discovered = RwSignal::new(serde_json::Value::Null);
+    // Somebody else changed the source in the editor, and the person knows it:
+    // another Save goes through.
+    let over = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
     {
-        Effect::new(move |_| {
-            leptos::task::spawn_local(async move { load_health(sources, conditions).await });
-        });
-        Effect::new(move |_| {
+        let read_config = move || {
             leptos::task::spawn_local(async move {
                 if let Ok(v) = crate::components::config_client::get_config().await {
                     config.set(v);
                 }
             });
+        };
+        Effect::new(move |_| {
+            leptos::task::spawn_local(async move {
+                load_health(sources, conditions).await;
+                listed.try_set(true);
+            });
+        });
+        Effect::new(move |_| {
+            let _ = came_back.count();
+            read_config();
+        });
+        // The editor kept the copy it was filled from. Without it the page goes
+        // on from the settings as they are.
+        Effect::new(move |_| {
+            selected.track();
+            if over.get_untracked() {
+                over.set(false);
+                read_config();
+            }
         });
         Effect::new(move |_| {
             leptos::task::spawn_local(async move {
@@ -271,7 +296,7 @@ pub fn SensorsPage(
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = (sources, conditions, config, discovered);
+    let _ = (sources, conditions, config, discovered, over);
 
     // Zone (slug, display_name) list for the MQTT soil-subscription per-zone
     // binding dropdown in the source editor. Derived from the loaded config so
@@ -293,7 +318,8 @@ pub fn SensorsPage(
             .to_string();
         // The page's own copy changes once the server took it: a refused save
         // must not ride along with the next one.
-        let mut candidate = config.get_untracked();
+        let before = config.get_untracked();
+        let mut candidate = before.clone();
         {
             let cfg = &mut candidate;
             if !cfg.is_object() {
@@ -316,13 +342,19 @@ pub fn SensorsPage(
             }
         }
         #[cfg(feature = "hydrate")]
+        let mine_wins = over.get_untracked();
+        #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            match crate::components::config_client::put_config(&candidate)
-                .await
-                .map(|_| ())
-            {
-                Ok(()) => {
-                    config.try_set(candidate);
+            use crate::components::config_client::{or_save_again, save_change, save_over};
+            let answer = if mine_wins {
+                save_over(&before, &candidate, true).await
+            } else {
+                save_change(&before, &candidate).await
+            };
+            match answer {
+                Ok((stored, _)) => {
+                    over.try_set(false);
+                    config.try_set(stored);
                     toast.success(format!(
                         "{}: {}",
                         friendly_source_name(&id),
@@ -335,65 +367,51 @@ pub fn SensorsPage(
                     nav_to.try_run(Sel::Source(id));
                     load_health(sources, conditions).await;
                 }
-                Err(e) => toast.error(format!("Save failed: {e}")),
+                Err(e) => {
+                    if e == crate::voice::CHANGED_ELSEWHERE {
+                        over.try_set(true);
+                    }
+                    toast.error(format!("Save failed: {}", or_save_again(e)));
+                }
             }
         });
         #[cfg(not(feature = "hydrate"))]
-        let _ = candidate;
+        let _ = (before, candidate);
     });
 
-    // Remove a soil probe from its detail card: clears the zone binding (and
-    // that zone's offline warning with it) and, when the gateway login is set
-    // on the source, unregisters the sensor on the gateway too. Same endpoint
-    // + semantics as the Devices card and the soil-probe manager.
-    //
-    // Destructive, so it stages behind the shared ConfirmSheet (danger
-    // variant) instead of a native confirm(): the row asks, the sheet's
-    // on_confirm acts. The probe the sheet is about is parked here; None =
-    // nothing pending.
-    let pending_probe: RwSignal<Option<String>> = RwSignal::new(None);
-    let remove_open = RwSignal::new(false);
-    let remove_probe = Callback::new(move |probe_id: String| {
-        pending_probe.set(Some(probe_id));
-        remove_open.set(true);
-    });
-    let do_remove_probe = Callback::new(move |()| {
-        let Some(probe_id) = pending_probe.get_untracked() else {
-            return;
+    // Remove a soil probe, by its id and name, from its detail card. It leaves
+    // its zone (which also ends that zone's offline warning) and the lists, and
+    // the notice offers Undo.
+    let remove_probe = Callback::new(move |(id, name): (String, String)| {
+        let removed = Removed {
+            kind: Removable::Probe,
+            id,
+            name,
         };
-        pending_probe.set(None);
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            match crate::components::settings::sensors::remove_soil_probe(probe_id, true).await {
-                Ok(r) => {
-                    toast.success(format!(
-                        "Probe removed ({} zone binding{} cleared). {}",
-                        r.zones_unbound,
-                        if r.zones_unbound == 1 { "" } else { "s" },
-                        r.detail
-                    ));
-                    // The removed probe's zone card no longer has a probe
-                    // to inspect; land back on the overview and refresh
-                    // the page's config so bindings re-derive.
+            match removed.remove_probe(toast, came_back).await {
+                Ok(()) => {
+                    // The zone has no probe to inspect any more: back to the
+                    // overview, with the page's config as it is now.
                     if let Ok(v) = crate::components::config_client::get_config().await {
                         config.set(v);
                     }
-                    // try_run: the gateway unregister can take ~16s against
-                    // an unreachable gateway; if the user left the page in
-                    // the meantime, run() would panic on the disposed
-                    // callback and abort the wasm app.
+                    // try_run: the page can be gone by now, and run() on a
+                    // disposed callback aborts the wasm app.
                     nav_to.try_run(Sel::Tempest);
                 }
-                Err(e) => toast.error(format!("Remove failed: {e}")),
+                Err(e) => toast.error(e),
             }
         });
         #[cfg(not(feature = "hydrate"))]
-        let _ = probe_id;
+        let _ = (removed, came_back);
     });
 
     // Toggle a source's enabled flag (read-modify-write).
     let toggle_enabled = Callback::new(move |(id, want): (String, bool)| {
-        let mut candidate = config.get_untracked();
+        let before = config.get_untracked();
+        let mut candidate = before.clone();
         {
             let cfg = &mut candidate;
             if let Some(arr) = cfg.get_mut("sources").and_then(|v| v.as_array_mut()) {
@@ -409,12 +427,9 @@ pub fn SensorsPage(
         }
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            match crate::components::config_client::put_config(&candidate)
-                .await
-                .map(|_| ())
-            {
-                Ok(()) => {
-                    config.try_set(candidate);
+            match crate::components::config_client::save_change(&before, &candidate).await {
+                Ok((stored, _)) => {
+                    config.try_set(stored);
                     toast.success(if want { "Enabled." } else { "Disabled." });
                     load_health(sources, conditions).await;
                 }
@@ -422,18 +437,16 @@ pub fn SensorsPage(
             }
         });
         #[cfg(not(feature = "hydrate"))]
-        let _ = candidate;
+        let _ = (before, candidate);
     });
 
     view! {
         <div class="sensors-page">
-            <header class="page-head">
-                <div class="sensors-page__heading">
-                    <p class="page-eyebrow">"Integrate"</p>
-                    <h1 class="page-title">"Sensors"<HelpHint topic="sensors"/></h1>
-                </div>
-                <p class="sensors-page__sub">"What LocalSky reads for your home right now, and where it comes from."</p>
-            </header>
+            <PageHead
+                title="Sensors"
+                help="sensors"
+                intro="What LocalSky reads for your home right now, and where it comes from."
+            />
 
             <div class="sensors-shell">
                 <aside class="sensors-list" aria-label="Sensors">
@@ -485,7 +498,9 @@ pub fn SensorsPage(
                     // Local sensors (the data that matters), then cloud.
                     {move || {
                         let rows = sources.get();
-                        if rows.is_empty() { return ().into_any(); }
+                        if rows.is_empty() {
+                            return (!listed.get()).then(|| view! { <SkeletonRows count=4/> }).into_any();
+                        }
                         let (local, cloud): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| is_local(&r.kind));
                         // ha_passthrough with an empty field_map feeds no
                         // sensor data; it lives on the Home Assistant panel
@@ -596,7 +611,7 @@ pub fn SensorsPage(
                                         });
                                     view! { <SoilDetail z probe_id on_remove=remove_probe/> }.into_any()
                                 }
-                                None => view! { <div class="sensors-empty">"Probe not reporting."</div> }.into_any(),
+                                None => view! { <p class="empty-note">"Probe not reporting."</p> }.into_any(),
                             }
                         }
                         Sel::Source(id) => {
@@ -629,7 +644,7 @@ pub fn SensorsPage(
                                         .unwrap_or_default();
                                     view! { <SourceDetail r nav_to toggle_enabled assigned prefs/> }.into_any()
                                 }
-                                None => view! { <div class="sensors-empty">"Source not found."</div> }.into_any(),
+                                None => view! { <p class="empty-note">"Source not found."</p> }.into_any(),
                             }
                         }
                         Sel::AddSource => view! {
@@ -692,7 +707,7 @@ pub fn SensorsPage(
                             return view! { <p class="sensors-section__hint">"Looking for connected devices…"</p> }.into_any();
                         };
                         if obj.is_empty() {
-                            return view! { <p class="sensors-section__hint">"Nothing from Home Assistant. If you use it, connect it under "<a href="/settings?section=home-assistant">"Settings, Home Assistant"</a>"."</p> }.into_any();
+                            return view! { <p class="empty-note">"Nothing from Home Assistant. If you use it, connect it under "<a href="/settings?section=home-assistant">"Settings, Home Assistant"</a>"."</p> }.into_any();
                         }
                         obj.iter().map(|(role, items)| {
                             let count = items.as_array().map(|a| a.len()).unwrap_or(0);
@@ -720,18 +735,6 @@ pub fn SensorsPage(
                 <p><strong>"From Home Assistant:"</strong>" anything HA already sees, Ecowitt soil probes, a Tempest, any weather or moisture entity, is imported automatically and appears here and on the "<a href="/settings?section=devices">"Devices"</a>" page. Pair a new probe in its own app first (for Ecowitt that's the Ecowitt / WS View app); once HA sees it, it shows up with no per-probe setup. Assign soil probes to zones in the "<a href="/settings?section=zones">"zone editor"</a>"."</p>
                 <p><strong>"From LocalSky directly:"</strong>" add a source LocalSky reads itself, with \"Add a data source\" above. A receiver shows its readings here the moment they arrive. Discovered hardware is listed on the "<a href="/settings?section=devices">"Devices"</a>" page."</p>
             </Disclosure>
-
-            // Always mounted, outside the detail match: the soil card's
-            // Remove opens it, it hides itself, and the removal runs from
-            // its on_confirm.
-            <ConfirmSheet
-                visible=remove_open
-                title="Remove this soil probe?"
-                body=Signal::derive(|| crate::voice::REMOVE_PROBE_BODY.to_string())
-                confirm_label=Signal::derive(|| "Remove probe".to_string())
-                danger=true
-                on_confirm=do_remove_probe
-            />
         </div>
     }
 }
@@ -870,14 +873,14 @@ fn TempestDetail(
         let (fresh_tone, fresh_word) = conditions_chip(&d);
         // What only a station measures is listed for a home that has one.
         let station = d.has_station();
-        // Entity identity (teal sensor stripe + badge) on a read-only data
+        // Entity identity (teal sensor icons) on a read-only data
         // card: .is-static, nothing here is clickable.
         view! {
             <div class="sensor-detail-card entity-stripe entity-stripe--sensor is-static">
                 <div class="sensor-detail-card__head">
                     <div class="sensor-detail-card__title-group">
                         <h2>{if tempest { "Tempest weather station" } else { "Current conditions" }}</h2>
-                        <span class="entity-badge entity-badge--sensor">"Sensor"</span>
+                        <span class="plain-kind">"Sensor"</span>
                     </div>
                     <span class=format!("status-chip {fresh_tone}")>{fresh_word}</span>
                 </div>
@@ -950,11 +953,12 @@ fn SoilDetail(
     /// `ha:` entity), from the live config. None when the binding cannot be
     /// resolved; the Remove action only renders when it can.
     probe_id: Option<String>,
-    /// Page-level remove handler (confirm + API + toast + nav) so this detail
-    /// card stays a dumb view.
-    on_remove: Callback<String>,
+    /// The page's Remove, by the probe's id and name, so that this card stays a
+    /// plain view.
+    on_remove: Callback<(String, String)>,
 ) -> impl IntoView {
     let name = z.zone_name.clone();
+    let this = probe_id.map(|id| (id, format!("{name} soil probe")));
     // The band comes from the wire type's own classifier, which uses the
     // engine's gate comparisons. This card used to repeat them inline.
     use crate::model::SoilBand;
@@ -977,7 +981,7 @@ fn SoilDetail(
             <div class="sensor-detail-card__head">
                 <div class="sensor-detail-card__title-group">
                     <h2>{name}" soil probe"</h2>
-                    <span class="entity-badge entity-badge--sensor">"Sensor"</span>
+                    <span class="plain-kind">"Sensor"</span>
                 </div>
                 <span class="soil-card__pill">{status}</span>
             </div>
@@ -996,21 +1000,14 @@ fn SoilDetail(
                     <crate::components::ui::line_chart::SoilProjectionChart points=proj/>
                 </section>
             })}
-            // Manage the probe where it is inspected: removing clears the
-            // zone binding (and the offline warning with it) and, when the
-            // gateway login is set on the source, unregisters the sensor on
-            // the gateway too. Rebinding lives in the soil-probe manager.
-            {probe_id.map(|pid| {
-                let remove_pid = pid;
+            // Manage the probe where it is inspected. Rebinding lives in the
+            // soil-probe manager.
+            {this.map(|this| {
                 view! {
                     <div class="sensor-detail-card__actions">
-                        <button
-                            type="button"
-                            class="soil-card__remove"
-                            on:click=move |_| { on_remove.run(remove_pid.clone()); }
-                        >
+                        <Button variant="ghost" size="sm" on_click=Callback::new(move |_| on_remove.run(this.clone()))>
                             "Remove probe"
-                        </button>
+                        </Button>
                         <a href="/settings?section=sensors" class="sensor-detail-card__manage">
                             "Rebind or manage all probes \u{2192}"
                         </a>
@@ -1211,7 +1208,7 @@ fn SourceDetail(
             <div class="sensor-detail-card__head">
                 <div class="sensor-detail-card__title-group">
                     <h2>{friendly_source_name(&r.id)}</h2>
-                    <span class="entity-badge entity-badge--sensor">"Sensor"</span>
+                    <span class="plain-kind">"Sensor"</span>
                 </div>
                 <span class=format!("status-chip {head_tone}")>{head_word}</span>
             </div>
@@ -1228,7 +1225,7 @@ fn SourceDetail(
                 <FieldGroup title="Zone assignment">
                     {if assigned.is_empty() {
                         view! {
-                            <p class="sensors-section__hint" class:u-m0=true>
+                            <p class="empty-note">
                                 "Not assigned to any zone. Open a zone's settings and pick "
                                 "this source as its soil sensor to drive per-zone skip rules."
                             </p>
@@ -1316,7 +1313,7 @@ fn SourceDetail(
                         }.into_any()
                     };
                 }
-                view! { <crate::components::ui::SkeletonRows count=3/> }.into_any()
+                view! { <SkeletonRows count=3/> }.into_any()
             }}
         </div>
     }

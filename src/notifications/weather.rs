@@ -1,9 +1,9 @@
 //! Measured condition changes, with persistent edges and cooldowns. Forecast
 //! fills and stale values cannot produce alerts or re-arm a condition.
 use crate::{
+    live_weather::TempestStore,
     notification_preferences::EventKind,
     push::{PushDispatcher, PushEvent},
-    tempest::state::TempestStore,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;

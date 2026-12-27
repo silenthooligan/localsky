@@ -3,17 +3,16 @@
 // The store fulfills three workflows:
 //   1. Scheduler/controller dispatch: insert_intended -> mark_running ->
 //      mark_completed (or mark_aborted) as the controller reports state.
-//   2. Backfill: insert_completed for past runs discovered via
-//      controller.run_history() on boot.
+//   2. Read-back: insert_read_back for runs a controller made while LocalSky
+//      was not watching it (run_history::read_back).
 //   3. Read/render: window(from, to) for the Gantt; in_flight() for the
 //      scheduler's restart-recovery pass.
 
-use std::sync::Arc;
-
-use rusqlite::{params, Connection};
+use super::pool::Durable;
+use super::Database;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::Mutex;
 
 #[derive(Debug, Error)]
 pub enum RunsError {
@@ -50,12 +49,42 @@ pub struct RunRow {
     pub volume_gal: Option<f64>,
 }
 
+/// A stored run as the history wire shape.
+///
+/// The shape is decided in `crate::history::types`, which the pages read
+/// too; it is what /history has always answered with. The mapping sits with
+/// the row, so there is no second query that happens to select the same
+/// columns.
+impl From<RunRow> for crate::history::types::RunRecord {
+    fn from(r: RunRow) -> Self {
+        Self {
+            session_id: r.session_id,
+            zone: r.zone_slug,
+            start_epoch: r.start_epoch,
+            // A row still running or merely intended has no duration yet;
+            // the window has always shown those as zero-length until they
+            // complete.
+            duration_s: r.duration_s.unwrap_or(0) as i64,
+            skip_reason: r.skip_reason,
+            source: r.source,
+            status: r.status,
+            // The historical placeholder is not an attribution.
+            controller_id: Some(r.controller_id).filter(|c| c != "unknown"),
+            applied_mm: r.applied_mm,
+            volume_gal: r.volume_gal,
+            note: r.note,
+            cycle_index: r.cycle_index,
+            cycle_count: r.cycle_count,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NewRun {
     pub session_id: Option<String>,
     pub zone_slug: String,
     pub start_epoch: i64,
-    pub source: String, // "scheduler" | "manual" | "ha_external" | "controller_external"
+    pub source: String, // "scheduler" | "manual" | "ha_external" | "controller_history"
     pub controller_id: String,
     pub planned_duration_s: u32, // becomes duration_s on completion
     pub skip_reason: Option<String>,
@@ -67,7 +96,7 @@ pub struct NewRun {
 
 #[derive(Clone)]
 pub struct RunsStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: Database,
 }
 
 impl RunsStore {
@@ -75,18 +104,23 @@ impl RunsStore {
         super::daily_irrigation::DailyIrrigationStore::new(self.conn.clone())
     }
 
-    pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+    pub fn new(conn: impl Into<Database>) -> Self {
+        Self { conn: conn.into() }
     }
 
     pub fn commands(&self) -> super::watering_commands::WateringCommands {
-        super::watering_commands::WateringCommands::new(self.conn.clone())
+        super::watering_commands::WateringCommands::new(self.conn.writer())
+    }
+
+    /// The saved plans of the automatic mornings, beside the runs they became.
+    pub fn morning_plans(&self) -> super::morning_plan::MorningPlanStore {
+        super::morning_plan::MorningPlanStore::new(self.conn.clone())
     }
 
     /// Decision evidence shares the run history database, so dispatch and replay
     /// always address the same durable local instance.
     pub fn soil_decisions(&self) -> super::soil_decisions::SoilDecisionsStore {
-        super::soil_decisions::SoilDecisionsStore::new(self.conn.clone())
+        super::soil_decisions::SoilDecisionsStore::new(self.conn.writer())
     }
 
     /// Mark a run as intended (queued by the scheduler but not yet
@@ -438,6 +472,7 @@ impl RunsStore {
         let zone = zone_slug.to_string();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             conn.execute(
                 "UPDATE watering_commands SET end_epoch=?2
                 WHERE state='confirmed' AND zone_slug=?1 AND start_epoch<=?2 AND end_epoch>?2",
@@ -483,6 +518,7 @@ impl RunsStore {
         let ctrl = controller_id.to_string();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             conn.execute(
                 "UPDATE watering_commands SET end_epoch=?2
                 WHERE state='confirmed' AND controller_id=?1 AND start_epoch<=?2 AND end_epoch>?2",
@@ -519,6 +555,7 @@ impl RunsStore {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             conn.execute(
                 "UPDATE watering_commands SET end_epoch=?1
                 WHERE state='confirmed' AND start_epoch<=?1 AND end_epoch>?1",
@@ -641,8 +678,194 @@ impl RunsStore {
         })
     }
 
-    pub async fn window(&self, from_epoch: i64, to_epoch: i64) -> Result<Vec<RunRow>, RunsError> {
+    /// Until when LocalSky has watched this controller. None for one it has
+    /// never seen.
+    pub async fn watched_until(&self, controller_id: &str) -> Result<Option<i64>, RunsError> {
         let c = self.conn.clone();
+        let id = controller_id.to_string();
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<Option<i64>> {
+            let conn = c.blocking_lock();
+            conn.query_row(
+                "SELECT seen_epoch FROM controller_watch WHERE controller_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.watched_until",
+            )))
+        })?
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.watched_until",
+            )))
+        })
+    }
+
+    pub async fn set_watched_until(
+        &self,
+        controller_id: &str,
+        seen_epoch: i64,
+    ) -> Result<(), RunsError> {
+        let c = self.conn.clone();
+        let id = controller_id.to_string();
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+            let conn = c.blocking_lock();
+            conn.execute(
+                "INSERT INTO controller_watch(controller_id, seen_epoch) VALUES (?1, ?2)
+                 ON CONFLICT(controller_id) DO UPDATE SET seen_epoch = excluded.seen_epoch",
+                params![id, seen_epoch],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.set_watched_until",
+            )))
+        })?
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.set_watched_until",
+            )))
+        })
+    }
+
+    /// Count one question to a controller about its own history. None: it is
+    /// counted and may be asked. With `most` questions in the 24 hours before
+    /// `now` it is not counted, and the answer is the moment from which the
+    /// next one may be. `from` is the watched moment to keep for a controller
+    /// that has none here yet.
+    pub async fn count_question(
+        &self,
+        controller_id: &str,
+        from: i64,
+        now: i64,
+        most: usize,
+    ) -> Result<Option<i64>, RunsError> {
+        const DAY_S: i64 = 86_400;
+        let c = self.conn.clone();
+        let id = controller_id.to_string();
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<Option<i64>> {
+            let mut conn = c.blocking_lock();
+            let tx = conn.transaction()?;
+            let asked: Option<String> = tx
+                .query_row(
+                    "SELECT asked_epochs FROM controller_watch WHERE controller_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let failed = |e: serde_json::Error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            };
+            let mut asked: Vec<i64> = match asked {
+                Some(list) => serde_json::from_str(&list).map_err(failed)?,
+                None => Vec::new(),
+            };
+            // Both ways: a moment noted by a clock that ran far ahead must not
+            // count until that day comes.
+            asked.retain(|at| (now - at).abs() < DAY_S);
+            if asked.len() >= most {
+                return Ok(asked.iter().min().map(|at| at + DAY_S));
+            }
+            asked.push(now);
+            tx.execute(
+                "INSERT INTO controller_watch(controller_id, seen_epoch, asked_epochs)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(controller_id) DO UPDATE SET asked_epochs = excluded.asked_epochs",
+                params![id, from, serde_json::to_string(&asked).map_err(failed)?],
+            )?;
+            tx.commit()?;
+            Ok(None)
+        })
+        .await
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.count_question",
+            )))
+        })?
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.count_question",
+            )))
+        })
+    }
+
+    /// Add finished runs read from a controller's own history, all or none.
+    /// `planned_duration_s` is the length each one had. A run that overlaps a
+    /// recorded one of the same zone is that run and stays out; a skip and a
+    /// simulated run moved no water, so they stand in nobody's way. Existing
+    /// rows are never touched. Returns how many were added.
+    pub async fn insert_read_back(
+        &self,
+        runs: Vec<(NewRun, Option<f64>)>,
+        note: String,
+    ) -> Result<usize, RunsError> {
+        let c = self.conn.clone();
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
+            let mut conn = c.blocking_lock();
+            let tx = conn.transaction()?;
+            let mut added = 0;
+            for (n, applied_mm) in runs {
+                // A run seen in one poll only has no length: it is one second
+                // long here, or it would overlap nothing.
+                added += tx.execute(
+                    "INSERT OR IGNORE INTO runs
+                        (zone_slug, start_epoch, end_epoch, duration_s, source,
+                         controller_id, status, applied_mm, note)
+                     SELECT ?1, ?2, ?2 + ?3, ?3, ?4, ?5, 'completed', ?6, ?7
+                     WHERE NOT EXISTS (
+                        SELECT 1 FROM runs
+                        WHERE replace(zone_slug, '-', '_') = replace(?1, '-', '_')
+                          AND status <> 'skipped' AND source NOT LIKE 'dry_run%'
+                          AND start_epoch > ?2 - 86400 AND start_epoch < ?2 + ?3
+                          AND MAX(COALESCE(end_epoch, start_epoch + COALESCE(duration_s, 0)),
+                                  start_epoch + 1) > ?2)",
+                    params![
+                        n.zone_slug,
+                        n.start_epoch,
+                        n.planned_duration_s,
+                        n.source,
+                        n.controller_id,
+                        applied_mm,
+                        note,
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(added)
+        })
+        .await
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.insert_read_back",
+            )))
+        })?
+        .map_err(|e| {
+            RunsError::Sqlite(Box::new(crate::diagnostics::from_error(
+                &e,
+                "runs.insert_read_back",
+            )))
+        })
+    }
+
+    pub async fn window(&self, from_epoch: i64, to_epoch: i64) -> Result<Vec<RunRow>, RunsError> {
+        let c = self.conn.reader();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<RunRow>> {
             let conn = c.blocking_lock();
             let mut stmt = conn.prepare(
@@ -691,6 +914,9 @@ fn row_to_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
 mod tests {
     use super::*;
     use crate::persistence::runner;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     async fn fresh_store() -> RunsStore {
         let mut c = Connection::open_in_memory().unwrap();
@@ -918,6 +1144,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_back_run_is_added_only_where_none_is_recorded() {
+        let s = fresh_store().await;
+        let row = |zone: &str, start, source: &str| NewRun {
+            source: source.into(),
+            ..new_run(zone, start)
+        };
+        // Recorded: a run, a run seen in one poll, a skip and a simulated run.
+        for (run, end) in [
+            (row("front_bed", 1_010, "ha_refresher"), 1_590),
+            (row("front_bed", 5_100, "ha_refresher"), 5_100),
+            (row("front_bed", 7_000, "dry_run"), 7_600),
+        ] {
+            let seconds = (end - run.start_epoch) as u32;
+            s.insert_completed(run, end, seconds, None).await.unwrap();
+        }
+        s.insert_skipped(row("front_bed", 9_100, "restart"), "Restarted".into())
+            .await
+            .unwrap();
+        let before = s.window(0, 20_000).await.unwrap().len();
+
+        // Each is 600 seconds long.
+        let read = [1_000, 1_600, 5_000, 7_000, 9_000]
+            .map(|start| (row("front-bed", start, "controller_history"), Some(4.0)));
+        let added = s
+            .insert_read_back(read.to_vec(), "recorded by Rachio".into())
+            .await
+            .unwrap();
+        let rows = s.window(0, 20_000).await.unwrap();
+        let new: Vec<i64> = rows
+            .iter()
+            .filter(|r| r.source == "controller_history")
+            .map(|r| r.start_epoch)
+            .collect();
+        // 1,600 begins where the first ended: another run.
+        assert_eq!(new, [1_600, 7_000, 9_000]);
+        assert_eq!(added, 3);
+        assert_eq!(rows.len(), before + 3, "nothing recorded was replaced");
+        let run = rows.iter().find(|r| r.start_epoch == 1_600).unwrap();
+        assert_eq!((run.end_epoch, run.duration_s), (Some(2_200), Some(600)));
+        assert_eq!(run.note.as_deref(), Some("recorded by Rachio"));
+        assert_eq!(run.applied_mm, Some(4.0));
+
+        // The same answer again adds nothing.
+        let again = s.insert_read_back(read.to_vec(), String::new()).await;
+        assert_eq!(again.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_watch_moment_is_kept_per_controller() {
+        let s = fresh_store().await;
+        assert_eq!(s.watched_until("a").await.unwrap(), None);
+        s.set_watched_until("a", 100).await.unwrap();
+        s.set_watched_until("b", 200).await.unwrap();
+        s.set_watched_until("a", 300).await.unwrap();
+        assert_eq!(s.watched_until("a").await.unwrap(), Some(300));
+        assert_eq!(s.watched_until("b").await.unwrap(), Some(200));
+    }
+
+    #[tokio::test]
+    async fn questions_are_counted_per_controller_over_the_last_24_hours() {
+        const DAY: i64 = 86_400;
+        let s = fresh_store().await;
+        let ask = |id: &'static str, now| {
+            let s = s.clone();
+            async move { s.count_question(id, 500, now, 3).await.unwrap() }
+        };
+        s.set_watched_until("a", 900).await.unwrap();
+        for at in [1_000, 2_000, 50_000] {
+            assert_eq!(ask("a", at).await, None);
+        }
+        assert_eq!(ask("a", 50_001).await, Some(1_000 + DAY));
+        // The moment is written every minute and leaves the count alone.
+        s.set_watched_until("a", 50_010).await.unwrap();
+        assert_eq!(ask("a", 999 + DAY).await, Some(1_000 + DAY));
+        // Not a new day with a new three: one place per question that is 24
+        // hours old.
+        assert_eq!(ask("a", 1_000 + DAY).await, None);
+        assert_eq!(ask("a", 1_001 + DAY).await, Some(2_000 + DAY));
+        assert_eq!(s.watched_until("a").await.unwrap(), Some(50_010));
+
+        // Another controller has its own, also one with no moment yet. What a
+        // clock noted that ran 30 days ahead does not count for 30 days.
+        for _ in 0..3 {
+            assert_eq!(ask("b", 30 * DAY).await, None);
+        }
+        assert_eq!(s.watched_until("b").await.unwrap(), Some(500));
+        assert_eq!(ask("b", 1_000).await, None);
     }
 
     #[tokio::test]

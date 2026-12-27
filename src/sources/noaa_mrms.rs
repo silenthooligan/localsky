@@ -1149,6 +1149,70 @@ mod tests {
         );
     }
 
+    /// A NOAA picture packed as it is while rain across the country is light: one
+    /// byte for each point, because no value needs two. What does not fit stays
+    /// at the top, (255 - 30) / 10 = 22.5.
+    #[cfg(feature = "ssr")]
+    fn in_one_byte(grib: &[u8]) -> Vec<u8> {
+        let mut out = grib[..16].to_vec();
+        let mut at = 16;
+        while &grib[at..at + 4] != b"7777" {
+            let len = u32::from_be_bytes(grib[at..at + 4].try_into().unwrap()) as usize;
+            let mut section = grib[at..at + len].to_vec();
+            match section[4] {
+                5 => section[19] = 8,
+                7 => {
+                    let picture = narrowed(&section[5..]);
+                    section.truncate(5);
+                    section.extend(picture);
+                    let len = section.len() as u32;
+                    section[..4].copy_from_slice(&len.to_be_bytes());
+                }
+                _ => {}
+            }
+            out.extend(section);
+            at += len;
+        }
+        out.extend(b"7777");
+        let len = out.len() as u64;
+        out[8..16].copy_from_slice(&len.to_be_bytes());
+        out
+    }
+
+    #[cfg(feature = "ssr")]
+    fn narrowed(picture: &[u8]) -> Vec<u8> {
+        let mut reader = png::Decoder::new(picture).read_info().unwrap();
+        let mut wide = vec![0; reader.output_buffer_size()];
+        let size = reader.next_frame(&mut wide).unwrap();
+        let narrow: Vec<u8> = wide
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|point| u16::from_be_bytes(*point).min(255) as u8)
+            .collect();
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, size.width, size.height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&narrow).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    /// Radar rain stopped for hours on such days: the decoder before 1.11 read
+    /// two bytes for every point and ran over the end of the picture.
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_picture_with_one_byte_for_each_point_is_read() {
+        let grib = in_one_byte(&gunzip(FIXTURE_GZ).expect("fixture gunzips"));
+        let cell = decode_point_value(&grib, WET_LAT, WET_LON).expect("the picture is read");
+        let value = cell.value.expect("the wet cell has rain");
+        assert!((value - 22.5).abs() < 0.05, "got {value} mm");
+        assert_eq!(cell.valid_epoch, FIXTURE_VALID_EPOCH);
+    }
+
     #[cfg(feature = "ssr")]
     #[test]
     fn real_grib_fields_from_grib_emits_inches_for_wet_cell() {

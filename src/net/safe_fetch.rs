@@ -121,6 +121,11 @@ fn is_v6_link_local(v6: &std::net::Ipv6Addr) -> bool {
     (v6.segments()[0] & 0xffc0) == 0xfe80
 }
 
+/// How long a device gets to accept the connection. Apart from the request's
+/// own timeout, so a device that drops packets is known to have been sent
+/// nothing, and an answer that is slow to come is not cut short.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Build a reqwest Client locked to a single safe, already-resolved IP for
 /// the URL's host. Returns the client plus the parsed Url to send. The
 /// host is resolved here and the connection pinned to that IP, so reqwest
@@ -148,6 +153,7 @@ pub async fn build_safe_client(
     let chosen = resolve_safe(&host, port).await?;
     let client = super::builder()
         .timeout(timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         // Pin DNS for this host:port to the vetted IP so reqwest connects
         // to exactly what we checked, never a re-resolved (rebinding) one.
@@ -228,6 +234,18 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    /// A device that drops packets gives up on connecting, well before the
+    /// request's own timeout, and says so.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_drops_packets_fails_as_a_connection() {
+        // TEST-NET-1, where nothing answers.
+        let (client, url) = build_safe_client("http://192.0.2.1/", Duration::from_secs(15))
+            .await
+            .unwrap();
+        let error = client.get(url).send().await.unwrap_err();
+        assert!(error.is_connect(), "{error:?}");
     }
 
     #[test]

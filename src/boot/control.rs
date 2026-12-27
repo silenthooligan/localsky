@@ -9,9 +9,14 @@
 
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
+
 use crate::controllers::registry::ControllerRegistry;
+use crate::engine::scripting::CompiledScripts;
 use crate::persistence::{ActiveRunsStore, IrrigationControlStore, RunsStore};
 use crate::refresher::{resolve_snapshot_source, SnapshotSource};
+use crate::runtime::{ControllerParts, ControllerRunner, LiveZones};
+use crate::tasks::Tasks;
 use crate::tuning::TuningHandles;
 
 use super::config::BootConfig;
@@ -27,6 +32,11 @@ pub struct Control {
     /// Hot-swappable; the same instance the schedulers dispatch through.
     /// Empty in demo mode and when the persistence DB failed to open.
     pub registry: ControllerRegistry,
+    /// Puts saved controllers and zones to use. None where nothing waters, or
+    /// when this start found no settings.
+    pub controllers: Option<ControllerRunner>,
+    /// The owner's skip rules, as the refresher reads them each tick.
+    pub scripts: Arc<ArcSwap<CompiledScripts>>,
     pub runs: Option<RunsStore>,
     /// The commanded-valve deadline ledger, shared by dispatch (arms on
     /// Run) and the reaper (enforces past-deadline shutoff).
@@ -45,7 +55,7 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
             .map(|c| c.deployment.mode)
             .unwrap_or_default(),
     );
-    let tuning = storage.history_conn.clone().map(|hc| {
+    let tuning = storage.history.clone().map(|hc| {
         Arc::new(TuningHandles {
             history_conn: hc,
             cfg_store: config.store.clone(),
@@ -55,9 +65,11 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
         })
     });
     let registry = ControllerRegistry::new();
+    let scripts = Arc::new(ArcSwap::from_pointee(CompiledScripts::default()));
 
     if storage.demo_mode {
         crate::demo_data::spawn(
+            &stores.tasks,
             stores.tempest.clone(),
             stores.irrigation.clone(),
             stores.forecast.clone(),
@@ -67,6 +79,8 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
         return Control {
             snapshot_source,
             registry,
+            controllers: None,
+            scripts,
             runs: None,
             active_runs: None,
             tuning,
@@ -82,10 +96,19 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
         .as_ref()
         .map(|hc| ActiveRunsStore::new(hc.clone()));
 
-    reconcile_controllers(
+    // Active zone list for the refresher: config zones when the file
+    // exists (the wizard is the source of truth); empty on a fresh install.
+    // A save swaps it together with the controllers that water them.
+    let zones = LiveZones::default();
+    if let Some(cfg) = config.cfg.as_ref() {
+        zones.store(Arc::new(crate::runtime::live_zones(cfg)));
+    }
+    let controllers = reconcile_controllers(
+        &stores.tasks,
         storage,
         config,
         &registry,
+        &zones,
         runs.as_ref(),
         active_runs.as_ref(),
     )
@@ -97,6 +120,7 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
     // reconcile plus the watchdog restart cover the process-death case.
     if let Some(ar) = active_runs.as_ref() {
         crate::controllers::reaper::spawn_run_reaper(
+            &stores.tasks,
             ar.clone(),
             registry.clone(),
             runs.clone(),
@@ -104,16 +128,6 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
         );
     }
 
-    // Active zone list for the refresher: config zones when the file
-    // exists (the wizard is the source of truth); empty on a fresh install.
-    let zones = match config.cfg.as_ref() {
-        Some(cfg) => crate::zones::from_pairs(
-            cfg.zones
-                .iter()
-                .map(|(slug, z)| (slug.as_str(), z.display_name.as_str())),
-        ),
-        None => Vec::new(),
-    };
     // Vacation pause, Rain delay and the sticky overrides, persisted in
     // SQLite and read each tick by BOTH unattended dispatch paths (the
     // refresher below and the manual scheduler); None without a persistence
@@ -129,13 +143,13 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
         .clone()
         .map(crate::persistence::IrrigationControlStore::new);
     // User Rhai skip rules. Augment-only: a post-pass on a "run" verdict
-    // that never clears a safety gate. Compiled once per boot.
-    let scripts = config
-        .cfg
-        .as_ref()
-        .map(|c| crate::engine::scripting::CompiledScripts::compile(&c.scripting.skip_rules))
-        .unwrap_or_default();
+    // that never clears a safety gate. Compiled here and with each save.
+    let rules = config.cfg.as_ref().map(|c| &c.scripting.skip_rules[..]);
+    scripts.store(Arc::new(CompiledScripts::compile(
+        rules.unwrap_or_default(),
+    )));
     crate::refresher::spawn_refresher(
+        &stores.tasks,
         stores.irrigation.clone(),
         stores.forecast.clone(),
         stores.tempest.clone(),
@@ -145,7 +159,7 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
         // (including the per-zone runtime and agronomy maps) is live on
         // the next tick.
         config.policy.clone(),
-        scripts,
+        scripts.clone(),
         snapshot_source,
         registry.clone(),
         // Cloned, not moved: the manual scheduler holds the same surface, so
@@ -157,7 +171,7 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
     // task that produces all live data and the verdict), force-exit so
     // restart:unless-stopped brings the process back and boot reconciliation
     // runs, instead of freezing on a stale snapshot until a human notices.
-    crate::refresher::spawn_refresher_watchdog();
+    crate::refresher::spawn_refresher_watchdog(&stores.tasks, stores.push.clone());
 
     spawn_mqtt_publisher(config, stores);
     spawn_schedulers(
@@ -174,6 +188,8 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
     Control {
         snapshot_source,
         registry,
+        controllers,
+        scripts,
         runs,
         active_runs,
         tuning,
@@ -184,17 +200,27 @@ pub async fn start(storage: &Storage, config: &BootConfig, stores: &Stores) -> C
 /// a scheduler or the API can dispatch, so a valve left open by a crash
 /// or redeploy mid-run (the MQTT path's shutoff is an in-process timer
 /// that dies with the process) is closed on the next start instead of
-/// staying open until a human notices. Best-effort, never fatal.
+/// staying open until a human notices. Best-effort, never fatal, and
+/// bounded: what did not confirm by then stays owed to the reaper.
 async fn reconcile_controllers(
+    tasks: &Tasks,
     storage: &Storage,
     config: &BootConfig,
     registry: &ControllerRegistry,
+    zones: &LiveZones,
     runs: Option<&RunsStore>,
     active_runs: Option<&ActiveRunsStore>,
-) {
-    match (config.cfg.as_ref(), runs) {
-        (Some(cfg), Some(rs)) => {
-            registry.set(crate::runtime::build_controllers(cfg, Some(rs.clone())));
+) -> Option<ControllerRunner> {
+    match (config.cfg.as_ref(), runs.zip(active_runs)) {
+        (Some(cfg), Some((rs, ledger))) => {
+            let parts = ControllerParts {
+                tasks: tasks.clone(),
+                registry: registry.clone(),
+                zones: zones.clone(),
+                runs: rs.clone(),
+                active_runs: ledger.clone(),
+            };
+            let runner = ControllerRunner::start(parts, cfg);
             let failed = crate::controllers::reaper::boot_reconcile_audited(
                 registry,
                 active_runs,
@@ -208,6 +234,8 @@ async fn reconcile_controllers(
                     "boot reconcile: some controllers did not confirm stop_all (unreachable at boot)"
                 );
             }
+            runner.follow_saves();
+            return Some(runner);
         }
         (Some(cfg), None) if !cfg.controllers.is_empty() => {
             // The persistence DB failed to open, so the registry stays
@@ -215,30 +243,34 @@ async fn reconcile_controllers(
             // run history and a deadline backstop. But a valve left open
             // by a crash must still be closed: the disk fault that crashed
             // the process and the DB-open failure are one correlated
-            // event. A throwaway stop-only registry closes every zone and
-            // is discarded. Loud by design.
+            // event. A throwaway stop-only registry closes every zone, asks
+            // again where that was not confirmed, and is discarded. Loud by
+            // design.
             let reconcile_registry = ControllerRegistry::new();
-            reconcile_registry.set(crate::runtime::build_controllers(cfg, None));
+            reconcile_registry.set(crate::runtime::build_controllers(cfg, None, tasks));
             let failed =
                 crate::controllers::reaper::boot_reconcile(&reconcile_registry, None).await;
+            crate::controllers::reaper::spawn_boot_stop_retry(tasks, &reconcile_registry, &failed);
             tracing::error!(
                 history_db = %storage.history_path,
                 reconcile_failed = ?failed,
                 "controllers are configured but the persistence DB failed to open; the controller \
                  registry is EMPTY and NO watering (scheduled or manual) will dispatch. Any valve \
-                 left open by a crash was reconciled closed best-effort at boot. Fix the /data \
-                 mount (HISTORY_DB_PATH) and restart."
+                 left open by a crash was reconciled closed best-effort at boot. The database \
+                 error logged above says why. Check the data folder and its path \
+                 (HISTORY_DB_PATH), or do what that error says, then restart."
             );
         }
         _ => {}
     }
+    None
 }
 
 /// Outbound Home Assistant MQTT discovery: with a broker configured, HA
 /// users get auto-created sensor.localsky_* entities without LocalSky
 /// reading HA. Gated on a [notifications.mqtt] block, the global
 /// features.enable_mqtt_publish toggle and the broker's own
-/// publish_enabled, so a no-MQTT deploy is untouched. Self-supervising.
+/// publish_enabled, so a no-MQTT deploy is untouched.
 fn spawn_mqtt_publisher(config: &BootConfig, stores: &Stores) {
     let Some(cfg) = config.cfg.as_ref() else {
         return;
@@ -263,6 +295,7 @@ fn spawn_mqtt_publisher(config: &BootConfig, stores: &Stores) {
             dir.join(crate::integrations::home_assistant::mqtt_publish::NODE_STATE_FILE)
         });
     crate::integrations::home_assistant::mqtt_publish::spawn(
+        &stores.tasks,
         mqtt_cfg.clone(),
         cfg.deployment.display_name.clone(),
         stores.irrigation.subscribe(),
@@ -299,6 +332,7 @@ fn spawn_schedulers(
         return;
     };
     crate::scheduler::manual::spawn(
+        &stores.tasks,
         config.manual_schedules.clone(),
         // The SWAPPABLE handle: a hot-reloaded restriction, cap or skip
         // reaches SCHEDULED valves on the next tick. A boot-frozen value
@@ -324,11 +358,15 @@ fn spawn_schedulers(
     );
     // Spawn even when uncapped so the first saved cap applies without a restart.
     if let Some(hc) = storage.history_conn.clone() {
-        let retention = config.retention.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(86_400));
+        let day = std::time::Duration::from_secs(86_400);
+        let own = (hc, config.retention.clone());
+        let tasks = &stores.tasks;
+        tasks.supervise("retention", day * 2, own, move |beat, own| async move {
+            let (hc, retention) = own;
+            let mut tick = tokio::time::interval(day);
             loop {
                 tick.tick().await;
+                beat.mark();
                 let days = retention.load().runs_retention_days;
                 if days == 0 {
                     continue;
@@ -353,6 +391,7 @@ fn spawn_schedulers(
     // persisted so redeploys never double-notify.
     if let (Some(hc), Some(tuning)) = (storage.history_conn.clone(), tuning) {
         crate::scheduler::tuning_report::spawn(
+            &stores.tasks,
             crate::persistence::TuningReportStateStore::new(hc),
             stores.push.clone(),
             tuning.clone(),
@@ -360,6 +399,7 @@ fn spawn_schedulers(
     }
     let dry_run = std::env::var("LOCALSKY_SMART_DRY_RUN").ok().as_deref() == Some("1");
     crate::scheduler::smart_morning::spawn(
+        &stores.tasks,
         stores.irrigation.clone(),
         config.policy.clone(),
         registry.clone(),

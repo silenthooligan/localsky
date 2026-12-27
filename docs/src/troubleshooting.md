@@ -1,19 +1,6 @@
 # Troubleshooting
 
-Start with the failing component and its error detail. A running server can still have an unavailable source, an unbound zone, or a controller that did not complete a command.
-
-## Capture useful evidence
-
-Open **Settings > About** for the version and inspect the relevant device status. For Docker:
-
-```bash
-docker logs --since 15m localsky
-curl -i http://localhost:8090/api/v1/info
-```
-
-Use `GET /api/v1/health` for health detail; anonymous responses are reduced. `?strict=1` returns 503 when overall status is not healthy. Supply a bearer token for privileged diagnostics.
-
-For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID.
+Find the notice or the problem you see below. If the lawn was not watered, start with [Watering did not run](did-not-run.md).
 
 ## A notice at the top of the page
 
@@ -28,6 +15,19 @@ These notices are on every page while the trouble lasts, with the time since whe
 
 When only the forecast is missing and a station still reports, the header of the 7-day forecast says since when, and the current readings go on.
 
+## Capture useful evidence
+
+Open <kbd>About</kbd> in the menu for the version, and Settings, **Devices** for the state of the device. For Docker:
+
+```bash
+docker logs --since 15m localsky
+curl -i http://localhost:8090/api/v1/info
+```
+
+Use `GET /api/v1/health` for health detail; anonymous responses are reduced. `?strict=1` returns 503 when overall status is not healthy. Supply a bearer token for privileged diagnostics.
+
+For a report, include the action, timestamp and timezone, LocalSky version, installation type, stable error code, and request ID.
+
 ## Report a problem
 
 **Feedback**, the last row of every page, opens a GitHub issue with your words and the version, build, page, window size and browser already filled in. Nothing is sent until you submit the issue on GitHub. Two more things are there if you want them:
@@ -41,7 +41,7 @@ Both need the same access as changing settings. With sign-in off, anyone on your
 
 ## Home Assistant returns HTTP 500
 
-A 500 from HA's `/api/states` is an upstream failure, not proof that a mapped entity is missing. LocalSky 0.9.2 can fall back to reading individually mapped entities within the same request deadline.
+A 500 from HA's `/api/states` is an upstream failure, not proof that a mapped entity is missing. LocalSky then reads the mapped entities one by one within the same request deadline.
 
 If the mapped reading now works, the fallback recovered that input. It does not identify or repair the cause of HA's bulk-endpoint failure. Check HA's logs at the same timestamp for the exception and integration involved. Include LocalSky's operation, upstream status, error code, and request ID when reporting continued failures.
 
@@ -53,9 +53,9 @@ LocalSky publishes `online` to `<discovery prefix>/<node>/availability` when it 
 
 The usual cause is a broker access list. Mosquitto acknowledges a publish its access list denies, so the connection looks healthy from LocalSky's side, and the broker log shows `Denied PUBLISH from localsky-pub-<name>`. Give the user in the Home Assistant MQTT settings permission to publish and subscribe under the discovery prefix, for example `topic readwrite homeassistant/#`. A user that can only read probe topics is not enough. Also confirm the host and port are the broker Home Assistant uses.
 
-From 1.1.1, LocalSky subscribes to its own availability topic and logs a warning when its `online` does not come back within 15 seconds. An `offline` that arrives while LocalSky is connected is answered with `online`, at most once a minute.
+LocalSky subscribes to its own availability topic and logs a warning when its `online` does not come back within 15 seconds. An `offline` that arrives while LocalSky is connected is answered with `online`, at most once a minute.
 
-Changing the deployment's Identity name, or the discovery prefix, moves LocalSky to a new MQTT node. The old node's retained topics stay on the broker, and Home Assistant keeps a LocalSky device from them with every entity unavailable. From 1.1.2, LocalSky records the node it publishes under and removes the previous node's retained topics after a change. On earlier versions, delete the topics under `<prefix>/+/<old node>/` and `<prefix>/<old node>/availability` yourself.
+Changing the deployment's Identity name, or the discovery prefix, moves LocalSky to a new MQTT node. The old node's retained topics stay on the broker, and Home Assistant keeps a LocalSky device from them with every entity unavailable. LocalSky removes the previous node's retained topics after a change. If old ones are left from a version before 1.1.2, delete the topics under `<prefix>/+/<old node>/` and `<prefix>/<old node>/availability` yourself.
 
 ## OpenWeather returns 401
 
@@ -65,7 +65,7 @@ LocalSky calls OpenWeather One Call API (endpoint 3.0). It needs OpenWeather's s
 
 The local Tempest path listens for UDP broadcasts on port 50222. Confirm the source is enabled, the hub is on a reachable broadcast network, and Docker uses host networking where necessary.
 
-If HA already owns the local listener on the same host, use [HA passthrough](hacs.md#use-home-assistant-weather-sensors) or move ownership deliberately. Disabling or removing LocalSky's native source releases its listener within about 15 seconds.
+If HA already owns the local listener on the same host, use [HA passthrough](home-assistant.md#use-home-assistant-weather-sensors) or move ownership deliberately. Disabling or removing LocalSky's native source releases its listener within about 15 seconds.
 
 A cloud Tempest connection is a separate path with its own credentials and internet requirement.
 
@@ -75,20 +75,16 @@ Local discovery needs broadcast reachability to the gateway. Enter the gateway I
 
 ## Rain today went down within the same day
 
-The log says `rain today went DOWN within the same day; keeping the higher total`, and the source's row under **Settings → Devices** shows the time it happened. A daily total should only rise until midnight, so LocalSky keeps the higher figure. There are two usual causes:
+The log says `rain today went DOWN within the same day; keeping the higher total`, and the source's row under Settings, **Devices** shows the time it happened. A daily total should only rise until midnight, so LocalSky keeps the higher figure. There are two usual causes:
 
 - The gauge resets its daily total at a set time, such as 09:00. [Set that time](sources.md#a-gauge-that-resets-at-a-set-time) on the source.
 - The mapped value is rain per minute or rain in the last hour, not a daily total. Map a daily total instead.
 
-The log line `rain today went DOWN away from the reset time set for this source` means a reset time is set and the total fell at another time. Check the time in the gauge's own settings, and the time zone under **Settings → Location**.
+The log line `rain today went DOWN away from the reset time set for this source` means a reset time is set and the total fell at another time. Check the time in the gauge's own settings, and the time zone under Settings, **Location**.
 
 ## Watering did not run
 
-Open **History > Daily log** for the recorded decision, then **Watering decisions** for current evidence. A missing historical record is not a recorded skip.
-
-Check the zone's binding, pause and override state, permitted watering days, forecast coverage, soil evidence, and controller health. A configured probe that is missing or untrusted can hold its zone. Missing required forecast evidence can hold automatic watering.
-
-A request being accepted does not establish that a physical valve opened. Verify device feedback and the run outcome. See [controllers](controllers.md) and [skip reasons](skip-breakdown.md).
+See [Watering did not run](did-not-run.md). It goes through the reasons one by one.
 
 ## Water ran despite rain later
 

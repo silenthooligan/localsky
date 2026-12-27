@@ -1,6 +1,6 @@
-import { test, expect, Page, ConsoleMessage } from "@playwright/test";
-import visualDemo from "./fixtures/visual-demo.json";
-import { liveFrom, startEmpty } from "./fixtures/live";
+import { test, expect, Page } from "@playwright/test";
+import { fixedScreen, openFixed, SCREENS, stay, watchErrors } from "./fixtures/fixed";
+import { animationsOver, taken } from "./fixtures/settled";
 
 // The five pages a real user lives in. If any of these renders blank, throws a
 // hydration/panic error in the console, or 404s, that is a regression the
@@ -13,37 +13,11 @@ const PAGES = [
   { name: "settings", path: "/settings" },
 ] as const;
 
-// Console noise that is not a real defect. Keep this list SHORT and specific;
-// the whole point is to notice new console errors, so resist broadening it.
-const IGNORED_CONSOLE = [
-  /favicon\.ico/i,
-  /manifest\.json.*(404|Failed to load)/i,
-  // Service worker registration can warn on http/localhost; not a page defect.
-  /ServiceWorker|service worker/i,
-];
-
-function isRealConsoleError(msg: ConsoleMessage): boolean {
-  if (msg.type() !== "error") return false;
-  const text = msg.text();
-  return !IGNORED_CONSOLE.some((re) => re.test(text));
-}
-
-// Collect console.error + uncaught page errors (WASM panics surface here as
-// "unreachable executed" / a PanicError) for the duration of one navigation.
-function watchErrors(page: Page): { errors: string[] } {
-  const errors: string[] = [];
-  page.on("console", (msg) => {
-    if (isRealConsoleError(msg)) errors.push(`console.error: ${msg.text()}`);
-  });
-  page.on("pageerror", (err) => {
-    errors.push(`pageerror: ${err.message}`);
-  });
-  return { errors };
-}
-
 for (const p of PAGES) {
   test(`${p.name} (${p.path}) renders without errors`, async ({ page }) => {
     const { errors } = watchErrors(page);
+    // Every page asks which installation it is on, as soon as the program runs.
+    const info = page.waitForResponse(/\/api\/(v1\/)?info$/);
 
     const resp = await page.goto(p.path, { waitUntil: "domcontentloaded" });
 
@@ -73,8 +47,9 @@ for (const p of PAGES) {
       `primary navigation missing on ${p.path} (routed to NotFound?)`,
     ).toBeVisible();
 
-    // Give hydration a beat to attach and surface any deferred panic.
-    await page.waitForTimeout(500);
+    // The program runs and has its first answer, so a panic has shown by now.
+    await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+    await taken(page, info);
 
     expect(
       errors,
@@ -84,84 +59,26 @@ for (const p of PAGES) {
 
 }
 
+// How many pixels of a picture may differ. Measured on 26 December 2026: three runs of
+// one commit took each of the 30 pictures, and no two of a picture differ by a single
+// pixel as this comparison counts them. So 50 is the margin alone, about one letter of
+// small text, for every picture. It only goes down.
+const MAY_DIFFER = 50;
+
 // The live render tests above exercise the candidate's actual API. Visual
 // comparisons use a separate, fixed demo scenario: the demo feeder's clock,
 // weather cycle, asynchronously seeded history, and host fonts otherwise move
 // thousands of pixels between identical builds. Review expected/actual/diff
 // images before deliberately replacing a baseline; a failure is not permission
 // to accept it. The Rust demo regression checks the producer's Today/slot parity.
-for (const screen of [
-  { name: "desktop", width: 1280, height: 720 },
-  { name: "phone", width: 390, height: 844 },
-]) {
+
+for (const screen of SCREENS) {
 test.describe("fixed demo visuals " + screen.name, () => {
-  test.use({
-    serviceWorkers: "block",
-    viewport: { width: screen.width, height: screen.height },
-    timezoneId: "America/New_York",
-    locale: "en-US",
-  });
+  test.use(fixedScreen(screen));
 
   for (const p of PAGES) {
     test(`${p.name} (${p.path}) matches its visual baseline`, async ({ page }) => {
-      const { errors } = watchErrors(page);
-      const unexpected: string[] = [];
-      const served = new Set<string>();
-      const responses: Record<string, unknown> = visualDemo.responses;
-      await startEmpty(page);
-      // Freeze external map artwork for visual comparisons. The radar suite
-      // separately checks real tile configuration and layer interactions.
-      await page.route("**/*", async route => {
-        const request = route.request();
-        if (request.resourceType() === "image"
-            && new URL(request.url()).origin !== new URL(page.url()).origin) {
-          return route.fulfill({ contentType: "image/png",
-            body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=", "base64") });
-        }
-        return route.fallback();
-      });
-      await page.clock.setFixedTime(new Date(visualDemo.now));
-      await page.route("**/api/**", async (route) => {
-        const request = route.request();
-        const url = new URL(request.url());
-        const key = url.pathname.replace("/api/v1/", "/api/") + url.search;
-        if (key === "/api/live/stream") {
-          served.add(key);
-          return route.fulfill(liveFrom(responses));
-        }
-        const response = responses[key === "/api/irrigation/history?days=2" ? "/api/irrigation/history?days=30" : key];
-        // Every API request is isolated, including writes. Unknown reads fail
-        // visibly instead of borrowing changing data from the target instance.
-        if (request.method() !== "GET" || response === undefined) {
-          unexpected.push(`${request.method()} ${key}`);
-          return route.fulfill({ status: 501, json: { error: "Missing visual fixture" } });
-        }
-        served.add(key);
-        return route.fulfill({ json: response });
-      });
-
-      const response = await page.goto(p.path, { waitUntil: "domcontentloaded" });
-      expect(response?.ok(), `SSR document for ${p.path}`).toBe(true);
-      await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
-      await expect(page.locator("html")).toHaveAttribute("data-demo", "true");
-      await expect.poll(() => [
-        "/api/live/stream", "/api/info", "/api/health", "/api/irrigation/tuning",
-      ].every((key) => served.has(key))).toBe(true);
-      if (p.path === "/irrigation" || p.path === "/zones") {
-        await expect.poll(() => served.has("/api/irrigation/quick-run")).toBe(true);
-      }
-
-      // CI installs DejaVu. Explicit families avoid selecting an optional Inter,
-      // Segoe UI, or system monospace font on another acceptance host.
-      await page.addStyleTag({ content: `:root {
-        --font-sans: "DM Sans", sans-serif;
-        --font-display: "DM Sans", sans-serif;
-        --font-mono: "DejaVu Sans Mono", monospace;
-      }` });
-      await page.evaluate(() => document.fonts.ready);
-      // Allow the compositor to repaint fixed translucent navigation after the
-      // explicit font swap. Geometry can settle before its cached layer does.
-      await page.waitForTimeout(500);
+      const { errors, unexpected } = await openFixed(page, p.path);
 
       if (p.name === "irrigation") {
         const hero = page.locator(".next-run-hero");
@@ -192,10 +109,10 @@ test.describe("fixed demo visuals " + screen.name, () => {
         const outside = [...document.querySelectorAll(".mobile-tab-bar > *")]
           .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.left < 0 || r.right > innerWidth + 1); })
           .map(e => e.textContent);
-        const clippedStats = [...document.querySelectorAll(".zones-kpis .stat-tile")]
+        const clippedStats = [...document.querySelectorAll(".zones-kpis > div")]
           .filter(tile => {
             const bounds = tile.getBoundingClientRect();
-            return [...tile.querySelectorAll(".stat-tile__label,.stat-tile__value,.stat-tile__unit")]
+            return [...tile.querySelectorAll("dt,dd")]
               .some(e => { const range = document.createRange(); range.selectNodeContents(e);
                 return [...range.getClientRects()].some(r => r.left < bounds.left || r.right > bounds.right); });
           }).map(e => e.textContent);
@@ -210,7 +127,7 @@ test.describe("fixed demo visuals " + screen.name, () => {
       expect(errors, `console/page errors on ${p.path}`).toEqual([]);
       await page.screenshot({ path: test.info().outputPath(`${screen.name}-${p.name}-review.png`), animations: "disabled" });
       await expect(page).toHaveScreenshot((screen.name === "phone" ? "phone-" : "") + `${p.name}.png`, {
-        maxDiffPixelRatio: 0.03,
+        maxDiffPixels: MAY_DIFFER,
         animations: "disabled",
       });
       expect(unexpected, "unhandled visual fixture requests").toEqual([]);
@@ -218,4 +135,98 @@ test.describe("fixed demo visuals " + screen.name, () => {
     });
   }
 });
+}
+
+// Every shared part in its states (/parts, src/components/parts.rs), so a part
+// that drifts is seen before the pages that use it are.
+const OVER_THE_PAGE = [
+  { name: "side-panel", press: ["Open a side panel"], shows: (page: Page) => page.getByRole("dialog", { name: "A side panel" }) },
+  { name: "side-panel-question", press: ["Open a side panel", "Remove"], shows: (page: Page) => page.getByRole("dialog", { name: "Remove it?" }) },
+  { name: "question", press: ["Ask before deleting"], shows: (page: Page) => page.getByRole("dialog", { name: "Delete the zone?" }) },
+  { name: "notices", press: ["Not saved", "Show the notices"], shows: (page: Page) => page.getByText("It did not work, and this says why.") },
+  { name: "save-bar", press: ["Not saved"], shows: (page: Page) => page.getByRole("button", { name: "Save changes", exact: true }) },
+] as const;
+/** Presses each in turn: a button, or a state of the save bar. */
+const pressEach = async (page: Page, names: readonly string[]) => {
+  for (const name of names) {
+    await page.getByRole("button", { name, exact: true }).or(page.getByRole("radio", { name, exact: true })).click();
+  }
+};
+for (const screen of SCREENS) {
+  for (const theme of ["dark", "light"]) {
+    test.describe(`every shared part, ${theme}, ${screen.name}`, () => {
+      test.use(fixedScreen(screen));
+
+      const open = async (page: Page) => {
+        await page.addInitScript((t) => localStorage.setItem("theme", t), theme);
+        const seen = await openFixed(page, "/parts");
+        await expect(page.getByRole("heading", { level: 1 })).toHaveText("Parts");
+        // The frame around every page is in the pictures of the pages.
+        await page.addStyleTag({ content: `.sidebar, .page-header, .mobile-app-bar, .mobile-tab-bar { visibility: hidden; }` });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), "wider than the window").toBeLessThanOrEqual(0);
+        return seen;
+      };
+      const compare = async (page: Page, part: string, fullPage: boolean) => {
+        await expect(page).toHaveScreenshot(`parts-${part}${theme}-${screen.name}.png`,
+          { maxDiffPixels: MAY_DIFFER, animations: "disabled", fullPage });
+      };
+
+      test("the page of parts matches its visual baseline", async ({ page }) => {
+        const { errors, unexpected } = await open(page);
+        await compare(page, "", true);
+        expect(unexpected, "unhandled visual fixture requests").toEqual([]);
+        expect(errors, "console/page errors on /parts").toEqual([]);
+      });
+
+      for (const over of OVER_THE_PAGE) {
+        test(`${over.name} matches its visual baseline`, async ({ page }) => {
+          const { errors } = await open(page);
+          await stay(page);
+          await pressEach(page, over.press);
+          await expect(over.shows(page)).toBeVisible();
+          await page.mouse.move(0, 0);
+          await animationsOver(page);
+          await compare(page, `${over.name}-`, false);
+          expect(errors, `console/page errors with the ${over.name} open`).toEqual([]);
+        });
+      }
+    });
+  }
+}
+
+// Saving, and what it says, happen at the foot of the window at the same time.
+for (const screen of [...SCREENS, { name: "small phone", width: 320, height: 640 }]) {
+  test.describe(`notices and the save bar, ${screen.name}`, () => {
+    test.use(fixedScreen(screen));
+
+    test("the notices come up above the save bar", async ({ page }) => {
+      await openFixed(page, "/parts");
+      await stay(page);
+      await pressEach(page, ["Not saved", "Show the notices"]);
+      await expect(page.getByText("It did not work, and this says why.")).toBeVisible();
+      const standing = () => page.evaluate(() => {
+        const bar = document.querySelector(".ui-save-bar")!, at = bar.getBoundingClientRect();
+        const notices = [...document.querySelectorAll(".ui-toast")].map((n) => n.getBoundingClientRect());
+        return {
+          notices: notices.length,
+          over: notices.filter((n) => n.bottom > at.top && n.top < at.bottom && n.right > at.left && n.left < at.right).length,
+          cutOff: notices.filter((n) => n.top < 0).length,
+          outOfReach: [...bar.querySelectorAll("button")].filter((button) => {
+            const b = button.getBoundingClientRect();
+            return !button.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+          }).map((button) => button.textContent),
+        };
+      });
+      // While the form goes on, and at the end of the page, where the bar has
+      // its own place, higher up.
+      // Four at once are more than the smallest phone has room for. The bar wins.
+      const cutOff = screen.name === "small phone" ? expect.any(Number) : 0;
+      for (const to of ["top", "end"]) {
+        await page.evaluate((to) => window.scrollTo(0, to === "top" ? 0 : document.documentElement.scrollHeight), to);
+        await animationsOver(page);
+        await expect.poll(standing, `at the ${to} of the page`)
+          .toEqual({ notices: 4, over: 0, cutOff, outOfReach: [] });
+      }
+    });
+  });
 }

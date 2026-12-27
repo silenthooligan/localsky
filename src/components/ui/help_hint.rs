@@ -64,11 +64,11 @@ pub fn help_topic(topic: &str) -> &'static str {
         "skip-breakdown" =>
             "Each row compares a current input with its threshold. Read the rule result and final decision together; exemptions can change whether a rule stops watering.",
         "advisor" =>
-            "Optional LLM advisor. Reads the same inputs the decision uses and explains the verdict in plain English. Off by default; configure under Settings -> LLM.",
+            "Optional AI explanations. A language model reads the same inputs the decision uses and explains the result in plain words. Off by default. Set it up under Settings, AI explanations.",
         "location" =>
             "Where this deployment sits. Latitude, longitude, and elevation feed the solar + ET math; the timezone sets when the next run is judged.",
         "llm" =>
-            "Connect an optional LLM provider (Ollama, llama.cpp, or any OpenAI-compatible endpoint) so the advisor can explain verdicts. Leave blank to keep it off.",
+            "Connect a language model (Ollama, llama.cpp, or any OpenAI-compatible endpoint) for AI explanations of a decision. Leave blank to keep it off.",
         "notifications" =>
             "Outbound channels for run/skip alerts: Web Push, MQTT discovery, ntfy, and Slack. Each is independent; fill in only the ones you use.",
         "history" =>
@@ -84,7 +84,7 @@ pub fn help_topic(topic: &str) -> &'static str {
         "devices" =>
             "Every controller, source, and sensor LocalSky uses, native or mirrored from Home Assistant. Add a source or controller here, or scan the LAN to adopt a gateway.",
         "schedules" =>
-            "Fire a zone at a fixed weekday and time. Override replaces the smart engine for that zone; Floor fires alongside it. Restrictions still gate and cap each run.",
+            "Fire a zone at a fixed weekday and time. Override replaces automatic watering for that zone; Floor fires alongside it. Restrictions still gate and cap each run.",
         "skip-rules" =>
             "The checks that run before every watering: rain already fallen + forecast, freeze, wind, and heat-stress. Cross any threshold and the next run is skipped. The defaults suit most lawns; tune only if your climate needs it.",
         "sources" =>
@@ -94,7 +94,7 @@ pub fn help_topic(topic: &str) -> &'static str {
         "theme" =>
             "Choose Field Green, Slate, or Classic Blue, then Light, Dark, Auto, or High contrast. Choices apply instantly and stay in this browser.",
         "irrigation-engine" =>
-            "How a run is sized: the scheduling model, cycle-and-soak pacing, and the seasonal water budget. The thresholds that skip a run live on Skip rules.",
+            "How a run is sized: soil or weekly watering, cycle-and-soak pacing, and the seasonal water budget. The thresholds that skip a run live on Skip rules.",
         "zone-math" =>
             "How this morning's minutes were worked out: the deficit or the weekly target, this zone's throughput, the seasonal adjustment, and any limit on run time.",
         "sensors" =>

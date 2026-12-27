@@ -12,7 +12,7 @@
 // The real history is on disk. ConfigStore::save copies the previous
 // localsky.toml to <config_dir>/snapshots/<ts>.toml (newest 20 kept), and
 // POST /api/v1/config/rollback restores from exactly those files
-// (src/config/store.rs). One history, one key space.
+// (src/config_files/store.rs). One history, one key space.
 //
 // The type survives only because src/persistence/mod.rs still re-exports
 // the name. It is deliberately empty so that standing a second config

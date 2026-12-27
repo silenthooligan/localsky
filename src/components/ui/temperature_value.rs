@@ -1,5 +1,5 @@
 //! One temperature anatomy for current readings and forecast callouts.
-use crate::components::units_fmt::{temp_value, use_unit_prefs};
+use crate::components::units_fmt::{temp_value, use_unit_prefs, UNKNOWN};
 use leptos::prelude::*;
 
 #[component]
@@ -10,7 +10,7 @@ pub fn TemperatureValue(#[prop(into)] value: Signal<f64>) -> impl IntoView {
         if v.is_finite() {
             temp_value(v, prefs.get())
         } else {
-            "—".into()
+            UNKNOWN.into()
         }
     };
     view! {

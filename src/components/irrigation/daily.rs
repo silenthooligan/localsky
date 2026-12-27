@@ -1,16 +1,43 @@
 //! A recorded morning and a forecast are different evidence. Never reconstruct
 //! a completed dispatch from the continuously changing skip-check verdict.
-use crate::history::types::{HistoryWindow, RunRecord};
+use crate::first_frame::PageRows;
+use crate::history::types::{HistoryWindow, RunRecord, TuningReport};
 use crate::model::IrrigationSnapshot;
 use crate::timefmt::day_key_in_tz;
 use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// What Irrigation opens with (`first_frame`): the record of today, and the
+/// suggestions above the top card, which would push it down if they came later.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TodayRows {
+    history: HistoryWindow,
+    pub suggestions: Option<TuningReport>,
+}
+
+impl TodayRows {
+    /// Enough for a run that began before midnight.
+    pub const DAYS: u32 = 2;
+
+    #[cfg(feature = "ssr")]
+    pub fn new(history: HistoryWindow, suggestions: Option<TuningReport>) -> Self {
+        Self {
+            history,
+            suggestions,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct MorningHistory(pub RwSignal<Option<Result<HistoryWindow, String>>>);
 
 /// One request stream owned by the page, shared across desktop/mobile renders.
 pub fn provide_morning_history(snap: ReadSignal<IrrigationSnapshot>) {
-    let history = RwSignal::new(None);
+    let brought = match PageRows::brought() {
+        Some(PageRows::Irrigation(rows)) => Some(Ok(rows.history)),
+        _ => None,
+    };
+    let history = RwSignal::new(brought);
     provide_context(MorningHistory(history));
     #[cfg(feature = "hydrate")]
     {
@@ -31,7 +58,8 @@ pub fn provide_morning_history(snap: ReadSignal<IrrigationSnapshot>) {
             generation.set(request);
             leptos::task::spawn_local(async move {
                 let result = async {
-                    let response = gloo_net::http::Request::get("/api/irrigation/history?days=2")
+                    let url = format!("/api/irrigation/history?days={}", TodayRows::DAYS);
+                    let response = gloo_net::http::Request::get(&url)
                         .send()
                         .await
                         .map_err(|_| "Today's run records could not be loaded.".to_string())?;
@@ -136,6 +164,14 @@ pub(super) fn recorded_morning(runs: &[RunRecord], now: i64, tz: &str) -> Option
     })
 }
 
+/// The sentence about a morning that did not run through, from its saved plan:
+/// it went on after a restart, or it was closed and why.
+pub(super) fn plan_note(history: &HistoryWindow, now: i64, tz: &str) -> Option<String> {
+    let today = day_key_in_tz(now, tz);
+    let day = history.daily.iter().find(|d| d.date_local == today)?;
+    day.note.clone()
+}
+
 pub(super) fn morning(history: &HistoryWindow, now: i64, tz: &str) -> MorningSummary {
     if let Some(summary) = recorded_morning(&history.runs, now, tz) {
         return summary;
@@ -198,6 +234,7 @@ mod tests {
                     reason: "Roots have water".into(),
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -205,6 +242,26 @@ mod tests {
         assert_eq!(summary.headline, "No automatic watering requested");
         assert_eq!(summary.reasons, vec!["Roots have water"]);
         assert_eq!(summary.state, MorningState::Held);
+    }
+
+    #[test]
+    fn only_the_plan_of_today_speaks_for_this_morning() {
+        let now = 1789210317;
+        let day = |date: &str, note: Option<&str>| crate::history::types::DailyDecision {
+            date_local: date.into(),
+            note: note.map(str::to_string),
+            ..Default::default()
+        };
+        let mut h = HistoryWindow {
+            daily: vec![day("2026-09-12", None), day("2026-09-11", Some("Closed"))],
+            ..Default::default()
+        };
+        assert_eq!(plan_note(&h, now, "UTC"), None);
+        h.daily[0].note = Some("LocalSky restarted and went on".into());
+        assert_eq!(
+            plan_note(&h, now, "UTC").as_deref(),
+            Some("LocalSky restarted and went on")
+        );
     }
 
     #[test]

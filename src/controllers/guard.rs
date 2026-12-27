@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
+use crate::model::ValveUnread;
 use crate::ports::irrigation_controller::{
     ControllerCaps, ControllerResult, ControllerStatus, DiscoveredZone, IrrigationController,
     RunHandle, RunRecord,
@@ -188,6 +189,9 @@ impl IrrigationController for Throttled {
         self.forget().await;
         self.inner.status_fresh().await
     }
+    async fn unread_valves(&self, answer: &ControllerStatus) -> Vec<(String, ValveUnread)> {
+        self.inner.unread_valves(answer).await
+    }
     async fn run_history(&self, since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
         self.inner.run_history(since_epoch).await
     }
@@ -251,6 +255,9 @@ impl IrrigationController for Capped {
     }
     async fn status_fresh(&self) -> ControllerResult<ControllerStatus> {
         self.inner.status_fresh().await
+    }
+    async fn unread_valves(&self, answer: &ControllerStatus) -> Vec<(String, ValveUnread)> {
+        self.inner.unread_valves(answer).await
     }
     async fn run_history(&self, since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
         self.inner.run_history(since_epoch).await
@@ -356,6 +363,9 @@ mod tests {
         }
         fn status_poll_interval_s(&self) -> Option<u32> {
             self.interval
+        }
+        async fn unread_valves(&self, _answer: &ControllerStatus) -> Vec<(String, ValveUnread)> {
+            vec![("front".into(), ValveUnread::NotReported)]
         }
         async fn run_zone(&self, slug: &str, duration_s: u32) -> ControllerResult<RunHandle> {
             Ok(RunHandle {
@@ -516,6 +526,16 @@ mod tests {
         c.status().await.unwrap();
         c.status().await.unwrap();
         assert_eq!(probe.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// What a controller says about valves it cannot read gets through both
+    /// wrappers.
+    #[tokio::test]
+    async fn valves_that_cannot_be_read_are_named_through_the_wrappers() {
+        let wrapped = Capped::wrap(Throttled::wrap(counter(Some(60))));
+        let answer = wrapped.status().await.unwrap();
+        let unread = wrapped.unread_valves(&answer).await;
+        assert_eq!(unread, [("front".to_string(), ValveUnread::NotReported)]);
     }
 
     /// A 21600 s segment reaches the hardware as 7200 s; an ordinary

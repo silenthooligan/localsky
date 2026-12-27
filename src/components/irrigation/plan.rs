@@ -1,6 +1,6 @@
 //! Read-only, progressively disclosed views of the engine's daily water plan.
 //! Stable day/zone keys preserve open disclosures through snapshot refreshes.
-use super::daily::{morning, MorningHistory};
+use super::daily::{morning, plan_note, MorningHistory};
 use super::overview::{projected, short_reasons};
 use crate::components::ui::{Disclosure, Icon};
 use crate::components::units_fmt::{fmt_rain_amount_mm, use_unit_prefs};
@@ -34,6 +34,15 @@ fn duration(seconds: u32) -> String {
     }
 }
 
+/// What the rain ahead is counted over.
+fn days_counted(days: usize) -> String {
+    match days {
+        0 => "No forecast yet".into(),
+        1 => "Next day · forecast".into(),
+        n => format!("Next {n} days · forecast"),
+    }
+}
+
 fn zone_tone(zone: &WaterPlanZone) -> &'static str {
     if zone.planned_seconds > 0 {
         "run"
@@ -58,8 +67,8 @@ fn PlanZone(zone: Memo<WaterPlanZone>) -> impl IntoView {
             <p class="plan-zone__reason">{move || zone_reason(&zone.get())}</p>
             <Disclosure label="Water balance & evidence" class="plan-zone__detail">
                 <div class="plan-zone__evidence">
-                    <dl>
-                        <div><dt>"Water used from soil"</dt><dd>{move || zone.get().depletion_range_mm.map(|(lo, hi)| format!("{}–{}", fmt_rain_amount_mm(lo, prefs.get()), fmt_rain_amount_mm(hi, prefs.get()))).unwrap_or_else(|| "Unknown".into())}</dd></div>
+                    <dl class="facts">
+                        <div><dt>"Water used from soil"</dt><dd>{move || zone.get().depletion_range_mm.map(|(lo, hi)| format!("{} to {}", fmt_rain_amount_mm(lo, prefs.get()), fmt_rain_amount_mm(hi, prefs.get()))).unwrap_or_else(|| "Unknown".into())}</dd></div>
                         <div><dt>"Watering trigger"</dt><dd>{move || zone.get().trigger_mm.map(|v| fmt_rain_amount_mm(v, prefs.get())).unwrap_or_else(|| "Unknown".into())}</dd></div>
                         <div><dt>"Plant water use · day"</dt><dd>{move || fmt_rain_amount_mm(zone.get().demand_mm, prefs.get())}</dd></div>
                     </dl>
@@ -98,7 +107,7 @@ fn PlanDay(snap: ReadSignal<IrrigationSnapshot>, initial: WaterPlanDay) -> impl 
             </span>
         }.into_any()>
                 {move || day.get().start_epoch.zip(day.get().finish_epoch).map(|(start, end)| view! {
-                    <p class="water-plan__timing">{format!("Projected window {}–{} · includes cycle and soak time", format_hm(start, &snap.get().timezone), format_hm(end, &snap.get().timezone))}</p>
+                    <p class="water-plan__timing">{format!("Projected window {} to {} · includes cycle and soak time", format_hm(start, &snap.get().timezone), format_hm(end, &snap.get().timezone))}</p>
                 })}
                 <div class="water-plan__zones">
                     <For each=move || day.get().zones key=|z| z.zone.clone() children=move |initial_zone| {
@@ -136,12 +145,12 @@ pub fn WateringPlan(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <div><span>"Rain ahead"</span><strong>{move || {
                         let days: Vec<_> = snap.get().water_plan.into_iter().filter(|d| d.day_offset > 0).collect();
                         days.iter().map(|d| d.forecast_rain_mm).collect::<Option<Vec<_>>>().filter(|_| !days.is_empty()).map(|v| fmt_rain_amount_mm(v.iter().sum(), prefs.get())).unwrap_or_else(|| "Unknown".into())
-                    }}</strong><small>{move || format!("Next {} days · forecast", snap.get().water_plan.iter().filter(|d| d.day_offset > 0).count())}</small></div>
+                    }}</strong><small>{move || days_counted(snap.get().water_plan.iter().filter(|d| d.day_offset > 0).count())}</small></div>
                     <div><span>"Plant water use ahead"</span><strong>{move || {
                         let s = snap.get();
                         let sums: Vec<f64> = s.zones.iter().map(|zone| s.water_plan.iter().filter(|d| d.day_offset > 0).flat_map(|d| &d.zones).filter(|z| z.zone == zone.slug).map(|z| z.demand_mm).sum()).collect();
                         if sums.is_empty() || s.water_plan.is_empty() { return "Unknown".into(); }
-                        format!("{}–{}", fmt_rain_amount_mm(sums.iter().copied().fold(f64::INFINITY, f64::min), prefs.get()), fmt_rain_amount_mm(sums.iter().copied().fold(0.0, f64::max), prefs.get()))
+                        format!("{} to {}", fmt_rain_amount_mm(sums.iter().copied().fold(f64::INFINITY, f64::min), prefs.get()), fmt_rain_amount_mm(sums.iter().copied().fold(0.0, f64::max), prefs.get()))
                     }}</strong><small>"Across the outlook · varies by planting"</small></div>
                 </div>
                 <div class="water-plan__today">
@@ -151,7 +160,8 @@ pub fn WateringPlan(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         match history.get() {
                             Some(Ok(h)) => {
                                 let summary = morning(&h, s.last_refresh_epoch, &s.timezone);
-                                let reason = short_reasons(summary.reasons.iter().map(|r| ("", r.as_str())));
+                                let reason = plan_note(&h, s.last_refresh_epoch, &s.timezone)
+                                    .unwrap_or_else(|| short_reasons(summary.reasons.iter().map(|r| ("", r.as_str()))));
                                 view! { <strong>{summary.headline}</strong><p>{reason}</p> }.into_any()
                             },
                             Some(Err(message)) => view! { <p role="alert">{message}</p> }.into_any(),

@@ -1,6 +1,6 @@
 // Port traits. Defines the abstract boundary between LocalSky's pure logic
 // (engine/) and every adapter that touches the outside world (sources/,
-// controllers/, ha/, llm/providers/, notifications/sinks/, config/store).
+// controllers/, ha/, llm/providers/, notifications/sinks/, config_files/store).
 //
 // Phase 1 stub: traits land here so subsequent phases can implement
 // against them without further structural churn. No concrete impls yet.

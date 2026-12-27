@@ -16,17 +16,27 @@
 // Each entry's `id` is the canonical address the engine resolves:
 // `ha:<entity_id>` for HA entities, `source:<src>:<key>` for local POSTs.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::{response::Json, routing::get, Router};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Json, Response},
+    routing::get,
+    Router,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::config::FileConfigStore;
+use crate::config::schema::SourceKind;
+use crate::config::Config;
+use crate::config_files::FileConfigStore;
 use crate::controllers::registry::ControllerRegistry;
 use crate::persistence::sensor_history::SensorHistoryStore;
+use crate::persistence::Database;
 use crate::ports::config_store::ConfigStore;
+use crate::sources::ecowitt_gw_mgmt::Gateway;
 
 /// What GET /sensors/inventory reads beyond the database: the config
 /// store (zone bindings + source labels) and the controller registry
@@ -38,31 +48,38 @@ pub struct InventoryState {
     pub controllers: ControllerRegistry,
 }
 
-/// The sensors routes' state: the history database plus the inventory
-/// handles.
+/// The sensors routes' state: the history database, the inventory handles and
+/// the removals that can still be undone.
 #[derive(Clone)]
 pub struct SensorsState {
-    pub db: Arc<Mutex<Connection>>,
+    pub db: Database,
     pub inventory: Option<InventoryState>,
+    removals: Removals,
 }
 
 impl axum::extract::FromRef<SensorsState> for Arc<Mutex<Connection>> {
     fn from_ref(st: &SensorsState) -> Self {
-        st.db.clone()
+        st.db.writer()
     }
 }
 
-pub fn router(db: Arc<Mutex<Connection>>, inv: Option<InventoryState>) -> Router {
+pub fn router(db: Database, inv: Option<InventoryState>) -> Router {
     Router::new()
         .route("/soil", get(soil))
         .route("/discovered", get(discovered))
         .route("/inventory", get(inventory))
         .route("/soil/remove", axum::routing::post(remove_soil))
-        .with_state(SensorsState { db, inventory: inv })
+        .with_state(SensorsState {
+            db,
+            inventory: inv,
+            removals: Removals::default(),
+        })
 }
 
 #[derive(Serialize, Clone)]
-struct DiscoveredSensor {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FoundSensor"))]
+pub(super) struct DiscoveredSensor {
     /// Canonical address the engine resolves (`ha:<entity>` or `source:..`).
     id: String,
     /// Friendly label for pickers / lists.
@@ -192,7 +209,7 @@ async fn discover_ha() -> Vec<DiscoveredSensor> {
 /// Local soil channels recorded in sensor_history (e.g. an Ecowitt gateway
 /// posting straight to /ingest/ecowitt, bypassing HA).
 async fn discover_local_soil(
-    db: Arc<Mutex<Connection>>,
+    db: Database,
     cfg: Option<&crate::config::Config>,
 ) -> Vec<DiscoveredSensor> {
     let store = SensorHistoryStore::new(db);
@@ -295,13 +312,17 @@ async fn discovered(
 // every controller that advertises a flow meter with its live GPM.
 
 #[derive(Serialize, Clone)]
-struct InventoryResponse {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SensorInventory"))]
+pub(super) struct InventoryResponse {
     gateways: Vec<GatewayEntry>,
     soil: Vec<SoilSensor>,
     flow: Vec<FlowSensor>,
 }
 
 #[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SensorGateway"))]
 struct GatewayEntry {
     /// Source id that hosts the soil channel(s).
     source_id: String,
@@ -319,6 +340,7 @@ struct GatewayEntry {
 }
 
 #[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 struct SoilSensor {
     /// Canonical engine address; byte-identical to the soil endpoint / zone
     /// binding so a `bound_zone_slug` round-trips.
@@ -346,6 +368,7 @@ struct SoilSensor {
 }
 
 #[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 struct FlowSensor {
     /// Stable id: `controller:<controller_id>`.
     id: String,
@@ -410,18 +433,18 @@ async fn inventory(
     Json(build_inventory(SensorHistoryStore::new(st.db), cfg, controllers.as_ref()).await)
 }
 
-/// POST /sensors/soil/remove: retire a zone's soil probe. Always clears the
-/// LocalSky binding (Tier 0: drops the soil dependency AND suppresses the
-/// offline fault, since `detect_soil_probe_faults` skips zones with no
-/// `soil_sensor_id`). When `also_gateway` and the probe lives on an Ecowitt
-/// gateway that has management credentials configured, it ALSO unregisters the
-/// sensor on the gateway (Tier 1) so it stops showing there too. The response
-/// reports each side so the UI never claims a gateway removal that did not
-/// happen. A probe whose origin would list it again (a Home Assistant entity,
-/// a channel its source still reports) goes on `ui.hidden_soil_probes`, so
-/// Remove also holds for a probe that was never bound.
+/// How long a removed probe can still come back with its readings and its place
+/// on the gateway. The notice with Undo is gone well before, unless a pointer
+/// or the keyboard rests on it.
+const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The removals that wait for [`UNDO_FOR`], by probe.
+type Removals = Arc<std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>>;
+
 #[derive(serde::Deserialize)]
-struct RemoveSoilReq {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SoilProbeRemoval"))]
+pub(super) struct RemoveSoilReq {
     /// The probe spec, e.g. "source:ecowitt_gw:soilmoisture2".
     probe_id: String,
     #[serde(default)]
@@ -429,96 +452,40 @@ struct RemoveSoilReq {
 }
 
 #[derive(Serialize)]
-struct RemoveSoilResp {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SoilProbeRemoved"))]
+pub(super) struct RemoveSoilResp {
     /// Number of zones whose binding to this probe was cleared (usually 0 or 1).
     zones_unbound: usize,
-    /// unregistered | not_registered | unavailable | failed | skipped
-    gateway: String,
-    detail: String,
+    /// later | unavailable | skipped
+    gateway: &'static str,
+    /// What to say about the gateway, empty when there is nothing to say.
+    detail: &'static str,
 }
 
+/// POST /sensors/soil/remove: retire a soil probe. At once it leaves every zone
+/// (which also ends the offline warning there) and the lists. What cannot be
+/// taken back waits for [`UNDO_FOR`], see [`finish_removal`]: until then
+/// POST /config/put_back brings the probe back whole.
+///
+/// After a restart in between, the probe stays hidden, its readings age out and
+/// the gateway keeps it.
 async fn remove_soil(
     axum::extract::State(st): axum::extract::State<SensorsState>,
     Json(req): Json<RemoveSoilReq>,
-) -> Json<RemoveSoilResp> {
-    let db = st.db;
-    use crate::config::schema::SourceKind;
-    use crate::sources::ecowitt_gw_mgmt::{
-        soil_channel_of, unregister_soil_channel, UnregisterOutcome,
+) -> Response {
+    let Some(inv) = st.inventory else {
+        let why = "LocalSky has no configuration to change.";
+        return not_removed(StatusCode::SERVICE_UNAVAILABLE, why.into());
     };
-
-    let resp = |zones_unbound, gw: &str, detail: String| {
-        Json(RemoveSoilResp {
-            zones_unbound,
-            gateway: gw.to_string(),
-            detail,
-        })
+    let spec = req.probe_id;
+    // Shared with every other writer of the configuration, so that none of
+    // them is overwritten between this load and the save.
+    let write_guard = inv.cfg_store.begin_write().await;
+    let mut cfg = match inv.cfg_store.load().await {
+        Ok(cfg) => cfg,
+        Err(e) => return not_removed(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-
-    let Some(h) = st.inventory.as_ref() else {
-        return resp(0, "unavailable", "config store not ready".into());
-    };
-    // Read-modify-write guard shared with every other config writer
-    // (config PUT/raw/rollback + the tuning apply): held from this load
-    // through the save below so a concurrent writer is queued, not
-    // clobbered.
-    let _write_guard = h.cfg_store.begin_write().await;
-    let Ok(mut cfg) = h.cfg_store.load().await else {
-        return resp(0, "unavailable", "could not load config".into());
-    };
-    let spec = req.probe_id.clone();
-
-    // Gateway propagation (Tier 1): only for an Ecowitt gateway soil channel
-    // whose source has management creds set. Honest per-case status.
-    let mut gw = "skipped".to_string();
-    let mut detail = String::new();
-    if req.also_gateway {
-        gw = "unavailable".to_string();
-        let src_id = spec
-            .strip_prefix("source:")
-            .and_then(|r| r.split_once(':'))
-            .map(|(id, _)| id);
-        let channel = soil_channel_of(&spec);
-        let ec = src_id.and_then(|id| {
-            cfg.sources
-                .iter()
-                .find(|s| s.id == id)
-                .and_then(|s| match &s.source {
-                    SourceKind::EcowittGwPoll(c) => Some(c.clone()),
-                    _ => None,
-                })
-        });
-        match (ec, channel) {
-            (Some(c), Some(chan)) => match (c.username.as_deref(), c.password.as_deref()) {
-                (Some(u), Some(p)) => match unregister_soil_channel(&c.host, u, p, chan).await {
-                    Ok(UnregisterOutcome::Unregistered) => {
-                        gw = "unregistered".to_string();
-                        detail = format!("disabled soil channel {chan} on the gateway");
-                    }
-                    Ok(UnregisterOutcome::NotRegistered) => {
-                        gw = "not_registered".to_string();
-                        detail = "channel was already gone on the gateway".to_string();
-                    }
-                    Err(e) => {
-                        gw = "failed".to_string();
-                        detail = format!("{e:#}");
-                    }
-                },
-                _ => {
-                    detail =
-                        "add a username/password to the Ecowitt source to enable gateway removal"
-                            .to_string();
-                }
-            },
-            // Nothing to unregister: the gateway step does not apply, so it
-            // reads as skipped instead of asking for a gateway login.
-            (Some(_), None) | (None, _) => gw = "skipped".to_string(),
-        }
-    }
-
-    // Clear the LocalSky binding on every zone pointing at this probe (Tier 0:
-    // drops the soil dependency AND suppresses the offline fault). A probe binds
-    // to one zone, but sweep all for safety.
     let mut zones_unbound = 0usize;
     for z in cfg.zones.values_mut() {
         if z.soil_bindings().iter().any(|p| p.sensor_id == spec) {
@@ -527,65 +494,148 @@ async fn remove_soil(
             zones_unbound += 1;
         }
     }
-    // Keep it removed. A Home Assistant entity, and a channel whose source
-    // still reports, would be listed again on the next refresh: there is
-    // nothing of theirs LocalSky can delete for good. A gateway channel that
-    // was just unregistered, or one whose source is gone, cannot come back.
-    let gone_at_gateway = gw == "unregistered" || gw == "not_registered";
-    let hide = crate::config::soil::remove_must_hide(&cfg, &spec, gone_at_gateway);
-    let newly_hidden = hide && !cfg.ui.hidden_soil_probes.contains(&spec);
-    if newly_hidden {
-        cfg.ui.hidden_soil_probes.push(spec.clone());
+    let hidden = &mut cfg.ui.hidden_soil_probes;
+    if !hidden.contains(&spec) {
+        hidden.push(spec.clone());
     }
-    if zones_unbound > 0 || newly_hidden {
-        if let Err(e) = h.cfg_store.save(&cfg).await {
-            return resp(
-                0,
-                &gw,
-                format!("gateway: {detail}; but config save FAILED: {e}"),
-            );
+    if let Err(e) = inv.cfg_store.save(&cfg).await {
+        return not_removed(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    let (db, probe, store) = (st.db, spec.clone(), inv.clone());
+    let waiting = tokio::spawn(async move {
+        tokio::time::sleep(UNDO_FOR).await;
+        finish_removal(&store, db, &probe, req.also_gateway).await;
+    });
+    // Removed again after an undo: the time starts over.
+    let earlier = st.removals.lock().map(|mut all| {
+        all.retain(|_, waiting| !waiting.is_finished());
+        all.insert(spec.clone(), waiting.abort_handle())
+    });
+    if let Ok(Some(earlier)) = earlier {
+        earlier.abort();
+    }
+    drop(write_guard);
+
+    let (gateway, detail) = match gateway_channel(&cfg, &spec).filter(|_| req.also_gateway) {
+        Some(GatewayChannel { login: Some(_), .. }) => {
+            ("later", "LocalSky takes it off the gateway in 2 minutes.")
+        }
+        Some(_) => (
+            "unavailable",
+            "It stays on the gateway: LocalSky has no login for it.",
+        ),
+        None => ("skipped", ""),
+    };
+    Json(RemoveSoilResp {
+        zones_unbound,
+        gateway,
+        detail,
+    })
+    .into_response()
+}
+
+fn not_removed(status: StatusCode, detail: String) -> Response {
+    let body = serde_json::json!({ "error": "probe_not_removed", "detail": detail });
+    (status, Json(body)).into_response()
+}
+
+/// A probe's channel on an Ecowitt gateway, and the gateway when LocalSky has
+/// its login.
+struct GatewayChannel {
+    login: Option<Gateway>,
+    channel: u32,
+}
+
+fn gateway_channel(cfg: &Config, spec: &str) -> Option<GatewayChannel> {
+    let (id, _) = spec.strip_prefix("source:")?.split_once(':')?;
+    let channel = crate::sources::ecowitt_gw_mgmt::soil_channel_of(spec)?;
+    match &cfg.sources.iter().find(|s| s.id == id)?.source {
+        SourceKind::EcowittGwPoll(gw) => Some(GatewayChannel {
+            login: gw
+                .username
+                .clone()
+                .zip(gw.password.clone())
+                .map(|(username, password)| Gateway {
+                    host: gw.host.clone(),
+                    username,
+                    password,
+                }),
+            channel,
+        }),
+        _ => None,
+    }
+}
+
+/// The part of a removal that cannot be taken back: the gateway lets go of the
+/// probe, and its readings are deleted with those of its battery, temperature
+/// and EC. Without the deletion it would stay in the lists, which come from the
+/// readings. A probe that came back, or that a zone uses again, keeps all.
+async fn finish_removal(inv: &InventoryState, db: Database, spec: &str, also_gateway: bool) {
+    use crate::config::soil::{is_hidden, remove_must_hide};
+    use crate::sources::ecowitt_gw_mgmt as gateways;
+    let store = &inv.cfg_store;
+    let stays = |error: anyhow::Error| {
+        tracing::warn!(probe = %spec, %error, "removed soil probe stays on the gateway");
+    };
+    let on_gateway = match store.load().await {
+        Ok(cfg) if is_hidden(&cfg, spec) => gateway_channel(&cfg, spec),
+        Ok(_) => return,
+        Err(error) => {
+            tracing::warn!(probe = %spec, %error, "removed soil probe keeps its readings");
+            return;
+        }
+    };
+    let mut gone_at_gateway = false;
+    let mut at_gateway = None;
+    if let Some(GatewayChannel {
+        login: Some(gateway),
+        channel,
+    }) = on_gateway.filter(|_| also_gateway)
+    {
+        match gateways::registered_slot(&gateway, channel).await {
+            Ok(Some(slot)) => at_gateway = Some((gateway, slot)),
+            Ok(None) => gone_at_gateway = true,
+            Err(error) => stays(error),
         }
     }
 
-    // Delete the channel's retained readings (plus its battery/temp/EC
-    // siblings). Without this the probe RESURRECTS: the Devices list and the
-    // sensor pickers derive soil children from the latest reading per channel
-    // over ALL retained history, so a "removed" probe re-renders on the very
-    // next refetch for up to the retention window. Only `source:` specs have
-    // history rows; an `ha:` probe has nothing to delete here.
-    if let Some((src_id, key)) = spec.strip_prefix("source:").and_then(|r| r.split_once(':')) {
-        let store = SensorHistoryStore::new(db);
-        let mut keys = vec![key.to_string()];
-        for f in [
+    // The gateway can take its time to look, and the probe can come back
+    // meanwhile. From here on it cannot: nobody else writes until this is done.
+    let _write_guard = store.begin_write().await;
+    let Ok(mut cfg) = store.load().await else {
+        return;
+    };
+    if !is_hidden(&cfg, spec) {
+        return;
+    }
+    if let Some((gateway, slot)) = at_gateway {
+        match gateways::disable(&gateway, &slot).await {
+            Ok(()) => gone_at_gateway = true,
+            Err(error) => stays(error),
+        }
+    }
+    // An `ha:` probe has no readings here.
+    if let Some((source, key)) = spec.strip_prefix("source:").and_then(|r| r.split_once(':')) {
+        let history = SensorHistoryStore::new(db);
+        let siblings = [
             |n: &str| format!("soilbatt{n}"),
             |n: &str| format!("soiltemp{n}f"),
             |n: &str| format!("soilec{n}"),
-        ] {
-            if let Some(k) = sibling_key(key, f) {
-                keys.push(k);
+        ];
+        let keys = siblings.into_iter().filter_map(|f| sibling_key(key, f));
+        for key in keys.chain([key.to_string()]) {
+            if let Err(error) = history.delete_channel(source.to_string(), key).await {
+                tracing::warn!(probe = %spec, %error, "readings of a removed soil probe stay");
             }
         }
-        let mut dropped = 0usize;
-        for k in keys {
-            dropped += store
-                .delete_channel(src_id.to_string(), k)
-                .await
-                .unwrap_or(0);
-        }
-        if dropped > 0 {
-            if !detail.is_empty() {
-                detail.push_str("; ");
-            }
-            detail.push_str(&format!("cleared {dropped} recorded readings"));
+    }
+    // One that nothing can list again needs no place among the hidden ones.
+    if !remove_must_hide(&cfg, spec, gone_at_gateway) {
+        cfg.ui.hidden_soil_probes.retain(|id| id != spec);
+        if let Err(error) = store.save(&cfg).await {
+            tracing::warn!(probe = %spec, %error, "removed soil probe stays in the hidden list");
         }
     }
-    if hide {
-        if !detail.is_empty() {
-            detail.push_str("; ");
-        }
-        detail.push_str("kept out of the sensor lists");
-    }
-    resp(zones_unbound, &gw, detail)
 }
 
 /// Core inventory builder, parameterized for testability (the handler
@@ -1213,6 +1263,142 @@ mod inventory_tests {
         assert!(!f.connected, "no sensor wired -> not connected");
         assert_eq!(f.gpm, None, "no live reading");
         assert_eq!(f.age_s, None, "no reading -> no age");
+    }
+
+    const PROBE: &str = "source:ecowitt_gw:soilmoisture1";
+
+    /// A LocalSky with the gateway above, readings of two of its probes and
+    /// their batteries, and the routes a page uses.
+    async fn with_probes(tag: &str) -> (SensorsState, Router) {
+        let dir = std::env::temp_dir().join(format!("localsky-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_store = Arc::new(FileConfigStore::new(dir.join("localsky.toml")));
+        let mut cfg = test_config();
+        cfg.deployment.location.lat = 51.5;
+        cfg.deployment.location.lon = -0.1;
+        cfg.zones.get_mut("front_yard").unwrap().controller_station = "2".into();
+        cfg_store.save(&cfg).await.unwrap();
+        let mut c = Connection::open_in_memory().unwrap();
+        runner::run(&mut c).unwrap();
+        let state = SensorsState {
+            db: Arc::new(Mutex::new(c)).into(),
+            inventory: Some(InventoryState {
+                cfg_store: cfg_store.clone(),
+                controllers: ControllerRegistry::new(),
+            }),
+            removals: Removals::default(),
+        };
+        let history = SensorHistoryStore::new(state.db.clone());
+        for key in ["soilmoisture1", "soilbatt1", "soilmoisture2", "soilbatt2"] {
+            let reading = Reading {
+                epoch: chrono::Utc::now().timestamp(),
+                source_id: "ecowitt_gw".into(),
+                key: key.into(),
+                value: 42.0,
+            };
+            history.insert(reading).await.unwrap();
+        }
+        let app = Router::new()
+            .route("/soil/remove", axum::routing::post(remove_soil))
+            .with_state(state.clone())
+            .nest(
+                "/config",
+                crate::api::config::router(crate::api::config::ConfigApiState::store_only(
+                    cfg_store,
+                )),
+            );
+        (state, app)
+    }
+
+    async fn ask(
+        app: &Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let ask = axum::http::Request::post(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let answer = tower::ServiceExt::oneshot(app.clone(), ask).await.unwrap();
+        let status = answer.status();
+        let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn config_of(state: &SensorsState) -> Config {
+        let inv = state.inventory.as_ref().unwrap();
+        inv.cfg_store.load().await.unwrap()
+    }
+
+    /// The soil channels with readings, by number, and their batteries.
+    async fn recorded(state: &SensorsState) -> Vec<String> {
+        let history = SensorHistoryStore::new(state.db.clone());
+        let mut keys = Vec::new();
+        for key in ["soilmoisture1", "soilbatt1", "soilmoisture2", "soilbatt2"] {
+            let last = history.last_value("ecowitt_gw".into(), key.into()).await;
+            if last.unwrap().is_some() {
+                keys.push(key.to_string());
+            }
+        }
+        keys
+    }
+
+    async fn time_is_up(state: &SensorsState) {
+        let inv = state.inventory.as_ref().unwrap();
+        finish_removal(inv, state.db.clone(), PROBE, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_removed_probe_comes_back_with_its_zone_and_its_readings() {
+        let (state, app) = with_probes("probe-undo").await;
+        let before = serde_json::to_value(config_of(&state).await).unwrap();
+        let remove = serde_json::json!({ "probe_id": PROBE, "also_gateway": true });
+        let (status, answer) = ask(&app, "/soil/remove", remove.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["zones_unbound"], 1);
+        // No login for the gateway is set.
+        assert_eq!(answer["gateway"], "unavailable");
+        let cfg = config_of(&state).await;
+        assert!(cfg.zones["back_yard"].soil_bindings().is_empty());
+        assert_eq!(cfg.ui.hidden_soil_probes, [PROBE]);
+        assert_eq!(recorded(&state).await.len(), 4, "nothing is deleted yet");
+
+        let undo = serde_json::json!({ "kind": "probe", "id": PROBE });
+        let (status, answer) = ask(&app, "/config/put_back", undo).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        time_is_up(&state).await;
+        assert_eq!(recorded(&state).await.len(), 4, "it is in use again");
+        let now = serde_json::to_value(config_of(&state).await).unwrap();
+        assert_eq!(now, before);
+
+        // Removed once more: only the last removal still waits.
+        for _ in 0..2 {
+            ask(&app, "/soil/remove", remove.clone()).await;
+        }
+        assert_eq!(state.removals.lock().unwrap().len(), 1);
+        time_is_up(&state).await;
+        assert_eq!(recorded(&state).await, ["soilmoisture2", "soilbatt2"]);
+        // The gateway still has it, so it stays hidden.
+        assert_eq!(config_of(&state).await.ui.hidden_soil_probes, [PROBE]);
+    }
+
+    /// The gateway it came from is gone, so nothing can list it again.
+    #[tokio::test]
+    async fn a_removed_probe_without_its_source_leaves_nothing_behind() {
+        let (state, app) = with_probes("probe-no-source").await;
+        let remove = serde_json::json!({ "probe_id": PROBE });
+        let (_, answer) = ask(&app, "/soil/remove", remove).await;
+        assert_eq!(answer["gateway"], "skipped");
+        let mut cfg = config_of(&state).await;
+        cfg.sources.clear();
+        let store = &state.inventory.as_ref().unwrap().cfg_store;
+        store.save(&cfg).await.unwrap();
+        time_is_up(&state).await;
+        assert!(config_of(&state).await.ui.hidden_soil_probes.is_empty());
+        assert_eq!(recorded(&state).await, ["soilmoisture2", "soilbatt2"]);
     }
 
     #[tokio::test]

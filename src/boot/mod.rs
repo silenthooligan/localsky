@@ -4,7 +4,8 @@
 // so what a task needs is visible in a signature rather than captured
 // from the locals of a 1,600-line function, and nothing reaches a
 // router through a process global: the state a handler reads is the
-// state its router was built with. The order is the data dependency:
+// state its router was built with. The background tasks run under
+// `crate::tasks`, whose one handle travels in `Stores`. The order is the data dependency:
 //
 //   logging  -> the subscriber and the log ring
 //   storage  -> the demo switch, the history database, the instance id
@@ -39,7 +40,7 @@ mod tests {
     /// growing back.
     #[test]
     fn no_router_reads_a_process_global() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        use crate::engine::clock::{program_root, program_sources};
         let allowed_once_locks = [
             ("src/timeutil.rs", "CONFIGURED_TZ"),
             ("src/instance.rs", "INSTANCE_ID"),
@@ -55,9 +56,9 @@ mod tests {
             "src/tempest/listener.rs:set_status",
         ];
         let mut offenders = Vec::new();
-        for path in walk(&root) {
+        for path in program_sources("") {
             let rel = path
-                .strip_prefix(root.parent().unwrap())
+                .strip_prefix(program_root())
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -102,18 +103,5 @@ mod tests {
             !o.contains("timefmt.rs: set_clock_12h") && !o.contains("metrics.rs: set_gauge")
         });
         assert!(offenders.is_empty(), "{}", offenders.join("\n"));
-    }
-
-    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-        let mut out = Vec::new();
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                out.extend(walk(&p));
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-        out
     }
 }

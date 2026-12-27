@@ -45,6 +45,7 @@ use tracing::{info, warn};
 
 use crate::config::schema::MqttConfig;
 use crate::model::IrrigationSnapshot;
+use crate::tasks::{Tasks, STALE_AFTER};
 
 #[derive(Debug, Error)]
 pub enum MqttPublishError {
@@ -665,9 +666,10 @@ impl HaMqttPublisher {
 ///     a healthy connection; a live "offline" while connected is answered
 ///     with "online", at most once per `AVAILABILITY_REASSERT_EVERY`.
 pub fn spawn(
+    tasks: &Tasks,
     cfg: MqttConfig,
     deployment_display_name: String,
-    mut snap_rx: tokio::sync::watch::Receiver<Arc<IrrigationSnapshot>>,
+    snap_rx: tokio::sync::watch::Receiver<Arc<IrrigationSnapshot>>,
     // Where the node this publisher last wrote is recorded (beside the config
     // file). None disables the cleanup of a previous node.
     node_state_path: Option<PathBuf>,
@@ -681,10 +683,19 @@ pub fn spawn(
         discovery_prefix = %cfg.discovery_prefix,
         "ha mqtt publisher: starting (boot step 6)"
     );
-    tokio::spawn(async move {
+    let own = (
+        cfg,
+        deployment_display_name,
+        client_id,
+        snap_rx,
+        node_state_path,
+    );
+    tasks.supervise("mqtt_publisher", STALE_AFTER, own, |beat, own| async move {
+        let (cfg, deployment_display_name, client_id, mut snap_rx, node_state_path) = own;
         // Outer loop: each pass owns one connection. On an eventloop error we
         // drop the publisher + eventloop, back off, and reconnect.
         loop {
+            beat.mark();
             let (publisher, mut eventloop) =
                 match HaMqttPublisher::connect(&cfg, &deployment_display_name, &client_id).await {
                     Ok(pe) => pe,
@@ -710,6 +721,8 @@ pub fn spawn(
             // wake, so a snapshot that arrived before ConnAck is still picked
             // up on the first post-connect publish.
             loop {
+                // The keep-alive ping alone brings a round each minute.
+                beat.mark();
                 let confirm_by = earliest(
                     availability.as_ref().and_then(AvailabilityCheck::deadline),
                     cleanup.as_ref().map(|c| c.until),

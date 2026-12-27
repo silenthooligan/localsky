@@ -3,6 +3,11 @@
 // untrustworthy, the two conditions the operator most wants to know about at
 // a glance without opening the Sensors page.
 //
+// Below it stands the note about valves LocalSky cannot read: a zone with a
+// state topic on which nothing readable has come in, not even while it watered.
+// It is no alarm, because the schedule runs as planned; the controller's
+// settings hold the fix.
+//
 // Surfaces two anomaly classes, one concise line each:
 //   (a) SUSPECT probe: the quarantine logic distrusted this zone's probe (a
 //       wild outlier vs its siblings, or offline) REGARDLESS of the final
@@ -22,12 +27,14 @@
 // Data: reads the same IrrigationSnapshot signal everything else uses. Links
 // to /sensors so a tap goes straight to the probe inventory.
 
-use crate::model::{IrrigationSnapshot, SoilProbeFault};
+use crate::components::ui::Icon;
+use crate::model::{IrrigationSnapshot, SoilProbeFault, ValveUnread};
 use leptos::prelude::*;
 
 #[component]
 pub fn AnomalyBanner(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
-    move || {
+    let unread = Memo::new(move |_| snap.with(unread_valves));
+    let soil = move || {
         let s = snap.get();
 
         // (a) Suspect zones: the quarantine logic distrusted the probe,
@@ -73,7 +80,37 @@ pub fn AnomalyBanner(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             </div>
         }
         .into_any()
+    };
+    view! {
+        {soil}
+        {move || unread.get().map(|what| view! {
+            <div class="health-banner" role="status">
+                <span class="health-banner__icon" aria-hidden="true"><Icon name="info" size=16/></span>
+                <span class="health-banner__text">
+                    <strong>{what}</strong>
+                    " Nothing LocalSky can read came in on the state topic, not even while it watered. Your schedule runs as planned. In the controller's settings, fill in the State field, or empty the state topic if the board reports nothing."
+                </span>
+                <a class="health-banner__link" href="/settings?section=devices">"Your devices"</a>
+            </div>
+        })}
     }
+}
+
+/// The first sentence of the note about valves whose state topic says nothing
+/// readable, or None when there are none.
+fn unread_valves(snap: &IrrigationSnapshot) -> Option<String> {
+    let zones = snap.zones.iter();
+    let names: Vec<&str> = zones
+        .filter(|z| z.valve_unread == Some(ValveUnread::UnreadableTopic))
+        .map(|z| z.name.as_str())
+        .collect();
+    let valves = if names.len() > 1 { "valves" } else { "valve" };
+    (!names.is_empty()).then(|| {
+        format!(
+            "LocalSky cannot tell whether the {valves} of {} closed.",
+            names.join(", ")
+        )
+    })
 }
 
 /// Build the one-line suspect summary for a quarantined zone. Prefers the
@@ -145,6 +182,35 @@ mod tests {
             sensor_id: sensor.to_string(),
             since_epoch: since,
         }
+    }
+
+    /// Only a zone that has watered without a readable word on its topic is
+    /// named. A board that never reports has nothing to set right.
+    #[test]
+    fn only_a_topic_that_stayed_unreadable_is_named() {
+        let mut snap = IrrigationSnapshot::default();
+        for (name, valve_unread) in [
+            ("Back Yard", Some(ValveUnread::UnreadableTopic)),
+            ("Front Lawn", Some(ValveUnread::NotReported)),
+            ("Side Bed", None),
+        ] {
+            snap.zones.push(crate::model::ZoneState {
+                name: name.into(),
+                valve_unread,
+                ..Default::default()
+            });
+        }
+        let said = unread_valves(&snap).unwrap();
+        assert_eq!(
+            said,
+            "LocalSky cannot tell whether the valve of Back Yard closed."
+        );
+        snap.zones[2].valve_unread = Some(ValveUnread::UnreadableTopic);
+        let said = unread_valves(&snap).unwrap();
+        assert!(said.contains("valves of Back Yard, Side Bed"), "{said}");
+        snap.zones.drain(..1);
+        snap.zones.truncate(1);
+        assert_eq!(unread_valves(&snap), None);
     }
 
     #[test]

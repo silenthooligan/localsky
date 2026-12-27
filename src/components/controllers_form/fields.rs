@@ -4,11 +4,15 @@
 // as labeled inputs, two-way-synced to the raw `config_text` JSON, while nested
 // zone maps (zone_command_map, zone_*_map) stay in the advanced JSON editor and
 // are populated by "Scan zones". Reuses the proven field_row renderer + flush
-// pattern so there's one rendering/sync path, not two.
+// pattern so there's one rendering/sync path, not two. The one per-zone setting
+// with a field of its own is `state_json_path`, on every MQTT zone that has a
+// state topic.
 
 use leptos::prelude::*;
+use serde_json::Value;
 
 use crate::components::sources_form::field_schema::{field_row, FieldSpec};
+use crate::components::ui::FormField;
 
 /// Scalar connection fields offered as a guided form for each controller kind.
 /// Nested maps are intentionally omitted here (they live in the JSON editor).
@@ -32,9 +36,31 @@ pub fn controller_fields(kind: &str) -> Vec<FieldSpec> {
             ),
             FieldSpec::int(
                 "poll_interval_s",
-                "Poll interval (s)",
+                "Poll interval (seconds)",
                 "How often to read controller status.",
                 10.0,
+            ),
+        ],
+        "esphome_native" => vec![
+            FieldSpec::text(
+                "host",
+                "Address",
+                "The device's IP address, or a name your server can look up. Names that end in .local often do not work from a container.",
+                true,
+                "192.0.2.60",
+            ),
+            FieldSpec::secret(
+                "encryption_key",
+                "Encryption key",
+                "In the device's ESPHome configuration under api, encryption, key. Leave it empty only for a device without encryption.",
+                false,
+                "",
+            ),
+            FieldSpec::int(
+                "port",
+                "Port",
+                "The port of ESPHome's API, 6053 unless the device's configuration says otherwise.",
+                6053.0,
             ),
         ],
         "http_generic" => vec![
@@ -54,7 +80,7 @@ pub fn controller_fields(kind: &str) -> Vec<FieldSpec> {
             ),
             FieldSpec::int(
                 "poll_interval_s",
-                "Poll interval (s)",
+                "Poll interval (seconds)",
                 "How often to read board status.",
                 10.0,
             ),
@@ -190,6 +216,36 @@ pub fn controller_fields(kind: &str) -> Vec<FieldSpec> {
     }
 }
 
+/// The zones of an MQTT config that read their state back.
+fn zones_with_state(config: &Value) -> Vec<String> {
+    let zones = config.get("zone_command_map").and_then(Value::as_object);
+    let zones = zones.into_iter().flatten();
+    zones
+        .filter(|(_, zone)| zone.get("state_topic").is_some_and(Value::is_string))
+        .map(|(slug, _)| slug.clone())
+        .collect()
+}
+
+/// The field of a zone's JSON state, empty when none is named.
+fn state_field(config: &Value, zone: &str) -> String {
+    let path = &config["zone_command_map"][zone]["state_json_path"];
+    path.as_str().unwrap_or_default().to_string()
+}
+
+fn set_state_field(config: &mut Value, zone: &str, path: &str) {
+    let entry = config
+        .get_mut("zone_command_map")
+        .and_then(|m| m.get_mut(zone));
+    let Some(entry) = entry.and_then(Value::as_object_mut) else {
+        return;
+    };
+    if path.trim().is_empty() {
+        entry.remove("state_json_path");
+    } else {
+        entry.insert("state_json_path".into(), path.trim().into());
+    }
+}
+
 /// Labeled connection form for a controller kind, two-way-synced to
 /// `config_text`. Mirrors sources_form::SourceConfigForm (including its
 /// self-edit guard + fresh-read flush) so only this kind's scalar keys are
@@ -231,6 +287,47 @@ pub fn ControllerConfigForm(
         config_text.set(serde_json::to_string_pretty(&fresh).unwrap_or_else(|_| "{}".into()));
     };
 
+    // The rows follow the zones, not the text: typing must not redraw the input.
+    let state_zones = Memo::new(move |_| {
+        if kind.get() == "mqtt_command" {
+            cfg.with(zones_with_state)
+        } else {
+            Vec::new()
+        }
+    });
+    let state_row = move |(row, zone): (usize, String)| {
+        let label = format!("State field for {zone}");
+        let hint = if row == 0 {
+            "Only when the zone's state topic sends JSON: the name of the field that says on or off, for example state."
+        } else {
+            ""
+        };
+        let shown = zone.clone();
+        view! {
+            <FormField
+                label=label
+                helptext=hint.to_string()
+                error=Signal::derive(|| None::<String>)
+            >
+                <input
+                    type="text"
+                    class="ui-input"
+                    prop:value=move || cfg.with(|c| state_field(c, &shown))
+                    on:input=move |ev| {
+                        let path = event_target_value(&ev);
+                        let Ok(mut fresh) = serde_json::from_str(&config_text.get_untracked()) else {
+                            return;
+                        };
+                        set_state_field(&mut fresh, &zone, &path);
+                        cfg.update(|c| set_state_field(c, &zone, &path));
+                        self_edit.set(true);
+                        config_text.set(serde_json::to_string_pretty(&fresh).unwrap_or_else(|_| "{}".into()));
+                    }
+                />
+            </FormField>
+        }
+    };
+
     // Re-seed `cfg` when config_text changes from OUTSIDE this form (the JSON
     // textarea, or the kind-swap template reset in the parent).
     Effect::new(move |_| {
@@ -254,6 +351,7 @@ pub fn ControllerConfigForm(
                     .map(|spec| field_row(spec, cfg, flush))
                     .collect_view()
             }}
+            {move || state_zones.get().into_iter().enumerate().map(state_row).collect_view()}
         </div>
     }
 }
@@ -269,6 +367,7 @@ mod tests {
         // test in mod.rs but for the structured form.
         for kind in [
             "opensprinkler_direct",
+            "esphome_native",
             "http_generic",
             "mqtt_command",
             "ha_service_call",
@@ -283,8 +382,8 @@ mod tests {
                 "controller_fields(`{kind}`) should expose at least one field"
             );
         }
-        // An unknown/hidden kind yields no guided fields (JSON-only).
-        assert!(controller_fields("esphome_native").is_empty());
+        // An unknown kind yields no guided fields (JSON-only).
+        assert!(controller_fields("future_kind").is_empty());
     }
 
     #[test]
@@ -296,6 +395,11 @@ mod tests {
             .map(|f| f.key)
             .collect();
         assert_eq!(http, vec!["base_url", "bearer_token", "poll_interval_s"]);
+        let esphome: Vec<_> = controller_fields("esphome_native")
+            .iter()
+            .map(|f| f.key)
+            .collect();
+        assert_eq!(esphome, vec!["host", "encryption_key", "port"]);
         let mqtt: Vec<_> = controller_fields("mqtt_command")
             .iter()
             .map(|f| f.key)
@@ -303,5 +407,35 @@ mod tests {
         assert!(mqtt.contains(&"broker_host"));
         assert!(mqtt.contains(&"availability_topic"));
         assert!(mqtt.contains(&"flow_topic"));
+    }
+
+    #[test]
+    fn a_state_field_is_offered_and_kept_for_each_zone_with_a_state_topic() {
+        let mut config = serde_json::json!({
+            "broker_host": "192.0.2.10",
+            "zone_command_map": {
+                "back_yard": { "topic": "z/back/set", "state_topic": "z/back" },
+                "front": { "topic": "z/front/set", "state_topic": null },
+                "side": { "topic": "z/side/set" }
+            }
+        });
+        assert_eq!(zones_with_state(&config), ["back_yard"]);
+        assert_eq!(state_field(&config, "back_yard"), "");
+        // What the engine reads from what the form writes.
+        let stored = |config: &Value| {
+            let config: crate::config::schema::MqttCommandConfig =
+                serde_json::from_value(config.clone()).unwrap();
+            config.zone_command_map["back_yard"].state_json_path.clone()
+        };
+        set_state_field(&mut config, "back_yard", " state_l1 ");
+        assert_eq!(state_field(&config, "back_yard"), "state_l1");
+        assert_eq!(stored(&config).as_deref(), Some("state_l1"));
+        set_state_field(&mut config, "back_yard", "");
+        assert_eq!(stored(&config), None);
+        // A zone the text no longer has is not brought back.
+        let before = config.clone();
+        set_state_field(&mut config, "gone", "state");
+        assert_eq!(config, before);
+        assert!(zones_with_state(&Value::Null).is_empty());
     }
 }

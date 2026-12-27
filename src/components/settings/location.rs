@@ -55,8 +55,9 @@ pub fn SettingsLocation() -> impl IntoView {
             wasm_bindgen_futures::spawn_local(async move {
                 match crate::components::config_client::get_config().await {
                     Ok(cfg) => {
-                        fill(LocationDraft::from_config(&cfg));
-                        form.loaded();
+                        let d = LocationDraft::from_config(&cfg);
+                        fill(d.clone());
+                        form.loaded(d);
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -90,7 +91,9 @@ pub fn SettingsLocation() -> impl IntoView {
             form.fail("Correct the coordinate marked above.".to_string());
         } else {
             #[cfg(feature = "hydrate")]
-            form.save(patch_location);
+            form.save(fill, LocationDraft::from_config, write_location, |_| {
+                crate::voice::SAVED_LIVE
+            });
         }
     });
     // A looked-up value is for the place it was asked for: by the time it
@@ -171,19 +174,20 @@ pub fn SettingsLocation() -> impl IntoView {
             help="location"
             intro="Where your yard is, for its weather, its sun and its clock."
         >
-            // A failed initial GET replaces the whole editor with a Retry banner
-            // rather than a form seeded with 0,0 (a VALID coordinate a Save would
-            // write over the real location).
+            // The form comes with its values: one seeded with 0,0 shows a valid
+            // coordinate, which a Save would write over the real location. A GET
+            // that failed shows a Retry instead.
             <Show
-                when=move || load_error.get().is_none()
-                fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
+                when=move || loaded.get() && load_error.get().is_none()
+                fallback=move || if load_error.get().is_some() {
+                    view! { <SettingsLoadError error=load_error retry=load_retry/> }.into_any()
+                } else {
+                    view! { <SkeletonRows count=5/> }.into_any()
+                }
             >
 
             <Panel title="Coordinates">
-                // Closed until the config has loaded: a pick before that
-                // would be overwritten by the load, silently.
                 <GeoSearch
-                    disabled=Signal::derive(move || !loaded.get())
                     position=Signal::derive(move || {
                         let (la, lo) = (lat.get(), lon.get());
                         (!(la == 0.0 && lo == 0.0)).then_some((la, lo))
@@ -279,9 +283,6 @@ pub fn SettingsLocation() -> impl IntoView {
 
             </Show>
 
-            <Show when=move || !loaded.get() && load_error.get().is_none()>
-                <SkeletonRows count=3/>
-            </Show>
             {form.bar(on_save, fill)}
         </SettingsPage>
     }
@@ -333,13 +334,10 @@ impl LocationDraft {
     }
 }
 
-/// Read-modify-write of deployment.location (+ timezone / display_name)
-/// through the shared config client. A failed re-read is an error, never
-/// a PUT of whatever body came back.
+/// Put deployment.location (+ timezone / display_name) back into a config
+/// document.
 #[cfg(feature = "hydrate")]
-async fn patch_location(d: LocationDraft) -> Result<&'static str, String> {
-    use crate::components::config_client::{get_config, put_config};
-    let mut cfg = get_config().await?;
+fn write_location(cfg: &mut serde_json::Value, d: LocationDraft) -> Result<(), String> {
     if let Some(dep) = cfg.get_mut("deployment") {
         if let Some(loc) = dep.get_mut("location") {
             if let Some(obj) = loc.as_object_mut() {
@@ -362,5 +360,5 @@ async fn patch_location(d: LocationDraft) -> Result<&'static str, String> {
             }
         }
     }
-    put_config(&cfg).await.map(|_| crate::voice::SAVED_LIVE)
+    Ok(())
 }

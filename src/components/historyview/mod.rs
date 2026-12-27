@@ -13,7 +13,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::NavigateOptions;
 
-use crate::components::ui::{Button, LineChart, Series, Sparkline, StatTile};
+use crate::components::ui::{Button, Fact, LineChart, PageHead, Series, Sparkline, ViewSwitch};
 use crate::components::units_fmt::{fmt_rain_amount, use_unit_prefs};
 mod daily;
 mod pages;
@@ -323,7 +323,7 @@ fn started_by(source: &str) -> Option<&'static str> {
         "smart_morning" => "automatic",
         "manual" => "started by hand",
         "dry_run" => "simulated",
-        "ha_refresher" | "controller_external" => "reported by the controller",
+        "ha_refresher" => "reported by the controller",
         s if s.starts_with("manual:") => "your schedule",
         s if s.starts_with("dry_run:") => "simulated",
         _ => return None,
@@ -1096,11 +1096,7 @@ pub fn HistoryPage() -> impl IntoView {
 
     view! {
         <div class="hist-page" class:hist-page--empty=move || nothing_yet.get()>
-            <header class="hist-page__header">
-                <div>
-                    <p class="page-eyebrow">"Watering activity"</p>
-                    <h1 class="page-title">"History"</h1>
-                </div>
+            <PageHead title="History">
                 <div class="hist-page__tools">
                     <Button variant="ghost" icon="print" on_click=Callback::new(move |_| print_page(printing))>"Print"</Button>
                     // Portable export of the range chosen below. The
@@ -1115,7 +1111,7 @@ pub fn HistoryPage() -> impl IntoView {
                         </Button>
                     }}
                 </div>
-            </header>
+            </PageHead>
 
             <Show when=move || nothing_yet.get()><HistoryNothing/></Show>
 
@@ -1123,20 +1119,12 @@ pub fn HistoryPage() -> impl IntoView {
             // enough to read, one after the other everywhere else.
             <div class="hist-columns">
             <div class="hist-log">
-            <div class="history-views" role="group" aria-label="History view">
-                <button type="button" class="history-view history-view--daily" aria-label="Daily log" aria-pressed=move || if daily_view.get() { "true" } else { "false" }
-                    on:click=move |_| set_daily_view.run(true)>
-                    <crate::components::ui::Icon name="calendar" size=24/>
-                    <strong>"Daily log"</strong><small>"The day's outcome and each zone's reasons."</small>
-                    <span class="history-view__action">{move || if daily_view.get() { "Viewing daily log" } else { "Open daily log →" }}</span>
-                </button>
-                <button type="button" class="history-view history-view--runs" aria-label="Run log" aria-pressed=move || if !daily_view.get() { "true" } else { "false" }
-                    on:click=move |_| set_daily_view.run(false)>
-                    <crate::components::ui::Icon name="sprinkler" size=24/>
-                    <strong>"Run log"</strong><small>"Actual sessions, valve time, and cycle details."</small>
-                    <span class="history-view__action">{move || if !daily_view.get() { "Viewing run log" } else { "Open run log →" }}</span>
-                </button>
-            </div>
+            <ViewSwitch
+                shown=Signal::derive(move || String::from(if daily_view.get() { "daily" } else { "runs" }))
+                options=vec![("daily", "Daily log"), ("runs", "Run log")]
+                aria_label="History view"
+                go=Callback::new(move |view: String| set_daily_view.run(view == "daily"))
+            />
 
             // Run log: the precise record, one row per run or skip. Its own
             // range chips (default 7 days) so a long memory doesn't shove
@@ -1147,15 +1135,16 @@ pub fn HistoryPage() -> impl IntoView {
                         <h2 class="hist-panel__title">{move || if daily_view.get() { "Daily log" } else { "Run log" }}</h2>
                         <p class="hist-panel__sub">{move || if daily_view.get() { "What watered, what was skipped, and why." } else { "Watering sessions and their individual cycles." }}</p>
                     </div>
-                    <div class="runlog-range" role="group" aria-label="Run log range">
-                        {[(7i64, "7d"), (30, "30d"), (90, "90d"), (0, "All")].into_iter().map(|(d, label)| view! {
-                            <crate::components::ui::Button
-    variant="secondary"
-    size="sm"
-    on_click=Callback::new(move |_| set_runlog_days.run(d))
-    class=Signal::derive(move || format!("runlog-range__btn{}", if runlog_month.get().is_none() && runlog_days.get() == d { " is-active" } else { "" }))>{label}</crate::components::ui::Button>
-                        }).collect_view()}
-                    </div>
+                    // A month chosen below stands in for the range, so none is marked.
+                    <ViewSwitch
+                        shown=Signal::derive(move || match runlog_month.get() {
+                            Some(_) => String::new(),
+                            None => runlog_days.get().to_string(),
+                        })
+                        options=vec![("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")]
+                        aria_label="Run log range"
+                        go=Callback::new(move |days: String| set_runlog_days.run(days.parse().unwrap_or(0)))
+                    />
                 </div>
                 <div class="runlog-tools">
                     <input
@@ -1219,11 +1208,11 @@ pub fn HistoryPage() -> impl IntoView {
                     if days.with_untracked(Vec::is_empty) {
                         if searching {
                             return view! {
-                                <div class="hist-empty">"No runs or skips match that search in this range."</div>
+                                <p class="empty-note">"No runs or skips match that search in this range."</p>
                             }.into_any();
                         }
                         return view! {
-                            <div class="hist-empty">"Nothing recorded in this range yet. Widen the range above, or wait: runs and skips land here the moment they happen."</div>
+                            <p class="empty-note">"Nothing recorded in this range yet. Choose a longer range above, or wait for the next run or skip."</p>
                         }.into_any();
                     }
                     let here = Signal::derive(move || days.with(Vec::len));
@@ -1245,54 +1234,34 @@ pub fn HistoryPage() -> impl IntoView {
             <div class="hist-insights-heading">
                 <div><h2 class="hist-panel__title">"Watering insights"</h2>
                 <p class="hist-panel__sub">{move || format!("Past {} days · recorded watering and skipped runs", days.get())}</p></div>
-                <div class="hist-page__tools" role="group" aria-label="Insights range">
-                    <RangeBtn label="30d" d=30 days set_days/>
-                    <RangeBtn label="90d" d=90 days set_days/>
-                    <RangeBtn label="1yr" d=365 days set_days/>
-                </div>
+                <ViewSwitch
+                    shown=Signal::derive(move || days.get().to_string())
+                    options=vec![("30", "30d"), ("90", "90d"), ("365", "1yr")]
+                    aria_label="Insights range"
+                    go=Callback::new(move |d: String| set_days.run(d.parse().unwrap_or(30)))
+                />
             </div>
 
             <Show when=move || !window_error.get() fallback=|| view! {
                 <p role="alert" class="hist-panel">"Watering insights could not be loaded. Change the insights range or reload to try again."</p>
             }>
-            // KPI tiles.
+            // What the period adds up to; dashes hold the lines until it is read.
             {move || {
-                if !loaded.get() {
-                    return view! {
-                        <div class="hist-kpis">
-                            {(0..4).map(|_| view! { <crate::components::ui::Skeleton variant="tile"/> }).collect_view()}
-                        </div>
-                    }
-                    .into_any();
-                }
-                let w = window.get();
-                // Union-clustered watering evidence (the shared rollup
-                // rule): totals agree with the water balance's applied
-                // credit, and "Runs" counts irrigation events, not the
-                // duplicate rows a manual run persists.
-                let by_zone = crate::history::rollup::watering_intervals_per_zone(&w.runs);
-                let total_min: f64 = by_zone
-                    .values()
-                    .flatten()
-                    .map(|e| e.valve_open_s as f64 / 60.0)
-                    .sum();
-                let run_count: usize = crate::history::rollup::watering_sessions_per_zone(&w.runs).values().map(|v| v.len()).sum();
-                // Skip *days* (from the decision feed), not run records, runs
-                // are only actual waterings, so that count is always ~0.
-                let skip_count: usize = skip_breakdown(&window.get().runs, &tz.get())
-                    .iter()
-                    .map(|(_, c, _)| c)
-                    .sum();
-                let overall = day_buckets(&w.runs, days.get(), None, &tz.get());
+                let [time, sessions, skipped, average] = if loaded.get() {
+                    period_totals(&window.get(), days.get(), &tz.get())
+                } else {
+                    std::array::from_fn(|_| "-".to_string())
+                };
                 view! {
-                    <div class="hist-kpis">
-                        <StatTile label="Watering time" value=fmt_min(total_min) unit="min" icon="droplet" spark=overall.clone() accent="var(--chart-water)".to_string()/>
-                        <StatTile label="Watering sessions" value=run_count.to_string() icon="play" accent="var(--chart-water)".to_string()/>
-                        <StatTile label="Skipped zone mornings" value=skip_count.to_string() icon="ban" accent="var(--verdict-skip)".to_string()/>
-                        <StatTile label="Avg / day" value=fmt_min(overall.iter().sum::<f64>() / overall.len().max(1) as f64) unit="min" icon="gauge" accent="var(--chart-water)".to_string()/>
+                    <div class="facts-room">
+                        <dl class="facts facts--columns hist-kpis">
+                            <Fact label="Watering time" value=time/>
+                            <Fact label="Watering sessions" value=sessions/>
+                            <Fact label="Skipped zone mornings" value=skipped/>
+                            <Fact label="Avg / day" value=average/>
+                        </dl>
                     </div>
                 }
-                .into_any()
             }}
 
             // Daily watered-minutes line chart.
@@ -1306,10 +1275,7 @@ pub fn HistoryPage() -> impl IntoView {
                     let b = day_buckets(&w.runs, days.get(), None, &tz.get());
                     if b.iter().all(|m| *m <= 0.0) {
                         return view! {
-                            <div class="hist-empty">
-                                "No watering recorded in this window yet. Once zones run, every "
-                                "minute lands here automatically."
-                            </div>
+                            <p class="empty-note">"No watering recorded in this period yet."</p>
                         }
                         .into_any();
                     }
@@ -1366,7 +1332,7 @@ pub fn HistoryPage() -> impl IntoView {
                     let bd = skip_breakdown(&window.get().runs, &tz.get());
                     let total: usize = bd.iter().map(|(_, c, _)| *c).sum();
                     if total == 0 {
-                        return view! { <div class="hist-empty">"No skipped watering recorded in this period."</div> }.into_any();
+                        return view! { <p class="empty-note">"No skipped watering recorded in this period."</p> }.into_any();
                     }
                     view! {
                         <div class="hist-breakdown">
@@ -1400,7 +1366,7 @@ pub fn HistoryPage() -> impl IntoView {
                     zones.sort();
                     zones.dedup();
                     if zones.is_empty() {
-                        return view! { <div class="hist-empty">"No runs recorded in this window yet."</div> }.into_any();
+                        return view! { <p class="empty-note">"No runs recorded in this period yet."</p> }.into_any();
                     }
                     zones.into_iter().map(|z| {
                         let b = day_buckets(&w.runs, d, Some(&z), &tz.get());
@@ -1430,10 +1396,9 @@ pub fn HistoryPage() -> impl IntoView {
                     let (scored, matched) = (sb.scored, sb.matched);
                     if scored == 0 {
                         return view! {
-                            <p class="scoreboard__empty">
-                                "No rain calls to grade in this window yet. As rain is forecast or "
-                                "falls on watering days, LocalSky's calls land here, graded honestly "
-                                "against the gauge."
+                            <p class="empty-note">
+                                "No rain forecast to compare in this period yet. The next one "
+                                "that names rain, or rain on a watering day, appears here."
                             </p>
                         }
                         .into_any();
@@ -1443,12 +1408,7 @@ pub fn HistoryPage() -> impl IntoView {
                         sb.days.into_iter().filter(|d| d.correct.is_some()).collect();
                     let p = prefs.get();
                     view! {
-                        <div class="scoreboard__headline">
-                            <span class="scoreboard__big">{matched}" / "{scored}</span>
-                            <span class="scoreboard__big-sub">
-                                "rain calls matched the sky · "{pct}"%"
-                            </span>
-                        </div>
+                        <p>{matched}" / "{scored}" rain calls matched the sky · "{pct}"%"</p>
                         <ul class="scoreboard__list">
                             {rain_days.into_iter().map(|d| {
                                 let ok = d.correct.unwrap_or(false);
@@ -1475,23 +1435,31 @@ pub fn HistoryPage() -> impl IntoView {
     }
 }
 
-#[component]
-fn RangeBtn(
-    label: &'static str,
-    d: i64,
-    days: Signal<i64>,
-    set_days: Callback<i64>,
-) -> impl IntoView {
-    let cls = move || {
-        if days.get() == d {
-            "hist-range is-on"
-        } else {
-            "hist-range"
-        }
-    };
-    view! {
-        <button type="button" class=cls aria-pressed=move || (days.get() == d).to_string() on:click=move |_| set_days.run(d)>{label}</button>
-    }
+/// Watering time, sessions, skipped zone mornings and minutes a day.
+fn period_totals(w: &HistoryWindow, days: i64, tz: &str) -> [String; 4] {
+    // Union-clustered watering evidence (the shared rollup rule): totals agree
+    // with the water balance's applied credit, and sessions count irrigation
+    // events, not the duplicate rows a manual run persists.
+    let minutes: f64 = crate::history::rollup::watering_intervals_per_zone(&w.runs)
+        .values()
+        .flatten()
+        .map(|e| e.valve_open_s as f64 / 60.0)
+        .sum();
+    let sessions: usize = crate::history::rollup::watering_sessions_per_zone(&w.runs)
+        .values()
+        .map(|v| v.len())
+        .sum();
+    // Skip *days* (from the decision feed), not run records: runs are only
+    // actual waterings, so that count is always ~0.
+    let skipped: usize = skip_breakdown(&w.runs, tz).iter().map(|(_, c, _)| c).sum();
+    let daily = day_buckets(&w.runs, days, None, tz);
+    let average = daily.iter().sum::<f64>() / daily.len().max(1) as f64;
+    [
+        format!("{} min", fmt_min(minutes)),
+        sessions.to_string(),
+        skipped.to_string(),
+        format!("{} min", fmt_min(average)),
+    ]
 }
 
 #[cfg(test)]
@@ -1503,7 +1471,8 @@ mod started_by_tests {
         assert_eq!(started_by("manual"), Some("started by hand"));
         assert_eq!(started_by("manual:garden"), Some("your schedule"));
         assert_eq!(started_by("dry_run:garden"), Some("simulated"));
-        for silent in ["", "unknown", "restart", "something_new"] {
+        // The last one's note names who recorded it and why LocalSky did not.
+        for silent in ["", "unknown", "restart", "controller_history"] {
             assert_eq!(started_by(silent), None, "{silent}");
         }
     }

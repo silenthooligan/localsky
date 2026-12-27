@@ -1,4 +1,4 @@
-# HTTPS and reverse proxies
+# Remote access
 
 Use HTTPS for access beyond a trusted LAN. LocalSky listens on HTTP; a reverse proxy supplies TLS and forwards requests to it.
 

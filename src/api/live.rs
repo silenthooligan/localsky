@@ -16,7 +16,7 @@ use axum::routing::get;
 use axum::Router;
 use futures::{Stream, StreamExt};
 
-use crate::first_frame::PageStores;
+use crate::page_data::PageStores;
 
 pub fn router(stores: PageStores) -> Router {
     Router::new()

@@ -2,7 +2,12 @@ name: docker
 
 # PRs exercise both native builds, startup and scans without publishing.
 # Only the release workflow promotes images, after its source checks pass.
+# A push to main runs them too: GitHub lets a run read the layer cache of its
+# own branch or tag and of main, of no other. Without a run on main every new
+# tag and pull request would compile the dependencies again.
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_call:
     inputs:
@@ -62,8 +67,16 @@ jobs:
           load: ${{ !inputs.publish }}
           tags: ${{ !inputs.publish && format('localsky-verify:{0}', github.sha) || '' }}
           outputs: ${{ inputs.publish && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE_NAME) || '' }}
+          # What the image contains and how it was built, stored beside it in the
+          # registry. An image that is only loaded locally cannot hold either.
+          sbom: ${{ inputs.publish && 'true' || '' }}
+          provenance: ${{ inputs.publish && 'mode=max' || '' }}
           cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+          # Only a run on main stores the layer cache. A run can read the cache of
+          # its own ref and of main, of no other; a tag or a check branch is built
+          # once, so what it stored was never read again and pushed main's layers
+          # out of the 10 GB the repository gets.
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,scope={0},mode=max', matrix.arch) || '' }}
       - name: Native startup, health and assets
         env:
           SMOKE_IMAGE: ${{ inputs.publish && format('{0}@{1}', env.IMAGE_NAME, steps.build.outputs.digest) || format('localsky-verify:{0}', github.sha) }}

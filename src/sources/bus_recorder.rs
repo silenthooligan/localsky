@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 use crate::persistence::sensor_history::Reading;
 use crate::persistence::SensorHistoryStore;
 use crate::ports::weather_source::{SourceEvent, WeatherField};
+use crate::tasks::Tasks;
 
 /// Shared per-source last-observation map. Cloneable handle; all clones
 /// see the same state. Epochs are the adapter-reported `at_epoch`.
@@ -128,6 +129,16 @@ impl SourceReachability {
         }
     }
 
+    /// Drop what is known of a source that is not asked any more.
+    pub fn forget(&self, source_id: &str) {
+        if let Ok(mut m) = self.inner.write() {
+            m.remove(source_id);
+        }
+        if let Ok(mut m) = self.diagnostics.write() {
+            m.remove(source_id);
+        }
+    }
+
     /// Epoch this source was last reachable, or None if never recorded.
     pub fn get(&self, source_id: &str) -> Option<i64> {
         self.inner
@@ -176,15 +187,20 @@ pub fn weather_field_key(f: WeatherField) -> &'static str {
 /// `reachable: false` preserves the failure verdict without advancing the
 /// last-success epoch. Both health surfaces read that verdict directly.
 pub fn spawn(
+    tasks: &Tasks,
     bus: broadcast::Sender<SourceEvent>,
     sensor_history: Option<SensorHistoryStore>,
     last_seen: SourceLastSeen,
     source_reachable: SourceReachability,
 ) {
-    let mut rx = bus.subscribe();
-    tokio::spawn(async move {
+    // One receiver for every start of the task, so no reading is lost between.
+    let rx = Arc::new(tokio::sync::Mutex::new(bus.subscribe()));
+    let own = (rx, sensor_history, last_seen, source_reachable);
+    tasks.supervise_events("sensor_recorder", own, |beat, own| async move {
+        let (rx, sensor_history, last_seen, source_reachable) = own;
+        let mut rx = rx.lock().await;
         loop {
-            match rx.recv().await {
+            match beat.while_waiting(rx.recv()).await {
                 Ok(SourceEvent::Observation {
                     source_id,
                     fields,
@@ -295,7 +311,8 @@ mod tests {
         let (bus, _rx) = broadcast::channel(16);
         let seen = SourceLastSeen::default();
         let reach = SourceReachability::default();
-        spawn(bus.clone(), None, seen.clone(), reach.clone());
+        let tasks = Tasks::new();
+        spawn(&tasks, bus.clone(), None, seen.clone(), reach.clone());
         bus.send(SourceEvent::Diagnostic {
             source_id: "ha".into(),
             failure: Some(Box::new(SourceFailure::http(
@@ -432,7 +449,9 @@ mod tests {
     async fn recorder_records_both_reachability_verdicts() {
         let (tx, _rx0) = broadcast::channel::<SourceEvent>(16);
         let reach = SourceReachability::default();
-        spawn(tx.clone(), None, SourceLastSeen::default(), reach.clone());
+        let tasks = Tasks::new();
+        let seen = SourceLastSeen::default();
+        spawn(&tasks, tx.clone(), None, seen, reach.clone());
 
         // A `reachable: false` must NOT advance the epoch (stays None).
         tx.send(SourceEvent::Reachability {
@@ -486,7 +505,14 @@ mod tests {
         let (tx, _rx0) = broadcast::channel::<SourceEvent>(16);
         let ls = SourceLastSeen::default();
         let reach = SourceReachability::default();
-        spawn(tx.clone(), Some(store.clone()), ls.clone(), reach.clone());
+        let history = Some(store.clone());
+        spawn(
+            &Tasks::new(),
+            tx.clone(),
+            history,
+            ls.clone(),
+            reach.clone(),
+        );
 
         tx.send(SourceEvent::Observation {
             source_id: "nws_test".into(),

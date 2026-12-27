@@ -1,0 +1,39 @@
+# A real ESPHome node that runs on a PC (the `host` platform), for
+# tests/esphome_node.rs. The key is public and belongs to nothing.
+esphome:
+  name: sprinkler
+  friendly_name: Sprinkler
+
+host:
+  mac_address: "06:35:69:ab:f6:79"
+
+logger:
+
+api:
+  encryption:
+    key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+switch:
+  - platform: template
+    name: "Front Lawn"
+    optimistic: true
+  - platform: template
+    name: "Back Lawn"
+    optimistic: true
+  # Takes the command and never reports a state.
+  - platform: template
+    name: "Says Nothing"
+    turn_on_action:
+      - logger.log: "on"
+    turn_off_action:
+      - logger.log: "off"
+  # A setting of the node, not a zone.
+  - platform: template
+    name: "Auto Advance"
+    optimistic: true
+    entity_category: config
+
+valve:
+  - platform: template
+    name: "Garden Beds"
+    optimistic: true

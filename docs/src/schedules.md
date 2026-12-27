@@ -1,42 +1,41 @@
-# Manual schedules
+# Schedules
 
-Use a manual schedule when a zone needs a chosen start time and duration. Configure it under **Settings → Manual schedules**.
+LocalSky plans watering by itself. Add a fixed schedule only when a zone must run at a certain time, for example new grass that needs water every morning.
 
-At polar locations, continuous daylight or darkness can leave no sunrise for the automatic plan to target. Use a manual schedule with a fixed local time during those periods.
+## Add a schedule
 
-Each schedule targets one zone, selected weekdays, a local start time, and a duration. Schedule changes are read while LocalSky runs; check that the save succeeded.
+1. Open <kbd>Settings</kbd>, **Schedules**, and press <kbd>+ Add schedule</kbd>.
+2. Enter an **ID**, such as `back_yard_5am`, and a **Display name**.
+3. Choose the **Zone**, the **Weekdays**, the start time and the **Duration (minutes)**.
+4. Choose the **Mode**: see the table below.
+5. Press <kbd>Add schedule</kbd>.
 
-## Choose a mode
+The schedule is in the list with **Enabled**. After its first morning, the run or the reason it was skipped is in [History](history.md).
 
-| Mode | Effect on smart scheduling |
+| Mode | What happens on the days of the schedule |
 |---|---|
-| Override | Suppresses the zone's smart plan on days covered by the enabled schedule |
-| Floor | Keeps the fixed schedule and allows additional smart watering when eligible |
+| **Override (default)** | Only the schedule waters this zone. LocalSky's own plan for the zone is off that day. |
+| **Floor** | The schedule runs, and LocalSky adds what is missing. |
 
-These modes describe how the schedules coexist. Safety checks can still prevent watering.
+With the weekly model, a schedule in **Floor** that runs often can leave no day for LocalSky to add water, because each run also starts the pause between sessions.
 
-Floor watering counts toward applied irrigation. Under weekly scheduling it also resets session spacing, so a frequent Floor schedule may leave no need or eligible day for a smart run.
+## Weather checks
 
-To let LocalSky choose the zone's timing and amount, disable the manual schedule and review the automatic plan.
+Freeze, wind, rain and missing weather data normally stop a schedule. So do your pause, your [restrictions](restrictions.md) and a soil probe without a usable reading. A restriction can also make a run shorter.
 
-## Days, time, and limits
+When you change a controller or a zone while something waters, a schedule that comes due waits for that change. It starts up to three minutes late. After that it is skipped for the day, and [History](history.md) says what the change waited for.
 
-Times use the installation's timezone. A schedule with no selected weekdays never fires. Multiple schedules can target the same zone, but any enabled Override schedule for that day suppresses the zone's smart plan.
+> [!WARNING]
+> **Water even in freezing or windy weather** switches the weather checks off for this schedule. Watering in a freeze can damage plants and burst pipes. The list then marks the schedule **Ignores weather**. Your pause, your restrictions and the soil probe still count.
 
-Run limits and applicable restriction caps still apply. The accepted duration can be shorter than the requested duration.
+## Stop a schedule
 
-## Weather and safety checks
+Press <kbd>Edit</kbd>, switch off **Fire this schedule** and save, or press <kbd>Delete</kbd>. From then on LocalSky plans the zone by itself again.
 
-By default, manual schedules are evaluated against the applicable weather and control policy.
+## Good to know
 
-The explicit **Ignores weather** option can waive supported weather checks, including missing live-weather evidence. The saved schedule identifies that choice, and dispatch records bypassed gates.
+- Times are in the time zone of your yard. See [Location](location.md).
+- Switch off the schedule on the controller itself, or the zone is watered twice.
+- Where the sun does not rise or set for weeks, LocalSky has no sunrise to plan for. Use a fixed schedule in that time.
 
-The waiver does not bypass your pause setting, watering restrictions, a required restart, or a missing or untrusted configured soil probe. Review this option as a deliberate change in behavior.
-
-## Before enabling
-
-Confirm the zone binding and remove overlapping schedules in the controller or other software. Check the intended weekdays and timezone, then supervise an initial run.
-
-Use the Daily and Run logs to see what was scheduled, skipped, or watered. A failed dispatch is not a completed watering.
-
-[Restrictions](restrictions.md) · [Decision rules](skip-rules.md) · [History](history.md)
+[Watering did not run](did-not-run.md) · [The rule list](skip-rules.md)

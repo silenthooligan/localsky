@@ -155,7 +155,7 @@ for (const screen of [
     await expect(empty.getByRole("heading")).toHaveText("No watering recorded yet");
     await expect(empty).toContainText("Once LocalSky controls your sprinklers");
     await expect(empty.getByRole("link")).toHaveText("Add a controller");
-    for (const gone of [".history-views", ".hist-panel", ".hist-kpis", ".hist-insights-heading", ".hist-page__tools"]) {
+    for (const gone of [".view-switch", ".hist-panel", ".hist-kpis", ".hist-insights-heading", ".hist-page__tools"]) {
       await expect(page.locator(gone).first()).toBeHidden();
     }
     await picture(page, info, "empty-history");
@@ -181,7 +181,7 @@ for (const screen of [
     }
     await picture(page, info, "with-station");
     await open(page, "/zones");
-    await expect(page.locator(".zones-kpis .stat-tile")).toHaveCount(6);
+    await expect(page.locator(".zones-kpis dd")).toHaveCount(6);
     await expect(page.getByText("Back Yard", { exact: true }).first()).toBeVisible();
   });
 
@@ -199,7 +199,7 @@ for (const screen of [
       await expect(note.getByRole("link")).toHaveAttribute("href", /\/settings\?section=devices$/);
     }
     // Nobody knows whether a zone runs, so the page does not count none.
-    await expect(page.locator(".zones-kpis .stat-tile").filter({ hasText: "Running" }).locator(".stat-tile__value")).toHaveText("-");
+    await expect(page.locator(".zones-kpis > div").filter({ hasText: "Running" }).locator("dd")).toHaveText("-");
     await picture(page, info, "controller-silent");
   });
 
@@ -238,7 +238,7 @@ test("a station that is set up and has not reported keeps its cards", async ({ p
   await open(page, "/");
   await expect(page.locator(".panel.lightning")).toContainText(WAITING);
   await expect(page.locator(".panel.wind")).toContainText(WAITING);
-  await expect(page.locator(".wind-bar-cool .wind-bar-value")).toHaveText("—");
+  await expect(page.locator(".wind-bar-cool .wind-bar-value")).toHaveText("-");
   await expect(page.locator(".station-offer")).toHaveCount(0);
 });
 

@@ -231,16 +231,10 @@ impl UpstreamCacheStore {
 /// Empty the cache in a copy of the database made for a backup: it is not
 /// state, and its keys name the map areas that were viewed. `secure_delete`
 /// overwrites the rows; a plain DELETE leaves them readable in the file's
-/// free pages. Best effort, a backup with the rows in it is still a good
-/// backup.
-pub fn clear_backup_copy(path: &str) {
-    let cleared = Connection::open(path).and_then(|copy| {
-        copy.execute_batch("PRAGMA secure_delete=ON; DELETE FROM upstream_cache;")
-    });
-    if let Err(error) = cleared {
-        let failure = crate::diagnostics::from_sqlite(&error, "backup leave out kept answers");
-        tracing::warn!(%failure, "backup keeps the cached answers");
-    }
+/// free pages. A copy in which this failed is not handed out: a backup is a
+/// file people store elsewhere and pass on.
+pub fn clear_backup_copy(path: &std::path::Path) -> rusqlite::Result<()> {
+    Connection::open(path)?.execute_batch("PRAGMA secure_delete=ON; DELETE FROM upstream_cache;")
 }
 
 /// An answer as handed to a route.
@@ -648,7 +642,7 @@ mod tests {
         };
         assert!(holds("viewed area") && holds("kept answer"));
 
-        clear_backup_copy(&copy);
+        clear_backup_copy(&path).unwrap();
         assert!(!holds("viewed area"), "a key is still in the file");
         assert!(!holds("kept answer"), "a body is still in the file");
         assert_eq!(size(&store, &WIND).await.0, 1, "the live row stays");

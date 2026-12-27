@@ -12,13 +12,13 @@
 // the cloud kinds that hold a zone map in their config (Rachio, Hydrawise,
 // B-hyve, Rain Bird) it merges the results into that map in the JSON below
 // (see merge::merge_scanned_zones). Kinds that bind zones through zone
-// entries instead (OpenSprinkler, DIY boards, HA, dry run) get an honest
+// entries instead (OpenSprinkler, ESPHome, DIY boards, HA, dry run) get an honest
 // message pointing at the Zones page.
 
 use leptos::prelude::*;
 
 use crate::components::sources_form::{normalize_source_id_full, normalize_source_id_input};
-use crate::components::ui::{Button, FormField, Panel};
+use crate::components::ui::{Button, FormField, Panel, Toggle};
 use crate::docs::doc_url;
 
 mod fields;
@@ -31,15 +31,12 @@ pub use merge::{
 
 /// Controller kinds offered in the Kind picker. (value, label) pairs.
 ///
-/// `esphome_native` is intentionally NOT offered: the backend adapter is
-/// deferred (runtime::build_controllers warn-skips it), so a saved
-/// esphome_native controller would silently water nothing. ESPHome users go
-/// through `mqtt_command` (the path the bundled reference firmware implements)
-/// or `http_generic`. Keep this list in lockstep with the ControllerKind enum
+/// Keep this list in lockstep with the ControllerKind enum
 /// (schema.rs); the `kind_picker_covers_buildable_controllers` test guards it.
 pub fn controller_kind_options() -> Vec<(String, String)> {
     vec![
         ("opensprinkler_direct".into(), "OpenSprinkler".into()),
+        ("esphome_native".into(), "ESPHome device".into()),
         ("http_generic".into(), "DIY board (HTTP)".into()),
         ("mqtt_command".into(), "DIY board (MQTT)".into()),
         ("ha_service_call".into(), "Home Assistant".into()),
@@ -51,6 +48,15 @@ pub fn controller_kind_options() -> Vec<(String, String)> {
     ]
 }
 
+/// Human label for a controller kind, from the shared kind picker options.
+pub fn controller_kind_pretty(kind: &str) -> String {
+    controller_kind_options()
+        .into_iter()
+        .find(|(value, _)| value == kind)
+        .map(|(_, label)| label)
+        .unwrap_or_else(|| kind.to_string())
+}
+
 /// Controller kinds that can enumerate their own zones, i.e. the kinds whose
 /// adapter implements `discover_zones` and for which POST
 /// /api/v1/wizard/scan_zones returns a zone list rather than an error.
@@ -58,7 +64,7 @@ pub fn controller_kind_options() -> Vec<(String, String)> {
 /// Client code gates on this BEFORE firing a scan, because the server cannot
 /// tell the caller "this kind cannot scan" by status code alone: Hydrawise,
 /// B-hyve and Rain Bird reach the adapter and answer 502 zone_scan_failed
-/// with the Unsupported detail, while MQTT, Home Assistant and ESPHome are
+/// with the Unsupported detail, while MQTT and Home Assistant are
 /// refused earlier with 422 controller_unsupported. Both look like a
 /// transient failure from the outside, and asking costs a round trip to
 /// learn nothing.
@@ -70,7 +76,7 @@ pub fn controller_kind_options() -> Vec<(String, String)> {
 pub fn can_scan_zones(kind: &str) -> bool {
     matches!(
         kind,
-        "rachio" | "opensprinkler_direct" | "http_generic" | "dry_run"
+        "rachio" | "opensprinkler_direct" | "esphome_native" | "http_generic" | "dry_run"
     )
 }
 
@@ -86,7 +92,12 @@ pub fn controller_kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static
         (
             "On your network",
             "Hardware that fires valves over your own LAN, no cloud account.",
-            vec!["opensprinkler_direct", "http_generic", "mqtt_command"],
+            vec![
+                "opensprinkler_direct",
+                "esphome_native",
+                "http_generic",
+                "mqtt_command",
+            ],
         ),
         (
             "Cloud account",
@@ -122,6 +133,10 @@ pub fn controller_blurb(kind: &str) -> &'static str {
         "opensprinkler_direct" => {
             "An OpenSprinkler box on your network. LocalSky talks to it directly over the LAN: \
              just its IP (and the device password if you set one)."
+        }
+        "esphome_native" => {
+            "A board that runs ESPHome, with a switch or a valve for each zone. LocalSky talks to \
+             it directly, without MQTT or Home Assistant: bring its address and its encryption key."
         }
         "http_generic" => {
             "A DIY board (ESP32 or similar) that exposes a simple HTTP on/off contract. LocalSky \
@@ -161,6 +176,7 @@ pub fn default_config_text(kind: &str) -> String {
     match kind {
         "opensprinkler_direct" => "{\n  \"host\": \"192.0.2.10\",\n  \"port\": 80,\n  \"password_md5\": \"\",\n  \"poll_interval_s\": 10\n}".into(),
         "ha_service_call" => "{\n  \"base_url\": \"http://homeassistant.local:8123\",\n  \"bearer_token\": \"${HA_LONG_LIVED_TOKEN}\",\n  \"start_service\": \"script.os_zone_toggle\",\n  \"stop_service\": \"opensprinkler.stop\",\n  \"zone_entity_map\": {}\n}".into(),
+        "esphome_native" => "{\n  \"host\": \"\",\n  \"port\": 6053,\n  \"encryption_key\": \"\",\n  \"zone_entity_map\": {}\n}".into(),
         "http_generic" => "{\n  \"base_url\": \"http://192.0.2.50\",\n  \"bearer_token\": null,\n  \"poll_interval_s\": 10\n}".into(),
         "rachio" => "{\n  \"api_token\": \"\",\n  \"device_id\": \"\",\n  \"zone_uuid_map\": {}\n}".into(),
         "hydrawise" => "{\n  \"api_key\": \"\",\n  \"controller_id\": 0,\n  \"zone_relay_map\": {}\n}".into(),
@@ -233,7 +249,7 @@ fn controller_kind_tile(kind: &'static str, value: RwSignal<String>) -> impl Int
         >
             <span class="source-kind-tile__label">{label}</span>
             {recommended.then(|| view! {
-                <span class="source-kind-tile__tag">"Recommended"</span>
+                <span class="recommended">"Recommended"</span>
             })}
         </button>
     }
@@ -337,7 +353,7 @@ pub fn ControllerEditorPanel(
         .to_string();
     // Keep the stored kind VERBATIM. Kind is identity and is locked on edit now
     // (the picker is hidden), so we must NOT coerce a no-longer-offered kind
-    // (e.g. the deferred esphome_native) to a working default: that would
+    // to a working default: that would
     // silently re-commit a DIFFERENT kind, mismatched against the stored config,
     // with no picker for the user to notice or correct. On edit the locked hint
     // already tells them to remove + re-add to change the type; meanwhile editing
@@ -604,7 +620,7 @@ pub fn ControllerEditorPanel(
                     <p class="source-pick__blurb">{move || controller_blurb(&kind.get())}</p>
                     {move || is_recommended_controller(&kind.get()).then(|| view! {
                         <p class="source-pick__zero-config">
-                            <span class="source-pick__zero-config-tag">"Recommended"</span>
+                            <span class="recommended">"Recommended"</span>
                             "Waters nothing, works immediately. The best choice if you "
                             "don't have irrigation hardware yet."
                         </p>
@@ -621,32 +637,18 @@ pub fn ControllerEditorPanel(
 
             <FormField
                 label="Make this the default?".to_string()
-                helptext="If checked, other controllers lose default status. Zones without an explicit controller_id use the default.".to_string()
+                helptext="Zones that name no controller use this one. Others stop being the default.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
-                <label class:u-touch-row=true>
-                    <input
-                        type="checkbox"
-                        prop:checked=move || default_flag.get()
-                        on:input=move |ev| default_flag.set(event_target_checked(&ev))
-                    />
-                    "Set as default controller"
-                </label>
+                <Toggle checked=default_flag id="controller-default" label="Set as default controller"/>
             </FormField>
 
             <FormField
                 label="Enabled".to_string()
-                helptext="Unchecked controllers stay in the config but don't dispatch.".to_string()
+                helptext="When off, it stays set up but gets no commands.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
-                <label class:u-touch-row=true>
-                    <input
-                        type="checkbox"
-                        prop:checked=move || enabled.get()
-                        on:input=move |ev| enabled.set(event_target_checked(&ev))
-                    />
-                    "Enable this controller"
-                </label>
+                <Toggle checked=enabled id="controller-enabled" label="Enable this controller"/>
             </FormField>
 
             // PRIMARY editing surface: labeled, per-kind connection fields
@@ -746,7 +748,7 @@ pub fn ControllerEditorPanel(
                         <textarea
                             class="ui-input"
                             id="controller-config-json"
-                            style="min-height: 180px; font-family: var(--font-mono); font-size: 0.85rem;"
+                            style="min-height: 180px; font-family: var(--font-mono); font-size: var(--text-body-sm);"
                             prop:value=move || config_text.get()
                             on:input=move |ev| config_text.set(event_target_value(&ev))
                         ></textarea>
@@ -927,10 +929,7 @@ mod tests {
                 K::MqttCommand(_) => Some("mqtt_command"),
                 K::HttpGeneric(_) => Some("http_generic"),
                 K::DryRun(_) => Some("dry_run"),
-                // Deferred backend: build_controllers warn-skips it, so a saved
-                // esphome_native controller would silently water nothing. Hidden
-                // from the picker on purpose until the adapter is built.
-                K::EsphomeNative(_) => None,
+                K::EsphomeNative(_) => Some("esphome_native"),
             }
         }
         // Referenced so the exhaustive match above is compiled (and thus its
@@ -956,15 +955,10 @@ mod tests {
             );
         }
 
-        // The deferred backend must never be offered.
-        assert!(
-            !picker.contains("esphome_native"),
-            "esphome_native is deferred and must stay out of the kind picker"
-        );
-
         // The buildable kinds we expect to be selectable, and ONLY those.
         let expected = [
             "opensprinkler_direct",
+            "esphome_native",
             "http_generic",
             "mqtt_command",
             "ha_service_call",

@@ -1,4 +1,4 @@
-# Soil catalog
+# Soil table
 
 Choose the texture that represents each zone. LocalSky uses these catalog values to estimate root-zone storage and infiltration. They are model inputs, not a soil test of your property.
 
@@ -17,8 +17,8 @@ Choose the texture that represents each zone. LocalSky uses these catalog values
 ## Water storage
 
 ```text
-TAW_mm = (field_capacity - wilting_point) × root_depth_mm
-RAW_mm = TAW_mm × allowed_depletion_fraction
+TAW_mm = (field_capacity - wilting_point) * root_depth_mm
+RAW_mm = TAW_mm * allowed_depletion_fraction
 ```
 
 TAW is the modeled water available to roots. RAW is the allowed depletion used to form the soil model's watering trigger. These quantities follow the root-zone balance described in [FAO-56](https://www.fao.org/4/x0490e/x0490e0e.htm).

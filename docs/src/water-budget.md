@@ -1,49 +1,38 @@
-# Weekly scheduling
+# The weekly water budget
 
-Weekly scheduling is an alternative to the soil model. It allocates a zone's weekly target after accounting for rain and recorded watering.
+The weekly model gives each zone a set amount of water a week, from the rain and the sprinklers together. It is the other choice beside the [soil model](irrigation-engine.md), which waters when the soil has dried enough.
 
-Check **Scheduling model** in Engine settings and the zone editor. A zone can follow the engine default or use its own model.
+## Use the weekly model
 
-## How the balance works
+1. For all zones: open <kbd>Settings</kbd>, **Watering method**, and set **Method** to **Weekly**.
+2. For one zone: open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> and set **Watering method** to **Weekly**.
+3. In the zone, set **Weekly target** and **Sessions per week**, and save.
 
-The weekly calculation considers:
+The zone's card then says **WEEKLY**. The starting values are only a start; watch the lawn and adjust them.
 
-- the zone's weekly target;
-- irrigation already applied;
-- observed rain, capped per day by what the zone can bank;
-- eligible forecast credit;
-- the sessions still available.
+## How the amount for a morning is worked out
 
-A covered target, a forecast defer, a spacing hold, or an Override schedule can produce zero planned minutes. The zone reason tells you which applies.
+LocalSky takes the weekly target, subtracts the rain and the watering of the last days, and spreads what is left over the sessions that remain. Rain in the forecast can count too.
 
-## Set a target
+A zone gets no water on a morning when
 
-Set **Weekly target** and **Sessions per week** deliberately for weekly-governed zones. Defaults are starting values, not a measurement of your property's needs.
+- the target is already reached,
+- LocalSky waits for rain that is forecast,
+- the last session was too short a time ago, or
+- a [fixed schedule](schedules.md) in the mode **Override** covers the day.
 
-The target is a configured depth. It does not become a continuously recalculated ET target just because ET is displayed elsewhere.
+The zone's page says which one it is.
 
-The seasonal adjustment scales the allocated run, and the zone's duration limit can cap it. Check the final minutes in the zone detail.
+**Seasonal adjustment** under Settings, **Watering method** makes every run longer or shorter at once.
 
-## Rain the soil can bank
+## How much rain counts
 
-The daily rain credit defaults to a capacity derived from soil and root depth. You can override it with **Rain the soil can bank per day**.
+Shallow soil cannot keep a big storm. **Rain the soil can bank per day** is the most rain one day can count; the rest drains past the roots. LocalSky works it out from the soil and the root depth, and you can enter your own value.
 
-For illustration, the catalog's sand profile with 150 mm roots stores 9 mm, about 0.35 inches, between field capacity and wilting point. A 1.2-inch storm is not credited as 1.2 inches retained in that shallow root zone.
+For example, sand with roots 150 mm deep holds 9 mm, about 0.35 inches. A storm of 1.2 inches then counts as 0.35 inches.
 
-The daily cap changes with soil and roots. It is not a universal rainfall cutoff for every yard.
+## The weekly ceiling of the soil model
 
-## Spacing and manual schedules
+A zone on the soil model has **Weekly delivery ceiling** instead of a target. It is optional: the most sprinkler water in any 7 days. The soil still decides when to water.
 
-Completed watering also affects session spacing for weekly-governed zones. A frequent Floor schedule can cover the budget or leave no eligible smart session.
-
-An Override schedule replaces smart scheduling for its zone on the covered days. To return a zone to fully automatic planning, disable the schedule and check the new plan.
-
-[Manual schedules](schedules.md)
-
-## How the soil model differs
-
-The soil model schedules from reconstructed depletion and the zone's trigger. Its cadence follows demand and storage rather than sessions per week.
-
-An explicitly configured weekly target remains a rolling delivery ceiling for soil scheduling. A zone without enough soil configuration or evidence can use a fallback rather than a claimed precise deficit.
-
-[Soil model](irrigation-engine.md#the-soil-model) · [Zone duration](zone-math.md)
+[How the minutes are worked out](zone-math.md) · [Fixed schedules](schedules.md)

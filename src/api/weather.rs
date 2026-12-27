@@ -11,24 +11,23 @@ use axum::{
     routing::get,
     Router,
 };
-use rusqlite::Connection;
 use serde::Deserialize;
-use tokio::sync::Mutex;
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::history::types::WeatherHistory;
 use crate::persistence::sensor_history::{Reading, SensorHistoryStore};
+use crate::persistence::Database;
 use crate::ports::config_store::ConfigStore;
 
 #[derive(Clone)]
 struct WeatherState {
-    db: Arc<Mutex<Connection>>,
+    db: Database,
     /// Judges which recorded soil channels are retired pre-1.1.0 zone
     /// readings. None when no config store is mounted.
     cfg_store: Option<Arc<FileConfigStore>>,
 }
 
-pub fn router(db: Arc<Mutex<Connection>>, cfg_store: Option<Arc<FileConfigStore>>) -> Router {
+pub fn router(db: Database, cfg_store: Option<Arc<FileConfigStore>>) -> Router {
     Router::new()
         .route("/history", get(history))
         .route("/readings", get(readings))
@@ -36,19 +35,26 @@ pub fn router(db: Arc<Mutex<Connection>>, cfg_store: Option<Arc<FileConfigStore>
 }
 
 #[derive(Deserialize)]
-struct HistoryQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct HistoryQuery {
+    /// How far back, 1 to 168. 24 when left out.
     hours: Option<i64>,
 }
 
 #[derive(Deserialize)]
-struct ReadingsQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct ReadingsQuery {
+    /// The id of a source.
     source: String,
 }
 
 #[derive(serde::Serialize)]
-struct SourceReading {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct SourceReading {
+    /// What was measured, with its unit, such as `air_temp_f`.
     key: String,
     value: f64,
+    /// How old the reading is.
     age_s: i64,
 }
 

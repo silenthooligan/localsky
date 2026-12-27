@@ -31,6 +31,7 @@ pub enum AdvisorError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Anomaly {
     pub severity: String, // "info" / "warn" / "alert"
     #[serde(rename = "type")]

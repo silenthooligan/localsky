@@ -9,6 +9,8 @@
 /// Installation facts a page needs in its first frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstallFacts {
+    /// Somebody finished the setup here.
+    pub configured: bool,
     /// At least one controller or zone is configured.
     pub has_irrigation: bool,
     /// The morning run is logged and never sent to a valve.
@@ -22,6 +24,7 @@ pub struct InstallFacts {
 impl Default for InstallFacts {
     fn default() -> Self {
         Self {
+            configured: true,
             has_irrigation: true,
             dry_run: false,
             demo: false,
@@ -36,6 +39,7 @@ impl InstallFacts {
     pub fn read(cfg: Option<&crate::config::Config>) -> Self {
         let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
         Self {
+            configured: cfg.is_some(),
             has_irrigation: cfg.is_some_and(crate::config::Config::has_irrigation),
             dry_run: on("LOCALSKY_SMART_DRY_RUN"),
             demo: on("LOCALSKY_DEMO"),
@@ -60,6 +64,7 @@ impl InstallFacts {
                 .is_some_and(|h| h.get_attribute(name).as_deref() == Some("true"))
         };
         Self {
+            configured: !on("data-not-set-up"),
             has_irrigation: !on("data-no-irrigation"),
             dry_run: on("data-dry-run"),
             demo: on("data-demo"),
@@ -69,6 +74,7 @@ impl InstallFacts {
     /// Write newer facts over the ones the page came with.
     pub fn write_to(self, html: &web_sys::Element) {
         for (name, on) in [
+            ("data-not-set-up", !self.configured),
             ("data-no-irrigation", !self.has_irrigation),
             ("data-dry-run", self.dry_run),
             ("data-demo", self.demo),
@@ -97,6 +103,7 @@ mod tests {
     #[test]
     fn irrigation_is_a_controller_or_a_zone() {
         assert!(!InstallFacts::read(None).has_irrigation);
+        assert!(!InstallFacts::read(None).configured);
         let mut cfg: crate::config::Config = toml::from_str("").unwrap();
         assert!(!InstallFacts::read(Some(&cfg)).has_irrigation);
         cfg = toml::from_str(
@@ -117,6 +124,7 @@ mod tests {
         owner.with(|| {
             assert_eq!(InstallFacts::current(), InstallFacts::default());
             let told = InstallFacts {
+                configured: false,
                 has_irrigation: false,
                 dry_run: true,
                 demo: true,

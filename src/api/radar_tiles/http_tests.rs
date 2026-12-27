@@ -288,12 +288,15 @@ async fn a_list_with_another_host_makes_the_provider_unavailable() {
 }
 
 #[tokio::test]
-async fn off_means_404_and_silence() {
+async fn off_hands_out_no_picture_and_says_so() {
     let off = RadarTiles::off();
     assert!(!off.available());
-    for uri in ["/frames/rainviewer", "/tiles", &rv_tile("newer", 3)] {
+    for uri in ["/frames/rainviewer", &rv_tile("newer", 3)] {
         assert_eq!(ask(&off, uri).await.status, 404, "{uri}");
     }
+    let status = ask(&off, "/tiles").await;
+    assert_eq!(status.status, 200);
+    assert_eq!(status.json(), json!({"keep": false, "kept_bytes": null}));
 }
 
 // ---- One fetch, every device -----------------------------------------------
@@ -1193,9 +1196,10 @@ async fn a_refused_tile_adds_no_line_to_the_log_ring() {
     let _second = tracing::dispatcher::Dispatch::new(tracing_subscriber::registry());
     let refused = get_with(app.clone(), &uri(&rv_tile("older", 2)), None).await;
     assert_eq!(refused.status, 429);
+    // A server that keeps no pictures says so; that is an answer, not an error.
     assert_eq!(
         get_with(off.clone(), &uri("/tiles"), None).await.status,
-        404
+        200
     );
     assert_eq!(ring.recent(500), Vec::<String>::new());
 

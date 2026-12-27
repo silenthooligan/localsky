@@ -44,7 +44,7 @@ pub fn StopAllPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     let confirm_open: RwSignal<bool> = RwSignal::new(false);
 
-    let stop_done = toast_on_err("Stop all failed; zones may still be running");
+    let stop_done = toast_note_or_err("Stop all failed; zones may still be running");
     let on_click = move |_| {
         if !any_running() {
             return;
@@ -52,7 +52,7 @@ pub fn StopAllPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         if is_mobile.map(|s| s.get()).unwrap_or(false) {
             confirm_open.set(true);
         } else {
-            post_action_then(json!({ "kind": "stop_all" }), stop_done);
+            post_action_note_then(json!({ "kind": "stop_all" }), stop_done);
         }
     };
 
@@ -97,6 +97,31 @@ pub fn StopAllPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     }
 }
 
+/// What the Rain delay panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DelayState {
+    /// A pause with no end. It comes over from the Home Assistant helper, or
+    /// is set through the API or a Home Assistant service. It has no
+    /// countdown, and this panel is the one place that shows and releases it.
+    Held,
+    /// A delay that ends by itself.
+    Timed,
+    /// Nothing is paused: the presets.
+    Open,
+}
+
+/// A pause with no end comes first: Cancel on a countdown would not release
+/// it, and watering would stay off with nothing on the page saying why.
+fn delay_state(is_paused: bool, until_epoch: i64, now_epoch: i64) -> DelayState {
+    if is_paused {
+        DelayState::Held
+    } else if until_epoch > 0 && until_epoch > now_epoch {
+        DelayState::Timed
+    } else {
+        DelayState::Open
+    }
+}
+
 /// Rain Delay one-tap. The category's most-used control: pause ALL
 /// watering for a preset (or custom) number of hours, then resume automatically.
 /// Wraps the existing timed vacation pause (`set_pause_until` / `clear_pause_until`),
@@ -105,10 +130,15 @@ pub fn StopAllPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 #[component]
 pub fn RainDelayPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let until = move || snap.get().pause_until_epoch;
-    let active = move || {
-        let u = until();
-        u > 0 && u > crate::timefmt::now_epoch()
+    let state = move || {
+        let s = snap.get();
+        delay_state(
+            s.skip_check.is_paused,
+            s.pause_until_epoch,
+            crate::timefmt::now_epoch(),
+        )
     };
+    let active = move || state() != DelayState::Open;
     // Re-renders on each snapshot (every ~10s via SSE), so the countdown stays
     // current without a dedicated ticker.
     let time_left = move || {
@@ -125,13 +155,20 @@ pub fn RainDelayPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         }
     };
 
-    let done = toast_on_err("Rain delay failed");
+    let done = toast_note_or_err("Rain delay failed");
     let set_hours = move |hours: i64| {
         let epoch = crate::timefmt::now_epoch() + hours * 3_600;
-        post_action_then(json!({ "kind": "set_pause_until", "epoch": epoch }), done);
+        post_action_note_then(json!({ "kind": "set_pause_until", "epoch": epoch }), done);
     };
     let cancel = move |_| {
-        post_action_then(json!({ "kind": "clear_pause_until" }), done);
+        post_action_note_then(json!({ "kind": "clear_pause_until" }), done);
+    };
+    let resumed = toast_on_err("Watering is still paused");
+    let resume = move |_| {
+        post_action_then(
+            json!({ "kind": "toggle", "key": "irrigation_pause", "on": false }),
+            resumed,
+        );
     };
 
     let custom = RwSignal::new(String::new());
@@ -157,8 +194,21 @@ pub fn RainDelayPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     </p>
                 </div>
             </div>
-            {move || {
-                if active() {
+            {move || match state() {
+                DelayState::Held => view! {
+                    <div class="rain-delay__row">
+                        <span class="rain-delay__chip">"Paused until you resume"</span>
+                        <crate::components::ui::Button
+                            variant="ghost"
+                            size="sm"
+                            on_click=Callback::new(resume)
+                            class="rain-delay__cancel">
+                            "Resume"
+                        </crate::components::ui::Button>
+                    </div>
+                }
+                .into_any(),
+                DelayState::Timed => {
                     view! {
                         <div class="rain-delay__row">
                             <span class="rain-delay__chip">{time_left}</span>
@@ -172,7 +222,8 @@ pub fn RainDelayPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         </div>
                     }
                     .into_any()
-                } else {
+                }
+                DelayState::Open => {
                     view! {
                         <div class="rain-delay__row">
                             <crate::components::ui::Button
@@ -401,7 +452,7 @@ pub fn OverrideControl(
                         <crate::components::ui::Icon name="settings" size=18 stroke=2.0/>
                     </span>
                     <div class="override-panel__text">
-                        <h3 class="override-panel__title">"Override"</h3>
+                        <h2 class="override-panel__title">"Override"</h2>
                         <p class="override-panel__help">{status}</p>
                     </div>
                 </div>
@@ -425,6 +476,23 @@ pub(crate) fn toast_on_err(
         move |result: Result<(), crate::components::request_error::RequestError>| {
             if let Err(e) = result {
                 e.show(toast, prefix);
+            }
+        },
+    )
+}
+
+/// `toast_on_err` for a stop: a success that comes with a note shows it. The
+/// controller stopped more than was asked, or something could not be saved.
+pub(crate) fn toast_note_or_err(
+    prefix: &'static str,
+) -> Callback<Result<Option<String>, crate::components::request_error::RequestError>> {
+    let toast = crate::components::ui::use_toast();
+    Callback::new(
+        move |result: Result<Option<String>, crate::components::request_error::RequestError>| {
+            match result {
+                Ok(Some(note)) => toast.info(note),
+                Ok(None) => {}
+                Err(e) => e.show(toast, prefix),
             }
         },
     )
@@ -473,13 +541,13 @@ async fn post_action(
 /// actions at itself. There is deliberately no fire-and-forget variant;
 /// every mutating POST must report its outcome.
 ///
-/// All three helpers deliver through `try_run`, never `run`. `run` reads
-/// the callback's StoredValue with `with_value`, which PANICS once the
-/// owner that created it is disposed, and wasm-release is panic=abort, so
-/// a response landing after its view went away would take the whole app
-/// down. Callers still hoist their callbacks to a scope that outlives the
-/// request (that is what restores the message); this is the backstop that
-/// keeps the failure mode a silent no-op rather than a dead page.
+/// Whoever takes the answer through a callback does so with `try_run`, never
+/// `run`. `run` reads the callback's StoredValue with `with_value`, which
+/// PANICS once the owner that created it is disposed, and wasm-release is
+/// panic=abort, so a response landing after its view went away would take the
+/// whole app down. Callers still hoist their callbacks to a scope that
+/// outlives the request (that is what restores the message); this is the
+/// backstop that keeps the failure mode a silent no-op rather than a dead page.
 #[cfg(feature = "hydrate")]
 pub(crate) fn post_action_then(
     body: serde_json::Value,
@@ -491,9 +559,9 @@ pub(crate) fn post_action_then(
 }
 
 /// Like `post_action_then`, but a success also hands back the response's
-/// optional `note` string. The Stop action sets it when the controller has
-/// no per-zone stop (the whole device was stopped), so the caller's toast
-/// can say what actually happened instead of implying one zone stopped.
+/// optional `note` string. A stop sets it when the controller has no per-zone
+/// stop (the whole device was stopped) and when the end of the morning could
+/// not be saved, so the caller's toast can say what actually happened.
 #[cfg(feature = "hydrate")]
 pub(crate) fn post_action_note_then(
     body: serde_json::Value,
@@ -510,17 +578,15 @@ pub(crate) fn post_action_note_then(
 /// Like `post_action_then`, but a success hands back the whole response
 /// body. Callers that need more than `note` (the zone page reads
 /// `confirm_within_s`, the controller's status-readback lag) use this
-/// rather than growing another single-field variant.
+/// rather than growing another single-field variant. `done` is a plain
+/// closure, so the caller can send along what the answer belongs to.
 #[cfg(feature = "hydrate")]
 pub(crate) fn post_action_body_then(
     body: serde_json::Value,
-    done: Callback<
-        Result<Option<serde_json::Value>, crate::components::request_error::RequestError>,
-    >,
+    done: impl FnOnce(Result<Option<serde_json::Value>, crate::components::request_error::RequestError>)
+        + 'static,
 ) {
-    leptos::task::spawn_local(async move {
-        let _ = done.try_run(post_action(body).await);
-    });
+    leptos::task::spawn_local(async move { done(post_action(body).await) });
 }
 
 #[cfg(not(feature = "hydrate"))]
@@ -543,12 +609,30 @@ pub(crate) fn post_action_note_then(
 #[allow(dead_code)]
 pub(crate) fn post_action_body_then(
     _body: serde_json::Value,
-    _done: Callback<
-        Result<Option<serde_json::Value>, crate::components::request_error::RequestError>,
-    >,
+    _done: impl FnOnce(Result<Option<serde_json::Value>, crate::components::request_error::RequestError>)
+        + 'static,
 ) {
 }
 
 // `event_target_value` comes in from `leptos::prelude::*`. It's
 // defined on both ssr and hydrate builds (SSR returns empty since the
 // event closure never actually fires there).
+
+#[cfg(test)]
+mod tests {
+    use super::{delay_state, DelayState};
+
+    #[test]
+    fn a_pause_with_no_end_is_shown_before_a_countdown() {
+        // Both set: Cancel on the countdown would leave watering off.
+        assert_eq!(delay_state(true, 2_000, 1_000), DelayState::Held);
+        assert_eq!(delay_state(true, 0, 1_000), DelayState::Held);
+    }
+
+    #[test]
+    fn a_delay_counts_only_while_it_runs() {
+        assert_eq!(delay_state(false, 2_000, 1_000), DelayState::Timed);
+        assert_eq!(delay_state(false, 1_000, 1_000), DelayState::Open);
+        assert_eq!(delay_state(false, 0, 1_000), DelayState::Open);
+    }
+}

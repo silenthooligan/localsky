@@ -1,6 +1,6 @@
 // SettingsRestrictions. Operator surface for the watering-restriction
-// system (engine layer in src/engine/restrictions.rs, schema in
-// src/config/schema.rs). Round-trips through /api/config like every
+// system (engine layer in crates/localsky-model/src/engine/restrictions.rs, schema in
+// crates/localsky-model/src/config/schema.rs). Round-trips through /api/config like every
 // other settings page.
 //
 // Three surfaces on this page:
@@ -21,9 +21,7 @@ use leptos::tachys::view::any_view::IntoAny;
 
 use super::page::SettingsPage;
 use crate::components::config_rows::{sanitize_name, ConfigRows};
-use crate::components::settings_ui::{
-    BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsResult,
-};
+use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsCard, SettingsKv};
 use crate::components::ui::{
     row_style, Button, FormField, Icon, Panel, SegmentedControl, Sheet, SheetVariant, SkeletonRows,
     Toggle,
@@ -348,14 +346,8 @@ pub fn SettingsRestrictions() -> impl IntoView {
             .unwrap_or_default();
         if arr.is_empty() {
             return view! {
-                <li class="settings-list__item">
-                    <span class="settings-list__icon" aria-hidden="true"><crate::components::ui::Icon name="rules" size=18/></span>
-                    <span class="settings-list__text">
-                        <span class="settings-list__label">"No restrictions configured"</span>
-                        <span class="settings-list__helptext">
-                            "Add your area\u{2019}s allowed days and hours, or start from a template below."
-                        </span>
-                    </span>
+                <li class="empty-note">
+                    "No restrictions yet. Add your area\u{2019}s allowed days and hours, or start from a template below."
                 </li>
             }
             .into_any();
@@ -561,7 +553,7 @@ pub fn SettingsRestrictions() -> impl IntoView {
                 />
             </Sheet>
 
-            <SettingsResult result_msg=rows.result_msg result_ok=rows.result_ok/>
+            {rows.result()}
         </SettingsPage>
     }
 }
@@ -806,14 +798,14 @@ fn RestrictionForm(
 
             <FormField
                 label="Allowed weekdays, odd-numbered addresses"
-                helptext="With none checked, odd addresses have no day."
+                helptext="With none checked, odd addresses have no weekday limit."
             >
                 {weekday_checkboxes(new_weekdays_odd)}
             </FormField>
 
             <FormField
                 label="Allowed weekdays, even-numbered addresses"
-                helptext="With none checked, even addresses have no day."
+                helptext="With none checked, even addresses have no weekday limit."
             >
                 {weekday_checkboxes(new_weekdays_even)}
             </FormField>
@@ -861,14 +853,7 @@ fn RestrictionForm(
                 label="The 31st"
                 helptext="Rotations usually skip the 31st, so the odd side does not get two days running."
             >
-                <label class="ui-check">
-                    <input
-                        type="checkbox"
-                        prop:checked=move || extras.skip_31st.get()
-                        on:change=move |ev| extras.skip_31st.set(event_target_checked(&ev))
-                    />
-                    " Nobody waters on the 31st"
-                </label>
+                <Toggle checked=extras.skip_31st id="restriction-skip-31st" label="Nobody waters on the 31st"/>
             </FormField>
 
             <FormField
@@ -908,7 +893,7 @@ fn RestrictionForm(
                         })
                         .unwrap_or_default();
                     if slugs.is_empty() {
-                        view! { <p class="settings-page__subtitle">"No zones configured yet."</p> }.into_any()
+                        view! { <p class="empty-note">"No zones yet."</p> }.into_any()
                     } else {
                         string_chips(extras.zones, slugs).into_any()
                     }

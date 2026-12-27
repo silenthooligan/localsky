@@ -26,7 +26,7 @@ pub fn EmptyState(
             {icon.map(|name| view! {
                 <div class="ui-empty__icon" aria-hidden="true"><Icon name=name size=40/></div>
             })}
-            <h3 class="ui-empty__title">{title}</h3>
+            <h2 class="ui-empty__title">{title}</h2>
             <p class="ui-empty__body">{body}</p>
             <a class="ui-empty__cta" href=cta_href>{cta_label}</a>
         </div>

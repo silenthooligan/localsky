@@ -143,7 +143,7 @@ const PAIRS: &[Pair] = &[
     ),
     pair(
         "controllers[esphome_native].config",
-        &["password"],
+        &["encryption_key"],
         &["host", "port"],
     ),
     pair("controllers[rachio].config", &["api_token"], &["base_url"]),
@@ -313,7 +313,7 @@ impl Place {
             (Some(entry), _) => entry.clone(),
             (None, "notifications.ntfy") => "ntfy".into(),
             (None, "notifications.mqtt") => "Home Assistant over MQTT".into(),
-            (None, at) if at.starts_with("llm") => "the LLM advisor".into(),
+            (None, at) if at.starts_with("llm") => "AI explanations".into(),
             (None, at) => at.to_string(),
         }
     }
@@ -719,6 +719,20 @@ mod tests {
         let mut v = json!({ name.as_str(): example });
         redact_secrets(&mut v);
         v.to_string().contains(PLACEHOLDER)
+    }
+
+    /// The page takes a login and the address it was typed for as one. It has
+    /// its own list of the fields, because this table is not in the browser.
+    #[test]
+    fn the_page_knows_every_login_that_goes_to_an_address() {
+        use crate::components::config_client::LOGIN;
+        let beside = PAIRS.iter().filter(|p| !p.address.is_empty());
+        let missing: Vec<String> = beside
+            .flat_map(|p| p.secrets.iter().map(move |s| (p, *s)))
+            .filter(|(p, s)| !p.address.contains(s) && !LOGIN.contains(s))
+            .map(|(p, s)| format!("{}.{s}", p.at))
+            .collect();
+        assert!(missing.is_empty(), "add to LOGIN: {missing:?}");
     }
 
     /// A new secret in the schema must be placed in the table: this fails

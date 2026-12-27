@@ -63,14 +63,13 @@ pub fn public(address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::clock::{code_only, rust_sources, without_tests};
+    use crate::engine::clock::{code_only, program_sources, without_tests};
 
     /// A log is read and copied by people who may not know what is in it.
     #[test]
     fn no_log_line_names_an_address_whole() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut whole = Vec::new();
-        for path in rust_sources(&root) {
+        for path in program_sources("") {
             let src = std::fs::read_to_string(&path).unwrap();
             for (n, line) in code_only(&without_tests(&src)).lines().enumerate() {
                 let named = ["url", "host", "broker", "base", "endpoint", "address"]

@@ -12,47 +12,58 @@
 //
 // Mounted at /api/v1/devices by api::router.
 
-use crate::config::FileConfigStore;
-use crate::devices::{Device, DeviceChild, DeviceRegistry};
+use crate::config_files::FileConfigStore;
+use crate::devices::{Device, DeviceChild, DeviceKind, DeviceRegistry};
 use crate::discovery::{DiscoveredGateway, Reach};
+use crate::model::IrrigationSnapshot;
 use crate::persistence::sensor_history::{Reading, SensorHistoryStore};
 use crate::ports::config_store::ConfigStore;
+use crate::refresher::IrrigationStore;
 use axum::{
     extract::{Request, State},
     response::Json,
     routing::get,
     Router,
 };
-use rusqlite::Connection;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
 
 /// Optional sensor-history handle: None when persistence isn't mounted (then we
 /// fall back to the registry's generic field children only).
-type Db = Option<Arc<Mutex<Connection>>>;
+type Db = Option<crate::persistence::Database>;
 
 /// The config the soil children are judged against: which recorded channels
 /// are retired pre-1.1.0 zone readings. None when no config store is mounted.
 type Cfg = Option<Arc<FileConfigStore>>;
 
-pub fn router(registry: DeviceRegistry, db: Db, cfg_store: Cfg) -> Router {
+type Stores = (DeviceRegistry, Db, Cfg, Arc<IrrigationStore>);
+
+pub fn router(
+    registry: DeviceRegistry,
+    db: Db,
+    cfg_store: Cfg,
+    irrigation: Arc<IrrigationStore>,
+) -> Router {
     Router::new()
         .route("/", get(list))
         .route("/discover", get(discover))
-        .with_state((registry, db, cfg_store))
+        .with_state((registry, db, cfg_store, irrigation))
 }
 
 /// GET /api/v1/devices.
-async fn list(
-    State((registry, db, cfg_store)): State<(DeviceRegistry, Db, Cfg)>,
-) -> Json<Vec<Device>> {
-    Json(read_devices(registry, db, cfg_store).await)
+async fn list(State((registry, db, cfg_store, irrigation)): State<Stores>) -> Json<Vec<Device>> {
+    Json(read_devices(registry, db, cfg_store, &irrigation.snapshot()).await)
 }
 
 /// Every known device, with each source's real recorded soil channels attached
-/// as sensor children. The Devices page is drawn from the same (`first_frame`).
-pub(crate) async fn read_devices(registry: DeviceRegistry, db: Db, cfg_store: Cfg) -> Vec<Device> {
+/// as sensor children, and for each controller whether it answers. The Devices
+/// page is drawn from the same (`first_frame`).
+pub(crate) async fn read_devices(
+    registry: DeviceRegistry,
+    db: Db,
+    cfg_store: Cfg,
+    irrigation: &IrrigationSnapshot,
+) -> Vec<Device> {
     let cfg = match cfg_store.as_ref() {
         Some(store) => store.load().await.ok(),
         None => None,
@@ -71,7 +82,22 @@ pub(crate) async fn read_devices(registry: DeviceRegistry, db: Db, cfg_store: Cf
             .unwrap_or_default();
         attach_soil_children(&mut devices, &live_soil_channels(cfg.as_ref(), soil));
     }
+    mark_controllers(&mut devices, irrigation);
     devices
+}
+
+fn mark_controllers(devices: &mut [Device], irrigation: &IrrigationSnapshot) {
+    for device in devices
+        .iter_mut()
+        .filter(|d| d.kind == DeviceKind::IrrigationController)
+    {
+        device.online = device
+            .source_id
+            .as_deref()
+            .and_then(|id| irrigation.controller_answers(id));
+        device.last_seen_epoch =
+            (device.online == Some(true)).then_some(irrigation.last_refresh_epoch);
+    }
 }
 
 /// Drop the retired zone readings. Before 1.1.0 every mapped probe bound to a
@@ -210,7 +236,7 @@ mod tests {
         assert!(may_search(&known, false));
         assert!(!may_search(&known, true), "never on the public demo");
     }
-    use crate::devices::{DeviceKind, DeviceOrigin};
+    use crate::devices::DeviceOrigin;
 
     fn src_dev(id: &str, source_id: &str) -> Device {
         Device {
@@ -228,6 +254,44 @@ mod tests {
             source_kind: None,
             children: Vec::new(),
         }
+    }
+
+    /// A controller has what the last refresh found; a source is not touched.
+    #[test]
+    fn a_controller_says_whether_it_answers() {
+        let controller = |id: &str| Device {
+            kind: DeviceKind::IrrigationController,
+            ..src_dev(&format!("controller:{id}"), id)
+        };
+        let mut devices = vec![
+            controller("drip"),
+            controller("mqtt"),
+            controller("yard"),
+            src_dev("source:yard", "yard"),
+        ];
+        let irrigation = IrrigationSnapshot {
+            last_refresh_epoch: 1_789_286_400,
+            answering_controllers: vec!["yard".into()],
+            silent_controllers: vec![crate::model::SilentController {
+                id: "drip".into(),
+                since_epoch: 1_789_280_000,
+            }],
+            ..Default::default()
+        };
+        mark_controllers(&mut devices, &irrigation);
+        let said: Vec<_> = devices
+            .iter()
+            .map(|d| (d.online, d.last_seen_epoch))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Some(false), None),
+                (None, None),
+                (Some(true), Some(1_789_286_400)),
+                (None, None),
+            ]
+        );
     }
 
     fn reading(source_id: &str, key: &str) -> Reading {

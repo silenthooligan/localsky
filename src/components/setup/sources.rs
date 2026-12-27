@@ -17,7 +17,7 @@ use crate::components::ui::{Button, HelpHint};
 /// The weather services. A source in the draft that is none of these is the
 /// person's own station and stands in their list, also when it is read through
 /// its maker's service.
-const CLOUD_KINDS: &[&str] = &[
+pub(crate) const CLOUD_KINDS: &[&str] = &[
     "open_meteo",
     "nws",
     "noaa_mrms",
@@ -128,7 +128,7 @@ pub fn SourcesStep() -> impl IntoView {
                         <div class="cond-row__text">
                             <span class="cond-row__name">{kind_pretty(&kind).to_string()}</span>
                             <span class="cond-row__sum">{of("id")}</span>
-                            <span class="source-caps__badge">{kind_caps(&kind).to_string()}</span>
+                            <span class="plain-kind">{kind_caps(&kind).to_string()}</span>
                         </div>
                     </li>
                 }
@@ -207,25 +207,6 @@ pub fn SourcesStep() -> impl IntoView {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
-
-    /// Stations of your own that are read through their maker's service.
-    const OWN_THROUGH_A_SERVICE: [&str; 3] = ["ambient_weather", "netatmo", "lacrosse"];
-
-    #[test]
-    fn every_service_in_the_catalog_is_told_from_a_station() {
-        let mut catalog: Vec<String> = crate::sources::cloud_catalog::cloud_kinds()
-            .iter()
-            .map(|kind| {
-                let json = serde_json::to_value(kind).unwrap();
-                json["kind"].as_str().unwrap().to_string()
-            })
-            .filter(|kind| !OWN_THROUGH_A_SERVICE.contains(&kind.as_str()))
-            .collect();
-        catalog.sort();
-        let mut known = CLOUD_KINDS.to_vec();
-        known.sort();
-        assert_eq!(catalog, known);
-    }
 
     #[test]
     fn only_the_persons_own_stations_are_listed() {

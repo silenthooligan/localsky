@@ -27,11 +27,29 @@ fn limits(config: &serde_json::Value) -> Result<(u32, u32), String> {
     Ok((parse("retention_days")?, parse("runs_retention_days")?))
 }
 
+/// The two fields for a stored configuration.
+#[cfg(feature = "hydrate")]
+fn fields_of(config: &serde_json::Value) -> (String, String) {
+    limits(config)
+        .map(|(sensor, runs)| (sensor.to_string(), runs.to_string()))
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "hydrate")]
+fn write_limits(
+    config: &mut serde_json::Value,
+    (sensor, runs): (String, String),
+) -> Result<(), String> {
+    config["persistence"]["retention_days"] = serde_json::json!(days(&sensor)?);
+    config["persistence"]["runs_retention_days"] = serde_json::json!(days(&runs)?);
+    Ok(())
+}
+
 #[component]
 pub fn SettingsHistory() -> impl IntoView {
     let sensor_days = RwSignal::new(String::new());
     let run_days = RwSignal::new(String::new());
-    let original = RwSignal::new(None::<(u32, u32)>);
+    let loaded = RwSignal::new(false);
     let load_error = RwSignal::new(None::<String>);
     let retry = RwSignal::new(0u32);
     let form = FormDraft::new(move || (sensor_days.get(), run_days.get()));
@@ -48,16 +66,16 @@ pub fn SettingsHistory() -> impl IntoView {
         leptos::task::spawn_local(async move {
             let result = crate::components::config_client::get_config()
                 .await
-                .and_then(|v| limits(&v));
+                .and_then(|v| limits(&v).map(|_| fields_of(&v)));
             match result {
-                Ok((sensor, runs)) => {
-                    fill((sensor.to_string(), runs.to_string()));
-                    form.loaded();
-                    original.set(Some((sensor, runs)));
+                Ok(fields) => {
+                    fill(fields.clone());
+                    form.loaded(fields);
+                    loaded.set(true);
                     load_error.set(None);
                 }
                 Err(e) => {
-                    original.set(None);
+                    loaded.set(false);
                     load_error.set(Some(e));
                 }
             }
@@ -65,32 +83,20 @@ pub fn SettingsHistory() -> impl IntoView {
     });
 
     let do_save = Callback::new(move |()| {
-        let (Some(next), Some(previous)) = (pending.get(), original.get()) else {
-            return;
-        };
         #[cfg(feature = "hydrate")]
-        form.save(move |_| async move {
-            let mut config = crate::components::config_client::get_config().await?;
-            if limits(&config)? != previous {
-                return Err(
-                    "Retention changed in another session. Reload before saving.".to_string(),
-                );
-            }
-            config["persistence"]["retention_days"] = serde_json::json!(next.0);
-            config["persistence"]["runs_retention_days"] = serde_json::json!(next.1);
-            let outcome = crate::components::config_client::put_config(&config).await?;
-            original.set(Some(next));
-            Ok(outcome.save_confirmation())
+        form.save(fill, fields_of, write_limits, |outcome| {
+            outcome.save_confirmation()
         });
-        #[cfg(not(feature = "hydrate"))]
-        let _ = (next, previous);
     });
 
     let on_save = Callback::new(move |()| {
-        let Some(previous) = original.get() else {
+        let both = |(sensor, runs): (String, String)| -> Result<(u32, u32), String> {
+            Ok((days(&sensor)?, days(&runs)?))
+        };
+        let Some(Ok(previous)) = form.stored().map(both) else {
             return;
         };
-        match days(&sensor_days.get()).and_then(|s| days(&run_days.get()).map(|r| (s, r))) {
+        match both((sensor_days.get(), run_days.get())) {
             Ok(next) => {
                 pending.set(Some(next));
                 if shortens(previous.0, next.0) || shortens(previous.1, next.1) {
@@ -107,7 +113,7 @@ pub fn SettingsHistory() -> impl IntoView {
         <SettingsPage title="History retention" intro="How long LocalSky keeps your data.">
             <Show when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=retry/> }>
-                <Show when=move || original.get().is_some() fallback=|| view! { <SkeletonRows count=3/> }>
+                <Show when=move || loaded.get() fallback=|| view! { <SkeletonRows count=3/> }>
                     <Panel title="Keep history">
                         <p class="settings-note">"0 keeps everything. A shorter limit deletes the older records for good; only a backup brings them back."</p>
                         <FormField label="Sensor readings (days)" helptext="Temperature, rain, wind and the other raw readings.">

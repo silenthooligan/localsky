@@ -15,10 +15,10 @@ use crate::controllers::registry::ControllerRegistry;
 use crate::integrations::home_assistant::rest::HaClient;
 use crate::llm::{AdvisorError, AdvisorState};
 use crate::persistence::runs::RunsStore;
-use crate::persistence::IrrigationControlStore;
+use crate::persistence::{Database, IrrigationControlStore};
 use crate::ports::irrigation_controller::ControllerError;
 use crate::refresher::{IrrigationStore, SnapshotSource};
-use crate::scheduler::dispatch_gate;
+use crate::scheduler::{dispatch_gate, smart_morning};
 use axum::{
     extract::{Query, State},
     http::{header, StatusCode},
@@ -65,10 +65,10 @@ struct SimulateState {
 pub fn router(
     store: Arc<IrrigationStore>,
     advisor: AdvisorState,
-    history: Option<Arc<Mutex<Connection>>>,
+    history: Option<Database>,
     source: SnapshotSource,
     sprinkler_prefix: String,
-    cfg_store: Arc<crate::config::FileConfigStore>,
+    cfg_store: Arc<crate::config_files::FileConfigStore>,
     watering_policy: Arc<arc_swap::ArcSwap<crate::refresher::WateringPolicy>>,
     dispatch: Option<DispatchState>,
     tuning: Option<Arc<crate::tuning::TuningHandles>>,
@@ -77,14 +77,17 @@ pub fn router(
     // the adoption markers that say where each control's value lives, so it
     // lives in its own sub-router with that state.
     let watering_policy_for_invite = watering_policy.clone();
+    // What commands a valve or holds one back reads on the connection that
+    // writes; the history routes below have the readers too.
+    let writer = history.as_ref().map(Database::writer);
     let quick_run_routes =
-        super::quick_run::router(store.clone(), dispatch.clone(), history.clone());
+        super::quick_run::router(store.clone(), dispatch.clone(), writer.clone());
     let notification_routes = super::notification_stop::router(store.clone(), dispatch.clone());
     let action_router = Router::new()
         .route("/action", post(action))
         .with_state(ActionState {
             source,
-            control: history.clone().map(IrrigationControlStore::new),
+            control: writer.map(IrrigationControlStore::new),
             sprinkler_prefix,
             cfg_store,
             watering_policy,
@@ -133,7 +136,7 @@ pub fn router(
             // middleware lists the path).
             .route("/soil-invite/dismiss", post(soil_invite_dismiss))
             .with_state(SoilInviteApiState {
-                history: h.clone(),
+                history: h.writer(),
                 store,
                 watering_policy: watering_policy_for_invite,
             });
@@ -270,7 +273,9 @@ async fn soil_invite(State(st): State<SoilInviteApiState>) -> impl IntoResponse 
 /// Body for POST /soil-invite/dismiss: "snooze" (the offer returns
 /// after 30 days, the tuning precedent) or "permanent" (it never does).
 #[derive(Debug, Deserialize)]
-struct SoilInviteDismissBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SoilInviteDismissal"))]
+pub(super) struct SoilInviteDismissBody {
     kind: String,
 }
 
@@ -321,7 +326,9 @@ async fn soil_invite_dismiss(
 /// dismissal silences (zone_slug, field) forever, surviving value
 /// drift.
 #[derive(Debug, Deserialize)]
-struct TuningDismissBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "TuningDismissal"))]
+pub(super) struct TuningDismissBody {
     zone_slug: String,
     field: String,
     #[serde(default)]
@@ -332,7 +339,9 @@ struct TuningDismissBody {
 /// Body for POST /tuning/undismiss: clears every dismissal for the
 /// (zone, field) pair.
 #[derive(Debug, Deserialize)]
-struct TuningUndismissBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "TuningReminder"))]
+pub(super) struct TuningUndismissBody {
     zone_slug: String,
     field: String,
 }
@@ -341,7 +350,7 @@ struct TuningUndismissBody {
 /// zones/apply); records the dismissal and answers with the state the
 /// UI needs to update in place.
 async fn tuning_dismiss(
-    State(h): State<Arc<Mutex<Connection>>>,
+    State(h): State<Database>,
     Json(body): Json<TuningDismissBody>,
 ) -> impl IntoResponse {
     if body.zone_slug.trim().is_empty() || body.field.trim().is_empty() {
@@ -367,7 +376,7 @@ async fn tuning_dismiss(
             );
         }
     }
-    let store = crate::persistence::TuningDismissalsStore::new(h);
+    let store = crate::persistence::TuningDismissalsStore::new(h.writer());
     let now = chrono::Utc::now().timestamp();
     match store
         .dismiss(
@@ -402,7 +411,7 @@ async fn tuning_dismiss(
 /// (zone, field) silencing so the recommendation may derive again on
 /// the next report.
 async fn tuning_undismiss(
-    State(h): State<Arc<Mutex<Connection>>>,
+    State(h): State<Database>,
     Json(body): Json<TuningUndismissBody>,
 ) -> impl IntoResponse {
     if body.zone_slug.trim().is_empty() || body.field.trim().is_empty() {
@@ -411,7 +420,7 @@ async fn tuning_undismiss(
             Json(json!({ "error": "zone_slug and field are required" })),
         );
     }
-    let store = crate::persistence::TuningDismissalsStore::new(h);
+    let store = crate::persistence::TuningDismissalsStore::new(h.writer());
     match store.undismiss(&body.zone_slug, &body.field).await {
         Ok(removed) => (StatusCode::OK, Json(json!({ "removed": removed }))),
         Err(e) => (
@@ -451,7 +460,9 @@ async fn tuning_report(
 }
 
 #[derive(Debug, Deserialize)]
-struct TuningQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct TuningQuery {
+    /// How many days to look at, 7 to 30.
     #[serde(default = "default_tuning_days")]
     days: u32,
 }
@@ -470,7 +481,9 @@ struct AdvisorRouterState {
 }
 
 #[derive(Serialize)]
-struct AdvisorEnvelope<T: Serialize> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Advice_{T}"))]
+pub(super) struct AdvisorEnvelope<T: Serialize> {
     /// "ok" / "offline" / "disabled".
     status: &'static str,
     /// Present when status == "ok".
@@ -706,54 +719,88 @@ async fn stream(
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-/// Browser → server action vocabulary. Tagged enum keeps the JSON
+/// What to do, named by `kind`. Tagged enum keeps the JSON
 /// payload self-describing and lets the handler route via match.
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "WateringAction"))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
-    /// Run a single zone for `seconds`. Dispatches through the
+    /// Run one zone. Dispatches through the
     /// ControllerRegistry's default controller (native deploys, or any
     /// deploy with configured controllers); legacy HA-only deploys fall
     /// back to the opensprinkler integration's `run` service. Server
     /// clamps to <=7200s (2 hours) defensively; the mobile UI also caps
     /// at 120 min, but a buggy client or a hostile request shouldn't be
     /// able to leak large durations into the lawn.
-    Run { zone: String, seconds: u32 },
-    /// Stop a single zone immediately.
-    Stop { zone: String },
-    /// Stop all four zones in parallel.
+    Run {
+        /// The `slug` of the zone.
+        zone: String,
+        /// How long; more than 7200 counts as 7200.
+        seconds: u32,
+    },
+    /// Stop one zone now.
+    Stop {
+        /// The `slug` of the zone.
+        zone: String,
+    },
+    /// Stop every zone.
     StopAll,
-    /// Update a threshold (max_wind_mph / min_temp_f / rain_skip_in).
+    /// Change a limit of the skip rules.
     /// Writes `engine.skip_rules`, the same field Settings > Skip rules
     /// writes. On a Home Assistant deployment whose matching `input_number`
     /// helper has not been adopted yet it still writes that helper, because
     /// until then that is what the engine reads.
-    SetThreshold { key: String, value: f64 },
-    /// Toggle the vacation pause or dry-run mode. Writes LocalSky's own
+    SetThreshold {
+        /// `max_wind_mph`, `min_temp_f` or `rain_skip_in`.
+        key: String,
+        /// 0 to 50 for the wind, 20 to 70 for the temperature, 0 to 10 for the rain.
+        value: f64,
+    },
+    /// Switch the pause or the dry run. Writes LocalSky's own
     /// control store, or the matching `input_boolean` on a Home Assistant
     /// deployment that has not adopted it yet.
-    Toggle { key: String, on: bool },
-    /// Set the vacation-pause expiry to a UTC epoch. Honored by
+    Toggle {
+        /// `irrigation_pause` or `irrigation_dry_run`.
+        key: String,
+        on: bool,
+    },
+    /// Pause the watering until this time; 0 ends the pause. Honored by
     /// skip_logic::evaluate as a hard skip until the timestamp passes.
     /// Pass 0 to clear (or use ClearPauseUntil). Requires a persistence DB,
     /// or, before adoption on a Home Assistant deployment, the
     /// input_datetime.irrigation_pause_until helper.
-    SetPauseUntil { epoch: i64 },
-    /// Convenience: clears the pause-until.
+    SetPauseUntil {
+        /// Unix seconds.
+        epoch: i64,
+    },
+    /// End the pause.
     ClearPauseUntil,
-    /// One-day override for tomorrow's verdict. mode = "none" | "skip" | "run".
+    /// Decide tomorrow by hand.
     /// "none" returns to skip_logic auto. LocalSky expires it at local
     /// midnight itself; the Home Assistant midnight automation that used to
     /// reset the input_select is no longer part of it.
-    SetOverrideTomorrow { mode: String },
-    /// Sticky global override (LocalSky-native; persists until changed, no
-    /// nightly reset). mode = "auto" | "skip" | "run". "run" forces watering
-    /// past the skip conditions; "skip" force-skips; "auto" follows the engine.
-    SetGlobalOverride { mode: String },
-    /// Sticky per-zone override. zone = slug, mode = "auto" | "skip" | "run".
+    SetOverrideTomorrow {
+        /// `run`, `skip`, or `none` to let the rules decide.
+        mode: String,
+    },
+    /// Decide every day by hand, until this is changed. No nightly reset.
+    /// "run" forces watering past the skip conditions; "skip" force-skips;
+    /// "auto" follows the engine.
+    SetGlobalOverride {
+        /// `run`, `skip`, or `auto` to let the rules decide.
+        mode: String,
+    },
+    /// Decide every day for one zone, which goes before the setting for all zones.
     /// A zone override beats the global one; "auto" clears it so the zone
     /// falls back to the global override / engine verdict.
-    SetZoneOverride { zone: String, mode: String },
+    SetZoneOverride {
+        /// The `slug` of the zone.
+        zone: String,
+        /// `run`, `skip`, or `auto` to clear it, so that the setting for all zones
+        /// counts again.
+        mode: String,
+    },
 }
 
 /// Map a zone slug to the binary_sensor.*_station_running entity ID
@@ -799,7 +846,7 @@ struct ActionState {
     sprinkler_prefix: String,
     /// Sink for an adopted threshold: `engine.skip_rules` is where the value
     /// lives once the matching `input_number` is retired.
-    cfg_store: Arc<crate::config::FileConfigStore>,
+    cfg_store: Arc<crate::config_files::FileConfigStore>,
     /// The live policy, for swapping a rebuilt one in after a threshold
     /// write so the change is live on the next tick.
     watering_policy: Arc<arc_swap::ArcSwap<crate::refresher::WateringPolicy>>,
@@ -1139,6 +1186,72 @@ fn controller_error_response(
     (status, Json(body))
 }
 
+fn no_controller() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(
+            json!({ "error": "no irrigation controller configured; add one in Settings (or localsky.toml [controllers]) to run zones" }),
+        ),
+    )
+}
+
+/// Stop one zone, wherever `Dispatcher::stop_zone` finds it open.
+async fn stop_zone(d: &DispatchState, zone: &str) -> (StatusCode, Json<Value>) {
+    // On a controller with no per-zone stop (Rachio-class clouds)
+    // this zone-stop is a DEVICE-WIDE stop: every running zone on
+    // the device stops. The response carries the scope so the
+    // client's toast can say what really happened.
+    let dispatcher = Dispatcher::new(
+        d.registry.zone_locks(),
+        d.runs.as_ref(),
+        d.active_runs.as_ref(),
+    );
+    let policy = d.policy.load_full();
+    let configured = policy.controller_id_for(zone);
+    let now = chrono::Utc::now().timestamp();
+    let mut stopped = Vec::new();
+    for (controller, answer) in dispatcher
+        .stop_zone(&d.registry, configured, zone, now)
+        .await
+    {
+        match answer {
+            Ok(scope) => stopped.push((controller, scope)),
+            // A valve that may be open is what the person has to know.
+            Err(e) => {
+                return controller_context(
+                    controller_error_response(
+                        e,
+                        controller.rate_limit_remaining(),
+                        controller.mapped_zone_slugs(),
+                    ),
+                    controller.id(),
+                    zone,
+                )
+            }
+        }
+    }
+    if stopped.is_empty() {
+        return no_controller();
+    }
+    let ids: Vec<&str> = stopped.iter().map(|(c, _)| c.id()).collect();
+    let device_wide = stopped.iter().any(|(_, scope)| *scope == StopScope::Device);
+    let mut body = json!({
+        "ok": true,
+        "dispatched": format!("controller:{}", ids.join(",")),
+        "stopped": zone,
+        "scope": if device_wide { "device" } else { "zone" },
+        // Same readback lag as Run: a stop is accepted long
+        // before a throttled cloud poll reports it.
+        "confirm_within_s": stopped.iter().filter_map(|(c, _)| c.status_poll_interval_s()).max(),
+    });
+    if device_wide {
+        body["note"] = json!(
+            "This controller cannot stop a single zone; all watering on the device was stopped."
+        );
+    }
+    (StatusCode::OK, Json(body))
+}
+
 async fn registry_zone_action(
     dispatch: Option<&DispatchState>,
     body: Action,
@@ -1151,21 +1264,15 @@ async fn registry_zone_action(
             ),
         );
     };
-    // The zone's own controller for a zone action; any controller at all
-    // for Stop All, which stops every registered one below.
+    // The zone's own controller for a run; any controller at all for Stop
+    // All, which stops every registered one below.
     let controller = match &body {
-        Action::Run { zone, .. } | Action::Stop { zone } => {
-            d.registry.for_zone(d.policy.load().controller_id_for(zone))
-        }
+        Action::Run { zone, .. } => d.registry.for_zone(d.policy.load().controller_id_for(zone)),
+        Action::Stop { zone } => return stop_zone(d, zone).await,
         _ => d.registry.default(),
     };
     let Some(controller) = controller else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(
-                json!({ "error": "no irrigation controller configured; add one in Settings (or localsky.toml [controllers]) to run zones" }),
-            ),
-        );
+        return no_controller();
     };
     match body {
         Action::Run { zone, seconds } => {
@@ -1185,7 +1292,7 @@ async fn registry_zone_action(
                     seconds,
                     source: Source::Manual,
                     ceiling_s: Some(cap_s),
-                    arm: Arm::AfterDispatch,
+                    arm: Arm::ThisRun,
                     record_row: true,
                     cycle: None,
                     // The caller sees the error in the response.
@@ -1230,49 +1337,6 @@ async fn registry_zone_action(
                 ),
             }
         }
-        Action::Stop { zone } => {
-            // On a controller with no per-zone stop (Rachio-class clouds)
-            // this zone-stop is a DEVICE-WIDE stop: every running zone on
-            // the device stops. The response carries the scope so the
-            // client's toast can say what really happened.
-            let dispatcher = Dispatcher::new(
-                d.registry.zone_locks(),
-                d.runs.as_ref(),
-                d.active_runs.as_ref(),
-            );
-            match dispatcher
-                .stop(&controller, &zone, chrono::Utc::now().timestamp())
-                .await
-            {
-                Ok(scope) => {
-                    let device_wide = scope == StopScope::Device;
-                    let mut body = json!({
-                        "ok": true,
-                        "dispatched": format!("controller:{}", controller.id()),
-                        "stopped": zone,
-                        "scope": if device_wide { "device" } else { "zone" },
-                        // Same readback lag as Run: a stop is accepted long
-                        // before a throttled cloud poll reports it.
-                        "confirm_within_s": controller.status_poll_interval_s(),
-                    });
-                    if device_wide {
-                        body["note"] = json!(
-                            "This controller cannot stop a single zone; all watering on the device was stopped."
-                        );
-                    }
-                    (StatusCode::OK, Json(body))
-                }
-                Err(e) => controller_context(
-                    controller_error_response(
-                        e,
-                        controller.rate_limit_remaining(),
-                        controller.mapped_zone_slugs(),
-                    ),
-                    controller.id(),
-                    &zone,
-                ),
-            }
-        }
         Action::StopAll => {
             let now = chrono::Utc::now().timestamp();
             let report = Dispatcher::new(
@@ -1309,27 +1373,55 @@ async fn registry_zone_action(
                 })),
             )
         }
-        // Only the three zone-action variants reach this fn.
+        // Only the three zone-action variants reach this fn, and Stop has
+        // been answered above.
         _ => unreachable!("registry_zone_action called with non-zone action"),
     }
 }
 
-async fn action(State(st): State<ActionState>, Json(body): Json<Action>) -> impl IntoResponse {
-    // Stop / Stop All / pause must also interrupt any in-flight
-    // smart-morning sequence: flag the dispatch gate before routing so
-    // the scheduler abandons remaining segments regardless of which
-    // backend executes the stop.
-    match &body {
-        Action::Stop { .. } | Action::StopAll => dispatch_gate::request_stop(),
-        Action::SetPauseUntil { epoch } if *epoch > chrono::Utc::now().timestamp() => {
-            dispatch_gate::request_stop()
-        }
-        Action::Toggle { key, on } if key == "irrigation_pause" && *on => {
-            dispatch_gate::request_stop()
-        }
-        _ => {}
+/// Stop, Stop All and a pause end a morning under way as well.
+fn ends_the_morning(body: &Action) -> bool {
+    match body {
+        Action::Stop { .. } | Action::StopAll => true,
+        Action::SetPauseUntil { epoch } => *epoch > chrono::Utc::now().timestamp(),
+        Action::Toggle { key, on } => key == "irrigation_pause" && *on,
+        _ => false,
     }
+}
 
+async fn action(
+    State(st): State<ActionState>,
+    Json(body): Json<Action>,
+) -> (StatusCode, Json<Value>) {
+    if !ends_the_morning(&body) {
+        return carry_out(st, body).await;
+    }
+    // Flag the dispatch gate before routing, so the scheduler abandons
+    // remaining segments regardless of which backend executes the stop.
+    dispatch_gate::request_stop();
+    // In a task of its own: a browser that goes away drops this handler, and
+    // the plan of the morning must be closed after the valves all the same.
+    let task = tokio::spawn(async move {
+        let runs = st.dispatch.as_ref().and_then(|d| d.runs.clone());
+        let (status, Json(mut answer)) = carry_out(st, body).await;
+        if let Some(unsaved) = smart_morning::call_off(runs.as_ref()).await {
+            let note = match answer["note"].as_str() {
+                Some(note) => format!("{note} {unsaved}"),
+                None => unsaved.to_string(),
+            };
+            answer["note"] = json!(note);
+        }
+        (status, Json(answer))
+    });
+    task.await.unwrap_or_else(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(operation_error(&e, "irrigation stop")),
+        )
+    })
+}
+
+async fn carry_out(st: ActionState, body: Action) -> (StatusCode, Json<Value>) {
     // Zone run/stop dispatch through the controller registry (native
     // deploys, or any deploy with configured controllers).
     if matches!(
@@ -1342,7 +1434,17 @@ async fn action(State(st): State<ActionState>, Json(body): Json<Action>) -> impl
             .map(|d| d.registry.default().is_some())
             .unwrap_or(false);
         if route_via_registry(st.source, has_default) {
-            return registry_zone_action(st.dispatch.as_ref(), body).await;
+            // In a task of its own: a browser that goes away drops this
+            // handler, and a valve command must not end halfway with it.
+            let dispatch = st.dispatch.clone();
+            let task =
+                tokio::spawn(async move { registry_zone_action(dispatch.as_ref(), body).await });
+            return task.await.unwrap_or_else(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(operation_error(&e, "irrigation zone action")),
+                )
+            });
         }
     }
 
@@ -1470,7 +1572,9 @@ async fn action(State(st): State<ActionState>, Json(body): Json<Action>) -> impl
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HistoryQuery {
+    /// How many days back.
     /// Window size in days. History accepts 0 for all retained records;
     /// chart/accuracy readers retain their own bounded windows.
     #[serde(default = "default_days")]
@@ -1484,12 +1588,17 @@ fn default_days() -> u32 {
     30
 }
 
+/// The most days the history goes back, about a hundred years.
+pub(super) const HISTORY_MAX_DAYS: u32 = 36_500;
+/// The most days of decisions, and of the count of the right ones.
+pub(super) const DECISIONS_MAX_DAYS: u32 = 365;
+
 /// The rows of the last `days` days, 0 for all. `/history` answers with them,
 /// and the first frame of the History page is drawn from them. `decisions`
 /// reads the daily decisions as well, which only the daily log shows. Without
 /// a run they are read too: they decide whether anything was ever recorded.
 pub(crate) async fn read_history(
-    conn: Arc<Mutex<Connection>>,
+    conn: Database,
     days: u32,
     decisions: bool,
 ) -> Result<crate::history::types::HistoryWindow, Box<crate::failure::Failure>> {
@@ -1497,7 +1606,7 @@ pub(crate) async fn read_history(
     let from = if days == 0 {
         0
     } else {
-        now.saturating_sub(i64::from(days.min(36_500)) * 86400)
+        now.saturating_sub(i64::from(days.min(HISTORY_MAX_DAYS)) * 86400)
     };
     let rows = RunsStore::new(conn.clone())
         .window(from, now)
@@ -1534,7 +1643,7 @@ pub(crate) async fn read_history(
 }
 
 async fn history_window(
-    State(conn): State<Arc<Mutex<Connection>>>,
+    State(conn): State<Database>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
     match read_history(conn, q.days, true).await {
@@ -1559,10 +1668,10 @@ async fn history_window(
 }
 
 async fn decisions_window(
-    State(conn): State<Arc<Mutex<Connection>>>,
+    State(conn): State<Database>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
-    let days = q.days.clamp(1, 365);
+    let days = q.days.clamp(1, DECISIONS_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
     match crate::persistence::VerdictHistoryStore::new(conn)
@@ -1591,10 +1700,10 @@ async fn decisions_window(
 /// cap 365). One row per local day pairing the morning verdict with the rain
 /// that actually fell, plus the honest matched/scored tally.
 async fn accuracy(
-    State(conn): State<Arc<Mutex<Connection>>>,
+    State(conn): State<Database>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
-    let days = q.days.clamp(1, 365);
+    let days = q.days.clamp(1, DECISIONS_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
     let store = crate::persistence::verdict_history::VerdictHistoryStore::new(conn);
@@ -1610,14 +1719,17 @@ async fn accuracy(
     }
 }
 
-/// Portable history export over the existing windowed readers.
+/// What to export.
 /// `?format=csv` (default) streams the run/skip events as CSV; `?format=json`
 /// returns the full `{runs, decisions}` structured export. `?days=N` bounds the
 /// window (default 365, max `EXPORT_MAX_DAYS`). Served under the same gated history routes.
 #[derive(Debug, serde::Deserialize)]
-struct ExportQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct ExportQuery {
+    /// How many days back.
     #[serde(default = "default_export_days")]
     days: u32,
+    /// `csv` or `json`.
     #[serde(default = "default_export_format")]
     format: String,
 }
@@ -1676,10 +1788,7 @@ fn runs_csv(runs: &[crate::history::types::RunRecord]) -> String {
     out
 }
 
-async fn export(
-    State(conn): State<Arc<Mutex<Connection>>>,
-    Query(q): Query<ExportQuery>,
-) -> impl IntoResponse {
+async fn export(State(conn): State<Database>, Query(q): Query<ExportQuery>) -> impl IntoResponse {
     let days = q.days.clamp(1, crate::history::types::EXPORT_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
@@ -2250,6 +2359,54 @@ mod tests {
         );
     }
 
+    /// A save has moved the zone to another controller while it waters on the
+    /// first. Stop closes the valve that is open.
+    #[tokio::test]
+    async fn a_stop_reaches_the_controller_the_run_was_sent_to() {
+        use crate::config::schema::DryRunConfig;
+        use crate::controllers::dry_run::DryRunController;
+        use crate::ports::irrigation_controller::IrrigationController;
+
+        let dry = |id: &str| -> Arc<dyn IrrigationController> {
+            Arc::new(DryRunController::new(id, DryRunConfig::default(), None))
+        };
+        let registry = ControllerRegistry::new();
+        registry.set(vec![(dry("a"), true), (dry("b"), false)]);
+        let (active_runs, runs) = mem_stores();
+        let bound_to = |id: &str| crate::refresher::WateringPolicy {
+            zone_controller: [("front".to_string(), id.to_string())].into(),
+            ..Default::default()
+        };
+        let policy = Arc::new(arc_swap::ArcSwap::from_pointee(bound_to("a")));
+        let state = DispatchState {
+            registry: registry.clone(),
+            runs: Some(runs),
+            active_runs: Some(active_runs.clone()),
+            policy: policy.clone(),
+        };
+        let runs_on = async |id: &str| {
+            let status = registry.get(id).unwrap().status().await.unwrap();
+            status.zone_states.iter().any(|z| z.running)
+        };
+        let run = Action::Run {
+            zone: "front".into(),
+            seconds: 600,
+        };
+        let (status, _) = registry_zone_action(Some(&state), run).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(runs_on("a").await);
+
+        policy.store(Arc::new(bound_to("b")));
+        let stop = Action::Stop {
+            zone: "front".into(),
+        };
+        let (status, Json(body)) = registry_zone_action(Some(&state), stop).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["dispatched"], "controller:a");
+        assert!(!runs_on("a").await);
+        assert!(active_runs.armed().await.unwrap().is_empty());
+    }
+
     /// Two controllers armed, the second unreachable: Stop All stops the
     /// first, clears only its rows, and keeps the second's deadline armed
     /// for the reaper. Clearing the whole ledger here would have removed
@@ -2324,6 +2481,188 @@ mod tests {
         let armed = active_runs.due(i64::MAX / 2).await.unwrap();
         let slugs: Vec<&str> = armed.iter().map(|r| r.zone_slug.as_str()).collect();
         assert_eq!(slugs, vec!["back"], "b's row stays armed for the reaper");
+    }
+
+    /// Every stop of a person ends the morning in the database as well, or a
+    /// restart would take it up again. When that cannot be saved, the valves are
+    /// closed all the same and the answer says so.
+    #[tokio::test]
+    async fn every_stop_closes_the_plan_of_the_morning() {
+        use crate::config::schema::DryRunConfig;
+        use crate::controllers::dry_run::DryRunController;
+        use crate::persistence::morning_plan::{tests::plan, PlanState};
+        use crate::ports::irrigation_controller::IrrigationController;
+
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::persistence::run_migrations(&mut conn).unwrap();
+        let conn = Arc::new(Mutex::new(conn));
+        let runs = RunsStore::new(conn.clone());
+        let active_runs = crate::persistence::ActiveRunsStore::new(conn.clone());
+        let registry = ControllerRegistry::new();
+        let controller: Arc<dyn IrrigationController> =
+            Arc::new(DryRunController::new("a", DryRunConfig::default(), None));
+        registry.set(vec![(controller, true)]);
+        let policy = Arc::new(arc_swap::ArcSwap::from_pointee(
+            crate::refresher::WateringPolicy::default(),
+        ));
+        let state = ActionState {
+            source: SnapshotSource::Native,
+            control: Some(IrrigationControlStore::new(conn.clone())),
+            sprinkler_prefix: "opensprinkler".into(),
+            cfg_store: Arc::new(crate::config_files::FileConfigStore::new(
+                std::env::temp_dir().join("localsky-stop-closes-plan.toml"),
+            )),
+            watering_policy: policy.clone(),
+            dispatch: Some(DispatchState {
+                registry,
+                runs: Some(runs.clone()),
+                active_runs: Some(active_runs.clone()),
+                policy,
+            }),
+        };
+        let plans = runs.morning_plans();
+        let now = chrono::Utc::now().timestamp();
+        let zone = "front".to_string();
+        let pause = |on| Action::Toggle {
+            key: "irrigation_pause".into(),
+            on,
+        };
+        let cases = [
+            (Action::Stop { zone }, true),
+            (Action::StopAll, true),
+            (Action::SetPauseUntil { epoch: now + 3600 }, true),
+            (pause(true), true),
+            (pause(false), false),
+            (Action::ClearPauseUntil, false),
+        ];
+        dispatch_gate::isolated(async {
+            for (n, (body, ends)) in (10..).zip(cases) {
+                let day = format!("2026-06-{n}");
+                assert!(plans.create(plan(&day, &["front"])).await.unwrap());
+                let (status, Json(answer)) = action(State(state.clone()), Json(body)).await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                assert!(answer.get("note").is_none(), "{answer}");
+                let plan = plans.up_to(&day).await.unwrap().pop().unwrap();
+                let want = if ends {
+                    PlanState::Closed
+                } else {
+                    PlanState::Open
+                };
+                assert_eq!(plan.state, want, "{answer}");
+            }
+
+            let trigger = "CREATE TRIGGER full BEFORE UPDATE ON morning_plans
+                           BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
+            conn.lock().await.execute_batch(trigger).unwrap();
+            let armed = active_runs.arm("front".into(), "a".into(), now, now + 600);
+            armed.await.unwrap();
+            let (status, Json(answer)) = action(State(state), Json(Action::StopAll)).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let note = answer["note"].as_str().unwrap();
+            assert!(note.contains("could not save"), "{note}");
+            let armed = active_runs.armed().await.unwrap();
+            assert!(armed.is_empty(), "the valves were closed: {armed:?}");
+        })
+        .await;
+    }
+
+    /// The browser goes away while the controller still has the Run command:
+    /// the command is seen through, with its deadline and its history row.
+    #[tokio::test]
+    async fn a_dropped_run_request_still_leaves_an_armed_valve() {
+        use crate::ports::irrigation_controller::{
+            ControllerCaps, ControllerResult, ControllerStatus, IrrigationController, RunHandle,
+            RunRecord,
+        };
+        #[derive(Default)]
+        struct Slow {
+            entered: tokio::sync::Notify,
+            release: tokio::sync::Notify,
+        }
+        #[async_trait::async_trait]
+        impl IrrigationController for Slow {
+            fn id(&self) -> &str {
+                "slow"
+            }
+            fn supports(&self) -> ControllerCaps {
+                ControllerCaps {
+                    flow_meter: false,
+                    rain_sensor: false,
+                    master_valve: false,
+                    multi_zone_parallel: false,
+                    history_query: false,
+                    remote_program_upload: false,
+                    water_level: false,
+                    per_zone_stop: true,
+                    duration_quantum_s: 1,
+                }
+            }
+            async fn run_zone(&self, slug: &str, duration_s: u32) -> ControllerResult<RunHandle> {
+                self.entered.notify_one();
+                self.release.notified().await;
+                Ok(RunHandle {
+                    controller_id: "slow".into(),
+                    zone_slug: slug.into(),
+                    started_epoch: chrono::Utc::now().timestamp(),
+                    planned_duration_s: duration_s,
+                    provider_ref: None,
+                })
+            }
+            async fn stop_zone(&self, _slug: &str) -> ControllerResult<()> {
+                Ok(())
+            }
+            async fn stop_all(&self) -> ControllerResult<()> {
+                Ok(())
+            }
+            async fn status(&self) -> ControllerResult<ControllerStatus> {
+                Err(ControllerError::Offline)
+            }
+            async fn run_history(&self, _since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
+                Ok(vec![])
+            }
+        }
+
+        let slow = std::sync::Arc::new(Slow::default());
+        let registry = ControllerRegistry::new();
+        registry.set(vec![(slow.clone(), true)]);
+        let (active_runs, runs) = mem_stores();
+        let policy = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+            crate::refresher::WateringPolicy::default(),
+        ));
+        let state = ActionState {
+            source: SnapshotSource::Native,
+            control: None,
+            sprinkler_prefix: "opensprinkler".into(),
+            cfg_store: std::sync::Arc::new(crate::config_files::FileConfigStore::new(
+                std::env::temp_dir().join("localsky-dropped-run.toml"),
+            )),
+            watering_policy: policy.clone(),
+            dispatch: Some(DispatchState {
+                registry,
+                runs: Some(runs.clone()),
+                active_runs: Some(active_runs.clone()),
+                policy,
+            }),
+        };
+        let request = Action::Run {
+            zone: "front".into(),
+            seconds: 600,
+        };
+        tokio::select! {
+            _ = action(State(state), Json(request)) => panic!("the controller has not answered"),
+            _ = slow.entered.notified() => {}
+        }
+        // The handler is dropped here, with the command on the wire.
+        assert_eq!(active_runs.armed().await.unwrap().len(), 1);
+        slow.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while runs.window(0, i64::MAX / 2).await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run is seen through after the request is gone");
+        assert_eq!(active_runs.armed().await.unwrap().len(), 1);
     }
 
     // Finding-7 scenario: front is running a manual 20 minute run on the

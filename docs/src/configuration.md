@@ -1,8 +1,8 @@
-# Configuration reference
+# Configuration file
 
 Use the Settings forms for normal changes. This reference covers the TOML fields in `/data/localsky.toml`; the server also exposes its JSON Schema at `/api/v1/config/schema`.
 
-Saves validate the candidate, retain a config snapshot, and apply supported changes. Startup-only changes report a required restart and hold new watering until it completes. Keep the server-owned `localsky.ledger.toml` beside the configuration; do not edit migration records by hand.
+Saves validate the candidate, retain a config snapshot, and apply what they can at once: weather sources, controllers, zones, scripts, rules, schedules and limits. A changed controller or zone waits until nothing waters on that controller and it has confirmed that its valves are closed; no other run starts in between. The answer names what still needs a restart. A changed location, time zone or deployment mode is one of these, and holds new watering until the restart. Keep the server-owned `localsky.ledger.toml` beside the configuration; do not edit migration records by hand.
 
 ## Top-level structure
 
@@ -88,7 +88,7 @@ bind_addr = "0.0.0.0:50222"
 hub_serial = null  # filter to a specific Tempest hub; null = accept any
 ```
 
-Supported `kind` values: `tempest_udp`, `tempest_ws`, `open_meteo`, `ecowitt_local`, `ecowitt_gw_poll`, `davis_wll`, `nws`, `openweather`, `pirate_weather`, `met_norway`, `synoptic`, `noaa_mrms`, `ambient_weather`, `netatmo`, `yolink`, `lacrosse`, `tuya_cloud`, `ha_passthrough`, `mqtt`, `http_webhook`, `rest_poll`, `prometheus`, `influxdb`, `weatherkit`, `demo_replay`. See [src/config/schema.rs](https://github.com/silenthooligan/localsky/blob/main/src/config/schema.rs) `SourceKind` enum for per-kind config fields.
+Supported `kind` values: `tempest_udp`, `tempest_ws`, `open_meteo`, `ecowitt_local`, `ecowitt_gw_poll`, `davis_wll`, `nws`, `openweather`, `pirate_weather`, `met_norway`, `synoptic`, `noaa_mrms`, `ambient_weather`, `netatmo`, `yolink`, `lacrosse`, `tuya_cloud`, `ha_passthrough`, `mqtt`, `http_webhook`, `rest_poll`, `prometheus`, `influxdb`, `weatherkit`, `demo_replay`. See [crates/localsky-model/src/config/schema.rs](https://github.com/silenthooligan/localsky/blob/main/crates/localsky-model/src/config/schema.rs) `SourceKind` enum for per-kind config fields.
 
 New in 0.7.0: `synoptic` (Synoptic Data / MesoWest, a dense real-station observation network keyed by a free API token, current wind/pressure/temp/humidity like NWS but from a much denser mesonet) and `noaa_mrms` (NOAA Multi-Radar Multi-Sensor, keyless US-only gauge-corrected radar rain that sees the rain on your block, refreshed about every 2 minutes). Both emit only current scalars into the merge, not forecast snapshots.
 
@@ -159,7 +159,7 @@ pressure_in_hg = "davis"
 forecast_provider = "nws_forecast"
 ```
 
-Settings > Devices > Reading priority is the visual equivalent: drag rows or use arrow keys to reorder each reading's chain (toggling between Automatic smart defaults and Custom), and pick the forecast provider. Soil moisture is out of scope here; it is bound per zone via `soil_probes`.
+Settings, Devices, Reading priority is the visual equivalent: drag rows or use arrow keys to reorder each reading's chain (toggling between the automatic defaults and Custom), and pick the forecast provider. Soil moisture is out of scope here; it is bound per zone via `soil_probes`.
 
 ## `[[controllers]]`
 
@@ -178,7 +178,9 @@ poll_interval_s = 10
 
 Exactly one controller should have `default = true`. The validator rejects PUTs that leave the system with zero defaults when any controller exists.
 
-Supported `kind` values: `opensprinkler_direct`, `http_generic`, `mqtt_command`, `ha_service_call`, `rachio`, `hydrawise`, `bhyve`, `rainbird`, `dry_run`. (`esphome_native` is scaffolded but not yet built, so it is not offered in the UI; use `mqtt_command` or `http_generic` for ESPHome hardware.)
+Supported `kind` values: `opensprinkler_direct`, `esphome_native`, `http_generic`, `mqtt_command`, `ha_service_call`, `rachio`, `hydrawise`, `bhyve`, `rainbird`, `dry_run`.
+
+An ESPHome device takes `host`, `port` (default 6053) and `encryption_key`, the key under `api: encryption: key:` in the device's own configuration. Each zone's `controller_station` names one of its entities, `switch.<object id>` or `valve.<object id>`. Before LocalSky 1.2.5 the kind had a field `password`; ESPHome removed that password in 2026.1.0, and LocalSky passes over the field ([ESPHome devices](diy-controllers.md#an-esphome-device)).
 
 ## Editable, migrating ids
 
@@ -238,7 +240,7 @@ range at load. See [Weekly water budget](water-budget.md).
 
 `scheduling_model` pins this zone to one scheduling model regardless of
 the engine default; `null` follows `engine.scheduling_model`. The zone
-editor carries it as **Scheduling model** after the rain-cap field. Under
+editor carries it as **Watering method** after the rain-cap field. Under
 `soil`, the weekly fields change roles: a `weekly_budget_in` you set by
 hand acts as a rolling-7-day delivery ceiling on the soil model's refills
 instead of sizing sessions (an inferred target never caps),
@@ -312,7 +314,62 @@ auth_token = null
 webhook_url = "https://hooks.slack.com/services/..."
 ```
 
-Each section is optional. Omit to disable that channel. **Send test notification** under Settings > Notifications checks ntfy and Slack; see [Notifications](notifications.md#send-a-test-notification).
+Each section is optional. Omit to disable that channel. **Send test notification** under Settings > Notifications checks ntfy and Slack; see [Notifications](notifications.md#send-a-test-notification). A test sends to servers on your network, on the LocalSky host and on the internet. It does not send to link-local, unspecified, multicast or broadcast addresses or to the metadata addresses of Alibaba Cloud, AWS and Google Cloud, and it does not follow a redirect. One test per channel runs at a time.
+
+### Web Push keys
+
+Web Push needs a VAPID keypair, so that the push service can verify that messages come from your LocalSky. LocalSky makes it by itself the first time it is needed, keeps the private key in `keys/vapid-private.pem` beside its configuration file, and reuses it. A [backup](backup-restore.md) leaves the key out: restored on another server, LocalSky makes a new one, and each device has to connect once more.
+
+To use a keypair of your own, name it in the environment. A key is used only when both the path and the public key are set:
+
+| Variable | What it is |
+|---|---|
+| `VAPID_PRIVATE_KEY_PATH` | Path (inside the container) to a PEM private key file. Both PKCS#8 (`BEGIN PRIVATE KEY`) and SEC1 (`BEGIN EC PRIVATE KEY`) PEMs are accepted |
+| `VAPID_PUBLIC_KEY` | The matching public key as **unpadded base64url** (87 characters): the raw 65-byte uncompressed P-256 point, the same `applicationServerKey` format browsers use |
+| `VAPID_SUBJECT` | Optional contact URI (`mailto:` or `https:`) the push service can use to reach you. Defaults to the LocalSky project URL |
+
+LocalSky works out the public key from the private key file, so the two cannot disagree. When a key you named cannot be read, LocalSky does not make another one, because every connected device trusts yours: Web Push stays unavailable until the file is back, and the log names it. Other notification channels continue working.
+
+#### 1. Generate the keypair
+
+`openssl` produces exactly what LocalSky loads:
+
+```bash
+mkdir -p ./localsky-keys
+
+#### 2. Mount the key and set the environment
+
+The private key lives in a host directory mounted read-only into the container. With Docker Compose:
+
+```yaml
+environment:
+  - VAPID_PUBLIC_KEY=BNJxRy7...87-chars
+  - VAPID_PRIVATE_KEY_PATH=/keys/vapid-private.pem
+  - VAPID_SUBJECT=mailto:you@example.com
+volumes:
+  - ./localsky-keys:/keys:ro
+```
+
+The app runs as uid 10001. Unlike the writable `/data` volume (whose ownership the container fixes automatically), the keys directory is mounted read-only, so the container cannot adjust it for you. Make sure uid 10001 can read the PEM on the host:
+
+```bash
+chown 10001:10001 ./localsky-keys/vapid-private.pem
+chmod 440 ./localsky-keys/vapid-private.pem
+```
+
+Restart the container after changing its environment variables.
+
+The `[notifications.web_push]` block in `localsky.toml` (`vapid_public`, `vapid_private_path`, `vapid_subject`) takes precedence over these environment variables.
+
+#### 3. Verify the server side
+
+```bash
+curl http://localhost:8090/api/v1/push/vapid-key
+```
+
+A configured instance returns `{ "public_key": "BNJxRy7..." }`. A `503` with `{ "error": "vapid not configured" }` means the key did not load; check the container logs for `push:` warnings, which name the file.
+
+`503` from `POST /api/v1/push/subscribe` with `"history db not configured"` means that the history database, where subscriptions are stored, could not be opened at startup. A delivery that fails later leaves a line `push: send ... failed` in the log. Endpoints a browser has revoked are removed the next time a push to them fails.
 
 ## `[engine]`
 
@@ -342,11 +399,31 @@ frost_skip_soil_f           = 35.0   # 1.7 C
 
 All values match v0.1 hardcoded constants, with two exceptions. See [skip-rules.md](skip-rules.md) for what each skip threshold does.
 
-`scheduling_model` picks which model sizes and schedules smart-morning runs for every zone without a per-zone pin: the weekly water balance (`weekly`) or the [soil model](irrigation-engine.md#the-soil-model) (`soil`, the default). The Engine settings page carries it, it hot-reloads like the rest of the watering policy, and the setup wizard writes `soil` for new installs at apply time; an upgraded config keeps whatever it holds. A config that never chose carries no key at all and follows the shipped default (`soil` today), and saves of unrelated settings keep it that way: only choosing a model on the Engine page (or writing the key yourself) makes the choice explicit.
+`scheduling_model` picks which model sizes and schedules automatic morning runs for every zone without a per-zone pin: the weekly water balance (`weekly`) or the [soil model](irrigation-engine.md#the-soil-model) (`soil`, the default). The Engine settings page carries it, it hot-reloads like the rest of the watering policy, and the setup wizard writes `soil` for new installs at apply time; an upgraded config keeps whatever it holds. A config that never chose carries no key at all and follows the shipped default (`soil` today), and saves of unrelated settings keep it that way: only choosing a model on the Engine page (or writing the key yourself) makes the choice explicit.
 
 `capture_efficiency` is read by the soil model: the replay credits rain and applied water through it and each refill divides by it, so on soil-governed zones editing it changes run length, and the zone math panel there shows the configured value. Weekly-governed sizing does not read it (the weekly target is gross), and the soil projection plus the math panel on weekly zones keep the fixed 0.70. Its other reader is the tuning report's measured-sprinkler-rate check, which divides a probe's rise by it. `et0_method` is accepted and validated but not read: the ET0 path always runs the automatic method (Penman-Monteith when the inputs are there, otherwise ASCE-simplified, otherwise Hargreaves-Samani).
 
 `interleave_cycles` waters other zones during a zone's cycle-and-soak pauses instead of idling through them, shortening the morning sequence. Default on; turn it off on installs fed by a well or low-recovery pump, where the idle soak gaps double as supply recovery time (the setup wizard's water-supply question sets this for you). One valve still runs at a time and soaks are minimums that may stretch, never shrink; details in [irrigation-engine.md](irrigation-engine.md#cycle-and-soak). `interleave_cycles` and `soak_minutes` hot-reload with the rest of the watering policy: a change applies on the next scheduler tick (the next morning's plan), no restart needed. Both, plus the seasonal water-budget dial, are editable on the Engine settings page.
+
+### Rules and limits
+
+The limits of the [rule list](skip-rules.md) are the keys above, under `[engine.skip_rules]`. Three more have no field in the app:
+
+```toml
+[engine.skip_rules]
+rain_observed_window_days  = 1     # today plus this many past days of measured rain
+soil_quarantine_enabled    = true  # distrust offline or outlying probes
+soil_outlier_threshold_pct = 35.0  # distance from the other probes before distrust
+```
+
+- `disabled_rules` lists the ids of rules switched off in Rule Lab. Ids of rules that are always on are ignored. A disabled rule stays in the decision trace.
+- Freeze, wind and rain rules read `temp_now_f`, `temp_min_24h_f`, `wind_now_mph`, `wind_max_today_mph`, `rain_intensity_now_in_hr`, `rain_today_in`, `rain_next_4h_in` and `rain_3day_weighted_in`. A rule whose reading is missing does nothing, except for the rain forecast, where a missing amount holds.
+- The dry-soil floor compares a zone's probe with its `target_min_pct_soil`.
+- With `soil_quarantine_enabled`, the reading of a distrusted probe is taken from the other trusted probes for the saturation and dry-floor rules. A zone whose own bound probe is missing or untrusted is still held.
+- Your own rules are under `conditions.rules`. All enabled rules in scope are walked: the first skip gives the reason, scale factors multiply and are clamped to 0.5 to 1.5, and the result is capped at the zone's maximum run time. A comparison with a missing reading is unknown and does not fire a rule. Tomorrow's rain chance counts as 100 percent when a provider gives none.
+- Rhai script rules can only add holds, and they apply under Force too. Missing rain inputs are `()`; a script that does arithmetic on them fails and holds watering under the script's name.
+- A verdict is `skip`, `run` or `run_extended`. `run_extended` is a label; the minutes come from the zone's need.
+- Limits apply at the next pass, within a minute, without a restart. Every decision is stored in the table `verdict_history` with its inputs.
 
 ### Watering restrictions
 
@@ -384,7 +461,7 @@ forbidden_hour_end   = 16
 
 ## `[[manual_schedules]]`
 
-Fixed weekday-and-time schedules that coexist with the smart engine. Each schedule fires one zone:
+Fixed weekday-and-time schedules that run beside the automatic plan. Each schedule fires one zone:
 
 ```toml
 [[manual_schedules]]
@@ -400,12 +477,12 @@ mode = "override"              # override (default) | floor
 ignore_weather_safety = false   # explicit per-schedule weather waiver; off by default
 ```
 
-- `override` (default): while an enabled override schedule applies to a zone that day, smart-irrigation dispatch for that zone is suppressed. The zone's smart plan for that day is zero and the detail panel reads "Scheduled 0 min"; the engine's other figures still show.
-- `floor`: the schedule fires AND the smart engine may add more runs that week if the weekly water balance says the zone still needs water. The scheduled run's water counts against the weekly target like any other run, and it resets the session-spacing clock, so a schedule firing as often as the zone's own `sessions_per_week` cadence leaves the engine no day to add on. See [Manual schedules](schedules.md).
+- `override` (default): while an enabled override schedule applies to a zone that day, automatic watering of that zone is suppressed. The zone's automatic plan for that day is zero and the detail panel reads "Scheduled 0 min"; the engine's other figures still show.
+- `floor`: the schedule fires AND the engine may add more runs that week if the weekly water balance says the zone still needs water. The scheduled run's water counts against the weekly target like any other run, and it resets the session-spacing clock, so a schedule firing as often as the zone's own `sessions_per_week` cadence leaves the engine no day to add on. See [Manual schedules](schedules.md).
 
-Manual schedules respect watering restrictions exactly like smart runs do: a blocked dispatch is skipped with the reason logged to run history.
+Manual schedules respect watering restrictions exactly like automatic runs do: a blocked dispatch is skipped with the reason logged to run history.
 
-Rain delay, vacation pause, hold-all, and active Skip overrides also stop a manual schedule. `ignore_weather_safety = true` is a separate deliberate waiver: the UI requires a confirmation naming the physical risks, marks the saved schedule **Ignores weather**, and records the bypassed gate when it dispatches. The waiver never defeats an operator hold or a watering restriction. The dashboard's Force control has narrower scope: it bypasses rain and soil recommendations while enabled safety checks remain binding.
+Rain delay, a pause with no end, and an active Skip override also stop a manual schedule. `ignore_weather_safety = true` is a separate deliberate waiver: the UI requires a confirmation naming the physical risks, marks the saved schedule **Ignores weather**, and records the bypassed gate when it dispatches. The waiver never defeats an operator hold or a watering restriction. The dashboard's Force control has narrower scope: it bypasses rain and soil recommendations while enabled safety checks remain binding.
 
 ## `[auth]`
 
@@ -445,7 +522,7 @@ Off by default; nothing phones home. When enabled (restart required), LocalSky p
 
 ## `[persistence]`
 
-Open **Settings → History retention**, or search Settings for “retention”. Sensor
+Open Settings, **History retention**, or search Settings for “retention”. Sensor
 readings default to 90 days; watering records default to forever. Enter 0 to keep
 either forever. Shortening a limit asks for confirmation because cleanup permanently
 deletes older records. Download a backup first if you need to keep them.
@@ -462,6 +539,55 @@ runs_retention_days = 0    # default: 0 (keep forever)
 - `retention_days`: days of sensor readings to keep. Older readings are deleted as new ones arrive, at most once an hour. `0` keeps everything forever.
 - `runs_retention_days`: days of run / skip / decision history to keep. `0` (the default) keeps everything forever, which is what makes year-over-year trends in History possible. Set a cap only if disk is genuinely tight.
 
+### `[persistence.backup]`
+
+```toml
+[persistence.backup]
+enabled = true   # default: true
+hour    = 1      # default: 1, the hour of the day in your time zone, 0 to 23
+keep    = 3      # default: 3, 1 to 30
+```
+
+The [backup LocalSky makes every night](backup-restore.md). Three do not take much room, and a mistake noticed two days later can still be undone. A saved change applies without a restart. `LOCALSKY_AUTO_BACKUP_HOURS` and `LOCALSKY_BACKUP_KEEP` [win over it](backup-restore.md#with-variables-in-place-of-settings), and `LOCALSKY_BACKUP_DIR` names another folder.
+
+### Files in the data folder
+
+| File | What it holds |
+|---|---|
+| `localsky.toml` | Your entire configuration: location, sources, controllers, zones, schedules, restrictions, notification channels |
+| `localsky.ledger.toml` | LocalSky's own record beside the config: which config migrations have run, which forecast authorities it seeded, the Home Assistant helper migration. Not for editing |
+| `irrigation.db` | The SQLite database: run history, sensor history, verdict history, decision traces, web push subscriptions, and (when auth is enabled) accounts, sessions, and API tokens. It also holds a small cache of outside answers: the map's forecast, wind and storm layers, the NWS grid cell and stations for your location, and the update check |
+| `irrigation.db-wal`, `irrigation.db-shm` | SQLite write-ahead-log sidecars; present while the container runs |
+| `backups/` | The backups LocalSky makes by itself, and one copy of the database from before the last update that changed it |
+| `backup-status.json` | When the last backup was tried, and why there is none |
+| `*.restore`, `irrigation.db.restore-state.json` | Pending restore files and the durable record that identifies a complete staged set; preserve them if startup reports an interrupted restore |
+| `localsky.toml.restore-hot-apply.pending` | Present during a config-only restore; a leftover means the apply did not finish and startup requires recovery |
+| `*.pre-restore.<transaction>` | Prior live files retained during restore activation, including the old database's journal sidecars |
+| `localsky.toml.draft` | First-run wizard progress, if you saved mid-wizard; deleted when the wizard finishes |
+| `instance-id` | A stable random identity used for mDNS and Home Assistant pairing |
+| `site/photos/` | Zone photos uploaded through the zone editor |
+| `radar-tiles/` | Radar pictures kept for the map, at most 200 MB. LocalSky fetches them again when they are missing |
+
+The database runs in WAL mode, so SQLite can recover interrupted database transactions. Replacing the config, ledger, and database is a separate operation: an interrupted restore refuses startup until you recover a complete set.
+
+### The size of the database
+
+Most of `irrigation.db` is sensor readings. Since release 1.2.4 a reading takes about a tenth of the space it took before. Two minutes after the first start of the new release, LocalSky begins to move the readings you have to the new form. That takes minutes on a fast disk and can take hours on an SD card. Watering, pages and backups work as usual meanwhile, and a restart only interrupts the move. The log has one line when it begins and one when it is done, with the number of readings and the sizes.
+
+Backups made after that are small. The file `irrigation.db` itself still has its old size then, with most of it free. The next time LocalSky starts, it gives the free part back to the disk, before it connects to your controllers. The log has a line with the size before and after and the time it took: seconds on a fast disk. LocalSky does this whenever at least half of the file is free and that is 50 MB or more.
+
+If a zone was running when LocalSky stopped, closing the valve comes first, and a later start shrinks the file. If the small copy of the file takes longer than 10 seconds to build, or the disk is too full, LocalSky leaves the file as it is, says so in the log, and tries again at the first start after 30 days. On a slow disk you can do it yourself instead. Wait for the line that says the move is done, stop LocalSky when no zone is running, and rewrite the file:
+
+```bash
+docker stop localsky
+sqlite3 /opt/localsky/data/irrigation.db "VACUUM;"
+docker start localsky
+```
+
+The rewrite needs free disk space of up to twice the size the file ends at: one copy in the system's temporary folder, one beside the database.
+
+An older release does not see the readings that were moved. To go back to one, restore a backup made before the update, or [the copy LocalSky made before it](backup-restore.md#go-back-after-an-update).
+
 ## `[ui]`
 
 Server-side UI presentation defaults. These set the baseline; per-browser choices persist in each device's localStorage and win over them once a user changes something.
@@ -472,7 +598,7 @@ hidden_soil_probes = []                      # soil probes removed from the sens
 default_style      = "field"                 # field | slate | classic; the wizard writes field for new installs
 
 [ui.radar]
-providers      = []                          # default: [] (Auto, region-smart set)
+providers      = []                          # default: [] (Auto, the set for the region)
 default_layers = ["precip", "nexrad", "..."] # overlays on for a browser with no saved preference
 keep_tiles     = true                        # keep the animated radar's pictures on this server
 ```
@@ -481,7 +607,7 @@ keep_tiles     = true                        # keep the animated radar's picture
 
 - `ui.default_style`: the [theme](theme.md) of a browser that has not chosen one. Without the key, an existing installation keeps Classic Blue and asks each browser once.
 
-- `ui.radar.providers`: the radar tile providers offered in the layer menu, by catalog id (see `radar_catalog::providers()`). Empty (the default) means Auto: the region-smart recommended set for your station location. Non-empty means exactly this menu, in this order; any catalog provider is allowed anywhere, so you can deliberately switch on an out-of-region source to compare.
+- `ui.radar.providers`: the radar tile providers offered in the layer menu, by catalog id (see `radar_catalog::providers()`). Empty (the default) means Auto: the regional recommended set for your station location. Non-empty means exactly this menu, in this order; any catalog provider is allowed anywhere, so you can deliberately switch on an out-of-region source to compare.
 - `ui.radar.default_layers`: which overlays are enabled by default for a browser that has no stored preference yet. Accepts provider ids and feature ids from the radar catalog. Once a user toggles layers, their per-browser choice persists in localStorage and wins over this list.
 - `ui.radar.keep_tiles`: `true` (the default) fetches each picture of the animated radar once and serves it to every device, from the `radar-tiles` folder in the data folder (200 MB at most). `false` empties the folder, and every browser asks the sources itself.
 
@@ -508,6 +634,8 @@ Sources and controllers are matched by their `id`. Renaming one under Settings >
 ## Trusted certificates
 
 `LOCALSKY_EXTRA_CA_CERTS` is an environment variable, not a config field: the path, inside the container, of a PEM file with root certificates to trust in addition to the system's. Set it if a server LocalSky connects to uses a certificate from your own authority. It is read at startup and applies to every encrypted connection LocalSky opens: HTTPS, MQTT with `tls = true`, the live Home Assistant connection (`wss://`) and Web Push. Unset, nothing changes. Steps: [Your own certificate authority](notifications.md#your-own-certificate-authority).
+
+If the file is missing, unreadable, damaged or contains a private key, LocalSky starts without it, writes `LS_CONFIG_EXTRA_CA` to the log and says so in a failed test. The app runs as uid 10001, which must be able to read the file. If the file is loaded and a server is still not trusted, check that it holds the authority that issued the server's certificate, and that the server sends its intermediate certificates along with its own. A self-signed server certificate is not an authority and is usually still refused: issue the server a certificate from your own authority, with the server's name or address in it. The diagnostics bundle shows the path and the number of certificates, never their contents.
 
 ## Validation
 
@@ -547,7 +675,7 @@ The JSON Schema is published at runtime: `GET /api/v1/config/schema`. The settin
 
 ## Backup + restore
 
-Covered in full in [Backup, restore, and recovery](backup-restore.md). The short version: all persistent state is `/data/localsky.toml` plus `/data/irrigation.db`, and `GET /api/v1/backup` hands you both as one consistent `.tar.gz` (also available as the Download backup button under Settings -> Advanced).
+Covered in full in [Backup, restore, and recovery](backup-restore.md). The short version: all persistent state is `/data/localsky.toml` plus `/data/irrigation.db`, and `GET /api/v1/backup` hands you both as one consistent `.tar.gz` (also available as the Download backup button under Settings, Advanced). LocalSky makes the same file every night by itself.
 
 ## Optional analytics for public instances
 
@@ -583,4 +711,8 @@ stale_after_s = 900
 A nonempty `soil_probes` list takes precedence over legacy `soil_sensor_id`.
 An empty list falls back to the legacy field, so clear both to remove all
 bindings. Excluding every probe keeps the zone held. See
-[probe aggregation and freshness](soil-sensors.md#combine-probes-and-handle-failures).
+[probe aggregation and freshness](soil-sensors.md#several-probes-in-one-zone).
+
+Probes removed in the app while their source still offers them are listed in
+`ui.hidden_soil_probes`. Binding such a probe to a zone in this file lists it
+again, whatever that list says.

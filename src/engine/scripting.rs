@@ -15,7 +15,7 @@
 use rhai::{Dynamic, Engine, Scope, AST};
 
 use crate::config::schema::ScriptRule;
-use crate::engine::skip_rules::Inputs;
+use crate::engine::skip_rules::{Inputs, UserScripts};
 
 /// A compiled, ready-to-run set of user skip rules. `sync` feature makes
 /// this Send+Sync so it can move into the refresher task.
@@ -129,6 +129,12 @@ impl CompiledScripts {
             }
         }
         None
+    }
+}
+
+impl UserScripts for CompiledScripts {
+    fn apply_user_skip(&self, i: &Inputs) -> Option<UserSkip> {
+        CompiledScripts::apply_user_skip(self, i)
     }
 }
 

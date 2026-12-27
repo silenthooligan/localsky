@@ -174,32 +174,21 @@ mod tests {
     // that specific mistake cannot return unnoticed.
     #[test]
     fn navigate_targets_are_never_pre_prefixed_with_base_url() {
-        use std::path::Path;
         // Assembled at runtime so this guard file never matches itself.
         let needle: String = ["navigate(&crate::base::", "url("].concat();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut offenders = Vec::new();
-        scan_for(&root, &needle, &mut offenders);
+        for path in crate::engine::clock::program_sources("") {
+            let src = std::fs::read_to_string(&path).expect("read rs file");
+            let squeezed: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+            if squeezed.contains(&needle) {
+                offenders.push(path.display().to_string());
+            }
+        }
         assert!(
             offenders.is_empty(),
             "navigate() targets must be plain routes (the Router base is \
              applied by navigate itself); base::url() double-prefixes under \
              HA ingress. Offending files: {offenders:?}"
         );
-    }
-
-    fn scan_for(dir: &std::path::Path, needle: &str, out: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).expect("read src dir") {
-            let path = entry.expect("dir entry").path();
-            if path.is_dir() {
-                scan_for(&path, needle, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                let src = std::fs::read_to_string(&path).expect("read rs file");
-                let squeezed: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-                if squeezed.contains(needle) {
-                    out.push(path.display().to_string());
-                }
-            }
-        }
     }
 }

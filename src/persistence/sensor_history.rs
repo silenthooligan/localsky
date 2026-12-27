@@ -38,6 +38,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Mutex;
 
+use super::Database;
+
 /// Floor between piggybacked prune passes.
 const PRUNE_INTERVAL_S: i64 = 3600;
 
@@ -230,7 +232,7 @@ pub struct SourceTotal {
 
 #[derive(Clone)]
 pub struct SensorHistoryStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: Database,
     /// Days of history to keep; 0 disables pruning.
     retention: Arc<arc_swap::ArcSwap<crate::config::schema::PersistenceConfig>>,
     /// Epoch of the last piggybacked prune (shared across clones).
@@ -238,9 +240,9 @@ pub struct SensorHistoryStore {
 }
 
 impl SensorHistoryStore {
-    pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
+    pub fn new(conn: impl Into<Database>) -> Self {
         Self {
-            conn,
+            conn: conn.into(),
             retention: Arc::new(arc_swap::ArcSwap::from_pointee(
                 crate::config::schema::PersistenceConfig::default(),
             )),
@@ -270,13 +272,29 @@ impl SensorHistoryStore {
         self
     }
 
-    /// Run database work off the async threads, with the connection locked.
+    /// Run database work off the async threads, on the connection that writes.
     async fn run<T: Send + 'static>(
         &self,
         operation: &'static str,
         work: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> Result<T, SensorHistoryError> {
-        let conn = self.conn.clone();
+        Self::on(self.conn.writer(), operation, work).await
+    }
+
+    /// The same for a read that a page shows, on a reader where there is one.
+    async fn read<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T, SensorHistoryError> {
+        Self::on(self.conn.reader(), operation, work).await
+    }
+
+    async fn on<T: Send + 'static>(
+        conn: Arc<Mutex<Connection>>,
+        operation: &'static str,
+        work: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T, SensorHistoryError> {
         let failed = |e: &(dyn std::error::Error + 'static)| {
             SensorHistoryError::Sqlite(Box::new(crate::diagnostics::from_error(e, operation)))
         };
@@ -428,7 +446,7 @@ impl SensorHistoryStore {
         to_epoch: i64,
         limit: usize,
     ) -> Result<Vec<Reading>, SensorHistoryError> {
-        self.run("sensor_history.series", move |conn| {
+        self.read("sensor_history.series", move |conn| {
             conn.prepare_cached(&both(BY_KEY))?
                 .query_map(params![key, from_epoch, to_epoch, limit as i64], reading)?
                 .collect()
@@ -449,7 +467,7 @@ impl SensorHistoryStore {
         to_epoch: i64,
         limit: usize,
     ) -> Result<Vec<Reading>, SensorHistoryError> {
-        self.run("sensor_history.series_for_channel", move |conn| {
+        self.read("sensor_history.series_for_channel", move |conn| {
             conn.prepare_cached(&both(BY_CHANNEL))?
                 .query_map(
                     params![source_id, key, from_epoch, to_epoch, limit as i64],
@@ -468,7 +486,7 @@ impl SensorHistoryStore {
         &self,
         source_ids: Vec<String>,
     ) -> Result<std::collections::HashMap<String, i64>, SensorHistoryError> {
-        self.run("sensor_history.last_seen_per_source", move |conn| {
+        self.read("sensor_history.last_seen_per_source", move |conn| {
             let mut out = std::collections::HashMap::new();
             for id in source_ids {
                 let newest = newest_per_channel(conn, "source_id = ?1", [&id])?;
@@ -489,7 +507,7 @@ impl SensorHistoryStore {
         source_id: String,
         key: String,
     ) -> Result<Option<Reading>, SensorHistoryError> {
-        self.run("sensor_history.last_value", move |conn| {
+        self.read("sensor_history.last_value", move |conn| {
             conn.prepare_cached(&both(NEWEST))?
                 .query_row(params![source_id, key], reading)
                 .optional()
@@ -545,7 +563,7 @@ impl SensorHistoryStore {
     /// user can assign any local channel to a zone. Ordered by source then
     /// key.
     pub async fn soil_channels(&self) -> Result<Vec<Reading>, SensorHistoryError> {
-        self.run("sensor_history.soil_channels", |conn| {
+        self.read("sensor_history.soil_channels", |conn| {
             newest_per_channel(
                 conn,
                 "key LIKE 'soilmoisture%' OR key LIKE '%soil_moisture%'",
@@ -595,7 +613,7 @@ impl SensorHistoryStore {
         &self,
         source_id: String,
     ) -> Result<Vec<Reading>, SensorHistoryError> {
-        self.run("sensor_history.latest_for_source", move |conn| {
+        self.read("sensor_history.latest_for_source", move |conn| {
             newest_per_channel(conn, "source_id = ?1", [source_id])
         })
         .await

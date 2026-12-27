@@ -11,47 +11,26 @@
 // the bin keeps its own copy for the day something deep lands there
 // again. Compile-time only, no runtime cost.
 #![recursion_limit = "512"]
-// Lint baseline: stylistic clippy classes the codebase predates. CI
-// runs -D warnings; these allows keep that gate meaningful for new
-// warning classes while the baseline is burned down over time.
-#![allow(clippy::field_reassign_with_default)]
-#![allow(clippy::too_many_arguments)]
-#![allow(clippy::type_complexity)]
-#![allow(clippy::doc_lazy_continuation)]
-#![allow(clippy::doc_overindented_list_items)]
-#![allow(clippy::unused_unit)]
-#![allow(clippy::unit_arg)]
-#![allow(clippy::manual_clamp)]
 
-pub mod agronomy;
+// What the page and the server both compute with is a crate of its own,
+// under crates/. Its modules keep the names they had here, so the rest of the
+// program reads `crate::history` as before.
+pub use localsky_model::{
+    agronomy, explain, failure, forecast, gates_catalog, history, model, notification_preferences,
+    radar_catalog, reason_render, station_id, text, units, voice, weather,
+};
+
 pub mod app;
 pub mod base;
 pub mod components;
 #[cfg(feature = "ssr")]
 pub mod diagnostics;
 pub mod docs;
-pub mod explain;
-pub mod failure;
 pub mod first_frame;
-pub mod forecast;
-pub mod gates_catalog;
-pub mod history;
 pub mod install_facts;
-pub mod model;
-pub mod notification_preferences;
-pub mod radar_catalog;
-pub mod reason_render;
-// The controller-station shapes. Ungated on purpose: dispatch (runtime),
-// the config check (config::validate) and the zone editor all judge the
-// same values, and a validator that disagrees with dispatch is worse than
-// no validator.
-pub mod station_id;
+pub mod other_pages;
 pub mod tempest;
-pub mod text;
 pub mod timefmt;
-pub mod units;
-pub mod voice;
-pub mod weather;
 
 #[cfg(feature = "hydrate")]
 pub mod push_client;
@@ -64,6 +43,8 @@ pub mod auth;
 // browser too; only its disk-touching submodules are server-gated.
 pub mod config;
 #[cfg(feature = "ssr")]
+pub mod config_files;
+#[cfg(feature = "ssr")]
 pub mod controllers;
 #[cfg(feature = "ssr")]
 pub mod demo_data;
@@ -73,19 +54,21 @@ pub mod devices;
 pub mod discovery;
 #[cfg(feature = "ssr")]
 pub mod docs_serve;
-// The engine is pure arithmetic: no IO, no async, no database, in any of
-// its modules. It is shared so the UI can CALL it rather than carry a
-// second copy of what it computes; only `engine::scripting` (the Rhai
-// interpreter) stays server-side. What remains server-gated below is the
+// The engine is in the shared crate; `engine::scripting` (the Rhai
+// interpreter) stays here. What remains server-gated below is the
 // machinery around the engine that genuinely needs a server: the clock
 // and history the refresher owns, persistence, controllers, the API.
 pub mod engine;
+#[cfg(feature = "ssr")]
+pub mod forecast_feed;
 #[cfg(feature = "ssr")]
 pub mod ha_adopt;
 #[cfg(feature = "ssr")]
 pub mod instance;
 #[cfg(feature = "ssr")]
 pub mod integrations;
+#[cfg(feature = "ssr")]
+pub mod live_weather;
 #[cfg(feature = "ssr")]
 pub mod llm;
 #[cfg(feature = "ssr")]
@@ -97,6 +80,8 @@ pub mod net;
 #[cfg(feature = "ssr")]
 pub mod notifications;
 #[cfg(feature = "ssr")]
+pub mod page_data;
+#[cfg(feature = "ssr")]
 pub mod persistence;
 #[cfg(feature = "ssr")]
 pub mod ports;
@@ -105,15 +90,19 @@ pub mod push;
 // The irrigation snapshot refresher: the ten-second tick that reads the
 // stores, decides, and stores the result. It supports Home Assistant or
 // native sources, which is why it is not under an integration. The
-// forecast has its own poller, `forecast::open_meteo`.
+// forecast has its own poller, `forecast_feed::open_meteo`.
 #[cfg(feature = "ssr")]
 pub mod assembly;
 #[cfg(feature = "ssr")]
 pub mod boot;
+#[cfg(all(test, feature = "ssr"))]
+mod both_sides_tests;
 #[cfg(feature = "ssr")]
 pub mod logring;
 #[cfg(feature = "ssr")]
 pub mod refresher;
+#[cfg(feature = "ssr")]
+pub mod run_history;
 #[cfg(feature = "ssr")]
 pub mod runtime;
 #[cfg(feature = "ssr")]
@@ -127,6 +116,8 @@ pub mod sources;
 #[cfg(feature = "ssr")]
 pub mod sw;
 #[cfg(feature = "ssr")]
+pub mod tasks;
+#[cfg(feature = "ssr")]
 pub mod timeutil;
 #[cfg(feature = "ssr")]
 pub mod tuning;
@@ -138,13 +129,29 @@ pub mod zones;
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
-    use crate::app::App;
     #[cfg(not(feature = "ssr"))]
     first_frame::guard_start();
-    leptos::mount::hydrate_body(App);
+    let opened = web_sys::window().and_then(|w| w.location().pathname().ok());
+    if other_pages::needed_at(&base::route_path(&opened.unwrap_or_default())) {
+        wasm_bindgen_futures::spawn_local(async {
+            other_pages::fetch().await;
+            take_over();
+        });
+    } else {
+        take_over();
+    }
+}
+
+/// The program goes on from what the server drew. What the opened page is made
+/// of has to be here by then.
+#[cfg(feature = "hydrate")]
+fn take_over() {
+    leptos::mount::hydrate_body(app::App);
+    other_pages::took_over();
     #[cfg(not(feature = "ssr"))]
     timefmt::page_started();
     register_service_worker();
+    other_pages::fetch_when_settled();
 }
 
 #[cfg(feature = "hydrate")]

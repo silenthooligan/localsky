@@ -49,6 +49,7 @@ async function fixture(page: Page, style = 'field', theme = 'dark', quick = true
   return { writes, fail: (value: boolean) => fail = value, partial: () => partial = true, delay: () => delay = true,
     meteredDevice: () => { device = true; responses['/api/irrigation/snapshot'].flow.rate_gpm = 1.8; },
     release: () => { delay = false; release?.(); },
+    paused: (value: boolean) => responses['/api/irrigation/snapshot'].skip_check.is_paused = value,
     unconfirmed: () => run = { ...run, phase: 'failed', stop_unconfirmed: true },
     complete: () => run = { ...run, phase: 'stopped', stop_unconfirmed: false },
     running: (count = 1) => responses['/api/irrigation/snapshot'].zones.forEach((z: any, i: number) => { z.running = i < count; z.running_known = true; }) };
@@ -71,10 +72,11 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
     await expect(strip).toContainText('Back Yard');
     await expect(strip).toContainText('0 of 4 zones finished');
     const stop = strip.getByRole('button', { name: 'Stop Quick Run' });
-    expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    // 44 px, which can measure 43.99998 between two pixels.
+    expect((await stop.boundingBox())!.height).toBeGreaterThan(43.9);
     const view = await strip.getByRole('link', { name: 'View', exact: true }).boundingBox();
-    expect(view!.width).toBeGreaterThanOrEqual(44);
-    expect(view!.height).toBeGreaterThanOrEqual(44);
+    expect(view!.width).toBeGreaterThan(43.9);
+    expect(view!.height).toBeGreaterThan(43.9);
     await page.evaluate(() => scrollTo(0, 700));
     await expect(stop).toBeInViewport();
     expect(await strip.locator('strong').evaluate(el => {
@@ -250,4 +252,25 @@ test('ordinary and legacy notification taps never water or stop; external links 
   await sw.emit('notificationclick', click('open', { url: 'https://untrusted.example/' }));
   expect(sw.requests).toEqual([]);
   expect(sw.opened).toEqual(['https://sky.example/irrigation', 'https://sky.example/zones/back_yard', 'https://sky.example/irrigation']);
+});
+
+
+test('a phone sets a rain delay, and a pause with no end can be released', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await fixture(page, 'field', 'light', false);
+  await open(page, '/irrigation');
+  const panel = page.locator('.rain-delay');
+  await expect(panel.getByRole('heading', { name: 'Rain delay' })).toBeVisible();
+  await panel.getByRole('button', { name: '24h', exact: true }).click();
+  await expect.poll(() => state.writes.map(w => w.body?.kind)).toContain('set_pause_until');
+
+  // A pause carried over from Home Assistant has no end and no countdown.
+  state.paused(true);
+  await open(page, '/irrigation');
+  await expect(panel).toContainText('Paused until you resume');
+  await expect(panel.getByRole('button', { name: '24h', exact: true })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect.poll(() => state.writes.map(w => w.body)).toContainEqual(
+    { kind: 'toggle', key: 'irrigation_pause', on: false });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
 });

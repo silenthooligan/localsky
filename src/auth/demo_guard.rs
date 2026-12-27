@@ -89,7 +89,10 @@ fn is_blocked_demo_request(method: &Method, path: &str) -> bool {
     // instead: the outbound /discover probe, the full-fidelity backup
     // download (config + DB), and the raw (un-redacted-capable) config read.
     if *method == Method::GET
-        && (path == "/api/wizard/discover" || path == "/api/backup" || path == "/api/config/raw")
+        && (path == "/api/wizard/discover"
+            || path == "/api/backup"
+            || path == "/api/backup/last"
+            || path == "/api/config/raw")
     {
         return true;
     }
@@ -249,6 +252,7 @@ mod tests {
         // snapshot list (metadata only) stays open for browsing.
         assert!(blocked(Method::GET, "/api/v1/backup"));
         assert!(blocked(Method::GET, "/api/backup"));
+        assert!(blocked(Method::GET, "/api/v1/backup/last"));
         assert!(!blocked(Method::GET, "/api/v1/backup/snapshots"));
     }
 

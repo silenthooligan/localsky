@@ -24,7 +24,7 @@
 //            listed only where it can work.
 //
 // The catalog itself (descriptors + region logic) lives in
-// src/radar_catalog.rs and is shared with the radar map's data
+// crates/localsky-model/src/radar_catalog.rs and is shared with the radar map's data
 // attributes; this page only reads identity + display fields from it.
 
 use leptos::prelude::*;
@@ -32,7 +32,7 @@ use leptos::tachys::view::any_view::IntoAny;
 
 use super::page::{FormDraft, SettingsPage};
 use crate::components::settings_ui::SettingsLoadError;
-use crate::components::ui::{Panel, SegmentedControl, SkeletonRows, Toggle};
+use crate::components::ui::{Panel, SegmentedControl, SkeletonRows, Switch, Toggle};
 
 /// What the page stores. The lists are in catalog order, so a switch that was
 /// flipped there and back is no change.
@@ -123,19 +123,20 @@ pub fn SettingsRadar() -> impl IntoView {
         Effect::new(move |_| {
             let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_radar_ui().await;
+                let answer = crate::components::config_client::get_config().await;
                 let bytes = fetch_kept_bytes().await;
                 if loaded.is_disposed() {
                     return;
                 }
                 match answer {
-                    Ok(d) => {
+                    Ok(cfg) => {
+                        let d = radar_ui(&cfg);
                         lat.set(d.lat);
                         lon.set(d.lon);
                         has_radar_source.set(d.has_radar_source);
                         kept_bytes.set(bytes);
-                        fill(d.stored);
-                        form.loaded();
+                        fill(d.stored.clone());
+                        form.loaded(d.stored);
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -189,13 +190,20 @@ pub fn SettingsRadar() -> impl IntoView {
         #[cfg(feature = "hydrate")]
         if allowed {
             let keeps = kept_bytes.get_untracked().is_some();
-            form.save(move |draft| async move {
-                patch_radar_ui(draft, keeps).await?;
-                if keeps {
-                    kept_bytes.set(fetch_kept_bytes().await);
-                }
-                Ok(crate::voice::SAVED_LIVE)
-            });
+            form.save(
+                fill,
+                |cfg| radar_ui(cfg).stored,
+                move |cfg, draft| write_radar_ui(cfg, draft, keeps),
+                move |_| {
+                    if keeps {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let bytes = fetch_kept_bytes().await;
+                            let _ = kept_bytes.try_set(bytes);
+                        });
+                    }
+                    crate::voice::SAVED_LIVE
+                },
+            );
         }
     });
 
@@ -310,7 +318,7 @@ pub fn SettingsRadar() -> impl IntoView {
                 <Show
                     when=move || !offered().is_empty()
                     fallback=|| view! {
-                        <p class="radar-settings__hint">
+                        <p class="empty-note">
                             "No radar source is switched on under Radar sources."
                         </p>
                     }
@@ -394,8 +402,8 @@ pub fn SettingsRadar() -> impl IntoView {
 }
 
 /// One row of a list: a name, an optional quiet second line, and the shared
-/// switch. The switch puts `id` in `list` or takes it out. The markup is
-/// `ui::Toggle`'s, which wants one bool signal per switch; these rows are
+/// switch. The switch puts `id` in `list` or takes it out. The row is drawn
+/// like `ui::Toggle`, which wants one bool signal per switch; these rows are
 /// views of a list instead.
 fn list_switch(
     scope: &'static str,
@@ -416,14 +424,10 @@ fn list_switch(
                     {meta_line}
                 </div>
             </label>
-            <button
+            <Switch
                 id=dom_id
-                type="button"
-                role="switch"
-                aria-checked=move || if is_on.get() { "true" } else { "false" }
-                class="ui-toggle__switch"
-                class:ui-toggle__switch--on=move || is_on.get()
-                on:click=move |_| {
+                on=is_on
+                on_press=Callback::new(move |()| {
                     list.update(|v| {
                         if let Some(pos) = v.iter().position(|e| *e == id) {
                             v.remove(pos);
@@ -431,10 +435,8 @@ fn list_switch(
                             v.push(id.clone());
                         }
                     });
-                }
-            >
-                <span class="ui-toggle__thumb"></span>
-            </button>
+                })
+            />
         </div>
     }
 }
@@ -558,8 +560,7 @@ async fn fetch_kept_bytes() -> Option<u64> {
 }
 
 #[cfg(feature = "hydrate")]
-async fn fetch_radar_ui() -> Result<RadarUi, String> {
-    let val = crate::components::config_client::get_config().await?;
+fn radar_ui(val: &serde_json::Value) -> RadarUi {
     let radar = val.get("ui").and_then(|u| u.get("radar"));
     let str_list = |key: &str| -> Vec<String> {
         radar
@@ -604,7 +605,7 @@ async fn fetch_radar_ui() -> Result<RadarUi, String> {
         })
         .unwrap_or(false);
     let providers = str_list("providers");
-    Ok(RadarUi {
+    RadarUi {
         lat: loc
             .and_then(|l| l.get("lat"))
             .and_then(|v| v.as_f64())
@@ -623,15 +624,17 @@ async fn fetch_radar_ui() -> Result<RadarUi, String> {
                 .unwrap_or(true),
         },
         has_radar_source,
-    })
+    }
 }
 
 /// `keeps`: this server keeps radar pictures, so its switch is on the page.
 #[cfg(feature = "hydrate")]
-async fn patch_radar_ui(draft: RadarDraft, keeps: bool) -> Result<(), String> {
-    // Re-read the live document right before the PUT so the radar
-    // fields are the only thing this page rewrites.
-    let mut cfg = crate::components::config_client::get_config().await?;
+fn write_radar_ui(
+    cfg: &mut serde_json::Value,
+    draft: RadarDraft,
+    keeps: bool,
+) -> Result<(), String> {
+    // The radar fields are the only thing this page rewrites.
     let root = cfg
         .as_object_mut()
         .ok_or_else(|| "config is not a table".to_string())?;
@@ -655,9 +658,7 @@ async fn patch_radar_ui(draft: RadarDraft, keeps: bool) -> Result<(), String> {
     if keeps {
         radar_obj.insert("keep_tiles".into(), serde_json::json!(draft.keep_tiles));
     }
-    crate::components::config_client::put_config(&cfg)
-        .await
-        .map(|_| ())
+    Ok(())
 }
 
 #[cfg(test)]

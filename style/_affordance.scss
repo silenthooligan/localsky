@@ -87,7 +87,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // ENTITY IDENTITY: source / sensor / controller / zone
 // ═══════════════════════════════════════════════════════════════════════
-// A labelled badge and a tinted icon name the kind of thing a card is. No
+// A tinted icon names the kind of thing a card is. No
 // colored edge: an edge means a state (a held day, a warning), and on a page
 // where every card is a zone it said nothing.
 
@@ -104,35 +104,11 @@
   --entity-color: var(--entity-zone);
 }
 
-// Entity badge: uppercase micro-label tinted to the entity color. Distinct
-// from status badges (which carry health). kind ∈ source/sensor/controller/zone.
-.entity-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 2px var(--space-2);
-  border-radius: 999px;
-  font-size: var(--text-micro);
-  font-weight: 700;
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--entity-color, var(--text-dim));
-  background: color-mix(in oklab, var(--entity-color, var(--text-dim)) 16%, transparent);
-  border: 1px solid color-mix(in oklab, var(--entity-color, var(--text-dim)) 40%, transparent);
-  white-space: nowrap;
-}
-.entity-badge--source {
-  --entity-color: var(--entity-source);
-}
-.entity-badge--sensor {
-  --entity-color: var(--entity-sensor);
-}
-.entity-badge--controller {
-  --entity-color: var(--entity-controller);
-}
-.entity-badge--zone {
-  --entity-color: var(--entity-zone);
-}
+// What kind of thing this is, or a count beside a name: plain text. A pill is
+// for a state (on, off, not reachable, wet).
+.plain-kind { color: var(--text-dim); font-size: var(--text-meta); font-weight: 500; }
+// The choice to start with, in a list of kinds.
+.recommended { color: var(--accent-good); font-size: var(--text-meta); font-weight: 700; }
 
 // Status dot+text: health that never relies on color alone (a11y).
 .status-chip {
@@ -165,7 +141,7 @@
   --status-color: var(--status-unknown);
 }
 
-// Attention pill: entity-badge geometry tinted --attention. Marks a
+// Attention pill: a small label tinted --attention. Marks a
 // surface that carries an actionable suggestion (the tuning card's
 // SUGGESTION tag, the zone-card pill). Text plus tint, never color
 // alone.
@@ -196,7 +172,7 @@
   background: var(--bg-panel);
   color: var(--accent);
   border: 1px solid var(--accent);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   text-decoration: none;
   font-weight: 600;
   transition: top 120ms ease;

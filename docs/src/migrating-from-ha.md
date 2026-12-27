@@ -1,10 +1,10 @@
-# Move watering from Home Assistant
+# Move watering to LocalSky
 
 LocalSky can take over irrigation planning while HA remains your automation and dashboard platform. Move one responsibility at a time and keep the previous configuration for recovery.
 
 ## 1. Run LocalSky alongside HA
 
-Install the server and connect weather sources. Use the [companion integration](hacs.md) if you want LocalSky entities in HA.
+Install the server and connect weather sources. Use the [companion integration](home-assistant.md) if you want LocalSky entities in HA.
 
 For evaluation, use a simulated controller or keep watering paused. A dry-run plan does not validate physical valve behavior.
 
@@ -25,11 +25,11 @@ Keep the existing HA WeatherFlow integration and add **HA passthrough** in Local
 
 Disable or remove LocalSky's Tempest UDP source so its listener releases the port. For preceding-minute rainfall, choose **Rain last minute (accumulate today)**. Keep a forecast source enabled.
 
-[Detailed HA weather instructions](hacs.md#use-home-assistant-weather-sensors)
+[Detailed HA weather instructions](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## 3. Recreate the zone configuration
 
-Check each zone's plants, soil, roots, application rate, maximum duration, and controller binding. Set the intended scheduling model.
+Check each zone's plants, soil, roots, application rate, maximum duration, and controller binding. Set the watering method you want.
 
 Retired HA Smart Irrigation and Irrigation Unlimited helpers do not control the current LocalSky engine. Review LocalSky's saved settings rather than assuming a helper value is still authoritative.
 
@@ -59,6 +59,6 @@ The companion integration becoming unavailable does not itself mean LocalSky sto
 
 ## Clean up afterward
 
-Remove retired automations and helpers only after the new path is verified. If you choose the HACS companion instead of MQTT discovery, remove only LocalSky's affected retained topics and entities.
+Remove retired automations and helpers only after the new path is verified. If you choose the companion integration instead of MQTT discovery, remove only LocalSky's affected retained topics and entities.
 
 [Controller guide](controllers.md) · [Backups](backup-restore.md) · [Troubleshooting](troubleshooting.md)

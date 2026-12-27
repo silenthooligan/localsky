@@ -1,4 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
+import { installClock } from './fixtures/fake-clock';
+import { pass, still } from './fixtures/settled';
 
 // An installation that requires a sign-in. pre-merge.sh runs this file last on
 // the instance the fresh-install walk has set up: the owner account it creates
@@ -15,8 +17,8 @@ const OWNER = { username: 'owner', password: 'only-for-this-test' };
 // What an open page asks for by itself, on every page.
 const READS = /\/api\/(v1\/)?(live\/stream|irrigation\/quick-run|irrigation\/tuning|location|auth\/session)$/;
 const RADAR_CHOICE = 'meta[name="localsky-radar-choice"]';
-// Longer than two rounds of the poll for a Quick Run, which is every 5 seconds.
-const TWO_ROUNDS = 11_000;
+// Seconds. Longer than two rounds of the poll for a Quick Run, which is every 5.
+const TWO_ROUNDS = 11;
 
 function watch(page: Page) {
   const asked: string[] = [], refused: string[] = [];
@@ -35,6 +37,7 @@ test('the sign-in page asks for no reading and offers nothing but the form', asy
   expect(created.status(), await created.text()).toBe(201);
 
   const { asked, refused } = watch(page);
+  await installClock(page);
   const drawn = await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/login$/);
   await ready(page);
@@ -44,7 +47,7 @@ test('the sign-in page asks for no reading and offers nothing but the form', asy
   // The page came in the colors the program gives an installation like this.
   expect(await drawn!.text()).toContain('data-style="field"');
   await expect(page.locator('html')).toHaveAttribute('data-style', 'field');
-  await page.waitForTimeout(TWO_ROUNDS);
+  await pass(page, TWO_ROUNDS);
   expect(asked).toEqual([]);
   expect(refused).toEqual([]);
   await expect(page.locator('.theme-upgrade, .install-prompt')).toHaveCount(0);
@@ -53,6 +56,7 @@ test('the sign-in page asks for no reading and offers nothing but the form', asy
 test('signing in starts the page; the end of the session stops it and says so', async ({ page }) => {
   test.setTimeout(90_000);
   const { asked } = watch(page);
+  await installClock(page);
   const has = (name: string) => () => asked.some(path => path.endsWith(name));
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
   await ready(page);
@@ -71,14 +75,19 @@ test('signing in starts the page; the end of the session stops it and says so', 
   await expect(page.locator('.theme-upgrade, .install-prompt')).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('data-style', 'field');
 
+  // Signed in, the page asks again when its time has come.
+  asked.length = 0;
+  await pass(page, TWO_ROUNDS);
+  expect(asked.filter(path => path.endsWith('/irrigation/quick-run')).length).toBeGreaterThan(1);
+
   // Signed out elsewhere, while this page stays open.
   expect((await page.request.post('/api/v1/auth/logout')).ok()).toBe(true);
   const banner = page.locator('.health-banner').filter({ hasText: 'You are signed out.' });
   await expect(banner).toBeVisible({ timeout: 15_000 });
   // The round under way ends; after it there is silence.
-  await page.waitForTimeout(1_000);
+  await still(async () => asked.length, 200);
   asked.length = 0;
-  await page.waitForTimeout(TWO_ROUNDS);
+  await pass(page, TWO_ROUNDS);
   expect(asked).toEqual([]);
   await banner.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);

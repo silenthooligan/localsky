@@ -21,17 +21,20 @@ use std::sync::Arc;
 use mdns_sd::{IfKind, IfPredicate, ServiceDaemon, ServiceInfo};
 use sha2::{Digest, Sha256};
 
+use crate::tasks::{Tasks, STALE_AFTER};
+
 pub const SERVICE_TYPE: &str = "_localsky._tcp.local.";
 
 /// Constructed during routing, started only after the HTTP listener binds.
 /// Keeping the policy here avoids starting a discovery task for a failed boot.
 pub struct Announcement {
     auth_rt: Option<Arc<crate::auth::AuthRuntime>>,
+    tasks: Tasks,
 }
 
 impl Announcement {
-    pub fn new(auth_rt: Option<Arc<crate::auth::AuthRuntime>>) -> Self {
-        Self { auth_rt }
+    pub fn new(auth_rt: Option<Arc<crate::auth::AuthRuntime>>, tasks: Tasks) -> Self {
+        Self { auth_rt, tasks }
     }
 
     pub fn start(self, bound: SocketAddr) {
@@ -43,18 +46,21 @@ impl Announcement {
             tracing::warn!("mdns: instance identity unavailable; discovery disabled");
             return;
         };
-        tokio::spawn(async move {
-            let daemon = match ServiceDaemon::new() {
-                Ok(d) => d,
-                Err(e) => {
-                    tracing::warn!(error = %e, "mdns: daemon failed to start; discovery disabled");
-                    return;
-                }
-            };
+        let daemon = match ServiceDaemon::new() {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(error = %e, "mdns: daemon failed to start; discovery disabled");
+                return;
+            }
+        };
+        let own = (daemon, self.auth_rt);
+        let tasks = self.tasks;
+        tasks.supervise("mdns", STALE_AFTER, own, move |beat, own| async move {
+            let (daemon, auth_rt) = own;
             let mut last_auth: Option<bool> = None;
             loop {
-                let auth_required = self
-                    .auth_rt
+                beat.mark();
+                let auth_required = auth_rt
                     .as_ref()
                     .map(|rt| rt.policy.load().required)
                     .unwrap_or(false);

@@ -1,14 +1,18 @@
-// SettingsAdvanced. Nerd mode toggle + kiosk mode toggle + source
-// freshness + earlier versions + backup + the raw configuration.
+// SettingsAdvanced. Nerd mode toggle + kiosk mode toggle + backups + source
+// freshness + earlier versions + the raw configuration.
 
 use crate::components::ui::DiagnosticDetails;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
+use super::backups::{AutomaticBackups, BackupForm};
 use super::config_history::ConfigHistory;
+#[cfg(feature = "hydrate")]
+use super::page::{Current, Refused};
 use super::page::{FormDraft, SettingsPage};
 use crate::app::NerdMode;
 use crate::components::ui::{ConfirmSheet, Panel, Toggle};
+use crate::config::schema::BackupConfig;
 
 // The bundle waiting on the restore confirm, between the file pick and
 // the answer. Only the wasm build ever holds one; the SSR build compiles
@@ -17,6 +21,14 @@ use crate::components::ui::{ConfirmSheet, Panel, Toggle};
 type PendingBundle = Option<web_sys::File>;
 #[cfg(not(feature = "hydrate"))]
 type PendingBundle = Option<()>;
+
+/// What the one Save of this page stores.
+#[derive(Clone, PartialEq)]
+struct Draft {
+    /// The configuration file, word for word.
+    file: RawFile,
+    backup: Option<BackupConfig>,
+}
 
 #[component]
 pub fn SettingsAdvanced() -> impl IntoView {
@@ -33,25 +45,131 @@ pub fn SettingsAdvanced() -> impl IntoView {
     let update_check = RwSignal::new(false);
     let update_status: RwSignal<UpdateStatus> = RwSignal::new(UpdateStatus::Idle);
     let toml = RwSignal::new(String::new());
-    // Read the file again: another version became the configuration.
-    let toml_retry = RwSignal::new(0u32);
-    let toml_form = FormDraft::new(move || toml.get());
+    let toml_revision = RwSignal::new(None::<String>);
+    let fill_toml = move |file: RawFile| {
+        toml.set(file.text);
+        toml_revision.set(file.revision);
+    };
+    // Why the file could not be read. With nothing loaded the form has
+    // nothing to save, so an empty editor never goes over the real file.
+    let toml_error = RwSignal::new(None::<String>);
+    let backups = BackupForm::new();
+    // Read everything again: the configuration is another one.
+    let again = RwSignal::new(0u32);
+    let form = FormDraft::new(move || Draft {
+        file: RawFile {
+            text: toml.get(),
+            revision: toml_revision.get(),
+        },
+        backup: backups.chosen(),
+    });
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        again.track();
+        leptos::task::spawn_local(async move {
+            let file = fetch_raw_toml().await;
+            let backup = super::backups::stored().await;
+            // The reader may have left the page. And what was typed stays: a
+            // save of it says what somebody else changed.
+            if toml.is_disposed() || form.changed() {
+                return;
+            }
+            match file {
+                Ok(file) => {
+                    fill_toml(file);
+                    toml_error.set(None);
+                }
+                Err(e) => toml_error.set(Some(e)),
+            }
+            backups.loaded(backup);
+            if let Some(read) = form.typed() {
+                form.loaded(read);
+            }
+        });
+    });
+    // The revision the list of versions was read at.
+    let history_seen = RwSignal::new(None::<String>);
     // The server refused a save that both drops a zone key and adds one,
     // because that is what a zone rename looks like from its side and a
     // zone's slug keys its history, its Home Assistant entities and its
     // retained MQTT topics. Its own prose shows in the bar, and the editor
     // offers the one answer to it: these are two unrelated zones.
     let zone_key_refused = RwSignal::new(false);
-    let save_toml = move |allow_zone_key_change: bool| {
+    let save = move |allow_zone_key_change: bool| {
         #[cfg(feature = "hydrate")]
-        toml_form.save(move |body| async move {
-            let answer = save_raw_toml(body, allow_zone_key_change).await;
-            zone_key_refused.set(matches!(answer, Err(SaveRawError::ZoneKeyRenamed(_))));
-            match answer {
-                Ok(()) => Ok(crate::voice::SAVED_NEEDS_RESTART),
-                Err(SaveRawError::ZoneKeyRenamed(why)) => Err(why),
-                Err(SaveRawError::Other(why)) => Err(format!("Not saved: {why}")),
+        form.send(move |typed| async move {
+            let mut stored = form.stored().unwrap_or_else(|| typed.clone());
+            let mut said = crate::voice::SAVED_NEEDS_RESTART;
+            // The backup settings are in the file too. A changed file goes
+            // first, and what was picked above goes over it.
+            let file_changed = typed.file.text != stored.file.text;
+            if file_changed {
+                let read_from = Some(stored.file.text.clone());
+                let answer = save_raw_toml(&typed.file, read_from, allow_zone_key_change).await;
+                zone_key_refused.try_set(matches!(answer, Err(SaveRawError::ZoneKeyRenamed(_))));
+                match answer {
+                    Ok(file) => {
+                        // The file as it was written, unless there is newer typing.
+                        if toml.try_with_untracked(|now| *now == typed.file.text) == Some(true) {
+                            toml.set(file.text.clone());
+                        }
+                        toml_revision.try_set(file.revision.clone());
+                        stored.file = file;
+                        // It is saved, whatever becomes of the rest.
+                        form.keep(stored.clone());
+                    }
+                    Err(SaveRawError::ZoneKeyRenamed(why)) => return Err(why.into()),
+                    Err(SaveRawError::Behind(file)) => {
+                        let backup = super::backups::stored().await.ok().or(stored.backup);
+                        return Err(Refused::from(Current {
+                            with_mine: Draft {
+                                file: RawFile {
+                                    text: typed.file.text,
+                                    revision: file.revision.clone(),
+                                },
+                                backup: typed.backup,
+                            },
+                            stored: Draft { file, backup },
+                            one_text: true,
+                        }));
+                    }
+                    Err(SaveRawError::Other(why)) => {
+                        return Err(format!("Not saved: {why}").into());
+                    }
+                }
             }
+            let picked = stored.backup.clone().zip(typed.backup);
+            if let Some((seen, picked)) = picked.filter(|(seen, picked)| seen != picked) {
+                match super::backups::save(&seen, &picked).await {
+                    Ok(saved) => {
+                        // What somebody else chose for the other fields.
+                        if form.typed().and_then(|now| now.backup) == Some(picked) {
+                            backups.fill(Some(saved.form.clone()));
+                        }
+                        stored.backup = Some(saved.form);
+                        if !file_changed {
+                            said = saved.outcome.save_confirmation();
+                        }
+                    }
+                    Err(Refused { why, current }) => {
+                        let Some(current) = current else {
+                            return Err(why.into());
+                        };
+                        let file = fetch_raw_toml().await.unwrap_or(stored.file);
+                        let with = |backup| Draft {
+                            file: file.clone(),
+                            backup: Some(backup),
+                        };
+                        return Err(Refused::from(Current {
+                            stored: with(current.stored),
+                            with_mine: with(current.with_mine),
+                            one_text: false,
+                        }));
+                    }
+                }
+            }
+            again.try_update(|n| *n += 1);
+            Ok((stored, said))
         });
         #[cfg(not(feature = "hydrate"))]
         let _ = allow_zone_key_change;
@@ -104,6 +222,7 @@ pub fn SettingsAdvanced() -> impl IntoView {
             };
             pending_bundle.set_value(None);
             restore_msg.set("Uploading…".into());
+            let seen = history_seen.get_untracked();
             wasm_bindgen_futures::spawn_local(async move {
                 let form = web_sys::FormData::new().ok();
                 let Some(form) = form else {
@@ -112,7 +231,11 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 };
                 let _ = form.append_with_blob_and_filename("bundle", &file, &file.name());
                 let result = async {
-                    let resp = gloo_net::http::Request::post("/api/v1/backup/restore")
+                    let mut req = gloo_net::http::Request::post("/api/v1/backup/restore");
+                    if let Some(revision) = &seen {
+                        req = req.header(crate::config::REVISION_HEADER, revision);
+                    }
+                    let resp = req
                         .body(form)
                         .map_err(|e| e.to_string())?
                         .send()
@@ -127,6 +250,11 @@ pub fn SettingsAdvanced() -> impl IntoView {
                             .and_then(|n| n.as_str())
                             .unwrap_or("restored")
                             .to_string())
+                    } else if v["error"] == "config_changed" {
+                        // The list says what changed; choosing the file again
+                        // restores it over that.
+                        again.update(|n| *n += 1);
+                        Err("the settings were changed somewhere else while this page was open. Choose the file again to restore it anyway.".to_string())
                     } else {
                         Err(v
                             .get("error")
@@ -137,13 +265,17 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 }
                 .await;
                 match result {
-                    Ok(note) => restore_msg.set(format!("Restore accepted: {note}")),
+                    Ok(note) => {
+                        restore_msg.set(format!("Restore accepted: {note}"));
+                        // The next way back starts from these settings.
+                        again.try_update(|n| *n += 1);
+                    }
                     Err(e) => restore_msg.set(format!("Restore failed: {e}")),
                 }
             });
         }
         #[cfg(not(feature = "hydrate"))]
-        let _ = pending_bundle;
+        let _ = (pending_bundle, history_seen);
     });
 
     #[cfg(feature = "hydrate")]
@@ -231,45 +363,55 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 </div>
             </Panel>
 
+            <div id="backup"><Panel title="Backup and restore">
+                <p class="settings-note">
+                    "A backup holds your settings with their passwords, your account and the whole history. Zone photos, radar pictures and the key for notifications are not in it."
+                </p>
+                <div class="settings-rows">
+                    <AutomaticBackups form=backups again=again/>
+                    <p class="settings-note">
+                        "The backups are on the same disk as LocalSky, unless that folder is on another one. Download one now and then and keep it somewhere else. "
+                        <a href="/docs/backup-restore">"How to bring a backup back"</a>
+                    </p>
+                    <div class="settings-actions">
+                        <crate::components::ui::Button variant="secondary" size="sm" href="/api/v1/backup" download=true>
+                            "Download backup"
+                        </crate::components::ui::Button>
+                        <crate::components::ui::Button variant="secondary" size="sm"
+                            on_click=Callback::new(move |_| {
+                                #[cfg(feature = "hydrate")]
+                                if let Some(input) = restore_input.get() { input.click(); }
+                            })>"Restore from bundle…"</crate::components::ui::Button>
+                        <input node_ref=restore_input type="file" accept=".tar.gz,.tgz,application/gzip"
+                            hidden=true on:change=on_restore_file/>
+                    </div>
+                    {move || {
+                        let m = restore_msg.get();
+                        (!m.is_empty()).then(|| view! {
+                            <p class="settings-note" role="status">{m}</p>
+                        })
+                    }}
+                </div>
+            </Panel></div>
+
             <div id="source-freshness"><Panel title="Source freshness">
                 <SourceStatusList/>
             </Panel></div>
 
-            <ConfigHistory on_restored=Callback::new(move |()| toml_retry.update(|n| *n += 1))/>
-
-            <div id="backup"><Panel title="Backup and restore">
-                <p class="settings-note">
-                    "A backup holds the configuration and the history, not the push keys. Restoring one replaces what is here and needs a restart."
-                </p>
-                <div class="settings-actions">
-                    <crate::components::ui::Button variant="secondary" size="sm" href="/api/v1/backup" download=true>
-                        "Download backup"
-                    </crate::components::ui::Button>
-                    <crate::components::ui::Button variant="secondary" size="sm"
-                        on_click=Callback::new(move |_| {
-                            #[cfg(feature = "hydrate")]
-                            if let Some(input) = restore_input.get() { input.click(); }
-                        })>"Restore from bundle…"</crate::components::ui::Button>
-                    <input node_ref=restore_input type="file" accept=".tar.gz,.tgz,application/gzip"
-                        hidden=true on:change=on_restore_file/>
-
-                </div>
-                {move || {
-                    let m = restore_msg.get();
-                    (!m.is_empty()).then(|| view! {
-                        <p class="settings-note" role="status">{m}</p>
-                    })
-                }}
-            </Panel></div>
+            <ConfigHistory
+                on_restored=Callback::new(move |()| again.update(|n| *n += 1))
+                retry=again
+                seen=history_seen
+            />
 
             <Panel title="Raw TOML editor">
                 <p class="settings-note">
                     "The whole configuration file, stored passwords and keys included. It is checked before it is saved."
                 </p>
-                <RawTomlEditor text=toml form=toml_form retry=toml_retry/>
-                {move || (zone_key_refused.get() && !toml_form.problem().get().is_empty()).then(|| view! {
+                <RawTomlEditor text=toml error=toml_error/>
+                {move || (zone_key_refused.get() && !form.problem().get().is_empty()).then(|| view! {
                     <div class="settings-actions">
-                        <crate::components::ui::Button variant="secondary" on_click=Callback::new(move |_| save_toml(true))>
+                        <crate::components::ui::Button variant="secondary" on_click=Callback::new(move |_| save(true))>
                             "These are unrelated zones, save anyway"
                         </crate::components::ui::Button>
                     </div>
@@ -290,9 +432,12 @@ pub fn SettingsAdvanced() -> impl IntoView {
                 danger=true
                 on_confirm=do_restore
             />
-            {toml_form.bar(
-                Callback::new(move |()| save_toml(false)),
-                move |text| toml.set(text),
+            {form.bar(
+                Callback::new(move |()| save(false)),
+                move |draft: Draft| {
+                    fill_toml(draft.file);
+                    backups.fill(draft.backup);
+                },
             )}
         </SettingsPage>
     }
@@ -343,7 +488,7 @@ fn SourceStatusList() -> impl IntoView {
                 } else {
                     "Loading source freshness…"
                 };
-                view! { <p class="settings-note">{msg}</p> }
+                view! { <p class="empty-note">{msg}</p> }
             }
         >
             <ul class="source-status-list">
@@ -653,19 +798,11 @@ async fn fetch_source_status() -> Result<Vec<SourceStatusRow>, ()> {
                 .unwrap_or("")
                 .to_string();
             let kind = s.get("kind").and_then(Value::as_str).unwrap_or("");
-            // "id (Friendly kind)", e.g. "tempest_lan (Tempest UDP (LAN))". The
-            // kind label is the same one the source forms use, so an unknown
-            // kind reads "Unknown" rather than a raw slug.
-            let pretty = crate::components::sources_form::kind_pretty(kind);
-            let label = if pretty == "Unknown" || id.is_empty() {
-                if id.is_empty() {
-                    pretty.to_string()
-                } else {
-                    id
-                }
+            let label = crate::components::sources_form::friendly_source_name(if id.is_empty() {
+                kind
             } else {
-                format!("{id} ({pretty})")
-            };
+                &id
+            });
             SourceStatusRow {
                 label,
                 enabled: s["enabled"].as_bool().unwrap_or(true),
@@ -716,39 +853,23 @@ fn api_error_parts(body: &str) -> (Option<String>, String) {
     }
 }
 
-#[component]
-fn RawTomlEditor(
-    text: RwSignal<String>,
-    form: FormDraft<String>,
-    retry: RwSignal<u32>,
-) -> impl IntoView {
-    // Why the file could not be read. With nothing loaded the form has
-    // nothing to save, so an empty editor never goes over the real file.
-    let load_error = RwSignal::new(None::<String>);
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        retry.track();
-        wasm_bindgen_futures::spawn_local(async move {
-            match fetch_raw_toml().await {
-                Ok(s) => {
-                    text.set(s);
-                    form.loaded();
-                    load_error.set(None);
-                }
-                Err(e) => load_error.set(Some(e)),
-            }
-        });
-    });
-    #[cfg(not(feature = "hydrate"))]
-    let _ = (form, retry);
+/// The configuration file as it was read, and at which revision.
+#[derive(Clone, Default, PartialEq)]
+struct RawFile {
+    text: String,
+    revision: Option<String>,
+}
 
+/// `error` says why there is no text to edit.
+#[component]
+fn RawTomlEditor(text: RwSignal<String>, error: RwSignal<Option<String>>) -> impl IntoView {
     view! {
-        {move || load_error.get().map(|e| view! {
+        {move || error.get().map(|e| view! {
             <p class="setup-result setup-result--err" role="alert">{format!("The file could not be read: {e}")}</p>
         })}
         <textarea
             class="raw-toml-textarea"
-            hidden=move || load_error.get().is_some()
+            hidden=move || error.get().is_some()
             spellcheck="false"
             autocomplete="off"
             on:input=move |ev| {
@@ -761,7 +882,10 @@ fn RawTomlEditor(
 }
 
 #[cfg(feature = "hydrate")]
-async fn fetch_raw_toml() -> Result<String, String> {
+async fn fetch_raw_toml() -> Result<RawFile, String> {
+    if crate::install_facts::InstallFacts::current().demo {
+        return Err("the demo does not show its settings file".into());
+    }
     let resp = gloo_net::http::Request::get("/api/v1/config/raw")
         .send()
         .await
@@ -777,7 +901,9 @@ async fn fetch_raw_toml() -> Result<String, String> {
             detail
         });
     }
-    resp.text().await.map_err(|e| e.to_string())
+    let revision = crate::components::config_client::revision_of(&resp);
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    Ok(RawFile { text, revision })
 }
 
 /// A failed raw save, split so the caller can offer a retry for the one
@@ -786,11 +912,43 @@ async fn fetch_raw_toml() -> Result<String, String> {
 enum SaveRawError {
     /// `422 zone_key_renamed`, carrying the server's explanation.
     ZoneKeyRenamed(String),
+    /// Somebody else changed the file: as it is now.
+    Behind(RawFile),
     Other(String),
 }
 
+/// Write `typed` over the file it was made from and hand back the file as it
+/// was written. `read_from` is the text the editor started with: the same one
+/// under a new revision (LocalSky was started again) is no change.
 #[cfg(feature = "hydrate")]
-async fn save_raw_toml(body: String, allow_zone_key_change: bool) -> Result<(), SaveRawError> {
+async fn save_raw_toml(
+    typed: &RawFile,
+    read_from: Option<String>,
+    allow_zone_key_change: bool,
+) -> Result<RawFile, SaveRawError> {
+    let mut sent = typed.clone();
+    // More changes than this in between, and the person hears about it.
+    for _ in 0..3 {
+        if let Some(revision) = put_raw_toml(&sent, allow_zone_key_change).await? {
+            sent.revision = revision;
+            return Ok(fetch_raw_toml().await.unwrap_or(sent));
+        }
+        let now = fetch_raw_toml().await.map_err(SaveRawError::Other)?;
+        if read_from.as_ref() != Some(&now.text) {
+            return Err(SaveRawError::Behind(now));
+        }
+        sent.revision = now.revision;
+    }
+    Err(SaveRawError::Other(crate::voice::CHANGED_ELSEWHERE.into()))
+}
+
+/// One try. `None`: refused, the file has changed since `file` was read.
+/// Otherwise the revision the answer names.
+#[cfg(feature = "hydrate")]
+async fn put_raw_toml(
+    file: &RawFile,
+    allow_zone_key_change: bool,
+) -> Result<Option<Option<String>>, SaveRawError> {
     // The flag is the operator's affirmation, threaded as the query param
     // the server's own refusal message names.
     let url = if allow_zone_key_change {
@@ -798,15 +956,19 @@ async fn save_raw_toml(body: String, allow_zone_key_change: bool) -> Result<(), 
     } else {
         "/api/v1/config/raw"
     };
-    let resp = gloo_net::http::Request::put(url)
-        .header("Content-Type", "text/plain; charset=utf-8")
-        .body(body)
+    let mut req =
+        gloo_net::http::Request::put(url).header("Content-Type", "text/plain; charset=utf-8");
+    if let Some(revision) = &file.revision {
+        req = req.header(crate::config::REVISION_HEADER, revision);
+    }
+    let resp = req
+        .body(file.text.clone())
         .map_err(|e| SaveRawError::Other(e.to_string()))?
         .send()
         .await
         .map_err(|e| SaveRawError::Other(e.to_string()))?;
     if resp.ok() {
-        return Ok(());
+        return Ok(Some(crate::components::config_client::revision_of(&resp)));
     }
     let status = resp.status();
     let raw = resp.text().await.unwrap_or_default();
@@ -816,6 +978,8 @@ async fn save_raw_toml(body: String, allow_zone_key_change: bool) -> Result<(), 
     let (code, detail) = api_error_parts(&raw);
     if code.as_deref() == Some("zone_key_renamed") {
         Err(SaveRawError::ZoneKeyRenamed(detail))
+    } else if code.as_deref() == Some("config_changed") {
+        Ok(None)
     } else {
         Err(SaveRawError::Other(format!("{status} {detail}")))
     }

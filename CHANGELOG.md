@@ -2,6 +2,300 @@
 
 All notable changes to LocalSky are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5] - 2026-12-27
+
+### Added
+
+- **Rachio:** runs from the time LocalSky was off or could not reach Rachio, such
+  as one you started in the Rachio app, are added when it is back, up to seven
+  days. History says that Rachio recorded them, and the next morning's plan counts
+  their water.
+- The published image carries a list of the packages in it, and GitHub signs which
+  source code it was built from. The guide's install page has the commands that
+  show both.
+- An ESPHome device can be a sprinkler controller directly, without MQTT. Add it
+  under Settings, Devices with its address and its encryption key, or let the
+  setup wizard find it. LocalSky lists its switches and valves, and a zone counts
+  as stopped when the device says that it is off. A board with ESPHome's own
+  `sprinkler` component works too, one zone at a time.
+- **LocalSky makes a backup every night by itself** and keeps the newest three,
+  on every installation, without anything to switch on. Settings, Advanced,
+  **Backup and restore** shows when the last one was made, its size and its
+  folder, and why there is none if something went wrong. There you choose the
+  time and how many to keep, or turn it off. `LOCALSKY_AUTO_BACKUP_HOURS` and
+  `LOCALSKY_BACKUP_KEEP` still work and win over the settings. An `.env` file
+  from an earlier example has `LOCALSKY_AUTO_BACKUP_HOURS=0`, which keeps backups
+  off if your Compose file passes it to the container: then remove that line.
+  Before you remove the variable, set `keep` under `[persistence.backup]` in the
+  settings file if you want more than three: the next backup removes the ones
+  over that number, and with the variable seven were kept.
+- **Download** beside the last backup gets that file to another computer, also on
+  Home Assistant OS, where nobody can open the folder it is in.
+- Other users of the computer can no longer open the backups, because the
+  passwords are in them. If another program copies them to a safe place, let it
+  run as the user LocalSky runs as, or as an administrator.
+- Before an update changes the history file, LocalSky keeps one copy of it as it
+  was, for going back to the earlier version. Settings names the file and says so
+  when the update did not finish, when there was no time to check the copy, or
+  when there was no room for one.
+
+### Changed
+
+- **A weather source works as soon as you save it.** LocalSky connects to one you
+  add or change, and lets go of one you remove or switch off, without a restart.
+  The other sources go on as they were, and all readings stay in the history.
+- A watering script counts from the next watering decision after you save it,
+  without a restart.
+- **A controller or a zone works as soon as you save it**, without a restart.
+  LocalSky first has the old controller confirm that every valve is closed. While
+  one of its zones waters, that run ends in its own time, the change comes right
+  after it, and a line at the top of the page says so. Nothing else starts to
+  water in between. A restart is asked for only when the old controller does not
+  confirm, for example because it is gone or its address was wrong.
+- Fewer changes hold watering. A changed location or time zone still does until
+  LocalSky restarts. A changed weather source, a script, the sensors sent to Home
+  Assistant over MQTT and AI explanations do not. If you take a change back,
+  nothing is held and no restart is asked for.
+- **About** is an ordinary page now: what this installation is and how it is
+  doing in plain rows (version and updates, status, how long it has run, its
+  weather sources and controllers), then help, what happens to your data, and
+  what LocalSky is built on. Settings, Help lists its guides the same way.
+- The optional AI feature has one name everywhere, **AI explanations**, and the
+  app no longer speaks of a "watering brain" or "forecast intelligence". The
+  watering LocalSky plans itself is called automatic watering throughout.
+- **Rain delay** is on the phone's Irrigation page too. It was on wide screens
+  only.
+- The two rules behind it are called **Rain delay** and **Pause** in Rule Lab,
+  and their reason reads "Paused until Sat Dec 26, 09:00" or "Paused until you
+  resume". They used to say "vacation", a word no control has.
+- A source, a controller and a watering rule are turned on and off with the same
+  switch in their form as everywhere else.
+- Settings, **Engine** is called **Watering method**. It holds the same three
+  things: soil or weekly watering, soak pauses and the seasonal adjustment. In
+  a zone's form the choice is **Watering method** too, and "Engine default"
+  reads **Same as Settings**. Searching Settings for "engine" still finds it.
+- A page starts with its title. The small label above it ("Configure",
+  "Integrate", "Plan") is gone, so every page begins a line higher.
+- Removing a weather source, a Home Assistant bridge, a zone or a soil probe
+  happens at once, without a question, and can be undone. **Undo** puts it back as
+  it was, with its password and everything that used it. A probe's readings and its
+  place on an Ecowitt gateway go two minutes later, so they come back too.
+- **Connect this device** works from the first start. LocalSky makes its push
+  key by itself; Settings used to ask for a key that only the setup wizard made.
+  The key is one file, and its public half is worked out from it.
+- Phones: the theme and the Simple and Nerd switch stand in the bar at the top
+  instead of taking the first line of every page, and every button is at least
+  44 px high under a finger.
+- A first visit answers the first tap about a third sooner on a slow phone
+  connection. The pages opened every day (Weather, Irrigation, The week and
+  Zones) come first, with half of what the browser used to download. The rest
+  follows once the page has settled, so every page still opens without a network.
+- Pages hold still while they load. The fonts come first and are a third of
+  their old size, and setup, About, Account, Location, Notifications, Sensors,
+  Zones in Settings, Weather services and Reading priority appear in one go
+  instead of filling in around you.
+- Irrigation opens with today's outcome and its suggestions in place. They used
+  to arrive after the page and push it down on a phone.
+- Every page has one title, the browser tab says that title first, and a wrong
+  address leads to a page that says so with a way back.
+- Sources and controllers go by one name on every page, in place of ids such as
+  `open_meteo` and `dry_run`.
+- Without a plan by zone, **Tomorrow** on Irrigation says what the day's weather
+  allows instead of waiting for a forecast that is there.
+- The guide and Settings, Home Assistant describe the Home Assistant
+  Marketplace, which replaced HACS in Home Assistant 2026.11: search for
+  LocalSky under Settings, Marketplace and select Install, no restart needed.
+  Installations made with HACS move over by themselves. The guide has a section
+  for people coming from HACS or running an older Home Assistant, and the old
+  guide address still works.
+- The guide is laid out for a household. It starts with installing, the setup
+  wizard, watering a first zone and putting LocalSky on a phone, then the pages
+  for every day: what each color and word means, why watering did not run, and
+  how to pause for a day, a vacation or the winter. It shows pictures of the
+  app, names buttons the way the app does, and keeps the configuration file and
+  the API in their own parts at the end.
+- A large number on a tile is a reading being measured now, on every page. The
+  counts above Zones, what a zone is planned to get, the totals in History, the
+  figures under Irrigation's current decision and the status in Settings are
+  lists of name and value, with each value right beside its name.
+- Rules and Decisions in Rule Lab, Daily log and Run log in History, and
+  History's ranges are chosen with one kind of switch, which the arrow keys work
+  too.
+- About and Rule Lab show their values as soon as the page opens, like History
+  and Devices, instead of a dash or "Loading" first.
+- Where a list or a page has nothing in it yet, one plain sentence says so, in
+  one style. Without a forecast source, Reading priority has a button that leads
+  to the weather services.
+- A colored label stands only for a state, such as on, off, dry or not
+  reachable. What kind of thing something is, such as a sensor or a cloud
+  service, is plain text, and **Recommended** looks the same everywhere.
+- The setup wizard says **Setup** under the name.
+- Text comes in nine sizes, the same ones on every page. There were more than
+  fifty others beside them. Field names, the lines that explain a setting and the
+  smallest labels are a little larger.
+- Corners and shadows are the same wherever the same kind of thing is. Glows that
+  only decorated are gone. A zone that is watering still glows, and so does the
+  panel that stops everything while water runs.
+
+### Fixed
+
+- What opens over a page, such as Quick Run, a form or a question before
+  something is deleted, now opens on the screen you are looking at. On a long
+  page it used to open further down and the page jumped to it, and on a phone the
+  top of a form could be out of reach. A question that a form asks, such as whether
+  to raise a zone's run limit, lies over the whole screen too, not over the form alone.
+- A run in several cycles on a controller that takes whole minutes, such as Orbit
+  B-hyve or Rain Bird, has the minutes that were planned. Every cycle used to be
+  rounded up by itself, so 5 minutes in two cycles became 6.
+- On a cold, windy or wet morning when rain is only estimated, Rule Lab names the
+  rule that held the watering: the frost, the wind or the wet soil. It named the
+  rain.
+- Week: the decisions stand under each other, and a day on which nothing is
+  planned says so in plain words.
+- The demo's **Watering decisions** page answers for every zone and shows the plan
+  for the days ahead. It was empty.
+- A page scrolls under the bar at the top of a phone and the tabs at the bottom,
+  also while one of its help texts is open.
+- Notices come up above the save bar. They used to cover **Save** and **Discard**.
+- The address of a zone or of a setup step that is not there says "Page not found"
+  and answers 404, so a saved link to a removed zone is known to be gone.
+- Two people, or two windows, can have the settings open and both save. A save
+  used to take back what the other one had changed since, without a word. Changes
+  to different settings now both stay. When both changed the same one, or two parts
+  of one connection or place, the second save is not made: the page says so, keeps
+  what you typed, and puts only that on top of the current settings when you ask.
+- A pause with no end, such as one carried over from a Home Assistant helper,
+  shows under **Rain delay** as "Paused until you resume" with a **Resume**
+  button. The notice after the move pointed to a switch the page no longer had,
+  so watering stayed off with no control to release it. The notice also stops
+  saying the yard is held once you have released it.
+- Settings, Home Assistant no longer suggests that Home Assistant decides the
+  watering while a yard is being moved over. LocalSky decides on every
+  installation; during the move it reads the weather and the zones out of Home
+  Assistant.
+- When LocalSky restarts in the middle of the morning's watering, it goes on with
+  what was still owed, and no zone gets more than the morning's plan gave it. A
+  zone the restart cut short used to get nothing more that day. If it is too late
+  by then, the rest is left out, and Irrigation and History say why. A morning you
+  stopped stays stopped.
+- A saved change that holds watering no longer costs the whole morning. When it
+  comes before the morning's run or in the middle of it, the run waits and goes on
+  once nothing holds it, within the morning's hours, and each zone gets its plan
+  once. If it is too late by then, History says that saved settings were waiting.
+  A fixed schedule that comes due meanwhile still starts up to three minutes
+  late, and never by a weather check from before the change. After that it is
+  skipped for the day, and History says what the change waited for.
+- Settings that name the soil channels of a Davis WeatherLink Live can be loaded.
+  They were refused as a whole. The channels measure tension and not moisture, so
+  LocalSky does not water by them.
+- Starting or stopping a zone, and every page, no longer waits while a backup is
+  made or somebody opens a year of History.
+- An automatic backup is checked before it counts. On a full disk it used to
+  leave a cut off file and count that as a backup; now it does not begin, the
+  older ones stay, and Settings says why.
+- Under Watering restrictions, two hints said a weekday row with nothing
+  checked leaves those addresses no day. It sets no limit, and the hints say so.
+- Radar rain from NOAA no longer stops for hours while rain across the United States
+  is light. NOAA packs its picture tighter then, and LocalSky could not read it.
+- The home's coordinates no longer stand in the log at a start.
+- Push alerts work again after a backup was restored on another server. LocalSky
+  makes a new key there; press **Connect this device** once more on each device.
+- A push service that does not answer no longer holds up the alerts to your other
+  devices, to ntfy or to Slack.
+- An alert that a valve may still be open waits up to a day for a phone that is
+  off. Push alerts used to be dropped when the phone could not take them at once.
+  A notice that watering started is dropped after an hour.
+- Passing through Notifications in setup no longer switches push alerts off.
+- A zone's page writes only the numbers that change when new readings arrive. It
+  used to draw itself again every time, which made a slow phone stall, closed a
+  section you had opened and took the focus away.
+- On a wide screen Zones has one page title for screen readers. The name of the
+  zone beside the list, and its sections, come below it.
+- Settings, Radar no longer asks for an address that answers "not found" on a
+  server that keeps no radar pictures. `GET /api/v1/radar/tiles` answers
+  `"kept_bytes": null` there.
+- "1 day(s)", "3 session(s)" and their like are written out.
+- Zones: every zone keeps its own minutes beside **Run now**, and its own
+  "Starting" until its controller has answered. A second zone's start used to end
+  the first one's "Starting" on the page, and the minutes you chose for one zone
+  went along to the next.
+- Settings, Devices: a sprinkler controller that does not answer says **Offline**
+  and since when, also on a page that is already open. It always said "On". What
+  LocalSky has not heard from yet says **Unknown**. `GET /api/v1/devices` fills
+  `online` for controllers, and the irrigation snapshot has
+  `answering_controllers`.
+- Radar: the row under the map keeps its height while the loop plays. On a small
+  phone and in a narrow card it grew and shrank by a line in every loop while it
+  showed a notice. The notice about tiles that did not load also stays while they
+  are tried again.
+- An amount of water is written one way on every page, `1.02"` or `25.9mm`. Some
+  places had a gap before the unit.
+- The lists, time fields and scroll bars that the browser draws are dark in a
+  dark theme and light in a light one.
+- Buttons and form fields are in the app's typeface. Some, such as the search in
+  History and the hours of a rain delay, were in the browser's own.
+- The 7-day forecast shows a dash for the UV index of a day when the weather
+  source reports none. It used to show 0. In `GET /api/v1/forecast/snapshot`
+  `uv_index_max` is `null` for such a day.
+- An older LocalSky no longer runs on a database that a newer one has changed. It
+  starts without the database, waters nothing, and its log says to run the newer
+  version or to restore the backup taken before the update.
+- **Stop all** now closes every zone of a Home Assistant controller. Home
+  Assistant refused the command before, because it named no valve.
+- LocalSky saves when a valve must close before it opens it, for **Run** and for
+  your schedules too, and opens nothing when it cannot save that. Closing the
+  page while a run starts, or losing the connection on **Stop**, no longer ends
+  the command halfway.
+- After a restart LocalSky waits for an MQTT controller to connect before it
+  closes its valves, and keeps trying a controller of any kind that has not
+  confirmed. `GET /api/v1/health` lists it under `valves_unclosed` until it has
+  confirmed or shows every zone idle. Until such a controller answers, LocalSky
+  opens none of its valves.
+- A Home Assistant controller with one valve entity that does not respond still
+  waters its other zones, and a controller that stays off is asked to close its
+  valves at longer and longer intervals, up to five minutes.
+- One controller that does not answer no longer holds up **Stop** and **Stop all**
+  on the others.
+- An MQTT zone you stop and start again runs its full time. The shutoff timer
+  of the first run used to close the second one early.
+- Stopping a Quick Run finishes, also when you close the page at once.
+- A zone of a DIY controller (HTTP) that leaves out `running` counts as not
+  known. It used to count as closed.
+- LocalSky knows that a command to Rachio, B-hyve or Hydrawise was not sent when
+  no connection opened. It used to treat the valve as possibly open.
+- An MQTT zone counts as stopped only when the broker has confirmed the command
+  and, if the zone has a state topic, the valve reports that it is off. Until
+  then LocalSky lists the valve as not closed and keeps trying. A state topic
+  counts from the first state LocalSky can read. If a zone has watered and there
+  was none, **Irrigation** names the zone and says what to change.
+- LocalSky can read a valve's state from JSON, as Zigbee2MQTT sends it: name the
+  field under **State field** in the MQTT controller's settings. A board that is
+  told `ON` may report `true`, `1` or `open`.
+- A Quick Run that cannot start because a valve is not confirmed closed names the
+  zone. It used to say that watering was already active.
+- A valve that cannot be closed is reported again on the zone's next run. That
+  alert stayed away when you had settled the first one with **Stop**.
+- History says that a controller's own timer did not close a valve only when the
+  valve was seen open. Zones whose state is not reported got that line after
+  every run.
+- **Irrigation** no longer waits with "Checking valves" for a controller that
+  never says what its valves do.
+- A background task that fails starts again by itself. The sensor history, your
+  notifications, the link to an MQTT controller or an ESPHome device, the
+  Open-Meteo forecast or Home Assistant's values could stop until the next
+  restart without a word.
+  `GET /api/v1/health` lists the tasks under `tasks` and `/metrics` has them too,
+  and on a wide screen **Settings** names one that has trouble under
+  **Background jobs**. If LocalSky stops checking that valves close, you get an
+  urgent equipment alert.
+
+### Added
+
+- The server describes its own API. `GET /api/v1/openapi.json` lists every route,
+  what it takes and every field it answers with, in the OpenAPI format. The new
+  pages under **All routes** in the guide are built from it, so they say what
+  this version does.
+
 ## [1.2.4] - 2026-12-25
 
 ### Added

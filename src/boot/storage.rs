@@ -13,7 +13,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-use crate::persistence::HistoryDb;
+use crate::persistence::{Database, HistoryDb};
 use anyhow::Context;
 
 /// What the data directory yields.
@@ -28,10 +28,14 @@ pub struct Storage {
     /// The directory the database lives in: the instance id, the forecast
     /// cache and the staged restore files sit beside it.
     pub data_dir: PathBuf,
-    /// The one connection every store shares; None without persistence.
+    /// The one connection that writes, which everything that waters reads on
+    /// too; None without persistence.
     pub history_conn: Option<Arc<Mutex<Connection>>>,
+    /// The same, with the readers beside it, for what shows history to a
+    /// person (the rule is in `persistence/pool.rs`).
+    pub history: Option<Database>,
     /// Applying stays durable until both database open and config load finish.
-    pub restore: Option<crate::config::restore::ActivatedRestore>,
+    pub restore: Option<crate::config_files::restore::ActivatedRestore>,
 }
 
 impl Storage {
@@ -65,11 +69,11 @@ pub fn open() -> anyhow::Result<Storage> {
     // failed rename can never become a fresh empty history database.
     let config_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "/data/localsky.toml".to_string());
-    let restore = crate::config::restore::activate_at_boot(
+    let restore = crate::config_files::restore::activate_at_boot(
         Path::new(&config_path),
         Path::new(&history_path),
     )?;
-    let history_conn = match HistoryDb::open(history_path.clone().into()) {
+    let history = match HistoryDb::open(history_path.clone().into()) {
         Ok(mut db) => {
             // Not in the start that activates a restore: its files count as
             // unfinished until the configuration has loaded too, and a restored
@@ -77,7 +81,7 @@ pub fn open() -> anyhow::Result<Storage> {
             if restore.is_none() {
                 db.shrink();
             }
-            Some(db.handle())
+            Some(db.with_readers())
         }
         Err(e) if restore.is_some() => {
             return Err(e).context("restored history could not open; startup refused, restore marker and recovery files retained");
@@ -92,7 +96,8 @@ pub fn open() -> anyhow::Result<Storage> {
         demo_mode,
         history_path,
         data_dir,
-        history_conn,
+        history_conn: history.as_ref().map(Database::writer),
+        history,
         restore,
     })
 }

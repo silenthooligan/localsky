@@ -121,7 +121,7 @@ fn release_1_2_3(conn: &mut Connection, readings: &[Reading]) {
 fn upgraded(readings: &[Reading]) -> SensorHistoryStore {
     let mut conn = Connection::open_in_memory().unwrap();
     release_1_2_3(&mut conn, readings);
-    assert_eq!(runner::run(&mut conn).unwrap(), ["M0028"]);
+    assert_eq!(runner::run(&mut conn).unwrap(), ["M0028", "M0029", "M0030"]);
     SensorHistoryStore::new(Arc::new(Mutex::new(conn)))
 }
 

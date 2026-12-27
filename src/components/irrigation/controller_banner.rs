@@ -130,4 +130,31 @@ mod tests {
         assert_eq!(later.silent_controllers[1].since_epoch, NOW);
         assert_eq!(later.unanswering_controllers().len(), 1);
     }
+
+    /// A missed answer changes nothing yet, a minute of them does, and what
+    /// nobody asked or could ask is unknown.
+    #[test]
+    fn whether_a_controller_answers_is_said_only_when_it_is_known() {
+        let answers = |mut now: IrrigationSnapshot, before: &IrrigationSnapshot| {
+            now.keep_silence_since(before);
+            now.controller_answers("yard")
+        };
+        let well = IrrigationSnapshot {
+            answering_controllers: vec!["yard".into()],
+            ..home(&[], &[])
+        };
+        assert_eq!(well.controller_answers("yard"), Some(true));
+        assert_eq!(well.controller_answers("drip"), None);
+        let started = home(&[], &[]);
+        assert_eq!(answers(home(&[("yard", 0)], &[]), &well), Some(true));
+        assert_eq!(answers(home(&[("yard", 0)], &[]), &started), None);
+        assert_eq!(answers(home(&[("yard", 60)], &[]), &well), Some(false));
+        assert_eq!(answers(home(&[("yard", 60)], &[]), &started), Some(false));
+        // A refresh that failed says nothing about anybody.
+        let failed = IrrigationSnapshot {
+            refresh_failed: true,
+            ..well
+        };
+        assert_eq!(failed.controller_answers("yard"), None);
+    }
 }

@@ -15,7 +15,7 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
-use crate::components::ui::Button;
+use crate::components::ui::{Button, Fact};
 
 /// Semantic color tone for SettingsBadge.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,17 +61,9 @@ pub fn SettingsBadge(
 /// details to show the controller's host:port, the source's API key
 /// origin, the zone's species + soil, etc.
 #[component]
-pub fn SettingsKv(
-    /// Label column (small caps, dim).
-    label: &'static str,
-    /// Value column (mono, default text color).
-    value: String,
-) -> impl IntoView {
+pub fn SettingsKv(label: &'static str, value: String) -> impl IntoView {
     view! {
-        <div class="settings-kv">
-            <dt class="settings-kv__label">{label}</dt>
-            <dd class="settings-kv__value">{value}</dd>
-        </div>
+        <Fact label value/>
     }
 }
 
@@ -172,9 +164,6 @@ pub fn SettingsCard(
     /// Detail rows rendered inside the expanded body. Typically a
     /// stack of SettingsKv.
     details: Children,
-    /// False for device sensor lists or prose rather than key/value pairs.
-    #[prop(default = true)]
-    details_are_key_values: bool,
     /// Right-aligned action button row at the bottom of the card.
     /// Pass `move || view!{}` if no actions.
     actions: Children,
@@ -231,11 +220,7 @@ pub fn SettingsCard(
                 <span class=chevron_class aria-hidden="true"></span>
             </button>
             <div class="settings-card__body">
-                {if details_are_key_values {
-                    view! { <dl class="settings-card__kvs">{details()}</dl> }.into_any()
-                } else {
-                    view! { <div class="settings-card__kvs">{details()}</div> }.into_any()
-                }}
+                <dl class="facts settings-card__facts">{details()}</dl>
             </div>
             <div class="settings-card__actions">{actions()}</div>
         </article>
@@ -297,6 +282,12 @@ fn parse_error_body(status: u16, body: &str) -> Option<ParsedErrorBody> {
         return Some(ParsedErrorBody::Coded(
             "This demo is read-only. Changes and device probes are disabled.".into(),
         ));
+    }
+    // Nothing went wrong here either: there is no copy left to put back, or
+    // somebody else saved first, and the detail says so.
+    let plain = matches!(err.as_str(), "no_saved_copy" | "config_changed");
+    if let Some(detail) = v["detail"].as_str().filter(|_| plain) {
+        return Some(ParsedErrorBody::Coded(detail.into()));
     }
     // A config_invalid 422 carries its substance in
     // validation.errors[].detail, not in error/hint/detail. Rendering
@@ -447,6 +438,16 @@ mod tests {
         let actual_failure = body.replace("demo_read_only", "forbidden");
         let message = save_error_message(403, &actual_failure);
         assert!(message.contains("LS_API_REJECTED") && message.contains("request-123"));
+    }
+
+    /// Undo found no copy any more. The reader needs the sentence, not a code.
+    #[test]
+    fn a_missing_copy_is_said_in_plain_words() {
+        let body = r#"{"error":"no_saved_copy","detail":"LocalSky has no copy of this zone any more. Add it again.","diagnostic":{"failure":{"code":"LS_API_REJECTED"}}}"#;
+        assert_eq!(
+            save_error_message(404, body),
+            "LocalSky has no copy of this zone any more. Add it again."
+        );
     }
 
     #[test]

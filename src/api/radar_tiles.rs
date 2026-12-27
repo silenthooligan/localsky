@@ -62,10 +62,11 @@ use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::net::safe_fetch;
 use crate::ports::config_store::ConfigStore;
 use crate::radar_catalog::{self, TileRules};
+use crate::tasks::Tasks;
 use store::{is_frame_id, ImageKind, Picture, Store, TileKey};
 
 /// The folder's ceiling.
@@ -126,11 +127,6 @@ pub const RESULT_HEADER: &str = "x-localsky-tile";
 /// `silent` on a frame list: the provider did not answer the last time it was
 /// asked, and this is the list it gave before.
 const SOURCE_HEADER: &str = "x-localsky-source";
-
-/// The page renders the map's `data-radar-tiles` attribute from this and the
-/// setting (src/components/radar.rs).
-#[derive(Debug, Clone, Copy)]
-pub struct RadarTilesAvailable(pub bool);
 
 /// Handle the boot builds once. Empty on the demo and on an install without
 /// a writable data folder: every route then answers 404 and the map asks the
@@ -801,7 +797,7 @@ impl Inner {
     async fn home(&self) -> Option<(f64, f64)> {
         let cfg = self.cfg_store.as_ref()?.load().await.ok()?;
         let at = &cfg.deployment.location;
-        let center = super::location::resolve_map_center(Some((at.lat, at.lon)));
+        let center = crate::radar_catalog::center::resolve_map_center(Some((at.lat, at.lon)));
         center.located.then_some((center.lat, center.lon))
     }
 
@@ -1348,7 +1344,7 @@ fn picture_response(picture: Picture, result: &'static str) -> Response {
 // ---- Routes --------------------------------------------------------------
 
 impl RadarTiles {
-    /// Nothing kept, nothing fetched, every route a 404.
+    /// Nothing kept, nothing fetched, no picture handed out.
     pub fn off() -> Self {
         Self { inner: None }
     }
@@ -1411,14 +1407,16 @@ impl RadarTiles {
     }
 
     /// Old frames leave the folder also while no one opens the map.
-    pub fn spawn_tidy(&self) {
+    pub fn spawn_tidy(&self, tasks: &Tasks) {
         let Some(inner) = self.inner.clone() else {
             return;
         };
-        tokio::spawn(async move {
+        let stale_after = TIDY_EVERY * 3;
+        tasks.supervise("radar_tidy", stale_after, inner, |beat, inner| async move {
             let mut every = tokio::time::interval(TIDY_EVERY);
             loop {
                 every.tick().await;
+                beat.mark();
                 if inner.keeping(Duration::ZERO).await {
                     inner.tidy().await;
                 }
@@ -1510,8 +1508,9 @@ async fn tile(
 
 /// What Settings, Radar shows. 404 where keeping tiles is not possible.
 async fn status(State(tiles): State<RadarTiles>) -> Response {
+    // A server without a folder for them is an answer, not an error.
     let Some(inner) = &tiles.inner else {
-        return not_found();
+        return Json(json!({ "keep": false, "kept_bytes": null })).into_response();
     };
     let keep = inner.keeping(Duration::ZERO).await;
     Json(json!({ "keep": keep, "kept_bytes": inner.store.bytes() })).into_response()

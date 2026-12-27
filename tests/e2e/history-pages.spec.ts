@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { open } from "./fixtures/pages";
+import { drawn, still } from "./fixtures/settled";
 
 // History draws its two logs 14 days at a time. The whole range is loaded, so
 // search, the month jump, a date link and Print must behave as if every day
@@ -49,6 +50,29 @@ const reachTheEnd = (page: Page) => page.evaluate(() => {
   return Math.round(window.scrollY);
 });
 
+/** The page has stopped scrolling. */
+const stopped = (page: Page) => still(async () => { await drawn(page); return scrollY(page); }, 30);
+
+/** The page has seen where the end line is, and has added days if it wants to.
+ *  It looks when the line comes near and again a tenth of a second later
+ *  (`load_unless_passing` in src/components/historyview/pages.rs). A timer of
+ *  the same length that starts after its timer ends after it. */
+async function looked(page: Page) {
+  await stopped(page);
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  await drawn(page);
+}
+
+/** No more days come by themselves: the page has looked, and the end line says
+ *  the same as before. */
+async function noMoreDays(page: Page) {
+  let before: string;
+  do {
+    before = await line(page).innerText();
+    await looked(page);
+  } while (await line(page).innerText() !== before);
+}
+
 /** Real Tab presses from the search box until Older days has the focus. Gives
  *  back how many rows of the daily log had it on the way. */
 async function tabToOlderDays(page: Page) {
@@ -58,7 +82,7 @@ async function tabToOlderDays(page: Page) {
   let rows = 0;
   for (let i = 0; i < 400; i++) {
     await page.keyboard.press("Tab");
-    await page.waitForTimeout(40);
+    await drawn(page);
     const at = await page.evaluate(() => {
       const e = document.activeElement!;
       return e.closest(".log-end") ? "end" : e.closest(".daily-log__day") ? "row" : "other";
@@ -129,14 +153,14 @@ for (const width of [1440, 390]) {
       await history(page, baseURL!);
       const { total } = await showing(page);
       await tabToOlderDays(page);
-      await page.waitForTimeout(600);
+      await looked(page);
       await expect(line(page)).toHaveText(`Showing ${PAGE} of ${total} days`);
       await expect(older(page)).toBeFocused();
       await expect(older(page)).toBeInViewport();
       await page.keyboard.press("Tab");
       await expect(page.getByRole("link", { name: "History retention", exact: true })).toBeFocused();
       for (let i = 0; i < 4; i++) {
-        await page.waitForTimeout(400);
+        await looked(page);
         await expect(line(page)).toHaveText(`Showing ${PAGE} of ${total} days`);
         await page.keyboard.press("Tab");
       }
@@ -146,10 +170,10 @@ for (const width of [1440, 390]) {
       test.setTimeout(120_000);
       // Each day is a row that takes the focus.
       await history(page, baseURL!, "/history?view=daily");
-      await page.waitForTimeout(500);
+      await noMoreDays(page);
       const daily = await showing(page);
       const rows = await tabToOlderDays(page);
-      await page.waitForTimeout(600);
+      await looked(page);
       expect(rows).toBe(daily.shown);
       expect(await showing(page)).toEqual(daily);
       await expect(older(page)).toBeFocused();
@@ -157,13 +181,13 @@ for (const width of [1440, 390]) {
 
     test("a row clicked with the mouse does not stop the days from coming", async ({ page, baseURL }) => {
       await history(page, baseURL!, "/history?view=daily");
-      await page.waitForTimeout(500);
+      await noMoreDays(page);
       const { shown } = await showing(page);
       await page.locator(".daily-log__day summary").first().click();
       expect(await page.evaluate(() => !!document.activeElement!.closest(".daily-log__day"))).toBe(true);
       for (let i = 0; i < 60 && (await showing(page)).shown === shown; i++) {
         await page.mouse.wheel(0, 300);
-        await page.waitForTimeout(150);
+        await looked(page);
       }
       expect((await showing(page)).shown).toBeGreaterThan(shown);
     });
@@ -173,7 +197,7 @@ for (const width of [1440, 390]) {
       const { total } = await showing(page);
       await page.evaluate(() => window.scrollTo({ top: 1500, behavior: "instant" }));
       await page.locator('a[href="/history"]:visible').first().click();
-      await page.waitForTimeout(500);
+      await stopped(page);
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
       const search = page.getByRole("searchbox", { name: "Search run log" });
       await search.fill("no such zone");
@@ -181,8 +205,7 @@ for (const width of [1440, 390]) {
       const y = await scrollY(page);
       await search.fill("");
       await expect(line(page)).toHaveText(`Showing ${PAGE} of ${total} days`);
-      await page.waitForTimeout(500);
-      expect(await scrollY(page)).toBe(y);
+      expect(await stopped(page)).toBe(y);
     });
 
     test("a search, a month and a date look through the whole range", async ({ page, baseURL }) => {
@@ -219,12 +242,12 @@ for (const width of [1440, 390]) {
     test("Download CSV asks for the range the page shows", async ({ page, baseURL }) => {
       await history(page, baseURL!);
       const link = page.getByRole("link", { name: "Download CSV", exact: true });
-      const range = page.getByRole("group", { name: "Run log range" });
+      const range = page.getByRole("radiogroup", { name: "Run log range" });
       const days = async () => new URL((await link.getAttribute("href"))!, baseURL).searchParams.get("days");
       // It opens with All: the most the route gives.
       expect(await days()).toBe("3650");
       for (const [name, asked] of [["30d", "30"], ["7d", "7"], ["90d", "90"], ["All", "3650"]]) {
-        await range.getByRole("button", { name, exact: true }).click();
+        await range.getByRole("radio", { name, exact: true }).click();
         await expect.poll(days).toBe(asked);
       }
       // A month: back to its first day.
@@ -233,7 +256,7 @@ for (const width of [1440, 390]) {
       await expect.poll(async () => Number(await days())).toBeLessThan(65);
       expect(Number(await days())).toBeGreaterThan(28);
       // The file is what the link names.
-      await range.getByRole("button", { name: "30d", exact: true }).click();
+      await range.getByRole("radio", { name: "30d", exact: true }).click();
       await expect.poll(days).toBe("30");
       const file = await page.request.get((await link.getAttribute("href"))!);
       expect(file.headers()["content-type"]).toContain("text/csv");
@@ -301,7 +324,7 @@ for (const width of [1440, 390]) {
       await reachTheEnd(page);
       await expect.poll(async () => (await showing(page)).shown).toBeGreaterThan(first.shown + PAGE);
       // Short rows: one page may not fill the distance, and the next follows.
-      await page.waitForTimeout(500);
+      await noMoreDays(page);
       const { shown } = await showing(page);
       await expect(rows).toHaveCount(shown);
 
@@ -311,8 +334,7 @@ for (const width of [1440, 390]) {
       await day.locator("summary").click();
       const sessions = day.getByRole("link", { name: "View this day's sessions →", exact: true });
       await day.evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
-      await page.waitForTimeout(300);
-      const y = await scrollY(page);
+      const y = await stopped(page);
       expect(y).toBeGreaterThan(900);
       await sessions.evaluate((e: HTMLElement) => e.click());
       await expect(page).toHaveURL(new RegExp(`date=${key}`));
@@ -343,13 +365,12 @@ for (const width of [1440, 390]) {
         await reachTheEnd(page);
         await expect.poll(async () => (await showing(page)).shown).toBeGreaterThan(shown);
       }
-      await page.waitForTimeout(500);
+      await noMoreDays(page);
       const { shown } = await showing(page);
       const day = rows.nth(shown - 5);
       const date = await day.locator("time").innerText();
       await day.evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
-      await page.waitForTimeout(300);
-      const y = await scrollY(page);
+      const y = await stopped(page);
 
       await page.getByRole("link", { name: "History retention", exact: true }).evaluate((e: HTMLElement) => e.click());
       await expect(page).toHaveURL(/\/settings/);
@@ -376,7 +397,8 @@ for (const width of [1440, 390]) {
       page.on("request", (request) => { if (/\/irrigation\/(history|accuracy)/.test(request.url())) asked.push(request.url()); });
       await page.getByRole("link", { name: "History retention", exact: true }).evaluate((e: HTMLElement) => e.click());
       await expect(page).toHaveURL(/\/settings/);
-      await page.waitForTimeout(500);
+      await expect(page.locator(".daily-log__day")).toHaveCount(0);
+      await still(async () => { await drawn(page); return asked.length; });
       expect(asked).toEqual([]);
 
       let letGo = () => {};
@@ -400,14 +422,14 @@ for (const width of [1440, 390]) {
       await page.keyboard.press("End");
       await expect.poll(() => page.evaluate(() =>
         document.documentElement.scrollHeight - window.innerHeight - window.scrollY)).toBeLessThan(2);
-      await page.waitForTimeout(500);
+      await looked(page);
       await expect(line(page)).toHaveText(`Showing ${PAGE} of ${total} days`);
       for (let i = 0; i < 60 && (await line(page).boundingBox())!.y < 200; i++) {
         await page.evaluate(() => window.scrollBy({ top: -250, behavior: "instant" }));
-        await page.waitForTimeout(30);
+        await drawn(page);
       }
       await expect(line(page)).toBeInViewport();
-      await page.waitForTimeout(300);
+      await looked(page);
       await expect(line(page)).toHaveText(`Showing ${PAGE} of ${total} days`);
       // The new days take the place of the line; the page does not move.
       const y = await scrollY(page);

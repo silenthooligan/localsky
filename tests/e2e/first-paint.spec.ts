@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import visualDemo from "./fixtures/visual-demo.json";
+import { installClock } from "./fixtures/fake-clock";
 import { LIVE, live, liveFrom, startEmpty } from "./fixtures/live";
 import { PAGES } from "./fixtures/pages";
+import { drawn, pass, still, taken } from "./fixtures/settled";
 
 // A page arrives with its readings in it, and the program takes over what the
 // server drew. These hold the three things that can go wrong: the values are
@@ -39,7 +41,7 @@ test.describe("before the program has loaded", () => {
       await expect(page.getByRole("status", { name: "Loading irrigation" })).toHaveCount(0);
       await page.goto("/zones", { waitUntil: "domcontentloaded" });
       await expect(page.getByText("Back Yard", { exact: true }).first()).toBeVisible();
-      await expect(page.locator(".zones-kpis .stat-tile__value").first()).toHaveText(/\d/);
+      await expect(page.locator(".zones-kpis dd").first()).toHaveText(/\d/);
     });
   });
 
@@ -76,14 +78,14 @@ test.describe("before the program has loaded", () => {
     await page.goto("/zones", { waitUntil: "domcontentloaded" });
     await expect(page.locator(".zones-cards .ui-skel").first()).toBeVisible();
     await expect(page.getByText("No zones yet")).toHaveCount(0);
-    await expect(page.locator(".zones-kpis .stat-tile__value").first()).toHaveText("-");
+    await expect(page.locator(".zones-kpis dd").first()).toHaveText("-");
   });
 
   test("without readings, Weather shows dashes and does not call the yard offline", async ({ page }) => {
     await startEmpty(page);
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.locator(".panel.humidity .big-number")).toContainText("—");
-    await expect(page.locator(".uv-number")).toHaveText("—");
+    await expect(page.locator(".panel.humidity .big-number")).toContainText("-");
+    await expect(page.locator(".uv-number")).toHaveText("-");
     await expect(page.locator(".home-watering-verdict")).toContainText("CHECKING");
     await expect(page.locator(".home-watering-verdict")).not.toContainText("OFFLINE");
   });
@@ -144,11 +146,17 @@ for (const start of [
       await page.clock.setFixedTime(frame.now_epoch * 1000);
       await page.route("**/api/**", route => route.abort());
       await page.route(LIVE, route => route.fulfill(live(frame.live)));
+      // What Irrigation brings, it also asks for.
+      const brought = frame.rows?.Irrigation;
+      if (path === "/irrigation") expect(brought.suggestions.zones.length, "it brings its suggestions").toBeGreaterThan(0);
+      if (brought) {
+        await page.route(/\/api\/(v1\/)?irrigation\/history\?/, route => route.fulfill({ json: brought.history }));
+        await page.route(/\/api\/(v1\/)?irrigation\/tuning(\?|$)/, route => route.fulfill({ json: brought.suggestions }));
+      }
       await page.route(url => url.pathname === path, route => route.fulfill({ contentType: "text/html", body }));
       await page.goto(path, { waitUntil: "domcontentloaded" });
       await hydrated(page);
-      await page.waitForTimeout(400);
-      const taken = await text();
+      const taken = await still(text);
 
       await page.goto("/about", { waitUntil: "domcontentloaded" });
       await hydrated(page);
@@ -157,8 +165,7 @@ for (const start of [
         dispatchEvent(new PopStateEvent("popstate"));
       }, path);
       await expect.poll(async () => (await text()).slice(0, 3)).toEqual(taken.slice(0, 3));
-      await page.waitForTimeout(400);
-      expect.soft(await text(), path).toEqual(taken);
+      expect.soft(await still(text), path).toEqual(taken);
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
   });
@@ -189,7 +196,11 @@ test("dates are written with formatters that are kept", async ({ page }) => {
   for (const path of ["/irrigation", "/week", "/history"]) {
     await page.goto(path, { waitUntil: "domcontentloaded" });
     await hydrated(page);
-    await page.waitForTimeout(400);
+    // Until the page writes no more dates.
+    await still(() => page.evaluate(() => {
+      const { made, single } = (window as any).__dates;
+      return [made.length, single];
+    }), 200);
     const seen = await page.evaluate(() => {
       const { made, single } = (window as any).__dates;
       const own = new Date();
@@ -237,9 +248,9 @@ test("the forecast the server drew is not drawn again", async ({ page }) => {
   page.on("request", request => asked.push(new URL(request.url()).pathname));
   const location = page.waitForResponse("**/api/v1/location");
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await location;
+  await taken(page, location);
   await expect(page.locator(".uv-number")).toHaveText("14.2");
-  await page.waitForTimeout(500);
+  await drawn(page);
   const written = await page.evaluate(hour => {
     const { now, takenOver } = (window as any).__hours;
     return [takenOver, now].map(all => all.filter((at: number) => at === hour).length);
@@ -248,6 +259,188 @@ test("the forecast the server drew is not drawn again", async ({ page }) => {
   expect(written[1]).toBe(written[0]);
   // Read for the welcome card, which this browser does not show.
   expect(asked).not.toContain("/api/v1/irrigation/snapshot");
+});
+
+// The seldom opened pages are a file of their own (src/other_pages.rs), which a
+// daily page fetches once it has settled. A phone is sometimes quicker than
+// that, or has no network when it wants to.
+test.describe("the file with the seldom opened pages", () => {
+  test.use({ serviceWorkers: "block" });
+  const FILE = /\/pkg\/split_other_page[^/]*\.wasm$/;
+  let errors: string[];
+  test.beforeEach(async ({ page }) => {
+    errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (/panicked/.test(message.text())) errors.push(message.text().slice(0, 400)); });
+  });
+  test.afterEach(() => expect(errors).toEqual([]));
+
+  test("a page change without a network keeps the old page until the new one is here", async ({ page, context }) => {
+    test.setTimeout(60_000);
+    await installClock(page);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await context.setOffline(true);
+    await page.locator('.sidebar a[href="/history"], nav a[href="/history"]').first().click();
+    // Past the moment at which the page fetches the file by itself.
+    await pass(page, 5);
+    await expect(page.locator(".panel.humidity .big-number")).toBeVisible();
+    const nerd = page.locator("html");
+    const before = await nerd.getAttribute("data-nerd");
+    await page.getByRole("button", { name: before ? "Simple" : "Nerd", exact: true }).first().click();
+    await expect.poll(() => nerd.getAttribute("data-nerd")).not.toBe(before);
+    await context.setOffline(false);
+    await expect(page.getByRole("heading", { level: 1, name: "History" })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator(".panel.humidity")).toHaveCount(0);
+    // And back, with what the page has.
+    await page.goBack();
+    await expect(page.locator(".panel.humidity .big-number")).toBeVisible();
+  });
+
+  test("every page opens without a network once the page has settled", async ({ page, context }) => {
+    test.setTimeout(60_000);
+    const fetched = page.waitForResponse(response => FILE.test(response.url()), { timeout: 20_000 });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await (await fetched).finished();
+    await context.setOffline(true);
+    for (const [path, name] of [["/history", "History"], ["/zones", "Zones"], ["/settings", "Settings"]]) {
+      await page.locator(`.sidebar a[href="${path}"], nav a[href="${path}"]`).first().click();
+      await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+    }
+  });
+
+  test("a page of that file stands as the server drew it until the file is here", async ({ page }) => {
+    test.setTimeout(60_000);
+    let hand = () => {};
+    const held = new Promise<void>(go => { hand = go; });
+    await page.route(FILE, async route => { await held; await route.continue(); });
+    await page.addInitScript(() => {
+      const seen = { least: Infinity, asked: false };
+      Object.assign(window, { __seen: seen });
+      const own = window.fetch;
+      window.fetch = (...args) => {
+        if (/\/pkg\/split_other_page/.test(String(args[0]))) seen.asked = true;
+        return own(...args);
+      };
+      const look = () => {
+        const main = document.querySelector("main");
+        if (main && document.readyState !== "loading") seen.least = Math.min(seen.least, main.innerText.length);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    await page.goto("/settings", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    // The program runs, and waits for the file.
+    await expect.poll(() => page.evaluate(() => (window as any).__seen.asked)).toBe(true);
+    await still(() => page.evaluate(() => (window as any).__seen.least));
+    await expect(page.locator("html")).not.toHaveAttribute("data-hydrated", "true");
+    const drawn = await page.evaluate(() => (window as any).__seen.least);
+    expect(drawn).toBeGreaterThan(200);
+    hand();
+    await hydrated(page);
+    expect(await still(() => page.evaluate(() => (window as any).__seen.least))).toBeGreaterThan(drawn * 0.8);
+  });
+
+  test("a daily page starts without it", async ({ page }) => {
+    await page.route(FILE, route => route.abort());
+    for (const path of ["/", "/irrigation", "/irrigation/decisions", "/week", "/zones", "/zones/back_yard", "/login"]) {
+      await page.goto(path, { waitUntil: "domcontentloaded" });
+      await hydrated(page);
+    }
+  });
+
+  const menu = (page: Page, path: string) => page.locator(`.sidebar a[href="${path}"], nav a[href="${path}"]`).first();
+  // Every page the browser loads from the server, in order.
+  const loaded = (page: Page) => {
+    const pages: string[] = [];
+    page.on("request", request => { if (request.isNavigationRequest()) pages.push(new URL(request.url()).pathname); });
+    return pages;
+  };
+  const line = (page: Page) => page.locator(".page-wait");
+  const said = (page: Page) => page.getByRole("status").filter({ hasText: "Loading the page" });
+
+  test("a tap that has to wait for the file shows it, and the old page stays in use", async ({ page }) => {
+    test.setTimeout(60_000);
+    let hand = () => {};
+    const held = new Promise<void>(go => { hand = go; });
+    await page.route(FILE, async route => { await held; await route.continue(); });
+    const pages = loaded(page);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await expect(line(page)).not.toHaveClass(/is-on/);
+    await menu(page, "/history").click();
+    await expect(line(page)).toHaveClass(/is-on/);
+    await expect(said(page)).toHaveCount(1);
+    await expect.poll(() => line(page).evaluate(el => getComputedStyle(el).opacity)).toBe("1");
+    await expect(page.locator(".panel.humidity .big-number")).toBeVisible();
+    hand();
+    await expect(page.getByRole("heading", { level: 1, name: "History" })).toBeVisible({ timeout: 20_000 });
+    await expect(line(page)).not.toHaveClass(/is-on/);
+    await expect(said(page)).toHaveCount(0);
+    expect(pages).toEqual(["/"]);
+  });
+
+  test("a file the server no longer has is not asked for again, and a tapped page comes from the server", async ({ page }) => {
+    test.setTimeout(60_000);
+    let asked = 0;
+    await installClock(page);
+    await page.route(FILE, route => { asked += 1; return route.fulfill({ status: 404, body: "" }); });
+    const pages = loaded(page);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    // The page asks for the file by itself once it has settled.
+    await expect.poll(() => asked, { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => page.evaluate(() => (window as any).__lsSecondFileGone)).toBe(true);
+    await pass(page, 3);
+    // The page in use is not loaded again, and the file is left alone.
+    expect(pages).toEqual(["/"]);
+    expect(asked).toBe(1);
+    await expect(page.locator(".panel.humidity .big-number")).toBeVisible();
+    await menu(page, "/settings").click();
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => pages).toEqual(["/", "/settings"]);
+    // That page stands as the server drew it and is not loaded a second time.
+    await pass(page, 2);
+    expect(pages).toEqual(["/", "/settings"]);
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  });
+
+  test("a file that does not come is not waited for without end", async ({ page }) => {
+    test.setTimeout(60_000);
+    await installClock(page);
+    await page.route(FILE, route => route.fulfill({ status: 503, body: "" }));
+    const pages = loaded(page);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await menu(page, "/history").click();
+    await expect(line(page)).toHaveClass(/is-on/);
+    // Patient at first: the file is usually a moment away.
+    await pass(page, 3);
+    expect(pages).toEqual(["/"]);
+    await expect(page.locator(".panel.humidity .big-number")).toBeVisible();
+    await expect.poll(() => pages, { timeout: 20_000 }).toEqual(["/", "/history"]);
+    await expect(page.getByRole("heading", { level: 1, name: "History" })).toBeVisible();
+  });
+
+  test("a reader who goes elsewhere while waiting is not taken to the tapped page later", async ({ page }) => {
+    test.setTimeout(60_000);
+    await installClock(page);
+    await page.route(FILE, route => route.fulfill({ status: 503, body: "" }));
+    const pages = loaded(page);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await menu(page, "/history").click();
+    await expect(line(page)).toHaveClass(/is-on/);
+    await menu(page, "/irrigation").click();
+    await expect(page).toHaveURL(/\/irrigation$/);
+    await expect(line(page)).not.toHaveClass(/is-on/);
+    // Past the patience of the first tap.
+    await pass(page, 10);
+    expect(pages).toEqual(["/"]);
+    await expect(page).toHaveURL(/\/irrigation$/);
+  });
 });
 
 // The new colors open over a few frames; the choice may not wait for them.
@@ -278,8 +471,7 @@ test("a page that cannot be taken over loads once more and works", async ({ page
   await hydrated(page);
   await expect(page.locator("h1").first()).toBeVisible();
   await expect(page.getByText("Back Yard", { exact: true }).first()).toBeVisible();
-  await page.waitForTimeout(1000);
-  expect(loads).toBe(2);
+  expect(await still(async () => loads, 200)).toBe(2);
 });
 
 test("a tab nobody looks at gives its connection back", async ({ page }) => {
@@ -287,6 +479,7 @@ test("a tab nobody looks at gives its connection back", async ({ page }) => {
   page.on("request", request => { if (LIVE.test(request.url())) opened.push(request.url()); });
   page.on("requestfailed", request => { if (LIVE.test(request.url())) closed.push(request.url()); });
   page.on("requestfinished", request => { if (LIVE.test(request.url())) closed.push(request.url()); });
+  await installClock(page);
   const show = (visible: boolean) => page.evaluate(hidden => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -296,7 +489,9 @@ test("a tab nobody looks at gives its connection back", async ({ page }) => {
   await expect.poll(() => opened.length).toBe(1);
   await show(false);
   await expect.poll(() => closed.length).toBe(1);
-  await page.waitForTimeout(1500);
+  // A stream that breaks off is opened again after a second, one that says
+  // nothing after fifteen (src/components/connection.rs).
+  await pass(page, 20);
   expect(opened).toHaveLength(1);
   await show(true);
   await expect.poll(() => opened.length).toBe(2);
@@ -347,8 +542,8 @@ test("a reading nobody reports is a dash beside the ones that are", async ({ pag
   await page.goto("/", { waitUntil: "domcontentloaded" });
   // The humidity is there, so the nulls did not stop the update.
   await expect(page.locator(".panel.humidity .big-number")).toContainText(/\d/);
-  await expect(page.locator(".panel.pressure .big-number").first()).toContainText("—");
-  await expect(page.locator(".uv-number")).toHaveText("—");
+  await expect(page.locator(".panel.pressure .big-number").first()).toContainText("-");
+  await expect(page.locator(".uv-number")).toHaveText("-");
   await expect(page.locator(".uv-label")).toHaveText("not reported");
   await expect(page.locator("main, body").first()).not.toContainText("NaN");
   expect(errors).toEqual([]);

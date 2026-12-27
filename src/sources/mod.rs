@@ -23,7 +23,7 @@
 //   yolink.rs        - YoSmart YoLink cloud (api.yosmart.com)
 //
 //   tempest_udp.rs  - configured Tempest LAN listener, publishes on the bus
-//   open_meteo      - forecast poller in src/forecast/*, publishes on the bus
+//   open_meteo      - forecast poller in src/forecast_feed/*, publishes on the bus
 //
 // Foundation modules:
 //   registry.rs - SourceRegistry behind arc-swap

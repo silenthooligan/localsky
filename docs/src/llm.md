@@ -1,26 +1,28 @@
-# Optional AI advisor
+# AI explanations (optional)
 
-The advisor turns LocalSky's current decision into a short explanation and can report possible inconsistencies for review. Irrigation scheduling and valve commands remain controlled by the deterministic engine.
+This feature is off until you set it up. It writes a short explanation of the current watering decision in plain words. It never decides anything: LocalSky plans the watering and opens the valves with fixed rules, with or without it.
 
-Configure it under **Settings → Logic → LLM advisor**, or skip it during setup.
+## Turn it on
 
-## Connect a provider
+1. Open <kbd>Settings</kbd>, **AI explanations**.
+2. Choose the **Provider**: **Auto** finds Ollama or llama.cpp on the same machine. Others are a server on your own network, or an online service that works like OpenAI.
+3. Enter the **Base URL** and the **Model**, and the **API key** if the service needs one.
+4. Save.
 
-Choose a supported local Ollama or llama.cpp endpoint, or an OpenAI-compatible endpoint. Enter the reachable address, model, and any required credential, then test the connection.
+> [!NOTE]
+> A model on your own network keeps everything at home. An online service receives the text LocalSky sends for the explanation, and it may cost money.
 
-A local endpoint keeps those requests on your network. A remote endpoint receives the context sent for the explanation. Choose the provider accordingly.
+To turn it off, set **Provider** to **None**.
 
-## What you can read
+## What you get
 
-- **Explanation:** a short account of the current verdict, available at `GET /api/v1/irrigation/explanation`.
-- **Anomalies:** advisory observations available at `GET /api/v1/irrigation/anomalies`.
+- An explanation of the current decision, kept for about five minutes.
+- Notes about figures that do not fit together. They are only hints.
 
-Explanations are cached for about five minutes; anomaly checks refresh less often. They are not a record of the exact evidence at a past dispatch.
+Programs read them at `GET /api/v1/irrigation/explanation` and `GET /api/v1/irrigation/anomalies`. Neither is a record of why a past run happened; [History](history.md) is.
 
-If the provider is unavailable, use the engine's decision reasons and technical details. The advisor is optional, and there is no built-in conversational control interface.
+If the model does not answer, LocalSky shows its own reasons as always. You cannot chat with LocalSky.
 
-## Connect your own AI tool
+## Your own AI tool
 
-For an external assistant or agent, use the documented API, OpenAPI read profile, and client examples. Treat current state, future projections, and historical records as separate evidence.
-
-[Connect AI tools](ai-integrations.md) · [Developer guide](developers.md)
+To let an assistant or agent read LocalSky, use the API. See [Connect an AI tool](ai-integrations.md).

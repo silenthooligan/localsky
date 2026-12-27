@@ -12,9 +12,15 @@ git-repository-url = "https://github.com/silenthooligan/localsky"
 edit-url-template = "https://github.com/silenthooligan/localsky/edit/main/docs/{path}"
 site-url = "/docs/"
 additional-css = ["theme/css/custom.css", "theme/css/product.css"]
-additional-js = ["theme/js/umami.js", "theme/js/backlink.js", "theme/js/branding.js", "theme/js/legacy-links.js", "theme/js/product.js"]
+additional-js = ["theme/js/umami.js", "theme/js/legacy-links.js", "theme/js/product.js"]
 no-section-label = true
 mathjax-support = false
+
+# The page was the HACS guide until Home Assistant 2026.11 replaced HACS. Apps,
+# integrations and readmes already published link to the old address.
+[output.html.redirect]
+"/hacs.html" = "home-assistant.html"
+"/advisor.html" = "daily-use.html"
 
 [output.html.search]
 enable = true

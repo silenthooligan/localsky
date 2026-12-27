@@ -7,9 +7,9 @@ use leptos::prelude::*;
 use serde_json::json;
 
 use crate::components::irrigation::controls::{post_action_note_then, OverrideControl};
-use crate::components::ui::{Button, Icon};
+use crate::components::ui::{Button, Fact, Icon};
 use crate::components::units_fmt::{
-    deficit_value_mm, depth_phrase_in, depth_phrase_mm, depth_unit, use_unit_prefs, UnitPrefs,
+    deficit_amount_mm, depth_phrase_in, depth_phrase_mm, use_unit_prefs, UnitPrefs,
 };
 use crate::model::{SmartSuppression, WaterBudget, ZoneState};
 
@@ -232,15 +232,15 @@ pub fn override_days_text(x: &SmartSuppression, hold_named_today: bool) -> Strin
     let days = weekday_list(&x.weekdays);
     let names = x.schedules.join(", ");
     if hold_named_today {
-        format!("Smart watering is off on {days}.")
+        format!("Automatic watering is off on {days}.")
     } else if names.is_empty() {
         format!(
-            "Smart watering is off for this zone on {days}: a manual schedule set to Override \
+            "Automatic watering is off for this zone on {days}: a manual schedule set to Override \
              covers those days."
         )
     } else {
         format!(
-            "Smart watering is off for this zone on {days}: the Override schedule {names} \
+            "Automatic watering is off for this zone on {days}: the Override schedule {names} \
              covers those days."
         )
     }
@@ -320,16 +320,13 @@ pub fn ZoneCard(
     // Nothing produces today's run minutes on either path (the v1 field is
     // deprecated), so this is a dash rather than a "0 min" printed beside
     // a hold line that names the inches already applied this week.
-    let today = "-".to_string();
-    let today_known = false;
     // Deficit is a soil-water DEPTH stored in millimeters; convert at the
     // display boundary (helpers respect units_rain). Engine math + wire
     // format stay mm. The soil model's evidence replay produces it for
     // every zone with agronomy config (negative = needs water); `None`
     // means no bucket could be derived (env-var zones) and renders a
-    // dash, never the fabricated 0.00 this tile printed before 0.7.22.
+    // dash, never the fabricated 0.00 this card printed before 0.7.22.
     let deficit_mm = zone.bucket_mm;
-    let deficit_known = deficit_mm.is_some();
     // Stop is offered for anything but a confirmed idle: a controller
     // that cannot report state must still be stoppable from here.
     let running = zone.is_running_or_unconfirmed();
@@ -361,7 +358,7 @@ pub fn ZoneCard(
     };
     let photo = zone.photo_url.clone().filter(|p| !p.is_empty());
 
-    // The model chip, mixed installs only: which model sizes this zone,
+    // The model's name, mixed installs only: which model sizes this zone,
     // shown exactly where it differs from the engine default so the
     // master list can answer why one zone waters on a rain day its
     // neighbors skip without opening the detail.
@@ -371,7 +368,7 @@ pub fn ZoneCard(
         .filter(|m| !m.is_empty() && !engine_model.is_empty() && *m != engine_model)
         .map(|m| {
             let label = if m == "soil" { "SOIL" } else { "WEEKLY" };
-            view! { <span class="zone-card__model">{label}</span> }
+            view! { <span class="plain-kind">{label}</span> }
         });
 
     // Per-zone verdict (from decide_per_zone): a colored pill + reason so a
@@ -520,20 +517,15 @@ pub fn ZoneCard(
                 {budget_note}
                 {ceiling_note}
                 {suppression_note}
-                <div class="zone-card__stats">
-                    <crate::components::ui::StatTile layout="compact" label="Next run" value=planned unit="min"/>
-                    <crate::components::ui::StatTile layout="compact" label="Today" value=today
-                        unit=if today_known { "min" } else { "" }/>
-                    <crate::components::ui::StatTile layout="compact" label="Deficit"
-                        value=Signal::derive(move || match deficit_mm {
-                            Some(v) => deficit_value_mm(v, prefs.get()),
-                            None => "-".to_string(),
-                        })
-                        unit=Signal::derive(move || if deficit_known { depth_unit(prefs.get()).to_string() } else { String::new() })/>
-                    {soil_pct.map(|pct| view! {
-                        <crate::components::ui::StatTile layout="compact" label="Soil" value=format!("{pct:.0}") unit="%"/>
-                    })}
-                </div>
+                <dl class="facts facts--columns">
+                    <Fact label="Next run" value=format!("{planned} min")/>
+                    <Fact label="Today" value="-".to_string()/>
+                    <Fact label="Deficit" value=Signal::derive(move || {
+                        let p = prefs.get();
+                        deficit_mm.map_or_else(|| "-".to_string(), |v| deficit_amount_mm(v, p))
+                    })/>
+                    {soil_pct.map(|pct| view! { <Fact label="Soil" value=format!("{pct:.0}%")/> })}
+                </dl>
                 // Per-zone override. stop_propagation so tapping a segment sets
                 // the override instead of selecting/opening the zone.
                 <div
@@ -584,7 +576,7 @@ mod tests {
         let all_week = supp(&[0, 1, 2, 3, 4, 5, 6], &["Lawn Days"], true);
         let line = override_days_text(&all_week, true);
         assert_eq!(
-            line, "Smart watering is off on Sun, Mon, Tue, Wed, Thu, Fri and Sat.",
+            line, "Automatic watering is off on Sun, Mon, Tue, Wed, Thu, Fri and Sat.",
             "the seven-day lockout has to be visible on a day it fires"
         );
         // Not today: the full sentence, which still names the schedule since
@@ -735,9 +727,7 @@ mod tests {
         // nothing on screen saying why.
         let both = hold_reason_text(
             Some(&supp(&[0, 1, 2, 3, 4, 5, 6], &["Lawn Days"], true)),
-            Some(
-                "spaced 1 day(s) after the last session; sessions run 3 day(s) apart at 2 per week",
-            ),
+            Some("spaced 1 day after the last session; sessions run 3 days apart at 2 per week"),
             false,
         );
         assert!(
@@ -745,7 +735,7 @@ mod tests {
             "{both}"
         );
         assert!(
-            both.contains("Weekly watering is also skipped: spaced 1 day(s)"),
+            both.contains("Weekly watering is also skipped: spaced 1 day after"),
             "{both}"
         );
 

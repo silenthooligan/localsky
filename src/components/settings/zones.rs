@@ -12,18 +12,21 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 use leptos_router::hooks::{use_location, use_navigate};
 
+use crate::components::config_rows::{use_came_back, Removed, RestartNote};
 use crate::components::controllers_form::can_scan_zones;
 use crate::components::settings::{form_state_url, FormState, SettingsPage};
 use crate::components::settings_ui::{
     BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsLoadError, SettingsResult,
 };
 use crate::components::ui::{
-    Button, ConfirmSheet, FormField, Panel, PhotoField, SegmentedControl, Sheet, SheetVariant,
+    row_style, use_toast, with_move, Button, ConfirmSheet, FormField, Move, Panel, PhotoField,
+    SegmentedControl, Sheet, SheetVariant, SkeletonRows,
 };
 use crate::components::units_fmt::{
     area_unit, depth_unit, depth_value_mm, fmt_area_sqft, fmt_rain_amount, fmt_rain_rate_mm,
     use_unit_prefs, UnitPrefs,
 };
+use crate::config::put_back::Removable;
 use crate::docs::doc_url;
 
 /// Decode the zone form-state from a raw search string. Like the shared
@@ -71,14 +74,21 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
     // hot-reload and leave it empty.
     let restart_reasons: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
     let restart_dismissed = RwSignal::new(false);
+    // Somebody else changed the zone in the form, and the form says so: another
+    // Save goes through.
+    let over = RwSignal::new(false);
+    // The settings are newer than this page's copy. An open form keeps the copy
+    // it was filled from, so a save knows what was typed; the list reads again
+    // when it closes.
+    let stale = RwSignal::new(false);
     // Per-device display-unit prefs. Read in the (reactive) zones_view closure
     // and handed to each non-reactive ZoneCard as a plain prop, like VerdictCell.
     let prefs = use_unit_prefs();
 
-    // Commit-immediately: every add / edit / delete persists on its own via this
+    // Commit-immediately: every add and edit persists on its own via this
     // shared callback, so nothing is silently lost by navigating away (the old
-    // "Add to list -> Save all changes" two-step did exactly that). Passed to the
-    // form and the per-zone cards.
+    // "Add to list -> Save all changes" two-step did exactly that). Passed to
+    // the form.
     let persist = Callback::new(move |()| {
         if saving.get() {
             return;
@@ -88,10 +98,20 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
         let candidate = config_json.get();
         #[cfg(feature = "hydrate")]
         {
+            use crate::components::config_client::{adopt, or_save_again, save_change, save_over};
+            let base = accepted_config.get_untracked();
+            let mine_wins = over.get_untracked();
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::components::config_client::put_config(&candidate).await {
-                    Ok(outcome) => {
-                        accepted_config.set(candidate);
+                let answer = if mine_wins {
+                    save_over(&base, &candidate, true).await
+                } else {
+                    save_change(&base, &candidate).await
+                };
+                match answer {
+                    Ok((stored, outcome)) => {
+                        over.set(false);
+                        accepted_config.set(stored.clone());
+                        adopt(config_json, &candidate, stored);
                         crate::components::settings_ui::toast_saved(
                             result_msg,
                             result_ok,
@@ -105,9 +125,13 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                         save_completed.update(|n| *n += 1);
                     }
                     Err(e) => {
+                        if e == crate::voice::CHANGED_ELSEWHERE {
+                            over.set(true);
+                            stale.set(true);
+                        }
                         config_json.set(accepted_config.get_untracked());
                         result_ok.set(false);
-                        result_msg.set(e);
+                        result_msg.set(or_save_again(e));
                     }
                 }
                 saving.set(false);
@@ -116,9 +140,63 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
         #[cfg(not(feature = "hydrate"))]
         {
             saving.set(false);
-            let _ = candidate;
+            let _ = (candidate, over, stale);
         }
     });
+    // A deleted zone goes at once, with an offer to put it back. A refused
+    // save, such as for a zone a schedule waters, brings its card back.
+    let toast = use_toast();
+    let came_back = use_came_back();
+    let restart_note = RestartNote {
+        reasons: restart_reasons,
+        dismissed: restart_dismissed,
+    };
+    let on_delete = Callback::new(move |(slug, name): (String, String)| {
+        if saving.get_untracked() {
+            return;
+        }
+        let removed = Removed {
+            kind: Removable::Zone,
+            id: slug,
+            name,
+        };
+        let mut without = config_json.get_untracked();
+        removed.take_out(&mut without);
+        let shown = without.clone();
+        with_move(Move::Rows, move || config_json.set(shown));
+        result_msg.set(String::new());
+        #[cfg(feature = "hydrate")]
+        {
+            saving.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                match removed.save(restart_note, toast, came_back).await {
+                    Ok(cfg) => {
+                        accepted_config.set(cfg.clone());
+                        crate::components::config_client::adopt(config_json, &without, cfg);
+                    }
+                    Err(e) => {
+                        if let Some(before) = accepted_config.try_get_untracked() {
+                            with_move(Move::Rows, move || config_json.set(before));
+                        }
+                        result_ok.set(false);
+                        result_msg.set(e);
+                    }
+                }
+                saving.set(false);
+            });
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (without, restart_note, toast, came_back);
+    });
+    #[cfg(feature = "hydrate")]
+    let read_again = move || {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(cfg) = crate::components::config_client::get_config().await {
+                accepted_config.set(cfg.clone());
+                with_move(Move::Rows, move || config_json.set(cfg));
+            }
+        });
+    };
     // Initial-load state: Some(err) when the config GET failed. The
     // editor body is replaced by a Retry banner in that case.
     let load_error: RwSignal<Option<String>> = RwSignal::new(None);
@@ -250,6 +328,11 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                 FormState::Closed => {
                     add_open.set(false);
                     baseline.set(Vec::new());
+                    over.set(false);
+                    if stale.get_untracked() {
+                        stale.set(false);
+                        read_again();
+                    }
                     if seeded_key.get_untracked().is_some() {
                         seeded_key.set(None);
                         editing_slug.set(None);
@@ -464,6 +547,19 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                 }
             });
         });
+        // A zone came back through the server. Only the list loads again: an
+        // open form keeps what was typed.
+        Effect::new(move |before: Option<u32>| {
+            let count = came_back.count();
+            if before.is_some() && config_json.with_untracked(|cfg| !cfg.is_null()) {
+                if add_open.get_untracked() {
+                    stale.set(true);
+                } else {
+                    read_again();
+                }
+            }
+            count
+        });
         // Scroll the form panel into view whenever it opens, including
         // when the user clicks Edit on a card that's far down the page
         // (and tracks editing_slug so re-clicking Edit on a different
@@ -544,6 +640,9 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
 
     let zones_view = move || {
         let cfg = config_json.get();
+        if cfg.is_null() {
+            return view! { <li><SkeletonRows count=4/></li> }.into_any();
+        }
         let zones_obj = cfg
             .get("zones")
             .and_then(|v| v.as_object())
@@ -564,12 +663,13 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                         zone=zone
                         config_json=config_json
                         nav_form=nav_form
-                        persist=persist
+                        on_delete=on_delete
                         prefs=p
                     />
                 }
             })
             .collect_view()
+            .into_any()
     };
 
     let body = view! {
@@ -1655,12 +1755,12 @@ pub fn ZoneForm(
             // changes (Weekly target, Sessions per week, the rain cap),
             // so their helptexts read as refinements of a visible choice
             // instead of three conditionals about a knob two fields
-            // further down. The "Engine default" option resolves what it
+            // further down. The "Same as Settings" option resolves what it
             // means TODAY from the already-loaded config, so the choice
             // reads as a fact instead of a pointer to another page.
             <FormField
-                label="Scheduling model".to_string()
-                helptext="Engine default follows the Engine page. Weekly waters toward the weekly target; Soil waters when the soil has dried enough.".to_string()
+                label="Watering method".to_string()
+                helptext="Weekly waters toward the weekly target. Soil waters when the soil has dried enough.".to_string()
                 error=Signal::derive(|| None::<String>)
             >
                 {move || {
@@ -1677,11 +1777,11 @@ pub fn ZoneForm(
                         )
                     });
                     let default_label = match engine_model.as_deref() {
-                        Some("weekly") => "Engine default (Weekly)",
-                        Some(_) => "Engine default (Soil)",
+                        Some("weekly") => "Same as Settings (Weekly)",
+                        Some(_) => "Same as Settings (Soil)",
                         // Before the config loads, the plain label; the
                         // resolved one takes over on load.
-                        None => "Engine default",
+                        None => "Same as Settings",
                     };
                     view! {
                         <SegmentedControl
@@ -1691,7 +1791,7 @@ pub fn ZoneForm(
                                 ("soil".into(), "Soil".into()),
                                 ("weekly".into(), "Weekly".into()),
                             ]
-                            aria_label="Scheduling model".to_string()
+                            aria_label="Watering method".to_string()
                         />
                     }
                 }}
@@ -2048,9 +2148,8 @@ pub(crate) fn station_help(kind: &str) -> &'static str {
              under Settings, then Devices, then Advanced."
         }
         "esphome_native" => {
-            "The ESPHome native adapter is not built yet, so this controller \
-             fires nothing whatever you put here. ESPHome hardware runs \
-             through the MQTT or DIY board controller kinds today."
+            "The device's switch or valve, such as switch.front_lawn. Pick it \
+             from the list above, which comes from the device."
         }
         "dry_run" => "Simulated hardware accepts any zone, bound or not.",
         _ => "The id the controller uses for this zone.",
@@ -2064,6 +2163,7 @@ pub(crate) fn station_placeholder(kind: &str) -> &'static str {
         "rachio" => "zone UUID",
         "http_generic" => "board zone id",
         "ha_service_call" => "switch.back_yard_zone",
+        "esphome_native" => "switch.back_yard",
         "mqtt_command" => "(bound in the controller's zone_command_map)",
         _ => "1",
     }
@@ -2184,12 +2284,8 @@ pub(crate) fn controller_zone_map_key(kind: &str) -> Option<&'static str> {
         "rachio" => Some("zone_uuid_map"),
         "hydrawise" => Some("zone_relay_map"),
         "bhyve" | "rainbird" => Some("zone_station_map"),
-        "ha_service_call" => Some("zone_entity_map"),
+        "ha_service_call" | "esphome_native" => Some("zone_entity_map"),
         "mqtt_command" => Some("zone_command_map"),
-        // Deliberately not esphome_native: it has a zone_entity_map in its
-        // config, but the adapter is never built, so an entry in it cannot
-        // certify a binding. `zone_is_bound` handles that kind before it
-        // reaches this lookup.
         _ => None,
     }
 }
@@ -2204,10 +2300,9 @@ pub(crate) fn controller_zone_map_key(kind: &str) -> Option<&'static str> {
 /// the shared `crate::station_id` helpers that dispatch itself binds with, so
 /// a value the controller will never accept does not read as a binding.
 ///
-/// Three kinds do not follow that rule and are answered before it, matching
+/// Two kinds do not follow that rule and are answered before it, matching
 /// `config::validate` on the server: `dry_run` is always bound (it accepts
-/// any slug), `esphome_native` never is (its adapter is not built), and
-/// `mqtt_command` ignores the station field entirely (its per-zone value is
+/// any slug), and `mqtt_command` ignores the station field entirely (its per-zone value is
 /// a command struct), so only its map counts.
 ///
 /// An unbound zone looks completely healthy today and only reveals itself
@@ -2240,11 +2335,6 @@ pub(crate) fn zone_is_bound(
     // controller_zone_map_covers.
     if kind == "dry_run" {
         return true;
-    }
-    // ESPHome native is never constructed, so neither binding fires and a
-    // map entry proves nothing. The editor's per-kind line says why.
-    if kind == "esphome_native" {
-        return false;
     }
     let station = zone
         .get("controller_station")
@@ -2622,7 +2712,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_zone_is_always_bound_and_an_esphome_zone_never_is() {
+    fn a_dry_run_zone_is_always_bound() {
         let dry = vec![ctrl(
             "demo_controller",
             "dry_run",
@@ -2633,20 +2723,27 @@ mod tests {
             zone_is_bound(&z, "front_yard", &dry),
             "simulated hardware accepts any zone, matching station_help(\"dry_run\")"
         );
-        // ESPHome's adapter is never built, so even a map entry binds nothing.
-        let esp = vec![ctrl(
-            "esphome_main",
-            "esphome_native",
-            serde_json::json!({
-                "host": "192.0.2.60",
-                "zone_entity_map": { "front_yard": "switch.front_yard" }
-            }),
-        )];
-        let z = serde_json::json!({
-            "controller_id": "esphome_main",
-            "controller_station": "switch.front_yard"
-        });
-        assert!(!zone_is_bound(&z, "front_yard", &esp));
+    }
+
+    #[test]
+    fn an_esphome_zone_is_bound_by_a_switch_or_a_valve() {
+        let bound = |station: &str, map: serde_json::Value| {
+            let config = serde_json::json!({ "host": "192.0.2.60", "zone_entity_map": map });
+            let controllers = vec![ctrl("esphome_main", "esphome_native", config)];
+            let zone = serde_json::json!({
+                "controller_id": "esphome_main",
+                "controller_station": station
+            });
+            zone_is_bound(&zone, "front_yard", &controllers)
+        };
+        let none = serde_json::json!({});
+        assert!(bound("switch.front_lawn", none.clone()));
+        assert!(!bound("", none.clone()));
+        assert!(!bound("3", none));
+        assert!(bound(
+            "",
+            serde_json::json!({ "front-yard": "valve.front_lawn" })
+        ));
     }
 
     // ---- the vendor label follows the controller, not just the station ----
@@ -2756,6 +2853,7 @@ mod tests {
             "bhyve",
             "rainbird",
             "ha_service_call",
+            "esphome_native",
             "mqtt_command",
         ] {
             assert!(
@@ -2770,10 +2868,6 @@ mod tests {
                 "{kind} binds by the zone's station field alone"
             );
         }
-        // ESPHome native DOES hold a zone_entity_map, but its adapter is
-        // never constructed, so an entry in it must not certify a binding.
-        // zone_is_bound answers that kind before it reaches this lookup.
-        assert_eq!(controller_zone_map_key("esphome_native"), None);
     }
 
     #[test]
@@ -2840,7 +2934,7 @@ mod tests {
 /// Lookup table that maps a species slug to its display label.
 /// Mirrors the SegmentedControl options inside the edit form so the
 /// read-only card view shows "St. Augustine" instead of "st_augustine".
-fn pretty_species(slug: &str) -> &'static str {
+pub(crate) fn pretty_species(slug: &str) -> &'static str {
     match slug {
         "st_augustine" => "St. Augustine",
         "bermuda" => "Bermuda",
@@ -2885,7 +2979,8 @@ fn ZoneCard(
     zone: serde_json::Value,
     config_json: RwSignal<serde_json::Value>,
     nav_form: Callback<FormState>,
-    persist: Callback<()>,
+    /// Delete the zone with this slug; its name goes into the notice.
+    on_delete: Callback<(String, String)>,
     /// Display-unit prefs, passed by value (this card is built from a static
     /// serde_json zone, not reactive); mirrors VerdictCell's `prefs` prop.
     prefs: UnitPrefs,
@@ -2976,7 +3071,7 @@ fn ZoneCard(
     let sched_model_display = match zone.get("scheduling_model").and_then(|v| v.as_str()) {
         Some("soil") => "Soil (pinned)".to_string(),
         Some("weekly") => "Weekly (pinned)".to_string(),
-        _ => "Engine default".to_string(),
+        _ => "Same as Settings".to_string(),
     };
     let rain_cap_display = match zone.get("rain_credit_cap_in").and_then(|v| v.as_f64()) {
         Some(v) => format!("{} a day", fmt_rain_amount(v, prefs)),
@@ -3022,7 +3117,7 @@ fn ZoneCard(
     let ctrl_id_for_badges = ctrl_id.clone();
     let slug_kv = slug.clone();
     let slug_for_edit = slug.clone();
-    let slug_for_delete = slug.clone();
+    let row = row_style("zone", &slug);
     let slug_for_delete_label = slug.clone();
     let slug_for_edit_label = slug.clone();
     let slug_for_test = slug.clone();
@@ -3063,25 +3158,11 @@ fn ZoneCard(
     let on_edit = move |_| {
         nav_form.run(FormState::Edit(slug_for_edit.clone()));
     };
-    // Delete is destructive and used to fire with no confirmation at all;
-    // it now stages behind the shared ConfirmSheet (danger variant, the
-    // same two-step idiom as the run-limit raise).
-    let delete_open = RwSignal::new(false);
-    let display_for_delete = display.clone();
-    let on_delete = move |_| delete_open.set(true);
-    let do_delete = Callback::new(move |()| {
-        let s = slug_for_delete.clone();
-        config_json.update(|cfg| {
-            if let Some(zones) = cfg.get_mut("zones").and_then(|v| v.as_object_mut()) {
-                zones.remove(&s);
-            }
-        });
-        // Commit immediately so the deletion can't be silently lost.
-        persist.run(());
-    });
+    let name = if display.is_empty() { &slug } else { &display };
+    let for_delete = (slug.clone(), name.clone());
 
     view! {
-        <li class="settings-card-list__item">
+        <li class="settings-card-list__item" style=row>
             <SettingsCard
                 icon="zones".into()
                 title=display
@@ -3109,7 +3190,7 @@ fn ZoneCard(
                     <SettingsKv label="Sprinkler" value=sprinkler_display/>
                     <SettingsKv label="Precip rate" value=precip_display/>
                     <SettingsKv label="Weekly target" value=weekly_target_display/>
-                    <SettingsKv label="Scheduling model" value=sched_model_display/>
+                    <SettingsKv label="Watering method" value=sched_model_display/>
                     <SettingsKv label="Rain cap / day" value=rain_cap_display/>
                     <SettingsKv label="Controller" value=ctrl_display/>
                     <SettingsKv label="Soil sensor" value=soil_sensor_display/>
@@ -3133,7 +3214,7 @@ fn ZoneCard(
                     <Button
                         variant="ghost"
                         aria_label=format!("Delete zone {slug_for_delete_label}")
-                        on_click=Callback::new(on_delete)
+                        on_click=Callback::new(move |_| on_delete.run(for_delete.clone()))
                     >
                         "Delete"
                     </Button>
@@ -3142,19 +3223,6 @@ fn ZoneCard(
                         (!m.is_empty()).then(|| view! { <span class="zone-test-msg">{m}</span> })
                     }}
                 }.into_any())
-            />
-            <ConfirmSheet
-                visible=delete_open
-                title="Delete zone?"
-                body=Signal::derive(move || {
-                    format!(
-                        "This removes {display_for_delete} and its zone settings from the \
-                         configuration. Its run history is kept."
-                    )
-                })
-                confirm_label=Signal::derive(|| "Delete zone".to_string())
-                danger=true
-                on_confirm=do_delete
             />
         </li>
     }

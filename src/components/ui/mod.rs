@@ -19,6 +19,7 @@
 //   stat_tile.rs  - label + big number + delta + inline sparkline
 //   sparkline.rs  - inline single-series SVG trend line
 //   line_chart.rs - multi-series SVG chart (paths) + HTML legend/axes
+//   link_row.rs   - a row that leads somewhere: icon, name, one line, a mark
 //   toast.rs      - ToastHub context + ToastViewport stack
 //   help_hint.rs  - tooltip/popover wrapper
 //   photo_field.rs - file upload + preview
@@ -31,11 +32,14 @@ pub mod confirm_sheet;
 pub mod diagnostic_details;
 pub mod disclosure;
 pub mod empty_state;
+pub mod facts;
 pub mod field_labels;
 pub mod form_field;
 pub mod help_hint;
 pub mod icon;
 pub mod line_chart;
+pub mod link_row;
+pub mod page_head;
 pub mod panel;
 pub mod photo_field;
 pub mod save_bar;
@@ -57,15 +61,18 @@ pub use chart_key::ChartKey;
 pub use confirm_sheet::ConfirmSheet;
 pub use disclosure::Disclosure;
 pub use empty_state::EmptyState;
+pub use facts::Fact;
 pub use form_field::FormField;
 pub use help_hint::HelpHint;
 pub use icon::Icon;
 pub use line_chart::{LineChart, Series};
+pub use link_row::LinkRow;
+pub use page_head::{tab_title, LiveTab, PageHead};
 pub use panel::Panel;
 pub use photo_field::PhotoField;
 pub use save_bar::SaveBar;
 pub use secret_input::{ByHand, SecretInput};
-pub use segmented::SegmentedControl;
+pub use segmented::{SegmentedControl, ViewSwitch};
 pub use sheet::{Sheet, SheetVariant};
 pub use skeleton::{Skeleton, SkeletonRows};
 pub use slider::Slider;

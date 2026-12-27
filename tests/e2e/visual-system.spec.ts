@@ -4,6 +4,8 @@ import visualDemo from "./fixtures/visual-demo.json";
 import { installClock } from "./fixtures/fake-clock";
 import type { Page } from "@playwright/test";
 import { liveFrom, startEmpty } from "./fixtures/live";
+import { atRest } from "./fixtures/settled";
+import { schemeFollowsTheme } from "./fixtures/theme";
 
 test.use({ serviceWorkers: "block" });
 
@@ -149,10 +151,18 @@ for (const theme of ["light", "dark", "hc", "auto"]) {
         if (document.documentElement.scrollWidth > innerWidth) failures.push("page overflow");
         for (const card of document.querySelectorAll(".weather-observations > .panel, .weather-grid > .hero")) {
           const bounds = card.getBoundingClientRect();
-          for (const element of card.querySelectorAll(".big-number, .kv .v, .compass, .strike-radar")) {
-            const range = document.createRange();
-            range.selectNode(element);
-            if ([...range.getClientRects()].some(r => r.width && (r.left < bounds.left || r.right > bounds.right + 1))) {
+          for (const element of card.querySelectorAll(".big-number, .stat-tile__value, .facts dd, .compass, .strike-radar")) {
+            // What a person sees: the element and its text, without the words
+            // that are there for a screen reader alone.
+            const seen = [...element.getClientRects()];
+            const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            while (texts.nextNode()) {
+              if (texts.currentNode.parentElement!.closest(".sr-only")) continue;
+              const range = document.createRange();
+              range.selectNodeContents(texts.currentNode);
+              seen.push(...range.getClientRects());
+            }
+            if (seen.some(r => r.width && (r.left < bounds.left || r.right > bounds.right + 1))) {
               failures.push(element.textContent ?? element.className);
             }
           }
@@ -407,6 +417,65 @@ test("a recorded skip cannot label tomorrow's run and late pressure stays in the
   expect(bounds.y + bounds.height).toBeLessThan(60);
 });
 
+for (const [name, trend, sign] of [
+  ["rising", [[0, 30.0], [10800, 30.1]], "\u2197"],
+  ["falling", [[0, 30.1], [10800, 30.0]], "\u2198"],
+  ["steady", [[0, 30.0], [10800, 30.01]], "\u2192"],
+  ["not known yet", [], "-"],
+] as const) {
+  test(`the pressure trend beside the reading is as quiet as its name: ${name}`, async ({ page }) => {
+    await fixedReadings(page, responses => { responses["/api/snapshot"].pressure_trend_inhg = trend; });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+    const tile = page.locator(".hero-strip .stat-tile").filter({ has: page.locator(".stat-tile__label", { hasText: /^PRESS$/ }) });
+    await expect(tile.locator(".stat-tile__detail")).toHaveText(sign);
+    const color = (part: string) => tile.locator(part).evaluate(e => getComputedStyle(e).color);
+    expect(await color(".stat-tile__detail")).toBe(await color(".stat-tile__label"));
+  });
+}
+
+test("the browser's own menus are dark in a dark theme and light in a light one", async ({ page }) => {
+  await page.goto("/settings/theme", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
+  await schemeFollowsTheme(page);
+});
+
+test("a day's card names Wind and UV, and a UV that nobody reported is a dash", async ({ page }) => {
+  await fixedReadings(page, responses => {
+    const days = responses["/api/forecast/snapshot"].daily;
+    days[1].uv_index_max = 0;
+    days[2].uv_index_max = null;
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const cards = page.locator(".daily-card");
+  await expect(cards).toHaveCount(7);
+  for (const card of await cards.all()) await expect(card.locator("dt")).toHaveText(["Wind", "UV"]);
+  const uv = page.locator(".daily-card dl > div:last-child dd");
+  await expect(uv).toHaveText(["9", "0", "-", "9", "9", "9", "9"]);
+});
+
+test("the settings overview says the status in a word and in the color of that state", async ({ page }) => {
+  let status = "ok";
+  await page.route(/\/api\/(v1\/)?health(?:\?.*)?$/, route => route.fulfill({
+    json: { status, version: "1.2.5", uptime_s: 7200, config_present: true, sources: [], controllers: [] },
+  }));
+  for (const [word, token] of [["ok", "--accent-good"], ["degraded", "--accent-warn"]]) {
+    status = word;
+    await page.goto("/settings", { waitUntil: "domcontentloaded" });
+    const value = page.locator(".settings-overview__stats > div").filter({ hasText: "Status" }).locator("dd");
+    await expect(value).toHaveText(word);
+    const drawn = await value.evaluate((e, token) => {
+      const probe = e.parentElement!.appendChild(document.createElement("i"));
+      probe.style.color = `var(${token})`;
+      const state = getComputedStyle(probe).color;
+      probe.remove();
+      const { color, fontWeight } = getComputedStyle(e);
+      return { state: color === state, heavy: Number(fontWeight) >= 700 };
+    }, token);
+    expect(drawn, word).toEqual({ state: true, heavy: true });
+  }
+});
+
 for (const theme of ["light", "dark", "hc", "auto"]) {
   test(`thresholds and covered budgets have distinct color and text in ${theme}`, async ({ page }) => {
     await page.addInitScript(t => localStorage.setItem("theme", t), theme);
@@ -482,7 +551,7 @@ for (const theme of ["light", "dark"]) {
         await page.goto(path, { waitUntil: "domcontentloaded" });
         await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
         await page.evaluate(() => document.fonts.ready);
-        await page.waitForTimeout(1500);
+        await atRest(page);
         expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), "page overflow").toBe(false);
         expect(errors).toEqual([]);
         await page.screenshot({ path: test.info().outputPath(`${theme}-${width}-screen.png`), fullPage: true });
@@ -525,17 +594,15 @@ for (const [theme, width] of [["light", 1440], ["dark", 390]] as const) {
     await page.getByRole('link',{name:"View this day's sessions →",exact:true}).click();
     await expect(page).toHaveURL(new RegExp(`date=${date}`));
     await expect(page.locator('.hist-panel__title').first()).toHaveText('Run log');
-    await expect(page.getByRole('button',{name:'Run log',exact:true})).toHaveAttribute('aria-pressed','true');
+    await expect(page.getByRole('radio',{name:'Run log',exact:true})).toHaveAttribute('aria-checked','true');
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
     await page.screenshot({path:test.info().outputPath(`${theme}-session-history.png`),fullPage:true});
     await page.goto(`/zones/${zoneSlug}`,{waitUntil:"domcontentloaded"});
-    const today=page.locator('.zone-detail__stats .stat-tile').filter({has:page.locator('.stat-tile__label',{hasText:/^Today$/})});
-    await expect(today.locator('.stat-tile__value')).toHaveText('4.0');
-    await expect(today.locator('.stat-tile__unit')).toHaveText('min');
+    const today=page.locator('.zone-detail__stats > div').filter({has:page.locator('dt',{hasText:/^Today$/})});
+    await expect(today.locator('dd')).toHaveText('4.0 min');
     await page.route('**/api/irrigation/history?days=30',route=>route.fulfill({status:503,json:{error:'History unavailable'}}));
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');
-    await expect(today.locator('.stat-tile__value')).toHaveText('-');
-    await expect(today.locator('.stat-tile__unit')).toHaveCount(0);
+    await expect(today.locator('dd')).toHaveText('-');
   });
 }

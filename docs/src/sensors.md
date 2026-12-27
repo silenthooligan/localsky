@@ -1,10 +1,17 @@
-# Weather and soil sensors
+# Weather stations and sensors
 
-LocalSky can use a station on your LAN, sensors already in Home Assistant, supported online providers, or custom MQTT and HTTP inputs.
+LocalSky can read a weather station on your network, sensors in Home Assistant, online weather services, and your own MQTT or HTTP devices.
 
-Add sources in **Settings → Devices**. Use the **Sensors** page to verify received channels and their observation times.
+## Add a station
 
-## Choose an input path
+1. Open <kbd>Settings</kbd>, **Devices**, and press <kbd>Add a device</kbd>, **Weather source**.
+2. Choose the kind and fill in what the window asks for.
+3. Save. LocalSky connects to it at once.
+4. Open <kbd>Sensors</kbd>.
+
+After a few minutes the readings are there with a new time. **Where each reading comes from** names the source of each one.
+
+## Which kind to choose
 
 | Your data | Connection |
 |---|---|
@@ -26,7 +33,7 @@ If HA's WeatherFlow integration already receives the local feed, LocalSky can co
 
 For WeatherFlow's preceding-minute precipitation sensor, choose **Rain last minute (accumulate today)**. Do not map it directly as a daily total.
 
-[HA weather setup](hacs.md#use-home-assistant-weather-sensors)
+[HA weather setup](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## MQTT
 

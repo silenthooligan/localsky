@@ -81,7 +81,11 @@ pub(crate) fn lines(s: &IrrigationSnapshot) -> Vec<String> {
     let tz = s.timezone.clone();
     let mut lines = vec![header_line(&s.ha_adoption)];
     lines.extend(s.ha_adoption.iter().map(|h| helper_line(h, &tz)));
-    lines.extend(hold_lines(&s.ha_adoption, s.last_refresh_epoch, &tz));
+    let held = Held {
+        until: s.pause_until_epoch,
+        paused: s.skip_check.is_paused,
+    };
+    lines.extend(hold_lines(&s.ha_adoption, s.last_refresh_epoch, &tz, held));
     lines.extend(still_exist_line(&s.ha_adoption));
     lines.extend(not_carried_line(&s.ha_adoption, s.controls_persisted));
     lines.extend(automation_line(&s.ha_adoption));
@@ -91,7 +95,7 @@ pub(crate) fn lines(s: &IrrigationSnapshot) -> Vec<String> {
 /// The four operator controls. This component compiles for the browser,
 /// where the catalog module does not, so it carries its own copy; an
 /// ssr-only test pins the two lists together.
-const CONTROLS: [&str; 4] = [
+pub(crate) const CONTROLS: [&str; 4] = [
     "input_datetime.irrigation_pause_until",
     "input_select.irrigation_override_tomorrow",
     "input_boolean.irrigation_pause",
@@ -147,18 +151,32 @@ fn header_line(recs: &[HaAdoptedHelper]) -> String {
 /// against the snapshot's own clock: the record is permanent, the hold is
 /// not, and a notice claiming a hold months after it ended is a different
 /// lie. Each hold line names the control it is released from by the label
-/// the irrigation page uses: Rain delay for the timed pause, the Vacation
-/// pause toggle for the switch.
-fn hold_lines(recs: &[HaAdoptedHelper], now: i64, tz: &str) -> Vec<String> {
+/// the irrigation page uses: Rain delay for the timed pause, and Resume in
+/// the same panel for the switch.
+/// What is paused right now, from the snapshot.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    /// The rain delay's end, or 0.
+    until: i64,
+    /// The pause with no end.
+    paused: bool,
+}
+
+fn hold_lines(recs: &[HaAdoptedHelper], now: i64, tz: &str, held: Held) -> Vec<String> {
     let mut out = Vec::new();
-    let live_epoch = |v: Option<&str>| v.and_then(|s| s.parse::<i64>().ok()).filter(|e| *e > now);
+    // The record of the move is permanent. A hold is not: once the owner has
+    // cancelled the delay or pressed Resume, the notice stops claiming it.
+    let live_epoch = |v: Option<&str>| {
+        v.and_then(|s| s.parse::<i64>().ok())
+            .filter(|e| *e > now && held.until > now)
+    };
     if let Some(rec) = recs.iter().find(|h| h.entity == PAUSE_UNTIL) {
         match rec.outcome.as_str() {
             "adopted" => {
                 if let Some(epoch) = live_epoch(rec.adopted_value.as_deref()) {
                     out.push(format!(
                         "Watering is paused: the Rain delay you had set in {PAUSE_UNTIL} came \
-                         across with it, {}. Release it under Rain delay on this page. Clearing \
+                         across with it, {}. Release it under Rain delay on the Irrigation page. Clearing \
                          the helper in Home Assistant will not release it.",
                         render_value(PAUSE_UNTIL, &epoch.to_string(), tz)
                     ));
@@ -177,18 +195,18 @@ fn hold_lines(recs: &[HaAdoptedHelper], now: i64, tz: &str) -> Vec<String> {
     }
     if let Some(rec) = recs.iter().find(|h| h.entity == PAUSE_TOGGLE) {
         out.push(match rec.outcome.as_str() {
-            "adopted" if rec.adopted_value.as_deref() == Some("on") => {
+            "adopted" if held.paused && rec.adopted_value.as_deref() == Some("on") => {
                 "Watering is paused: the pause you had set in input_boolean.irrigation_pause came \
-                 across with it. Clear it from the Vacation pause toggle on this page. Turning \
-                 the helper back off in Home Assistant will not release it."
+                 across with it. Choose Resume under Rain delay on the Irrigation page to release it. \
+                 Turning the helper back off in Home Assistant will not release it."
                     .to_string()
             }
-            "kept_local" if rec.previous_value.as_deref() == Some("on") => {
-                "Watering is paused by a pause set here before this install talked to Home Assistant. It was ignored then and decides now. Clear it under Vacation pause."
+            "kept_local" if held.paused && rec.previous_value.as_deref() == Some("on") => {
+                "Watering is paused by a pause set here before this install talked to Home Assistant. It was ignored then and decides now. Choose Resume under Rain delay to release it."
                     .to_string()
             }
             _ => {
-                "The pause switch is LocalSky's Vacation pause toggle on this page now.".to_string()
+                "The pause switch is LocalSky's own now. While it is on, Rain delay on the Irrigation page shows Resume.".to_string()
             }
         });
     }
@@ -313,7 +331,7 @@ fn helper_line(h: &HaAdoptedHelper, tz: &str) -> String {
 }
 
 /// The human name for a helper's knob.
-fn label_for(entity: &str) -> &'static str {
+pub(crate) fn label_for(entity: &str) -> &'static str {
     match entity {
         "input_number.irrigation_max_wind_mph" => "Max wind",
         "input_number.irrigation_min_temp_f" => "Min temp",
@@ -322,7 +340,7 @@ fn label_for(entity: &str) -> &'static str {
         // the notice and the control it points at agree.
         "input_datetime.irrigation_pause_until" => "Rain delay",
         "input_select.irrigation_override_tomorrow" => "Tomorrow's override",
-        "input_boolean.irrigation_pause" => "Vacation pause",
+        "input_boolean.irrigation_pause" => "Pause",
         "input_boolean.irrigation_dry_run" => "Dry run",
         _ => "This helper",
     }
@@ -388,6 +406,38 @@ pub(crate) fn adopted_key(s: &IrrigationSnapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A delay and a pause the owner still has.
+    const STILL: Held = Held {
+        until: 1_900_000_000,
+        paused: true,
+    };
+
+    // The owner pressed Resume and cancelled the delay: the record of the
+    // move stays, and the notice no longer says the yard is held.
+    #[test]
+    fn a_released_hold_is_not_claimed_any_more() {
+        let mut recs = every_helper_adopted();
+        for h in recs.iter_mut() {
+            if h.entity == PAUSE_UNTIL {
+                h.adopted_value = Some("1900000000".into());
+            }
+            if h.entity == PAUSE_TOGGLE {
+                h.adopted_value = Some("on".into());
+            }
+        }
+        let released = Held {
+            until: 0,
+            paused: false,
+        };
+        let lines = hold_lines(&recs, 1, "UTC", released);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("The pause switch is LocalSky's own now"),
+            "{}",
+            lines[0]
+        );
+    }
 
     fn rec(
         entity: &str,
@@ -570,26 +620,6 @@ mod tests {
         );
     }
 
-    // The banner compiles for the browser, where the planner's module does
-    // not, so it carries its own copy of the entity ids. This is what stops
-    // the two drifting into a notice that says "This helper" about something
-    // the migration definitely handled.
-    #[cfg(feature = "ssr")]
-    #[test]
-    fn every_retired_helper_has_a_label_of_its_own() {
-        for id in crate::ha_adopt::ENTITIES {
-            assert_ne!(label_for(id), "This helper", "no label for {id}");
-        }
-        assert_eq!(
-            CONTROLS.len(),
-            crate::ha_adopt::CONTROL_ENTITIES.len(),
-            "the browser copy of the control list has drifted"
-        );
-        for id in crate::ha_adopt::CONTROL_ENTITIES {
-            assert!(CONTROLS.contains(&id), "{id} missing from the browser copy");
-        }
-    }
-
     #[test]
     fn nothing_adopted_says_nothing() {
         let s = IrrigationSnapshot::default();
@@ -690,20 +720,20 @@ mod tests {
                 h.previous_value = Some("off".into());
             }
         }
-        let lines = hold_lines(&recs, 1, "UTC");
+        let lines = hold_lines(&recs, 1, "UTC", STILL);
         assert_eq!(lines.len(), 1, "{lines:?}");
         let line = &lines[0];
         assert!(line.starts_with("Watering is paused"), "{line}");
-        assert!(line.contains("Vacation pause toggle"), "{line}");
+        assert!(line.contains("Resume under Rain delay"), "{line}");
         assert!(
             line.contains("will not release it"),
             "the owner has to be told the helper cannot clear it: {line}"
         );
         // And when nothing was held, it just says where the switch lives.
-        let quiet = hold_lines(&every_helper_adopted(), 1, "UTC");
+        let quiet = hold_lines(&every_helper_adopted(), 1, "UTC", STILL);
         assert_eq!(
             quiet,
-            vec!["The pause switch is LocalSky's Vacation pause toggle on this page now."]
+            vec!["The pause switch is LocalSky's own now. While it is on, Rain delay on the Irrigation page shows Resume."]
         );
     }
 
@@ -720,7 +750,7 @@ mod tests {
                 h.previous_value = Some("0".into());
             }
         }
-        let lines = hold_lines(&recs, 1_800_000_000, "UTC");
+        let lines = hold_lines(&recs, 1_800_000_000, "UTC", STILL);
         assert_eq!(lines.len(), 2, "{lines:?}");
         let held = &lines[0];
         assert!(
@@ -731,11 +761,11 @@ mod tests {
         assert!(held.contains("Release it under Rain delay"), "{held}");
         assert!(held.contains("will not release it"), "{held}");
         assert!(
-            !held.contains("Vacation pause"),
-            "the timed pause is not the toggle: {held}"
+            !held.contains("Resume"),
+            "the timed pause is not the switch: {held}"
         );
         // Expired: the record stays, the hold line goes.
-        let later = hold_lines(&recs, 1_900_000_001, "UTC");
+        let later = hold_lines(&recs, 1_900_000_001, "UTC", STILL);
         assert_eq!(later.len(), 1, "{later:?}");
         assert!(later[0].starts_with("The pause switch is"), "{later:?}");
     }
@@ -752,10 +782,10 @@ mod tests {
                 h.adopted_value = Some("on".into());
             }
         }
-        let lines = hold_lines(&recs, 1, "UTC");
+        let lines = hold_lines(&recs, 1, "UTC", STILL);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("Rain delay"), "{}", lines[0]);
-        assert!(lines[1].contains("Vacation pause toggle"), "{}", lines[1]);
+        assert!(lines[1].contains("Resume under Rain delay"), "{}", lines[1]);
     }
 
     // The other hold, and the one nothing used to say: a pause or a pause
@@ -773,7 +803,7 @@ mod tests {
                 h.previous_value = Some("1900000000".into());
             }
         }
-        let lines = hold_lines(&recs, 1, "UTC");
+        let lines = hold_lines(&recs, 1, "UTC", STILL);
         let line = &lines[0];
         assert!(
             line.starts_with("Watering is paused by a Rain delay"),
@@ -789,16 +819,16 @@ mod tests {
                 h.previous_value = Some("on".into());
             }
         }
-        let lines = hold_lines(&recs, 1, "UTC");
+        let lines = hold_lines(&recs, 1, "UTC", STILL);
         let line = lines
             .iter()
-            .find(|l| l.contains("Vacation pause"))
+            .find(|l| l.contains("Resume"))
             .expect("the switch hold is named");
         assert!(
             line.starts_with("Watering is paused by a pause set here"),
             "{line}"
         );
-        assert!(line.contains("Clear it under Vacation pause"), "{line}");
+        assert!(line.contains("Choose Resume under Rain delay"), "{line}");
     }
 
     #[test]

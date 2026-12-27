@@ -8,16 +8,19 @@ use super::*;
 use crate::assembly::*;
 use crate::controllers::registry::ControllerRegistry;
 use crate::engine::scripting::CompiledScripts;
-use crate::forecast::ForecastStore;
+use crate::forecast_feed::ForecastStore;
 use crate::integrations::home_assistant::rest::HaClient;
-use crate::model::IrrigationSnapshot;
+use crate::live_weather::TempestStore;
+use crate::model::{IrrigationSnapshot, ValveUnread};
+use crate::push::{PushDispatcher, PushEvent};
 use crate::refresher::store::IrrigationStore;
-use crate::tempest::state::TempestStore;
+use crate::tasks::{Tasks, STALE_AFTER, VALVE_REAPER};
 use arc_swap::ArcSwap;
 use chrono::Utc;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -49,6 +52,7 @@ pub(crate) const REFRESHER_STARTUP_GRACE_S: i64 = 120;
 
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_refresher(
+    tasks: &Tasks,
     store: Arc<IrrigationStore>,
     forecast_store: Arc<ForecastStore>,
     tempest_store: Arc<TempestStore>,
@@ -61,22 +65,28 @@ pub fn spawn_refresher(
     // evaluation, with no container restart. The handle is shared with the
     // config-apply path (see `runtime::apply_runtime_config`).
     watering_policy: Arc<ArcSwap<WateringPolicy>>,
-    scripts: CompiledScripts,
+    // The skip rules of the owner, read each tick the same way.
+    scripts: Arc<ArcSwap<CompiledScripts>>,
     source: SnapshotSource,
     controllers: ControllerRegistry,
     // Locally persisted pause + one-day override. Read each tick so a
     // native build (and the shadow build) honors operator pauses. `None`
     // only when no persistence DB is mounted.
     control_store: Option<crate::persistence::IrrigationControlStore>,
-    // Active zone list, resolved by the caller (config.zones when
-    // localsky.toml exists, empty on a fresh
-    // unconfigured install). Resolved once at spawn time; changing it
-    // requires a restart, the same contract every deploy-time input has.
+    // The active zones (config.zones when localsky.toml exists, empty on a
+    // fresh unconfigured install), read each tick. They change together with
+    // the controllers in the registry.
     // Per-zone run sizing (zone_runtime) and cycle/soak agronomy now ride
     // the hot-swapped watering_policy instead of boot-bound arguments, so
     // an applied texture/sprinkler/precip change takes effect next tick.
-    zones: Vec<crate::zones::ZoneIdent>,
+    live_zones: crate::runtime::LiveZones,
 ) {
+    // Not started again here: the watchdog restarts the process instead.
+    let beat = tasks.watch(
+        "refresher",
+        Duration::from_secs(REFRESHER_STALL_MAX_S as u64),
+    );
+    let tasks = tasks.clone();
     tokio::spawn(async move {
         // HA client only when sourcing from Home Assistant. Native builds
         // the snapshot from local stores + controllers and needs no HA.
@@ -92,6 +102,7 @@ pub fn spawn_refresher(
         };
         tracing::info!(?source, "irrigation refresher snapshot source");
 
+        let zones = live_zones.load_full();
         tracing::info!(
             zone_count = zones.len(),
             zones = ?zones.iter().map(|z| z.slug.as_str()).collect::<Vec<_>>(),
@@ -151,6 +162,7 @@ pub fn spawn_refresher(
         // balance evidence is stale.
         let balance_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         super::observers::spawn_observers(
+            &tasks,
             store.clone(),
             super::observers::ObserverDeps {
                 history_conn: history_conn.clone(),
@@ -167,6 +179,7 @@ pub fn spawn_refresher(
             // or panicked refresher (the spawned task dies, freezing this value)
             // is detectable and forces a restart instead of silently freezing all
             // live data + the today verdict.
+            beat.mark();
             REFRESHER_HEARTBEAT.store(
                 chrono::Utc::now().timestamp(),
                 std::sync::atomic::Ordering::Relaxed,
@@ -179,6 +192,9 @@ pub fn spawn_refresher(
             // so every downstream call below is unchanged.
             let watering_policy = watering_policy.load();
             let watering_policy: &WateringPolicy = &watering_policy;
+            let scripts = scripts.load();
+            let scripts: &CompiledScripts = &scripts;
+            let zones = live_zones.load_full();
             // Read the local control surface (vacation pause + one-day
             // override) once per tick. Used by the native builder and, when
             // shadowing, the shadow build too. Cheap single-row select.
@@ -232,7 +248,7 @@ pub fn spawn_refresher(
                         &zones,
                         &watering_policy.zone_runtime,
                         watering_policy,
-                        &scripts,
+                        scripts,
                         sensor_history.as_ref(),
                         forecast_obs_store.as_ref(),
                         balance_tick.as_ref(),
@@ -263,7 +279,7 @@ pub fn spawn_refresher(
                     &zones,
                     &watering_policy.zone_runtime,
                     watering_policy,
-                    &scripts,
+                    scripts,
                     sensor_history.as_ref(),
                     forecast_obs_store.as_ref(),
                     balance_tick.as_ref(),
@@ -274,8 +290,12 @@ pub fn spawn_refresher(
                 .await),
             };
             let sleep_for = match result {
+                // Other zones came into use while this one was made. It is not
+                // shown, and the next one is made at once.
+                Ok(_) if !Arc::ptr_eq(&zones, &live_zones.load_full()) => continue,
                 Ok(mut snap) => {
                     snap.keep_silence_since(&store.snapshot());
+                    snap.changes_waiting = controllers.restart_hold().by_itself();
                     // Read, prefetch, decide, store. Everything a stored
                     // snapshot triggers (push edges, ledger rows, metrics,
                     // the run-edge ingest) happens in the observers.
@@ -301,8 +321,9 @@ pub fn spawn_refresher(
                     prev.flow_connected = false;
                     prev.flow_gpm = None;
                     prev.flow = tempest_store.flow_readout(Utc::now().timestamp());
-                    prev.restart_reasons = controllers.restart_hold().reasons();
-                    prev.restart_required = !prev.restart_reasons.is_empty();
+                    let hold = controllers.restart_hold();
+                    (prev.restart_required, prev.restart_reasons) = hold.state();
+                    prev.changes_waiting = hold.by_itself();
                     store.store(prev);
                     if !degraded {
                         tracing::warn!(
@@ -345,12 +366,19 @@ pub(crate) fn refresher_stalled(heartbeat: i64, watchdog_started: i64, now: i64)
 /// so re-spawning the loop body in place is not available, and a full restart is
 /// both simpler and strictly safer (it re-runs every boot invariant, including
 /// `reconcile_stop_all`). The orchestrator, not an unsupervised task, owns recovery.
-pub fn spawn_refresher_watchdog() {
-    tokio::spawn(async move {
-        let started = Utc::now().timestamp();
+///
+/// It also looks after the valve reaper, which has nobody else to say that it
+/// stopped.
+pub fn spawn_refresher_watchdog(tasks: &Tasks, push: PushDispatcher) {
+    let started = Utc::now().timestamp();
+    let own = (tasks.clone(), push, Arc::new(AtomicBool::new(false)));
+    tasks.supervise("watchdog", STALE_AFTER, own, move |beat, own| async move {
+        let (tasks, push, told) = own;
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
             tick.tick().await;
+            beat.mark();
+            tell_of_stale_reaper(&tasks, &push, &told);
             let now = Utc::now().timestamp();
             let hb = REFRESHER_HEARTBEAT.load(std::sync::atomic::Ordering::Relaxed);
             let stale_for = if hb == 0 { now - started } else { now - hb };
@@ -365,6 +393,26 @@ pub fn spawn_refresher_watchdog() {
             }
         }
     });
+}
+
+/// Say once per episode that the reaper gives no sign of life, the way a valve
+/// that did not close is said.
+pub(crate) fn tell_of_stale_reaper(tasks: &Tasks, push: &PushDispatcher, told: &AtomicBool) {
+    let Some(silent) = tasks.stale_for(VALVE_REAPER) else {
+        told.store(false, Ordering::Relaxed);
+        return;
+    };
+    if told.load(Ordering::Relaxed) {
+        return;
+    }
+    let silent_s = silent.as_secs();
+    tracing::error!(
+        silent_s,
+        "the valve reaper has finished no pass; a valve past its deadline stays open"
+    );
+    // A full queue drops the alert, and then the owner is not told yet.
+    let accepted = push.try_emit(PushEvent::ValveCheckStopped { silent_s });
+    told.store(accepted, Ordering::Relaxed);
 }
 
 /// Exponential backoff for the HA refresher. Base 10s, doubling each
@@ -416,7 +464,7 @@ pub(crate) async fn refresh_once(
         forecast_obs,
         balance,
         control,
-        controllers.restart_hold().reasons(),
+        controllers.restart_hold().state(),
     )
     .await;
     // A configured controller that actually reports outranks the entity
@@ -480,12 +528,14 @@ pub(crate) async fn overlay_reporting_controllers(
         }
         z.running_observed_epoch = cs.observed.get(&z.slug).copied();
         z.ledger_running = cs.ledger.contains(&z.slug);
+        z.valve_unread = cs.unread(z);
         z.controller_id = cs.reporter.get(&z.slug).cloned();
         z.throughput_mm_hr = zone_runtime
             .get(crate::engine::ZoneSlug::new(&z.slug).as_str())
             .map(|rt| rt.throughput_mm_hr);
     }
     snap.silent_controllers = cs.silent;
+    snap.answering_controllers = cs.answering;
     if let Some(m) = cs.master {
         snap.master_enable = m;
     }
@@ -527,7 +577,8 @@ pub(crate) async fn build_from_map(
     // Native control surface. `Some` whenever a persistence DB is mounted,
     // on BOTH deployment paths.
     control: Option<&crate::model::IrrigationControlState>,
-    restart_reasons: Vec<String>,
+    // Whether watering is held for a restart, and all that waits for one.
+    (restart_required, restart_reasons): (bool, Vec<String>),
 ) -> (IrrigationSnapshot, crate::assembly::Finalize) {
     let now_epoch = crate::timeutil::now_local().timestamp();
     let prefetched = prefetch(watering_policy, &map, sensor_history, forecast_obs).await;
@@ -554,6 +605,7 @@ pub(crate) async fn build_from_map(
         scripts,
         balance,
         control,
+        restart_required,
         restart_reasons,
         now_epoch,
         prefetched,
@@ -647,7 +699,7 @@ pub(crate) async fn refresh_once_native(
         forecast_obs,
         balance,
         control,
-        controllers.restart_hold().reasons(),
+        controllers.restart_hold().state(),
     )
     .await;
     // Native builds have no remote dependency; the engine is always reachable.
@@ -674,12 +726,14 @@ pub(crate) async fn refresh_once_native(
         }
         z.running_observed_epoch = cs.observed.get(&z.slug).copied();
         z.ledger_running = cs.ledger.contains(&z.slug);
+        z.valve_unread = cs.unread(z);
         z.controller_id = cs.reporter.get(&z.slug).cloned();
         z.throughput_mm_hr = zone_runtime
             .get(crate::engine::ZoneSlug::new(&z.slug).as_str())
             .map(|rt| rt.throughput_mm_hr);
     }
     snap.silent_controllers = cs.silent;
+    snap.answering_controllers = cs.answering;
     // Default to enabled when no controller reports, so a missing readback
     // never silently suppresses watering (a control fail-safe, not a
     // displayed measurement). The water level is the opposite case, a
@@ -727,6 +781,8 @@ pub(crate) async fn native_controller_state(
     // its rows with the truth instead of a placeholder.
     let mut reporter: HashMap<String, String> = HashMap::new();
     let mut silent: Vec<crate::model::SilentController> = Vec::new();
+    let mut answering: Vec<String> = Vec::new();
+    let mut unread: HashMap<String, ValveUnread> = HashMap::new();
     // When each controller took the reading, for the zones it reported.
     let mut observed: HashMap<String, i64> = HashMap::new();
     // The zones LocalSky has commanded on and not yet off, from the
@@ -763,10 +819,16 @@ pub(crate) async fn native_controller_state(
             let status = c.status().await;
             // How old a reading is, is judged when it arrives, not when the
             // slowest controller has answered.
-            (id, c, status, Utc::now().timestamp())
+            let answered_at = Utc::now().timestamp();
+            let unread = match &status {
+                Ok(answer) if answer.reachable => c.unread_valves(answer).await,
+                _ => Vec::new(),
+            };
+            (id, c, status, unread, answered_at)
         })
     });
-    for (id, c, status, answered_at) in futures::future::join_all(asked).await {
+    for (id, c, status, zones, answered_at) in futures::future::join_all(asked).await {
+        unread.extend(zones);
         // The capability flags come from supports(), not status(), so a
         // controller with a meter that momentarily reports flow_gpm=None
         // (or a water level between reads) still advertises the capability.
@@ -805,6 +867,7 @@ pub(crate) async fn native_controller_state(
                     });
                     continue;
                 }
+                answering.push(id.clone());
                 if master.is_none() {
                     master = st.master_enabled;
                 }
@@ -857,6 +920,8 @@ pub(crate) async fn native_controller_state(
         ledger,
         reporter,
         silent,
+        answering,
+        unread,
     }
 }
 
@@ -884,6 +949,20 @@ pub(crate) struct NativeControllerState {
     reporter: HashMap<String, String>,
     /// The controllers that did not answer.
     silent: Vec<crate::model::SilentController>,
+    /// The ids of those that did. One that was not asked, or whose kind
+    /// cannot say, is in neither list.
+    answering: Vec<String>,
+    /// The zones whose controller answered, and does not say what their valve
+    /// does.
+    unread: HashMap<String, ValveUnread>,
+}
+
+impl NativeControllerState {
+    /// Home Assistant may know the valve where the controller does not.
+    fn unread(&self, zone: &crate::model::ZoneState) -> Option<ValveUnread> {
+        let why = self.unread.get(&zone.slug).copied();
+        why.filter(|_| !zone.running_known)
+    }
 }
 
 #[cfg(test)]
@@ -931,6 +1010,9 @@ mod controller_state_tests {
             tokio::time::sleep(self.takes).await;
             Ok(self.status.lock().unwrap().clone())
         }
+        async fn unread_valves(&self, _: &ControllerStatus) -> Vec<(String, ValveUnread)> {
+            vec![("back".into(), ValveUnread::NotReported)]
+        }
         async fn run_history(&self, _: i64) -> ControllerResult<Vec<RunRecord>> {
             Ok(Vec::new())
         }
@@ -977,6 +1059,33 @@ mod controller_state_tests {
         assert_eq!(live.reporter.get("front").map(String::as_str), Some("yard"));
     }
 
+    /// Why a valve cannot be read is known only from a controller that is there,
+    /// and does not matter where Home Assistant can read it.
+    #[tokio::test]
+    async fn a_valve_the_controller_does_not_report_is_not_waited_for() {
+        let adapter = readback("readback", 0, Utc::now().timestamp());
+        let registry = ControllerRegistry::new();
+        registry.set(vec![(adapter.clone(), true)]);
+        let mut zone = crate::model::ZoneState {
+            slug: "back".into(),
+            running_known: false,
+            ..Default::default()
+        };
+        let live = native_controller_state(&registry, None).await;
+        zone.valve_unread = live.unread(&zone);
+        assert_eq!(zone.valve_unread, Some(ValveUnread::NotReported));
+        assert!(!zone.awaits_valve());
+        zone.running_known = true;
+        assert_eq!(live.unread(&zone), None);
+
+        adapter.status.lock().unwrap().reachable = false;
+        zone.running_known = false;
+        let silent = native_controller_state(&registry, None).await;
+        zone.valve_unread = silent.unread(&zone);
+        assert_eq!(zone.valve_unread, None);
+        assert!(zone.awaits_valve(), "it may still answer");
+    }
+
     #[tokio::test]
     async fn disconnected_controller_cannot_refresh_known_valves_controls_or_flow() {
         let observed_epoch = Utc::now().timestamp();
@@ -1002,8 +1111,10 @@ mod controller_state_tests {
             "capability remains separate from presence"
         );
         assert!(live.silent.is_empty());
+        assert_eq!(live.answering, ["readback"]);
         assert_eq!(stale.silent.len(), 1);
         assert_eq!(stale.silent[0].id, "readback");
+        assert!(stale.answering.is_empty());
 
         {
             let mut recovered = adapter.status.lock().unwrap();

@@ -42,7 +42,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::auth::{middleware::client_ip, AuthRuntime, RequestIdentity, SESSION_COOKIE};
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::ports::config_store::ConfigStore;
 
 #[derive(Clone)]
@@ -194,8 +194,10 @@ async fn get_status(State(s): State<AuthApiState>, req: Request<Body>) -> Respon
 }
 
 #[derive(Deserialize)]
-struct Credentials {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct Credentials {
     username: String,
+    /// At least 8 characters for a new account.
     password: String,
 }
 
@@ -415,7 +417,9 @@ async fn get_tokens(State(s): State<AuthApiState>, req: Request<Body>) -> Respon
 }
 
 #[derive(Deserialize)]
-struct NewToken {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct NewToken {
+    /// A name to know it by.
     name: String,
 }
 

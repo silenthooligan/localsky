@@ -22,7 +22,8 @@ pub fn SettingsLlm() -> impl IntoView {
         model: model.get(),
         api_key: api_key.get(),
         timeout_s: timeout_s.get(),
-    });
+    })
+    .whole(every_field);
     let fill = move |d: LlmDraft| {
         provider.set(d.provider);
         base_url.set(d.base_url);
@@ -36,10 +37,11 @@ pub fn SettingsLlm() -> impl IntoView {
         Effect::new(move |_| {
             let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_llm().await {
-                    Ok(d) => {
-                        fill(d);
-                        form.loaded();
+                match crate::components::config_client::get_config().await {
+                    Ok(cfg) => {
+                        let d = draft_from(&cfg);
+                        fill(d.clone());
+                        form.loaded(d);
                         load_error.set(None);
                     }
                     Err(e) => load_error.set(Some(e)),
@@ -75,14 +77,14 @@ pub fn SettingsLlm() -> impl IntoView {
 
     let on_save = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
-        form.save(save_llm);
+        form.save(fill, draft_from, write_llm, |_| crate::voice::SAVED_LIVE);
     });
 
     view! {
         <SettingsPage
-            title="LLM advisor"
+            title="AI explanations"
             help="llm"
-            intro="An optional assistant that explains each watering decision in plain words, and never makes one."
+            intro="Optional: a language model on your network explains each watering decision in plain words and never makes one."
         >
             // With the saved choice unknown, a form that shows "Auto" would
             // offer to save that over it.
@@ -100,7 +102,7 @@ pub fn SettingsLlm() -> impl IntoView {
                         ("openai_compat".into(), "OpenAI-compatible".into()),
                         ("none".into(), "None".into()),
                     ]
-                    aria_label="LLM provider".to_string()
+                    aria_label="AI provider".to_string()
                 />
                 <p class="form-effect">{meaning}</p>
             </Panel>
@@ -156,6 +158,7 @@ pub fn SettingsLlm() -> impl IntoView {
 }
 
 #[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct LlmDraft {
     provider: String,
@@ -163,13 +166,6 @@ struct LlmDraft {
     model: String,
     api_key: String,
     timeout_s: u32,
-}
-
-#[cfg(feature = "hydrate")]
-async fn fetch_llm() -> Result<LlmDraft, String> {
-    use crate::components::config_client::get_config;
-    let val = get_config().await?;
-    Ok(draft_from(&val))
 }
 
 /// The form for a stored configuration. "None" is stored as no advisor at
@@ -207,10 +203,18 @@ fn draft_from(cfg: &serde_json::Value) -> LlmDraft {
     }
 }
 
-#[cfg(feature = "hydrate")]
-async fn save_llm(d: LlmDraft) -> Result<&'static str, String> {
-    use crate::components::config_client::{get_config, put_config};
-    let mut cfg = get_config().await?;
+/// Every field of the form in its place in a config document, also those the
+/// chosen provider has no use for.
+fn every_field(cfg: &mut serde_json::Value, d: &LlmDraft) {
+    cfg["llm"] = serde_json::json!({
+        "provider": d.provider,
+        "config": { "base_url": d.base_url, "model": d.model, "api_key": d.api_key },
+        "timeout_s": d.timeout_s,
+    });
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn write_llm(cfg: &mut serde_json::Value, d: LlmDraft) -> Result<(), String> {
     let config_block = match d.provider.as_str() {
         "auto" => serde_json::json!({ "probe_order": [] }),
         "ollama" => serde_json::json!({
@@ -239,12 +243,13 @@ async fn save_llm(d: LlmDraft) -> Result<&'static str, String> {
             "anomaly_ttl_s": 3600,
         });
     }
-    put_config(&cfg).await.map(|_| crate::voice::SAVED_LIVE)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::settings::page::on_top;
 
     /// "None" is stored as no advisor, and the page read that back as "Auto".
     #[test]
@@ -256,5 +261,45 @@ mod tests {
             provider(serde_json::json!({ "llm": { "provider": "auto", "config": {} } })),
             "auto"
         );
+    }
+
+    /// The provider, the address and the key are the current ones; only the
+    /// model was typed here.
+    #[test]
+    fn a_model_typed_over_another_provider_leaves_that_provider() {
+        let form = |provider: &str, base_url: &str, model: &str, api_key: &str| LlmDraft {
+            provider: provider.into(),
+            base_url: base_url.into(),
+            model: model.into(),
+            api_key: api_key.into(),
+            timeout_s: 20,
+        };
+        let shown = |now: &LlmDraft, seen: &LlmDraft, typed: &LlmDraft| {
+            let mut cfg = serde_json::json!({});
+            write_llm(&mut cfg, now.clone()).unwrap();
+            let step = (seen, typed);
+            on_top(&cfg, step, &draft_from, &write_llm, Some(every_field))
+        };
+        let seen = form("ollama", "http://a.example", "small", "");
+        let typed = form("ollama", "http://a.example", "large", "");
+        let now = form(
+            "openai_compat",
+            "https://b.example",
+            "other",
+            "***redacted***",
+        );
+        assert_eq!(
+            shown(&now, &seen, &typed),
+            form(
+                "openai_compat",
+                "https://b.example",
+                "large",
+                "***redacted***"
+            )
+        );
+        // Turned off by somebody else: it stays off, and the model is there
+        // when the provider is chosen again.
+        let off = form("none", "", "", "");
+        assert_eq!(shown(&off, &seen, &typed), form("none", "", "large", ""));
     }
 }

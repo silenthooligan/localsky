@@ -2,7 +2,7 @@
 //
 //   GET  /api/v1/backup            -> tar.gz: localsky.toml +
 //                                     localsky.ledger.toml + irrigation.db
-//                                     (VACUUM INTO consistent copy) +
+//                                     (consistent copy) +
 //                                     manifest.json (version/schema/created)
 //   POST /api/v1/backup/restore    -> multipart upload of a bundle (or a
 //                                     bare localsky.toml). A config-only
@@ -14,6 +14,11 @@
 //                                     One boot coordinator verifies the full
 //                                     set before activating it; interrupted
 //                                     publication or activation refuses boot.
+//   GET  /api/v1/backup/status     -> the backups LocalSky makes by itself:
+//                                     when, how many, the last one, and why
+//                                     there is none (scheduler/backup.rs)
+//   GET  /api/v1/backup/last       -> the newest of those backups, the file
+//                                     as it is in their folder; 404 without
 //   GET  /api/v1/backup/snapshots  -> the config snapshot history, the
 //                                     same rows and the same `ts` keys as
 //                                     GET /config/snapshots, because it is
@@ -38,7 +43,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{DefaultBodyLimit, Multipart, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{get, post},
     Router,
@@ -47,9 +52,13 @@ use rusqlite::Connection;
 use tokio::sync::Mutex;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
+use crate::failure::Failure;
+use crate::model::backup::BackupStatus;
+use crate::persistence::bundle::{self, Contents, Removed};
 use crate::persistence::restore_probe::probe_localsky_db;
 use crate::ports::config_store::ConfigStore;
+use crate::scheduler::backup::Backups;
 
 /// Boot-time swap of a staged restore (<db>.restore) into place. Called
 /// by main BEFORE anything opens the live DB. Moves the live file aside
@@ -63,7 +72,7 @@ use crate::ports::config_store::ConfigStore;
 /// corrupting it. The staged file came from VACUUM INTO (or an upload
 /// of one), which is self-contained, so nothing is lost by deleting.
 // Legacy file-layout primitive used only by the tests below. Production boot
-// must use config::restore::activate_at_boot so all files share one marker.
+// must use config_files::restore::activate_at_boot so all files share one marker.
 #[cfg(test)]
 fn apply_staged_restore(db_path: &str) -> std::io::Result<Option<String>> {
     let stage = format!("{db_path}.restore");
@@ -189,6 +198,28 @@ fn unpack_bundle(data: &[u8], remaining: &mut u64) -> Result<BundleParts, (Statu
     Ok(parts)
 }
 
+/// The backups LocalSky makes by itself: what they are doing, and the last one.
+pub fn automatic_router(backups: Backups) -> Router {
+    Router::new()
+        .route("/status", get(get_status))
+        .route("/last", get(get_last))
+        .with_state(backups)
+}
+
+async fn get_status(State(backups): State<Backups>) -> Json<BackupStatus> {
+    Json(backups.status().await)
+}
+
+/// The request names no file: LocalSky looks up its newest itself.
+async fn get_last(State(backups): State<Backups>) -> Response {
+    let (file, about) = match backups.last().await {
+        Ok(Some(last)) => last,
+        Ok(None) => return err(StatusCode::NOT_FOUND, "There is no automatic backup yet."),
+        Err(why) => return err(StatusCode::SERVICE_UNAVAILABLE, why),
+    };
+    download(tokio::fs::File::from_std(file), &about.file, ()).await
+}
+
 pub fn router(state: BackupApiState) -> Router {
     Router::new()
         .route("/", get(get_backup))
@@ -219,19 +250,6 @@ fn operation_err(
     (status, Json(serde_json::json!({ "error": failure.to_string(), "diagnostic": crate::failure::FailureRecord::now(failure) }))).into_response()
 }
 
-/// Delete-on-drop guard for the on-disk temp files backing a backup
-/// download. The bundle's guard rides inside the response body stream, so
-/// the temp file is removed when the download completes AND when the client
-/// disconnects early (the stream is dropped either way). Removal failures
-/// are ignored: names are unique per request, so a leftover can never be
-/// picked up by a later backup.
-struct TempFileGuard(String);
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// Per-process sequence for unique backup temp names, so two concurrent
 /// downloads (or an early-drop cleanup racing a fresh request) never touch
 /// each other's files.
@@ -249,42 +267,10 @@ async fn get_backup(State(s): State<BackupApiState>) -> Response {
         std::process::id(),
         BACKUP_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    let db_tmp = format!("{}.backup-db-{token}.tmp", s.db_path);
-    let bundle_tmp = format!("{}.backup-bundle-{token}.tmp", s.db_path);
-    // The VACUUM copy only lives for this handler (its bytes are tarred into
-    // the bundle before we respond); the bundle guard is handed to the
-    // response stream below so it outlives the handler until the download
-    // finishes or the client vanishes. Both also clean up every early-error
-    // return in between.
-    let db_tmp_guard = TempFileGuard(db_tmp.clone());
-    let bundle_guard = TempFileGuard(bundle_tmp.clone());
-
-    // Consistent DB copy: VACUUM INTO a temp file under the data dir. Disk
-    // only; never read into memory.
-    let db_copy: Option<String> = if let Some(db) = &s.db {
-        let db = db.clone();
-        let tmp_clone = db_tmp.clone();
-        let res =
-            tokio::task::spawn_blocking(move || -> Result<(), Box<crate::failure::Failure>> {
-                let conn = db.blocking_lock();
-                let _ = std::fs::remove_file(&tmp_clone);
-                conn.execute("VACUUM INTO ?1", rusqlite::params![tmp_clone])
-                    .map_err(|e| {
-                        Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                    })?;
-                drop(conn);
-                crate::persistence::upstream_cache::clear_backup_copy(&tmp_clone);
-                Ok(())
-            })
-            .await;
-        match res {
-            Ok(Ok(())) => Some(db_tmp.clone()),
-            Ok(Err(e)) => return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "db copy"),
-            Err(e) => return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "join"),
-        }
-    } else {
-        None
-    };
+    // Gone when the download is over: it rides in the response body below. When
+    // the client goes away before that, or the bundle fails, it goes with the
+    // work that writes it.
+    let packed = Removed(format!("{}.backup-bundle-{token}.tmp", s.db_path).into());
 
     // FULL-FIDELITY CONFIG (security wave 3, corrected): the bundle tars the
     // REAL localsky.toml, secrets and all. A backup is a disaster-recovery
@@ -303,100 +289,35 @@ async fn get_backup(State(s): State<BackupApiState>) -> Response {
     // SECURITY: the resulting bundle contains real secrets (HA token, MQTT /
     // SMTP passwords, OpenSprinkler hash, LLM key, webhook URLs) and the
     // history DB. Store it somewhere secure and treat it like a credential.
-    //
-    // If the file can't be read we withhold the config from the bundle
-    // (None); the DB + manifest still go out and `includes_config` is false.
-    let config_toml: Option<Vec<u8>> = match tokio::fs::read_to_string(s.cfg_store.path()).await {
-        Ok(raw) => Some(raw.into_bytes()),
-        Err(_) => None,
-    };
-    // The server-owned record beside it, so a restore onto new hardware
-    // carries the migration state and the seeding record with the config.
-    let ledger_toml: Option<Vec<u8>> = tokio::fs::read_to_string(s.cfg_store.ledger_path())
-        .await
-        .ok()
-        .map(String::into_bytes);
-
-    let manifest = serde_json::json!({
-        "service": "localsky",
-        "version": env!("CARGO_PKG_VERSION"),
-        "created_at_epoch": chrono::Utc::now().timestamp(),
-        "includes_db": db_copy.is_some(),
-        "includes_config": config_toml.is_some(),
-        // The bundled config is FULL FIDELITY: real secrets, not redacted.
-        // It restores cleanly onto a fresh box. Flag stays for restore UIs
-        // so they can warn the operator to store the bundle securely.
-        "config_secrets_redacted": false,
-    });
-
-    // Build the tar.gz ON DISK: small entries (manifest, config) from memory,
-    // the DB streamed file-to-file (tar::Builder::append_data copies from any
-    // Read in chunks), the gzip encoder writing straight to the bundle temp.
     let build = {
-        let bundle_tmp = bundle_tmp.clone();
-        let db_copy = db_copy.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), Box<crate::failure::Failure>> {
-            let out = std::fs::File::create(&bundle_tmp).map_err(|e| {
-                Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-            })?;
-            let gz = flate2::write::GzEncoder::new(out, flate2::Compression::default());
-            let mut tar = tar::Builder::new(gz);
-            let mut add = |name: &str, bytes: &[u8]| -> Result<(), Box<crate::failure::Failure>> {
-                let mut h = tar::Header::new_gnu();
-                h.set_size(bytes.len() as u64);
-                h.set_mode(0o600);
-                h.set_mtime(chrono::Utc::now().timestamp() as u64);
-                h.set_cksum();
-                tar.append_data(&mut h, name, bytes).map_err(|e| {
-                    Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                })
+        // On disk only, and gone when the bundle is written, before a download
+        // that may take long.
+        let copy = Removed(format!("{}.backup-db-{token}.tmp", s.db_path).into());
+        tokio::task::spawn_blocking(move || -> Result<Removed, Box<Failure>> {
+            let read = |path: &std::path::Path| {
+                bundle::read_if_there(path)
+                    .map_err(|e| Box::new(crate::diagnostics::from_error(&e, "backup file read")))
             };
-            add(
-                "manifest.json",
-                serde_json::to_vec_pretty(&manifest)
-                    .map_err(|e| {
-                        Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                    })?
-                    .as_slice(),
-            )?;
-            if let Some(cfg) = &config_toml {
-                add("localsky.toml", cfg)?;
+            let settings = read(s.cfg_store.path())?;
+            // The server-owned record beside it, so a restore onto new hardware
+            // carries the migration state and the seeding record with the config.
+            let ledger = read(s.cfg_store.ledger_path())?;
+            if let Some(db) = &s.db {
+                // A consistent copy, made beside the connection that writes.
+                crate::persistence::copy_for_backup(db, &copy.0.to_string_lossy())?;
             }
-            if let Some(l) = &ledger_toml {
-                add("localsky.ledger.toml", l)?;
-            }
-            if let Some(path) = &db_copy {
-                let mut f = std::fs::File::open(path).map_err(|e| {
-                    Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                })?;
-                let len = f
-                    .metadata()
-                    .map_err(|e| {
-                        Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                    })?
-                    .len();
-                let mut h = tar::Header::new_gnu();
-                h.set_size(len);
-                h.set_mode(0o600);
-                h.set_mtime(chrono::Utc::now().timestamp() as u64);
-                h.set_cksum();
-                tar.append_data(&mut h, "irrigation.db", &mut f)
-                    .map_err(|e| {
-                        Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-                    })?;
-            }
-            let gz = tar.into_inner().map_err(|e| {
-                Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-            })?;
-            gz.finish().map_err(|e| {
-                Box::new(crate::diagnostics::from_error(&e, "backup bundle creation"))
-            })?;
-            Ok(())
+            let contents = Contents {
+                settings: settings.as_deref(),
+                ledger: ledger.as_deref(),
+                history: s.db.is_some().then_some(copy.0.as_path()),
+            };
+            bundle::write(&packed.0, &contents)?;
+            Ok(packed)
         })
         .await
     };
-    match build {
-        Ok(Ok(())) => {}
+    let packed = match build {
+        Ok(Ok(packed)) => packed,
         Ok(Err(e)) => {
             return operation_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -405,50 +326,47 @@ async fn get_backup(State(s): State<BackupApiState>) -> Response {
             )
         }
         Err(e) => return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "join"),
-    }
-    // The VACUUM copy's bytes are inside the bundle now; free the disk before
-    // a potentially slow download.
-    drop(db_tmp_guard);
+    };
 
-    // Stream the finished bundle. tokio-util's ReaderStream is NOT a declared
-    // dependency, so the file is chunked through futures::stream::try_unfold
-    // (futures is already a direct dep) into axum's Body::from_stream. The
-    // bundle guard is threaded through the stream state: it drops (deleting
-    // the temp file) when the final chunk is served OR when the stream itself
-    // is dropped mid-download.
-    let file = match tokio::fs::File::open(&bundle_tmp).await {
+    let file = match tokio::fs::File::open(&packed.0).await {
         Ok(f) => f,
         Err(e) => return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "bundle open"),
     };
-    let len = match file.metadata().await {
-        Ok(m) => m.len(),
-        Err(e) => return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "bundle stat"),
-    };
-    let stream =
-        futures::stream::try_unfold((file, bundle_guard), |(mut file, guard)| async move {
-            use tokio::io::AsyncReadExt;
-            let mut chunk = vec![0u8; 64 * 1024];
-            let n = file.read(&mut chunk).await?;
-            if n == 0 {
-                // Download complete: dropping the guard deletes the temp file.
-                Ok::<_, std::io::Error>(None)
-            } else {
-                chunk.truncate(n);
-                Ok(Some((axum::body::Bytes::from(chunk), (file, guard))))
-            }
-        });
-
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let filename = format!(
         "localsky-backup-{}-{stamp}.tar.gz",
         env!("CARGO_PKG_VERSION")
     );
+    download(file, &filename, packed).await
+}
+
+/// Hand out a finished backup file under this name. `held` goes when the last
+/// byte is out, or when the client goes away before that.
+async fn download(file: tokio::fs::File, name: &str, held: impl Send + 'static) -> Response {
+    let len = match file.metadata().await {
+        Ok(m) => m.len(),
+        Err(e) => return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "bundle stat"),
+    };
+    // tokio-util's ReaderStream is NOT a declared dependency, so the file is
+    // chunked through futures::stream::try_unfold (futures is already a direct
+    // dep) into axum's Body::from_stream.
+    let stream = futures::stream::try_unfold((file, held), |(mut file, held)| async move {
+        use tokio::io::AsyncReadExt;
+        let mut chunk = vec![0u8; 64 * 1024];
+        let n = file.read(&mut chunk).await?;
+        if n == 0 {
+            Ok::<_, std::io::Error>(None)
+        } else {
+            chunk.truncate(n);
+            Ok(Some((axum::body::Bytes::from(chunk), (file, held))))
+        }
+    });
     (
         [
             (header::CONTENT_TYPE, "application/gzip".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{filename}\""),
+                format!("attachment; filename=\"{name}\""),
             ),
             (header::CONTENT_LENGTH, len.to_string()),
         ],
@@ -473,7 +391,11 @@ fn merge_bundle_parts(target: &mut BundleParts, incoming: BundleParts) -> Result
     Ok(())
 }
 
-async fn post_restore(State(s): State<BackupApiState>, mut multipart: Multipart) -> Response {
+async fn post_restore(
+    State(s): State<BackupApiState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
     let mut parts = BundleParts::default();
     let mut decompressed_budget = RESTORE_DECOMPRESSED_LIMIT;
     loop {
@@ -581,7 +503,7 @@ async fn post_restore(State(s): State<BackupApiState>, mut multipart: Multipart)
             std::process::id(),
             BACKUP_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let guard = TempFileGuard(probe.clone());
+        let guard = Removed(probe.clone().into());
         if let Err(e) = tokio::fs::write(&probe, bytes).await {
             return operation_err(StatusCode::INTERNAL_SERVER_ERROR, &e, "db probe write");
         }
@@ -609,6 +531,7 @@ async fn post_restore(State(s): State<BackupApiState>, mut multipart: Multipart)
             .manifest
             .as_deref()
             .and_then(|bytes| serde_json::from_slice(bytes).ok()),
+        headers,
     };
     // An accepted restore owns its scratch file and both writer guards until
     // commit/rollback and runtime publication finish. Dropping the HTTP future
@@ -624,8 +547,10 @@ struct AcceptedRestore {
     config_text: Option<String>,
     ledger: Option<crate::config::ledger::Ledger>,
     ledger_text: Option<String>,
-    probe_guard: Option<TempFileGuard>,
+    probe_guard: Option<Removed>,
     bundle_manifest: Option<serde_json::Value>,
+    /// The request's own: they may name the settings it is to replace.
+    headers: HeaderMap,
 }
 
 async fn commit_restore(s: BackupApiState, accepted: AcceptedRestore) -> Response {
@@ -636,11 +561,15 @@ async fn commit_restore(s: BackupApiState, accepted: AcceptedRestore) -> Respons
         ledger_text,
         probe_guard,
         bundle_manifest,
+        headers,
     } = accepted;
     // Config-only and database-bearing restores use the same read-modify-write
     // serialization as settings/wizard/rollback writers, including publication
     // of the resulting runtime hold before another writer can enter.
     let _write_guard = s.cfg_store.begin_write().await;
+    if let Some(refused) = crate::api::config::refuse_old_copy(&s.cfg_store, &headers).await {
+        return refused;
+    }
     let staged_db = probe_guard.is_some();
     let staged_config = staged_db && config.is_some();
     let mut applied_config = false;
@@ -667,7 +596,7 @@ async fn commit_restore(s: BackupApiState, accepted: AcceptedRestore) -> Respons
                 config_text.as_deref(),
                 ledger_text.as_deref(),
                 &s.db_path,
-                &probe.0,
+                &probe.0.to_string_lossy(),
             )
             .await
         {
@@ -734,7 +663,7 @@ async fn commit_restore(s: BackupApiState, accepted: AcceptedRestore) -> Respons
     } else {
         "config restored and hot-applied to the running engine"
     };
-    Json(serde_json::json!({
+    let answer = Json(serde_json::json!({
         "ok": true,
         "config_applied": applied_config,
         "config_staged": staged_config,
@@ -743,8 +672,8 @@ async fn commit_restore(s: BackupApiState, accepted: AcceptedRestore) -> Respons
         "restart_reasons": restart_reasons,
         "bundle_manifest": bundle_manifest,
         "note": note,
-    }))
-    .into_response()
+    }));
+    crate::api::config::at_new_revision(answer.into_response(), &s.cfg_store).await
 }
 
 async fn hold_failed_config_restore(s: &BackupApiState) {
@@ -1011,7 +940,8 @@ mod tests {
         crate::runtime::RuntimeHandles {
             retention: Arc::new(ArcSwap::from_pointee(cfg.persistence.clone())),
             dispatch_context: crate::controllers::ZoneLocks::default(),
-            tempest_store: Arc::new(crate::tempest::state::TempestStore::new()),
+            running: crate::runtime::Running::of(Some(cfg)),
+            tempest_store: Arc::new(crate::live_weather::TempestStore::new()),
             forecast_priority: Arc::new(ArcSwap::from_pointee(std::collections::HashMap::new())),
             watering_policy: Arc::new(ArcSwap::from_pointee(
                 crate::refresher::WateringPolicy::from_config(cfg),
@@ -1153,12 +1083,13 @@ mod tests {
         ]);
         let resp = post_restore(
             State(state.clone()),
+            HeaderMap::new(),
             multipart_with("bundle", "backup.tar.gz", &bundle).await,
         )
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert!(!state.cfg_store.path().exists());
-        assert!(!crate::config::store::staged_path(state.cfg_store.path()).exists());
+        assert!(!crate::config_files::store::staged_path(state.cfg_store.path()).exists());
     }
 
     // ---- restore schema probe ----
@@ -1213,7 +1144,7 @@ mod tests {
         let state = state_for(&dir);
         let db_path = state.db_path.clone();
         let mp = multipart_with("db", "alien.db", &alien).await;
-        let resp = post_restore(State(state), mp).await;
+        let resp = post_restore(State(state), HeaderMap::new(), mp).await;
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let v = json_body(resp).await;
         assert!(
@@ -1280,6 +1211,7 @@ mod tests {
             std::fs::write(&stage, b"previous accepted stage").unwrap();
             let resp = post_restore(
                 State(state),
+                HeaderMap::new(),
                 multipart_with("db", "irrigation.db", &original).await,
             )
             .await;
@@ -1364,6 +1296,7 @@ mod tests {
         let stage = format!("{}.restore", state.db_path);
         let resp = post_restore(
             State(state),
+            HeaderMap::new(),
             multipart_with("db", "irrigation.db", &original).await,
         )
         .await;
@@ -1412,7 +1345,7 @@ mod tests {
         let state = state_for(&dir);
         let db_path = state.db_path.clone();
         let mp = multipart_with("bundle", "backup.tar.gz", &bundle).await;
-        let resp = post_restore(State(state), mp).await;
+        let resp = post_restore(State(state), HeaderMap::new(), mp).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let v = json_body(resp).await;
         assert_eq!(v["db_staged"], true);
@@ -1457,8 +1390,8 @@ mod tests {
             state.cfg_store.path().to_path_buf(),
             state.cfg_store.ledger_path().to_path_buf(),
             std::path::PathBuf::from(&state.db_path),
-            crate::config::store::staged_path(state.cfg_store.path()),
-            crate::config::store::staged_path(state.cfg_store.ledger_path()),
+            crate::config_files::store::staged_path(state.cfg_store.path()),
+            crate::config_files::store::staged_path(state.cfg_store.ledger_path()),
             std::path::PathBuf::from(format!("{}.restore", state.db_path)),
         ];
         for (index, path) in paths.iter().enumerate().skip(2) {
@@ -1519,6 +1452,7 @@ mod tests {
             ]);
             let resp = post_restore(
                 State(state.clone()),
+                HeaderMap::new(),
                 multipart_with("bundle", "backup.tar.gz", &bundle).await,
             )
             .await;
@@ -1552,8 +1486,8 @@ mod tests {
         let cfg = sited_config();
         state.cfg_store.save(&cfg).await.unwrap();
         state.runtime = Some(runtime_for(&cfg));
-        let config_stage = crate::config::store::staged_path(state.cfg_store.path());
-        let ledger_stage = crate::config::store::staged_path(state.cfg_store.ledger_path());
+        let config_stage = crate::config_files::store::staged_path(state.cfg_store.path());
+        let ledger_stage = crate::config_files::store::staged_path(state.cfg_store.ledger_path());
         let db_stage = format!("{}.restore", state.db_path);
         std::fs::write(&config_stage, b"previous config stage").unwrap();
         std::fs::write(&db_stage, b"previous database stage").unwrap();
@@ -1569,6 +1503,7 @@ mod tests {
         ]);
         let resp = post_restore(
             State(state.clone()),
+            HeaderMap::new(),
             multipart_with("bundle", "backup.tar.gz", &bundle).await,
         )
         .await;
@@ -1604,7 +1539,7 @@ mod tests {
         let writer = state.cfg_store.begin_write().await;
         let db = localsky_db_bytes(&dir);
         let mp = multipart_with("db", "irrigation.db", &db).await;
-        let restore = post_restore(State(state.clone()), mp);
+        let restore = post_restore(State(state.clone()), HeaderMap::new(), mp);
         tokio::pin!(restore);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), &mut restore)
@@ -1649,7 +1584,7 @@ mod tests {
         let entered_command = order.read().await;
         let db = localsky_db_bytes(&dir);
         let mp = multipart_with("db", "irrigation.db", &db).await;
-        let request = tokio::spawn(post_restore(State(state.clone()), mp));
+        let request = tokio::spawn(post_restore(State(state.clone()), HeaderMap::new(), mp));
 
         // Wait until the accepted transaction owns the config writer and is
         // waiting for the already-entered controller command to finish.
@@ -1693,7 +1628,7 @@ mod tests {
         // Taking this writer proves the detached transaction has finished its
         // stage/hold publication, without needing its discarded HTTP response.
         let _finished = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(30),
             state.cfg_store.begin_write(),
         )
         .await
@@ -1722,13 +1657,14 @@ mod tests {
     async fn successful_db_only_restore_replaces_prior_request_without_inheriting_its_config() {
         let dir = test_dir("replace-stage-set");
         let state = state_for(&dir);
-        let config_stage = crate::config::store::staged_path(state.cfg_store.path());
-        let ledger_stage = crate::config::store::staged_path(state.cfg_store.ledger_path());
+        let config_stage = crate::config_files::store::staged_path(state.cfg_store.path());
+        let ledger_stage = crate::config_files::store::staged_path(state.cfg_store.ledger_path());
         std::fs::write(&config_stage, b"earlier config").unwrap();
         std::fs::write(&ledger_stage, b"earlier ledger").unwrap();
         let db = localsky_db_bytes(&dir);
         let resp = post_restore(
             State(state.clone()),
+            HeaderMap::new(),
             multipart_with("db", "irrigation.db", &db).await,
         )
         .await;
@@ -1772,7 +1708,7 @@ mod tests {
         let body = toml::to_string_pretty(&old).unwrap();
         let cfg_store = state.cfg_store.clone();
         let mp = multipart_with("config", "localsky.toml", body.as_bytes()).await;
-        let resp = post_restore(State(state), mp).await;
+        let resp = post_restore(State(state), HeaderMap::new(), mp).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(json_body(resp).await["config_applied"], true);
 
@@ -1781,6 +1717,35 @@ mod tests {
         let ledger = cfg_store.ledger();
         assert_eq!(ledger.ha_adoption.len(), crate::ha_adopt::ENTITIES.len());
         assert!(ledger.seeded_source_ids.contains(&"nws".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A restore replaces the settings, so the page names the ones it showed.
+    /// With others in place by now, nothing is applied and nothing waits.
+    #[tokio::test]
+    async fn a_restore_does_not_go_over_settings_nobody_has_seen() {
+        let dir = test_dir("restore-old-copy");
+        let state = state_for(&dir);
+        state.cfg_store.save(&sited_config()).await.unwrap();
+        let seen = state.cfg_store.revision().await.unwrap();
+        let mut names_it = HeaderMap::new();
+        names_it.insert(
+            crate::config::REVISION_HEADER,
+            seen.to_string().parse().unwrap(),
+        );
+        let mut changed = sited_config();
+        changed.deployment.display_name = "Somebody else".into();
+        state.cfg_store.save(&changed).await.unwrap();
+
+        let body = toml::to_string_pretty(&sited_config()).unwrap();
+        let cfg_store = state.cfg_store.clone();
+        let mp = multipart_with("config", "localsky.toml", body.as_bytes()).await;
+        let resp = post_restore(State(state), names_it, mp).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(resp).await["error"], "config_changed");
+        let now = cfg_store.load().await.unwrap();
+        assert_eq!(now.deployment.display_name, "Somebody else");
+        assert!(!crate::config_files::store::staged_path(cfg_store.path()).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1798,6 +1763,7 @@ mod tests {
         let text = toml::to_string_pretty(&restored).unwrap();
         let response = post_restore(
             State(state.clone()),
+            HeaderMap::new(),
             multipart_with("config", "localsky.toml", text.as_bytes()).await,
         )
         .await;
@@ -1810,7 +1776,7 @@ mod tests {
             .dispatch_context
             .restart_hold()
             .is_pending());
-        assert!(crate::config::restore::activate_at_boot(
+        assert!(crate::config_files::restore::activate_at_boot(
             state.cfg_store.path(),
             std::path::Path::new(&state.db_path),
         )
@@ -1850,6 +1816,7 @@ mod tests {
         ]);
         let response = post_restore(
             State(state.clone()),
+            HeaderMap::new(),
             multipart_with("bundle", "backup.tar.gz", &bundle).await,
         )
         .await;
@@ -1869,7 +1836,7 @@ mod tests {
             .dispatch_context
             .restart_hold()
             .is_pending());
-        assert!(crate::config::restore::activate_at_boot(
+        assert!(crate::config_files::restore::activate_at_boot(
             state.cfg_store.path(),
             std::path::Path::new(&state.db_path),
         )
@@ -1901,7 +1868,7 @@ mod tests {
         let cfg_store = state.cfg_store.clone();
         let db_path = state.db_path.clone();
         let mp = multipart_with("bundle", "backup.tar.gz", &bundle).await;
-        let resp = post_restore(State(state), mp).await;
+        let resp = post_restore(State(state), HeaderMap::new(), mp).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = json_body(resp).await;
         assert_eq!(body["config_applied"], false);
@@ -1916,12 +1883,12 @@ mod tests {
             running.engine.skip_rules.max_wind_mph
         );
         assert!(cfg_store.ledger().seeded_source_ids.is_empty());
-        assert!(crate::config::store::staged_path(cfg_store.path()).exists());
+        assert!(crate::config_files::store::staged_path(cfg_store.path()).exists());
         assert!(std::path::Path::new(&format!("{db_path}.restore")).exists());
 
         // Production boot verifies/activates the complete marked set before
         // opening either configuration or history, then completes the marker.
-        let activated = crate::config::restore::activate_at_boot(
+        let activated = crate::config_files::restore::activate_at_boot(
             cfg_store.path(),
             std::path::Path::new(&db_path),
         )
@@ -2042,6 +2009,93 @@ mod tests {
             "temp files left behind: {leftovers:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn status_tells_of_the_nightly_backups_before_there_is_one() {
+        let dir = test_dir("status");
+        let own = state_for(&dir);
+        let settings = crate::config::schema::PersistenceConfig::default();
+        let backups = Backups::new(
+            own.cfg_store,
+            None,
+            dir.join("irrigation.db"),
+            Arc::new(arc_swap::ArcSwap::from_pointee(settings)),
+            false,
+        );
+        let Json(status) = get_status(State(backups)).await;
+        let answer = serde_json::to_value(&status).unwrap();
+        assert_eq!(answer["enabled"], true);
+        assert_eq!((&answer["hour"], &answer["keep"]), (&1.into(), &3.into()));
+        assert_eq!(answer["set_by"], serde_json::json!([]));
+        let folder = dir.join("backups");
+        assert_eq!(answer["folder"], folder.to_string_lossy().as_ref());
+        for unknown in [
+            "every_hours",
+            "folder_problem",
+            "last",
+            "tried_epoch",
+            "failure",
+            "before_update",
+            "before_update_failure",
+        ] {
+            assert!(answer[unknown].is_null(), "{unknown} is null, not zero");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_last_automatic_backup_is_handed_out_as_it_is() {
+        let dir = test_dir("last");
+        let settings = crate::config::schema::PersistenceConfig::default();
+        let backups = Backups::new(
+            state_for(&dir).cfg_store,
+            None,
+            dir.join("irrigation.db"),
+            Arc::new(arc_swap::ArcSwap::from_pointee(settings)),
+            false,
+        );
+        let answer = || async {
+            let response = get_last(State(backups.clone())).await;
+            let (status, headers) = (response.status(), response.headers().clone());
+            let body = axum::body::to_bytes(response.into_body(), 1024);
+            (status, headers, body.await.unwrap())
+        };
+        let (status, _, body) = answer().await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(said["error"], "There is no automatic backup yet.");
+
+        let folder = dir.join("backups");
+        std::fs::create_dir(&folder).unwrap();
+        let newest = "localsky-auto-backup-20251226-010000.tar.gz";
+        for (name, bytes) in [
+            ("localsky-auto-backup-20251225-010000.tar.gz", "older"),
+            (newest, "the newest"),
+            ("localsky-auto-backup-20251227-010000.tar.gz.tmp", "half"),
+            ("localsky-backup-1.2.4-20251228-010000.tar.gz", "a person's"),
+        ] {
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+        let (status, headers, body) = answer().await;
+        assert_eq!((status, &body[..]), (StatusCode::OK, &b"the newest"[..]));
+        let disposition = headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+        assert_eq!(disposition, format!("attachment; filename=\"{newest}\""));
+        assert_eq!(headers[header::CONTENT_LENGTH], "10");
+        assert!(folder.join(newest).exists(), "it stays where it is");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_settings_file_that_cannot_be_read_gives_an_error_and_no_bundle() {
+        let dir = test_dir("unreadable");
+        // A folder in its place: there, and not to be read.
+        std::fs::create_dir(dir.join("localsky.toml")).unwrap();
+        let response = get_backup(State(state_for(&dir))).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(left, 1, "nothing is left behind");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -31,25 +31,6 @@
   display: grid; grid-template-columns: auto auto minmax(0, max-content) auto;
   justify-content: start; align-items: center; gap: var(--space-3);
 }
-.history-views {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-.history-views button {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3);
-  padding: var(--space-4); text-align: left; font: inherit; cursor: pointer;
-  border: 1px solid var(--elev-border); border-radius: var(--radius-md);
-  background: var(--elev-1); color: var(--text);
-  svg { grid-row: 1 / span 3; color: var(--view-accent); }
-  strong { font-size: var(--text-body); }
-  small { grid-column: 2; color: var(--text); font-weight: 400; line-height: 1.5; }
-  &:hover { border-color: var(--elev-border-strong); background: var(--elev-2); }
-  &[aria-pressed="true"] { @include selected; border-color: transparent; }
-  &:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-}
-.history-view--daily { --view-accent: var(--chart-rain); }
-.history-view--runs { --view-accent: var(--chart-water); }
-.history-view__action { grid-column: 2; font-size: var(--text-caption); color: var(--text-bright); font-weight: 700; margin-top: var(--space-2); }
 .daily-log__zone {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-4);
   padding: var(--space-3); border: 1px solid var(--elev-border); border-radius: var(--radius-sm);
@@ -58,18 +39,13 @@
   p { grid-column: 1 / -1; }
 }
 .daily-log__runs-link { justify-self: start; padding: var(--space-2) 0; color: var(--accent-text); font-weight: 700; }
-.wind-update-note { margin: 0; color: var(--text-dim); font-size: var(--text-caption); line-height: 1.6; }
+.wind-update-note { margin: 0; color: var(--text-dim); font-size: var(--text-meta); line-height: 1.6; }
 @media (max-width: 760px) {
   .home-watering-verdict {
     grid-template-columns: auto minmax(0, 1fr) auto; row-gap: var(--space-2);
     > span:nth-child(3) { grid-column: 2 / -1; grid-row: 2; }
     > span:last-child { grid-column: 3; grid-row: 1; }
   }
-  .history-views { gap: var(--space-2); }
-  .history-views button { padding: var(--space-3); grid-template-columns: minmax(0, 1fr); }
-  .history-views button svg { grid-row: auto; }
-  .history-views button small { grid-column: 1; }
-  .history-view__action { grid-column: 1; }
   .daily-log__zone { grid-template-columns: minmax(0, 1fr); }
 }
 // Selection adds a colored surface; its secondary text needs a stronger tone.

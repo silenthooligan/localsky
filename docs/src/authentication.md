@@ -1,13 +1,24 @@
-# Accounts and API tokens
+# Accounts and sign-in
 
-Create an owner account during setup or in **Settings > Account**. LocalSky stores the account, sessions, and API-token hashes in its database. The configuration file controls access policy.
+Without an owner account, anyone on your network can open LocalSky and use it. With one, LocalSky asks for a login.
+
+## Protect LocalSky with a login
+
+1. Open <kbd>Settings</kbd>, **Account**.
+2. Under **Protect this LocalSky**, enter a **Username** and a **Password** of at least 8 characters.
+3. Press <kbd>Create owner account</kbd>.
+
+From now on every device must sign in once. You can also do this in the setup wizard. Skip it if a proxy in front of LocalSky already asks for a login.
+
+> [!WARNING]
+> Home Assistant and other programs need an API token once there is an owner account. Create one as described below.
 
 ## Choose an access policy
 
 | Mode | Behavior |
 |---|---|
 | `required` | App access requires a session, an API token, or a configured trusted-network exception. Creating an owner in the setup wizard enables this mode. |
-| `disabled` | Ordinary app access is open. Sensitive configuration, backup, and restart routes still apply a credential or network trust check, and so do the [radar pictures kept on the server](radar.md#radar-pictures-kept-on-your-server). |
+| `disabled` | Ordinary app access is open. Sensitive configuration, backup, and restart routes still apply a credential or network trust check, and so do the [radar pictures kept on the server](radar.md#pictures-kept-on-your-server). |
 
 Use required authentication when other people can reach the instance. An API token is an operator credential; LocalSky does not currently provide a read-only token scope.
 
@@ -22,9 +33,9 @@ trusted_proxies = []
 ## Create a token for an integration
 
 1. Sign in as the owner at **/login**.
-2. Open **Settings > Account** and create a named token.
-3. Copy the token into the integration's secret storage. The plaintext is shown once.
-4. Revoke it from the same page when the integration no longer needs access.
+2. Open <kbd>Settings</kbd>, **Account**. Under **API tokens**, enter a name and press <kbd>Create token</kbd>.
+3. Copy the token into the program. It is shown once.
+4. Press <kbd>Revoke</kbd> when the program no longer needs it.
 
 Creating and revoking tokens requires a real authenticated owner identity, even with authentication disabled. Access from a trusted LAN alone is insufficient.
 

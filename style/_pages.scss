@@ -9,7 +9,6 @@
 // Sensors page
 // ═══════════════════════════════════════════════════════════════════════
 .sensors-page { display: flex; flex-direction: column; gap: var(--space-7); max-width: 1000px; }
-.sensors-page__sub { margin: 0; color: var(--text-dim); max-width: 70ch; }
 .sensors-howto, .sensors-discovered { max-width: 80ch; }
 section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display: flex; flex-direction: column; gap: var(--space-3); }
 .sensors-discovered__title { margin: 0; color: var(--text-bright); font-size: var(--text-h3); }
@@ -18,13 +17,8 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .sensors-discovered__row { display: flex; justify-content: space-between; gap: var(--space-3); padding: 2px 0; font-size: var(--text-meta); }
 .sensors-discovered__name { color: var(--text-bright); }
 .sensors-discovered__val { color: var(--text-dim); font-family: var(--font-mono); }
-.sensors-page__heading { display: flex; flex-direction: column; gap: 2px; }
 
 .sensors-section__hint { margin: 0; font-size: var(--text-meta); color: var(--text-faint); a { color: var(--accent); text-decoration: underline; } }
-.sensors-empty {
-  color: var(--text-faint); padding: var(--space-5); line-height: var(--leading-normal);
-  background: var(--elev-1); border: 1px dashed var(--elev-border); border-radius: var(--radius);
-}
 
 // Soil moisture cards.
 .soil-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: var(--space-4); }
@@ -45,25 +39,6 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   background: color-mix(in oklab, var(--sc) 16%, transparent); white-space: nowrap;
 }
 .soil-card__value { font-family: var(--font-mono); font-size: var(--text-stat); font-weight: 700; color: var(--text-bright); }
-// Retire-probe action: quiet by default (destructive), warns on hover.
-.soil-card__remove {
-  margin-top: 0.45rem;
-  align-self: flex-start;
-  font-size: var(--text-micro);
-  font-weight: 700;
-  color: var(--text-dim);
-  @include surface($background: (transparent), $radius: (var(--radius-sm)), $shadow: null);
-
-  padding: 3px 9px;
-  min-height: 32px;
-  cursor: pointer;
-  transition: color var(--motion-base) var(--ease-out), border-color var(--motion-base) var(--ease-out);
-}
-.soil-card__remove:hover {
-  color: var(--accent-warn, #e5c07b);
-  border-color: color-mix(in oklab, var(--accent-warn, #e5c07b) 50%, transparent);
-}
-.soil-card__remove:focus-visible { @include focus-ring(2px); }
 
 // Things put away (removed probes, earlier versions): one quiet row each, the
 // name wrapping at path levels and the way back held at the row's end.
@@ -123,7 +98,7 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   padding: var(--space-2) var(--space-3); cursor: pointer; color: var(--text);
   transition: background var(--motion-fast) var(--ease-out);
   &:hover { background: var(--surface-soft); }
-  &.is-active { background: color-mix(in oklab, var(--accent) 14%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+  &.is-active { background: color-mix(in oklab, var(--accent) 14%, transparent); box-shadow: var(--chosen-edge); }
 }
 .sensor-row__dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
 .sensor-row__text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -197,10 +172,13 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .sensor-field dt { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text-dim); }
 .sensor-field dd { margin: 0; flex: none; font-family: var(--font-mono); color: var(--text-bright); text-align: right; }
 
+// What stands under the list waits for its rows, and would jump.
+.sensors-list:has(> .ui-skel-rows) > .sensors-page__actions { visibility: hidden; }
 @media (max-width: 860px) {
   .sensors-shell { grid-template-columns: 1fr; }
   .sensors-detail { border-left: 0; padding-left: 0; }
   .sensors-list { position: static; }
+  .sensors-list:has(> .ui-skel-rows) + .sensors-detail { visibility: hidden; }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -225,25 +203,30 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
 .zone-detail__empty { color: var(--text-faint); padding: var(--space-7); text-align: center; }
 .zone-detail__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .zone-detail__name { font-family: var(--font-editorial); font-weight: 400; margin: 0; font-size: var(--text-h1); letter-spacing: var(--tracking-display); color: var(--text-bright); }
+// Both labels lie on the page, so they have the tint and the lifted ink of the
+// pill on a zone's card: a paler one vanishes on a light page.
+.zone-detail__verdict, .zone-detail__status {
+  color: color-mix(in oklab, var(--vc) 70%, var(--text-bright));
+  background: color-mix(in oklab, var(--vc) 16%, transparent); white-space: nowrap;
+}
 .zone-detail__verdict {
  font-size: var(--text-micro); font-weight: 800; letter-spacing: 0.06em;
-  color: var(--vc); padding: 3px 8px; border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--vc) 8%, var(--elev-1)); white-space: nowrap;
+  padding: 3px 8px; border-radius: var(--radius-sm);
 }
 .zone-detail__verdict-reason { margin: calc(-1 * var(--space-2)) 0 0; color: var(--text-soft); font-size: var(--text-meta); }
 .zone-detail__status {
  font-size: var(--text-micro); font-weight: 700;
-  letter-spacing: 0.08em; padding: 4px 9px; border-radius: var(--radius-sm); white-space: nowrap;
+  letter-spacing: 0.08em; padding: 4px 9px; border-radius: 999px;
 }
-.zone-detail__status--running { color: var(--verdict-run); background: color-mix(in oklab, var(--verdict-run) 8%, var(--elev-1)); }
-.zone-detail__status--pending { color: var(--verdict-wind); background: color-mix(in oklab, var(--verdict-wind) 8%, var(--elev-1)); animation: pulse-fade 1.2s ease-in-out infinite; }
+.zone-detail__status--running { --vc: var(--verdict-run); }
+.zone-detail__status--pending { --vc: var(--verdict-wind); animation: pulse-fade 1.2s ease-in-out infinite; }
 @include reduced-motion { .zone-detail__status--pending { animation: none; } }
-.zone-detail__status--scheduled { color: var(--accent); background: color-mix(in oklab, var(--accent) 8%, var(--elev-1)); }
-.zone-detail__status--skipping { color: var(--verdict-skip); background: color-mix(in oklab, var(--verdict-skip) 8%, var(--elev-1)); }
+.zone-detail__status--scheduled { --vc: var(--accent); }
+.zone-detail__status--skipping { --vc: var(--verdict-skip); }
 .zone-detail__status--idle { color: var(--text-faint); background: var(--surface-soft); }
 // A zone the weekly budget zeroed: the engine decided about it and names
 // the gate, which is not the same thing as idle.
-.zone-detail__status--held { color: var(--accent-cool); background: color-mix(in oklab, var(--accent-cool) 8%, var(--elev-1)); }
+.zone-detail__status--held { --vc: var(--accent-cool); }
 // The allocator's own sentence, and the Override-schedule notice, shown
 // where the zero is.
 .zone-detail__reason {
@@ -253,14 +236,10 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   line-height: 1.4;
 }
 .zone-detail__reason--suppressed { color: var(--text-faint); }
-// Four tiles in a row where the pane is 32rem or wider, else two and two: the
-// pane is narrow beside the zone list on a tablet, whatever the window is.
 .zone-detail__stats {
-  --four: calc((100% - 3 * var(--space-3)) / 4);
-  --two: calc((100% - var(--space-3)) / 2);
-  display: grid;
-  gap: var(--space-3);
-  grid-template-columns: repeat(auto-fit, minmax(max(var(--four), min(var(--two), (32rem - 100%) * 999)), 1fr));
+  --fact: 12rem;
+  @include facts-across(2, 20rem);
+  @include facts-across(4, 36rem);
 }
 .zone-detail__panel {
   @include surface;
@@ -368,45 +347,31 @@ section.sensors-discovered, .sensors-discovered > .ui-disclosure__body { display
   color: var(--text-faint); background: var(--elev-2); border: 1px dashed var(--elev-border-strong);
 }
 
-// About page.
-.about-page { width: 100%; max-width: 880px; margin: 0 auto; padding: var(--space-6) var(--space-5) var(--space-8); display: flex; flex-direction: column; gap: var(--space-5); }
-.about-hero { text-align: center; padding-top: var(--space-4); }
-.about-hero__mark {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 92px; height: 92px; @include surface($background: (color-mix(in oklab, var(--accent) 10%, var(--elev-1))), $border: (1px solid color-mix(in oklab, var(--accent) 28%, transparent)), $radius: (26px), $shadow: (0 10px 40px color-mix(in oklab, var(--accent) 18%, transparent))); margin-bottom: var(--space-3);
-
+// Every shared part in its states (/parts), as many columns as fit.
+.parts-page {
+  display: flex; flex-direction: column; gap: var(--space-6);
+  &__sheet { columns: 24rem; column-gap: var(--space-5); }
+  .panel { break-inside: avoid; margin-bottom: var(--space-5); }
 }
-.about-hero__mark img { display: block; }
-.about-hero__name { margin: 0; font-size: 2.2rem; letter-spacing: 0.06em; font-weight: 800; color: var(--text-bright); }
-.about-hero__accent { color: var(--accent); }
-.about-hero__tag { margin: var(--space-2) auto 0; color: var(--text-dim); max-width: 44ch; line-height: 1.55; }
-.about-hero__badges { display: flex; justify-content: center; gap: var(--space-2); margin-top: var(--space-3); }
-.about-hero__badges a { text-decoration: none; }
-
-.about-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
-.about-fact {
-  display: flex; flex-direction: column; gap: 2px; text-align: center;
-  padding: var(--space-3); background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-md);
+.parts-state {
+  & + &, .settings-rows + &, .ui-empty + & { margin-top: var(--space-5); }
+  &__name { margin: 0 0 var(--space-2); color: var(--text-dim); font-family: var(--font-sans); font-size: var(--text-meta); font-weight: 600; }
 }
-.about-fact__k { font-size: var(--text-micro); text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-faint); }
-.about-fact__v { font-weight: 700; color: var(--text-bright); }
-
-.about-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-3); }
-.about-link {
-  display: flex; flex-direction: column; gap: 2px;
-  padding: var(--space-4);
-  background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-lg);
-  color: var(--text); text-decoration: none;
-  transition: border-color var(--motion-fast) ease, transform var(--motion-fast) ease;
+.parts-fields { display: flex; flex-direction: column; gap: var(--space-4); }
+.parts-icons {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: var(--space-4) var(--space-2);
+  margin: 0; padding: 0; list-style: none;
+  li { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); color: var(--text-dim); font-size: var(--text-micro); text-align: center; }
+  svg { color: var(--text); }
 }
-.about-link:hover { border-color: var(--accent); transform: translateY(-1px); }
-.about-link svg { color: var(--accent); margin-bottom: 4px; }
-.about-link strong { color: var(--text-bright); }
-.about-link span { color: var(--text-faint); font-size: var(--text-body-sm); }
-
-.about-credits { padding-top: var(--space-2); }
-.about-credits__title { margin: 0 0 var(--space-3); font-size: var(--text-h3); color: var(--text); }
-.about-footer { text-align: center; color: var(--text-faint); font-size: var(--text-meta); margin: 0; }
+// About: an ordinary page at the common left edge, in panels.
+.about-page { display: flex; flex-direction: column; gap: var(--space-6); max-width: 46rem; }
+.about-id { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.about-id img { display: block; }
+.about-id__name { margin: 0; font-weight: 600; color: var(--text-bright); }
+.about-id__version { margin: 0; font-family: var(--font-mono); font-size: var(--text-meta); color: var(--text-dim); }
+.about-text { margin: 0; max-width: 70ch; line-height: 1.55; }
+.about-text:not(:first-child) { margin-top: var(--space-3); }
 
 // Header affordance: jump straight to this zone's settings.
 .zone-detail__edit {

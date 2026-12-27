@@ -1,4 +1,4 @@
-# Plant catalog
+# Grass and plant table
 
 LocalSky stores seasonal crop coefficients, root depths, and allowed-depletion defaults for the plant categories below. These are the values used by the model; local growing conditions and management can require adjustment.
 
@@ -126,7 +126,7 @@ The catalog drives three things:
 
 ## Contributing a species
 
-New species PRs welcome. Open a PR against [src/engine/species_catalog.rs](https://github.com/silenthooligan/localsky/blob/main/src/engine/species_catalog.rs) with:
+New species PRs welcome. Open a PR against [crates/localsky-model/src/engine/species_catalog.rs](https://github.com/silenthooligan/localsky/blob/main/crates/localsky-model/src/engine/species_catalog.rs) with:
 
 - 12 monthly Kc values (mid-month anchors)
 - Default root zone depth (mm)

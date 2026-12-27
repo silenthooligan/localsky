@@ -3,6 +3,7 @@
 // gets a highlight ring so it's the visual anchor.
 
 use crate::components::forecast::glyph::weather_code_glyph;
+use crate::components::ui::Fact;
 use crate::components::units_fmt::{
     fmt_optional_rain_amount, fmt_optional_temp_short, fmt_optional_wind, fmt_rain_rate,
     use_unit_prefs, UnitPrefs,
@@ -175,15 +176,10 @@ fn DailyCard(entry: DailyEntry, is_today: bool, prefs: UnitPrefs, tz: String) ->
                     {kind}
                 </span>
             })}
-            <dl class="daily-card-meta">
-                <div class="kv">
-                    <dt class="k">"wind"</dt>
-                    <dd class="v">{fmt_optional_wind(entry.wind_max_mph, prefs)}</dd>
-                </div>
-                <div class="kv">
-                    <dt class="k">"uv"</dt>
-                    <dd class="v">{format!("{:.0}", entry.uv_index_max)}</dd>
-                </div>
+            <dl class="facts daily-card-meta">
+                <Fact label="Wind" value=fmt_optional_wind(entry.wind_max_mph, prefs)/>
+                // Dash when the provider reported none: a 0 is a dark day.
+                <Fact label="UV" value=entry.uv_index_max.map_or_else(|| "-".to_string(), |uv| format!("{uv:.0}"))/>
             </dl>
         </article>
     }

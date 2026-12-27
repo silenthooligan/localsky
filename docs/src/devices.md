@@ -1,51 +1,42 @@
-# Device setup
+# Your devices
 
-**Settings → Devices** is where you add weather sources, sensor gateways, and irrigation controllers. It has three views:
+Your weather station, your controller and the weather services you use are all under <kbd>Settings</kbd>, **Devices**.
 
-- **Your devices**: your own weather sources and controllers. Each row shows its state and the age of its last report, with its on/off switch, **Edit**, and what else you can do with it.
-- **Weather services**: every online service LocalSky can use, grouped into **Set up**, **Free in your region**, **Needs a key**, and **Other regions**. [Extra forecast models](forecast.md#extra-forecast-models) are at the end.
-- **Reading priority**: which source provides each reading, and which provides the forecast. [Reading sources](sources.md).
+<figure><a href="img/devices.png"><img src="img/devices.png" alt="The Devices page with weather sources and a controller, each with its state and last report"></a><figcaption>Each row shows the state of a device and how old its last report is.</figcaption></figure>
 
-The Sensors page shows discovered channels and their latest readings.
+The page has three views:
+
+- **Your devices**: your own weather sources and controllers. Each row has a switch and <kbd>Edit</kbd>.
+- **Weather services**: the online services you can use, in the groups **Set up**, **Free in your region**, **Needs a key** and **Other regions**. [Extra forecast models](forecast.md#extra-forecast-models) are at the end.
+- **Reading priority**: which device or service gives each reading, and which gives the forecast. [Which source is used](sources.md).
 
 ## Add a device
 
-1. On **Your devices**, choose **Add a device**, then **Weather source**, **Controller**, or **Scan the network**.
-2. Enter its address or provider credentials.
-3. Use the available connection test or discovery action.
-4. Save, then check its status and latest readings.
-5. Follow a restart prompt if the saved change needs one.
+1. On **Your devices**, press <kbd>Add a device</kbd>.
+2. Choose **Weather source** or **Controller**, or **Scan the network** to look for a weather gateway.
+3. Enter the address, or the login or key of the service.
+4. Use the test, if the window has one, and save. LocalSky connects to it at once.
 
-Discovery depends on the adapter and network. A device on another subnet may need a manually entered address.
+The new row says **On**, with a last report a few minutes old at most. If the scan finds nothing, the device may be on another network; enter its address by hand.
 
 ## Weather sources
 
-A weather source may supply current observations, forecasts, or both. Add your station or provider first, then set the [reading source order](sources.md) and [main forecast](forecast.md).
+A weather source brings current readings, a forecast, or both. When two sources give the same reading, the one higher in **Reading priority** is used and the other waits. Waiting is not a fault.
 
-A connected source can be on standby because another source is preferred. That is different from a failed connection.
-
-A rain gauge that starts its daily total over at a set time, such as 09:00, needs that time on its **Rain today** mapping. [Gauges that reset at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
+A rain gauge that starts its daily total at a set time, such as 09:00, needs that time. [A gauge that resets at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
 
 ## Controllers
 
-A controller connects LocalSky to valves. Supported scanners can import controller zones or offer bindings for existing LocalSky zones.
+The controller opens the valves. Check the **Controller station** of every zone after you add one; a similar name is not enough.
 
-Check the controller station for every zone. Display names can differ; LocalSky needs the correct underlying station or entity ID.
+A controller that is switched off keeps its row, and its zones are not watered until you switch it on. If one of its zones is watering, that run ends first. [Controllers](controllers.md).
 
-A controller that is switched off keeps its row and its on/off switch, and the zone editor marks it "(off)". Zones bound to it do not water until it is switched on. The change takes effect after a restart.
+A controller that does not answer says **Offline**, and since when. **Unknown** means that LocalSky has not asked it yet, for example in the first seconds after a start.
 
-[Controller guide](controllers.md)
+## Soil probes
 
-## Soil sensors
+Add the gateway first and wait for a reading on the <kbd>Sensors</kbd> page. Then choose the probe in the zone. A gateway that is on does not prove that every probe reports. [Connect a soil probe](first-soil-sensor.md).
 
-Add the gateway or input source, confirm readings on Sensors, then bind a probe to its zone. Configure calibration and targets in the zone settings.
+## When something does not connect
 
-A gateway's connection status does not prove that every attached probe is reporting.
-
-[Connect your first probe](first-soil-sensor.md)
-
-## Diagnose a connection
-
-Open the device's **Technical details** for the failed operation, error code, and available evidence. Keep the timestamp when comparing LocalSky logs with a provider or controller log.
-
-[Error codes](source-errors.md) · [Disable or remove a device](removing-devices.md)
+Open the row's **Technical details**. They name what failed, with an [error code](source-errors.md). To take a device away, see [Remove a device](removing-devices.md).

@@ -40,6 +40,11 @@ fn configured_tz() -> Option<chrono_tz::Tz> {
     CONFIGURED_TZ.get().copied().flatten()
 }
 
+/// Its IANA name, for a page that shows the household's time.
+pub fn timezone_name() -> Option<String> {
+    configured_tz().map(|tz| tz.to_string())
+}
+
 pub fn timezone_label() -> String {
     configured_tz()
         .map(|tz| tz.to_string())

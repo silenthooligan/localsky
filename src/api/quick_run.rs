@@ -4,6 +4,8 @@ use crate::{
     controllers::{
         dispatch::{self, Arm, Dispatcher, RunOutcome, RunRequest, Source},
         manual_session::Reservation,
+        restart::WATERING_HOLD_REASON,
+        ZoneLocks,
     },
     model::quick_run::*,
     ports::irrigation_controller::{ControllerError, IrrigationController},
@@ -33,6 +35,21 @@ fn conflict(message: impl Into<String>) -> QuickRunError {
 }
 fn invalid(message: impl Into<String>) -> QuickRunError {
     QuickRunError(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+}
+/// Saved settings that are not in use yet hold every new run.
+fn not_held(locks: &ZoneLocks) -> ApiResult<()> {
+    let Some(why) = locks.restart_hold().why() else {
+        return Ok(());
+    };
+    let way_out = if why.needs_restart {
+        " Restart LocalSky to use them now."
+    } else {
+        ""
+    };
+    Err(conflict(format!(
+        "{WATERING_HOLD_REASON}. {}{way_out}",
+        why.text
+    )))
 }
 fn storage_error(error: impl std::fmt::Display) -> QuickRunError {
     tracing::error!(%error, "Quick Run journal unavailable");
@@ -194,6 +211,9 @@ impl Manager {
         if request.zones.is_empty() || request.zones.len() > 128 {
             return Err(invalid("Choose at least one zone (up to 128)."));
         }
+        let locks = dispatch.registry.zone_locks();
+        // Until they are in use a zone may not have its new controller either.
+        not_held(&locks)?;
         let snapshot = self.snapshot.snapshot();
         let policy = dispatch.policy.load_full();
         let mut seen = HashSet::new();
@@ -250,28 +270,32 @@ impl Manager {
         if total > 21_600 {
             return Err(invalid("Keep a Quick Run within 6 hours total."));
         }
-        let locks = dispatch.registry.zone_locks();
         let order = locks.command_order();
         let _exclusive = order.write().await;
-        if locks.restart_hold().is_pending() {
-            return Err(conflict(
-                "Restart LocalSky to finish applying the controller changes before watering.",
-            ));
-        }
+        not_held(&locks)?;
         let id = crate::persistence::watering_commands::new_session_id();
         let reservation = locks.manual_session.reserve(id.clone()).ok_or_else(|| {
             conflict("A Quick Run is already active. Open it to see progress or stop it.")
         })?;
-        if snapshot.zones.iter().any(|z| z.is_running_or_unconfirmed())
-            || !dispatch
-                .active_runs
-                .as_ref()
-                .unwrap()
-                .armed()
-                .await
-                .map_err(storage_error)?
-                .is_empty()
-        {
+        let ledger = dispatch.active_runs.as_ref().unwrap();
+        let armed = ledger.armed().await.map_err(storage_error)?;
+        // Past its deadline a zone is not watering: its stop is not confirmed.
+        let now = chrono::Utc::now().timestamp();
+        let open: Vec<&str> = armed
+            .iter()
+            .filter(|run| run.off_deadline_epoch <= now)
+            .map(|run| {
+                let zone = snapshot.zones.iter().find(|z| z.slug == run.zone_slug);
+                zone.map_or(run.zone_slug.as_str(), |z| z.name.as_str())
+            })
+            .collect();
+        if !open.is_empty() {
+            return Err(conflict(format!(
+                "Not confirmed closed yet: {}. Look at the sprinklers there. LocalSky keeps trying to close the valve; start again once it has.",
+                open.join(", ")
+            )));
+        }
+        if !armed.is_empty() || snapshot.zones.iter().any(|z| z.is_running_or_unconfirmed()) {
             return Err(conflict(
                 "Watering is already active. Stop it before starting a Quick Run.",
             ));
@@ -440,8 +464,8 @@ impl Manager {
             };
             let _ = self.publish(&run).await;
             match tokio::time::timeout(
-                Duration::from_secs(30),
-                executor.stop(controller, &choice.zone, chrono::Utc::now().timestamp()),
+                Duration::from_secs(dispatch::SLOW_VALVE_S as u64),
+                stop_zone(&executor, controller, &choice.zone),
             )
             .await
             {
@@ -481,6 +505,24 @@ impl Manager {
     }
 }
 
+/// Close a zone's valve. One that is only slow to say so is asked again, for as
+/// long as the caller waits.
+async fn stop_zone(
+    executor: &Dispatcher<'_>,
+    controller: &Arc<dyn IrrigationController>,
+    zone: &str,
+) -> Result<dispatch::StopScope, ControllerError> {
+    loop {
+        let now = chrono::Utc::now().timestamp();
+        match executor.stop(controller, zone, now).await {
+            Err(e) if e.diagnostic().code.taken_not_confirmed() => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            answer => return answer,
+        }
+    }
+}
+
 async fn status(State(manager): State<Manager>) -> ApiResult<Json<QuickRunView>> {
     manager.view().await.map(Json)
 }
@@ -491,12 +533,33 @@ async fn start(
     manager.start(request).await.map(Json)
 }
 #[derive(serde::Deserialize)]
-struct StopRequest {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "QuickRunStop"))]
+pub(super) struct StopRequest {
     id: String,
 }
+/// In a task of its own: a browser that goes away drops the request, and the
+/// stop must still reach the valves and the ledger.
 async fn stop(
     State(manager): State<Manager>,
     Json(request): Json<StopRequest>,
+) -> ApiResult<Json<QuickRunStatus>> {
+    let gate = crate::scheduler::dispatch_gate::StopToken::capture();
+    tokio::spawn(stop_now(manager, request, gate))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "Quick Run stop task failed");
+            Err(QuickRunError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Stop was not confirmed. Check the controller or retry Stop all watering.".into(),
+            ))
+        })
+}
+
+async fn stop_now(
+    manager: Manager,
+    request: StopRequest,
+    gate: crate::scheduler::dispatch_gate::StopToken,
 ) -> ApiResult<Json<QuickRunStatus>> {
     let _start = manager.start_lock.lock().await;
     let dispatch = manager.dispatch()?;
@@ -509,7 +572,7 @@ async fn stop(
         .cloned()
         .ok_or_else(|| conflict("This Quick Run is no longer active. Refresh its status."))?;
     if run.stop_unconfirmed {
-        crate::scheduler::dispatch_gate::request_stop();
+        gate.request();
         let executor = Dispatcher::new(
             dispatch.registry.zone_locks(),
             dispatch.runs.as_ref(),
@@ -525,6 +588,14 @@ async fn stop(
             run.phase = QuickRunPhase::Stopped;
             run.message =
                 "All controllers acknowledged Stop. Remaining zones will not start.".into();
+        }
+        // The valves were told. The morning ends in the database before the
+        // Quick Run is saved, which may fail as well.
+        let runs = dispatch.runs.as_ref();
+        if let Some(unsaved) = crate::scheduler::smart_morning::call_off(runs).await {
+            run.message = format!("{} {unsaved}", run.message);
+        }
+        if !run.stop_unconfirmed {
             manager.publish(&run).await?;
         }
         return Ok(Json(run));

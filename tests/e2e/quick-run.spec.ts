@@ -58,6 +58,13 @@ for (const style of ['field', 'slate', 'classic']) {
         await fixture(page, style, theme);
         const dialog = await open(page, width === 320 ? '/irrigation' : '/zones');
         await expect(dialog.getByRole('button', { name: 'Start Quick Run', exact: true })).toBeDisabled();
+        // The foot has the sheet's own color, and the icon the button's.
+        expect(await dialog.locator('.quick-run__footer').evaluate(foot => {
+          const color = (e: Element, of: 'color' | 'backgroundColor') => getComputedStyle(e)[of];
+          const button = foot.querySelector('.btn')!;
+          return [color(foot, 'backgroundColor') === color(foot.closest('.sheet__panel')!, 'backgroundColor'),
+            color(button.querySelector('.btn__icon')!, 'color') === color(button, 'color')];
+        })).toEqual([true, true]);
         await dialog.getByRole('button', { name: 'Select all', exact: true }).click();
         expect((await dialog.getByRole('button', { name: 'Clear selection', exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
         await expect(dialog).toContainText('20 min total');
@@ -140,6 +147,17 @@ test('preset, all-zone selection, limits, errors and retry use one request ident
   await dialog.getByRole('button', { name: 'Stop Quick Run', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('Stop could not be confirmed');
   await expect(dialog.getByRole('button', { name: 'Stop Quick Run', exact: true })).toBeEnabled();
+});
+
+test('without a controller it leads to the controllers, by a button with room around its words', async ({ page }) => {
+  await page.route(/\/api\/(v1\/)?irrigation\/quick-run$/, route => route.fulfill({
+    json: { available: false, zones: [], run: null, reason: 'No controller is ready for Quick Run.' } }));
+  const dialog = await open(page, '/zones');
+  await expect(dialog.getByText('No controller is ready for Quick Run.')).toBeVisible();
+  const way = dialog.getByRole('link', { name: 'Controller settings', exact: true });
+  const room = await way.evaluate(e => ({ height: e.getBoundingClientRect().height, left: parseFloat(getComputedStyle(e).paddingLeft) }));
+  expect(room.height).toBeGreaterThanOrEqual(44);
+  expect(room.left).toBeGreaterThanOrEqual(12);
 });
 
 test('high contrast keeps an unconfirmed stop visible and retryable', async ({ page }) => {

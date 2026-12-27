@@ -24,10 +24,12 @@ pub fn from_reqwest(error: &reqwest::Error, operation: &'static str) -> SourceFa
     let mut failure = if let Some(status) = error.status() {
         SourceFailure::http(status.as_u16(), None, operation)
     } else {
-        let code = if error.is_timeout() {
-            Code::Timeout
-        } else if error.is_connect() {
+        // A connect that ran out of time is both. That nothing was sent is
+        // the fact a caller decides on: no valve can have opened.
+        let code = if error.is_connect() {
             Code::Connection
+        } else if error.is_timeout() {
+            Code::Timeout
         } else if error.is_redirect() {
             Code::HttpRedirect
         } else if error.is_decode() {
@@ -227,6 +229,29 @@ mod tests {
         assert_eq!(failure.code, Code::HttpUnauthorized);
         assert_eq!(failure.http_status, Some(401));
         assert!(!failure.to_string().contains("private-body"));
+    }
+
+    /// Two servers that never answer. One never completes the connection, so
+    /// it was sent nothing; the other has the request.
+    #[tokio::test]
+    async fn a_connect_that_times_out_is_not_a_request_without_an_answer() {
+        use std::time::Duration;
+        // The kernel accepts for this listener, and then nobody speaks.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let short = Duration::from_millis(200);
+        let ask = |scheme: &str, timeout, connect| {
+            crate::net::client_opts(timeout, connect, "test")
+                .get(format!("{scheme}://{address}/"))
+                .send()
+        };
+        let long = Duration::from_secs(30);
+        let error = ask("https", long, Some(short)).await.unwrap_err();
+        assert!(error.is_connect() && error.is_timeout(), "{error:?}");
+        assert_eq!(from_reqwest(&error, "run").code, Code::Connection);
+
+        let error = ask("http", short, None).await.unwrap_err();
+        assert_eq!(from_reqwest(&error, "run").code, Code::Timeout);
     }
 
     #[test]

@@ -31,13 +31,13 @@ use leptos::prelude::*;
 
 use crate::components::settings_ui::SettingsLoadError;
 use crate::components::ui::{
-    use_toast, Button, ConfirmSheet, Disclosure, Icon, Panel, SkeletonRows,
+    use_toast, Button, ConfirmSheet, Disclosure, EmptyState, Fact, Icon, Panel, SkeletonRows,
 };
 
 /// One configured source the chain editor can rank for a field.
 #[derive(Clone, Debug, Default)]
-struct SourceCandidate {
-    id: String,
+pub(crate) struct SourceCandidate {
+    pub(crate) id: String,
     label: String,
     /// Source-tier id from the candidate API: "device" (a local physical sensor
     /// on the network), "cloud" (a cloud weather service supplying a CURRENT
@@ -46,7 +46,7 @@ struct SourceCandidate {
     tier: String,
     /// Canonical source kind string (open_meteo / nws / ...), so the picker can
     /// look up the shared cloud-service descriptor at the point of choice.
-    kind: String,
+    pub(crate) kind: String,
     /// Canonical WeatherField names this source provides.
     fields: Vec<String>,
     /// The region-default merge priority this source's kind seeds at the
@@ -73,9 +73,6 @@ struct SourceCandidate {
 #[derive(Clone, Debug, Default)]
 struct ForecastCandidate {
     id: String,
-    label: String,
-    /// Pretty kind label (e.g. "Open-Meteo forecast") for display.
-    kind_label: String,
 }
 
 /// Everything the page renders against, loaded from /api/config/field_sources.
@@ -199,8 +196,7 @@ pub fn SettingsDataSources() -> impl IntoView {
     let toast = use_toast();
     // What the server holds, as far as this view knows. A refused save goes
     // back to it, and Undo of the provider starts from it.
-    let stored: RwSignal<(std::collections::BTreeMap<String, Vec<String>>, String)> =
-        RwSignal::new(Default::default());
+    let stored: RwSignal<Choices> = RwSignal::new(Default::default());
     // The provider an Undo asks for.
     let undo_to: RwSignal<Option<String>> = RwSignal::new(None);
     // Persistent, dismissible restart-required banner. Populated only when a
@@ -294,9 +290,10 @@ pub fn SettingsDataSources() -> impl IntoView {
                 // in this task is therefore a try_* with a clean bail; writes
                 // (.set/.update) are already dispose-safe no-ops.
                 let mut last: Result<Vec<String>, String>;
-                let Some(before) = stored.try_with_untracked(|s| s.1.clone()) else {
+                let Some(mut shown) = stored.try_get_untracked() else {
                     return;
                 };
+                let before = shown.1.clone();
                 let mut now = before.clone();
                 loop {
                     dirty.set(false);
@@ -313,16 +310,28 @@ pub fn SettingsDataSources() -> impl IntoView {
                     let Some(pick) = forecast_pick.try_get_untracked() else {
                         return;
                     };
-                    let forecast_choice = (!pick.is_empty()).then(|| pick.clone());
-                    last = patch_config(Some(chosen.clone()), forecast_choice).await;
-                    if last.is_ok() {
-                        now.clone_from(&pick);
-                        stored.set((chosen, pick));
-                    }
+                    let sent = (chosen, pick);
+                    let answer = patch_config(&shown, &sent).await;
                     // The view may have been disposed during the PUT round trip.
                     // The answer is still told: a choice that was not stored
                     // must not be lost without a word.
                     let still_dirty = dirty.try_get_untracked().unwrap_or(false);
+                    last = match answer {
+                        Ok((saved, reasons)) => {
+                            now.clone_from(&sent.1);
+                            // A newer choice was made on top of what was sent.
+                            // Without one the view takes over what somebody
+                            // else changed meanwhile.
+                            if !still_dirty && saved != sent {
+                                chains.set(saved.0.clone());
+                                forecast_pick.set(saved.1.clone());
+                            }
+                            shown = if still_dirty { sent } else { saved };
+                            stored.set(shown.clone());
+                            Ok(reasons)
+                        }
+                        Err(why) => Err(why),
+                    };
                     if last.is_err() || !still_dirty {
                         break;
                     }
@@ -355,9 +364,10 @@ pub fn SettingsDataSources() -> impl IntoView {
                                 if undo_to.try_set(Some(before.clone())).is_none() {
                                     return;
                                 }
-                                let back = (!before.is_empty()).then(|| before.clone());
+                                let shown = (Default::default(), now.clone());
+                                let back = (Default::default(), before.clone());
                                 wasm_bindgen_futures::spawn_local(async move {
-                                    match patch_config(None, back).await {
+                                    match patch_config(&shown, &back).await {
                                         Ok(_) => toast.success(PROVIDER_UNDONE),
                                         Err(e) => toast.error(e),
                                     }
@@ -386,7 +396,14 @@ pub fn SettingsDataSources() -> impl IntoView {
                             chains.set(orders);
                             forecast_pick.set(pick);
                         }
-                        toast.error(e);
+                        if e == crate::voice::CHANGED_ELSEWHERE {
+                            load_retry.update(|n| *n += 1);
+                            toast.error(format!(
+                                "{e} The page shows the current ones, so you can choose again."
+                            ));
+                        } else {
+                            toast.error(e);
+                        }
                     }
                 }
             });
@@ -436,11 +453,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                 // The property, not the attribute: a refused save and Undo
                 // move the choice after the user has made one.
                 let sel = move || forecast_pick.get() == id_for_sel;
-                let label = if c.kind_label.is_empty() {
-                    c.label.clone()
-                } else {
-                    format!("{} ({})", c.label, c.kind_label)
-                };
+                let label = crate::components::sources_form::friendly_source_name(&c.id);
                 view! {
                     <option value=id.clone() prop:selected=sel>{label}</option>
                 }
@@ -583,7 +596,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                     let order = effective_order(&field_for_chain);
                     if order.is_empty() {
                         return view! {
-                            <p class="data-source-chain__empty">
+                            <p class="empty-note">
                                 "No source reports this reading yet. Add one under Devices \
                                  and it joins this chain."
                             </p>
@@ -670,6 +683,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                 when=move || load_error.get().is_none()
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
+            <Show when=move || loaded.get() fallback=|| view! { <SkeletonRows count=6/> }>
             <Panel title="Forecast source".to_string() help_topic="sources">
                 <p class="settings-page__subtitle">
                     "The daily and hourly outlook, tomorrow's rain and the evapotranspiration "
@@ -678,16 +692,12 @@ pub fn SettingsDataSources() -> impl IntoView {
                 <Show
                     when=move || has_forecast()
                     fallback=move || view! {
-                        // Gate the false-empty "none configured" line on a completed
-                        // load: during the initial GET `has_forecast` is false only
-                        // because the data has not arrived yet, not because none is
-                        // configured.
-                        <Show when=move || loaded.get()>
-                            <p class="settings-page__subtitle">
-                                "No forecast source is configured. Add Open-Meteo (free, no "
-                                "key) under Weather services to get a forecast."
-                            </p>
-                        </Show>
+                        <EmptyState
+                            title="No forecast source yet"
+                            body="Open-Meteo is free and needs no key. It is one of the weather services."
+                            cta_label="Choose a weather service"
+                            cta_href="/settings?section=devices&view=services"
+                        />
                     }
                 >
                     <div class="data-source-row">
@@ -756,40 +766,31 @@ pub fn SettingsDataSources() -> impl IntoView {
                         "per-region priority. The chains below are the explicit custom "
                         "orders this page writes; a field not listed follows the default."
                     </p>
-                    <dl class="data-source-advanced__kvs">
-                        <div class="settings-kv">
-                            <dt class="settings-kv__label">"field_source_chains"</dt>
-                            <dd class="settings-kv__value">{move || {
-                                let m = chains.get();
-                                let pairs: Vec<String> = m
-                                    .iter()
-                                    .filter(|(_, v)| !v.is_empty())
-                                    .map(|(k, v)| format!("{k} = [{}]", v.join(", ")))
-                                    .collect();
-                                if pairs.is_empty() {
-                                    "(none, every field follows the region default)".to_string()
-                                } else {
-                                    pairs.join("; ")
-                                }
-                            }}</dd>
-                        </div>
-                        <div class="settings-kv">
-                            <dt class="settings-kv__label">"forecast_provider"</dt>
-                            <dd class="settings-kv__value">{move || {
-                                let f = forecast_pick.get();
-                                if f.is_empty() {
-                                    "(auto, follow the chain)".to_string()
-                                } else {
-                                    f
-                                }
-                            }}</dd>
-                        </div>
+                    <dl class="facts">
+                        <Fact label="field_source_chains" value=Signal::derive(move || {
+                            let m = chains.get();
+                            let pairs: Vec<String> = m
+                                .iter()
+                                .filter(|(_, v)| !v.is_empty())
+                                .map(|(k, v)| format!("{k} = [{}]", v.join(", ")))
+                                .collect();
+                            if pairs.is_empty() {
+                                "(none, every field follows the region default)".to_string()
+                            } else {
+                                pairs.join("; ")
+                            }
+                        })/>
+                        <Fact label="forecast_provider" value=Signal::derive(move || {
+                            let f = forecast_pick.get();
+                            if f.is_empty() {
+                                "(auto, follow the chain)".to_string()
+                            } else {
+                                f
+                            }
+                        })/>
                     </dl>
             </Disclosure>
             </Show>
-
-            <Show when=move || !loaded.get() && load_error.get().is_none()>
-                <SkeletonRows count=4/>
             </Show>
         </div>
     }
@@ -858,7 +859,7 @@ fn nature_badge(nature: &str) -> impl IntoView {
 ///
 /// `None` for `cand` is a DISABLED or removed source (the row renders "off"): it
 /// owns nothing, and must not fall into matching a `None` owner.
-fn row_owns_live(cand: Option<&SourceCandidate>, owner: Option<&str>) -> bool {
+pub(crate) fn row_owns_live(cand: Option<&SourceCandidate>, owner: Option<&str>) -> bool {
     cand.is_some_and(|c| owner == Some(c.id.as_str()))
 }
 
@@ -1208,22 +1209,39 @@ pub fn RuntimeRestartBanner(snap: ReadSignal<crate::model::IrrigationSnapshot>) 
     let reasons = RwSignal::new(Vec::<String>::new());
     let dismissed = RwSignal::new(false);
     Effect::new(move |_| {
-        let state = snap.get();
-        let next = if state.restart_required {
-            if state.restart_reasons.is_empty() {
-                vec!["Pending configuration changes need LocalSky to restart.".to_string()]
-            } else {
-                state.restart_reasons
-            }
-        } else {
-            Vec::new()
-        };
+        let next = snap.with(|state| state.restart_reasons.clone());
         if reasons.get_untracked() != next {
             reasons.set(next);
             dismissed.set(false);
         }
     });
-    view! { <RestartBanner reasons dismissed persistent=true/> }
+    view! {
+        <RestartBanner reasons dismissed persistent=true/>
+        <ChangesWaitingBanner snap/>
+    }
+}
+
+/// Saved settings that LocalSky puts to use by itself, and what they wait for.
+/// There is nothing to press.
+#[component]
+fn ChangesWaitingBanner(snap: ReadSignal<crate::model::IrrigationSnapshot>) -> impl IntoView {
+    let waiting = Memo::new(move |_| snap.with(|state| state.changes_waiting.clone()));
+    view! {
+        <Show when=move || !waiting.get().is_empty()>
+            <div class="health-banner" role="status">
+                <span class="health-banner__icon" aria-hidden="true">
+                    <Icon name="clock" size=16/>
+                </span>
+                <div class="health-banner__text">
+                    <strong>"Settings saved, and not in use yet."</strong>
+                    {move || waiting.get()
+                        .into_iter()
+                        .map(|text| view! { <div>{text}</div> })
+                        .collect_view()}
+                </div>
+            </div>
+        </Show>
+    }
 }
 
 #[component]
@@ -1504,21 +1522,12 @@ async fn fetch_field_sources() -> Result<FieldSourcesData, String> {
         .and_then(|a| a.as_array())
         .map(|arr| {
             arr.iter()
-                .map(|s| {
-                    let kind = s.get("kind").and_then(|x| x.as_str()).unwrap_or("");
-                    ForecastCandidate {
-                        id: s
-                            .get("id")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        label: s
-                            .get("label")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        kind_label: crate::components::sources_form::kind_pretty(kind).to_string(),
-                    }
+                .map(|s| ForecastCandidate {
+                    id: s
+                        .get("id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 })
                 .collect()
         })
@@ -1606,12 +1615,31 @@ async fn fetch_live_owners() -> LiveOwners {
     }
 }
 
-/// GET the live config, splice `field_source_chains` + `forecast_provider`, PUT
-/// it back. Same round-trip as settings/location.rs so untouched config + secrets
-/// survive. `chosen` is the field -> ORDERED source-id list; an empty map clears
-/// every custom chain (all fields revert to the region default). `forecast_choice`
-/// None = Auto (clears any saved pin). `chosen` None leaves the reading orders
-/// as they are.
+/// The field -> ORDERED source-id list, and the forecast pin. A field without
+/// a list follows the region default; an empty pin is Auto.
+type Choices = (std::collections::BTreeMap<String, Vec<String>>, String);
+
+/// The choices as the settings hold them, seeded like the view: a legacy single
+/// pin is a list of one.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn choices_of(cfg: &serde_json::Value) -> Choices {
+    let read = |key: &str| cfg.get(key).cloned().unwrap_or_default();
+    let mut chains: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_value(read("field_source_chains")).unwrap_or_default();
+    let pins: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(read("field_source_overrides")).unwrap_or_default();
+    for (field, id) in pins {
+        chains.entry(field).or_insert_with(|| vec![id]);
+    }
+    chains.retain(|_, ids| ids.iter().any(|id| !id.is_empty()));
+    let pick = read("forecast_provider");
+    (chains, pick.as_str().unwrap_or_default().to_string())
+}
+
+/// Make the step from `shown`, what the view was drawn from, to `chosen` in the
+/// live config: into `field_source_chains` and `forecast_provider`, field by
+/// field, so a choice somebody else made meanwhile stays. The same field chosen
+/// in two ways is refused. The answer is what is stored now.
 ///
 /// The legacy single-pin map `field_source_overrides` is CLEARED here: the chain
 /// editor now fully owns per-field ownership (a pin is just a one-element chain,
@@ -1625,39 +1653,32 @@ async fn fetch_live_owners() -> LiveOwners {
 /// spliced config also touched something a boot must wire (e.g. a new source
 /// connection), in which case the caller raises the restart-required banner.
 #[cfg(feature = "hydrate")]
-async fn patch_config(
-    chosen: Option<std::collections::BTreeMap<String, Vec<String>>>,
-    forecast_choice: Option<String>,
-) -> Result<Vec<String>, String> {
-    use crate::components::config_client::{get_config, put_config};
-    let mut cfg = get_config().await?;
-    if let Some(obj) = cfg.as_object_mut() {
-        if let Some(chosen) = chosen {
-            obj.insert(
-                "field_source_chains".into(),
-                serde_json::to_value(&chosen).unwrap_or(serde_json::json!({})),
-            );
-            // The chain editor is the single home for per-field ownership now, so
-            // clear the legacy single-pin map (its saved pins were already folded
-            // into `chosen` as one-element chains on load).
-            obj.insert("field_source_overrides".into(), serde_json::json!({}));
-        }
-        // None -> JSON null so the Option<String> deserializes back to None
-        // (Auto by priority); Some(id) pins that provider.
-        obj.insert(
-            "forecast_provider".into(),
-            match &forecast_choice {
-                Some(id) => serde_json::Value::String(id.clone()),
-                None => serde_json::Value::Null,
-            },
-        );
-    }
+async fn patch_config(shown: &Choices, chosen: &Choices) -> Result<(Choices, Vec<String>), String> {
+    use crate::components::config_client::change;
+    let (stored, outcome) = change(|cfg| choose(cfg, shown, chosen)).await?;
     // restart_required + restart_reasons: a tunable change (the common case
     // here) hot-reloads and reports restart_required=false; only a change a
     // boot must wire flags it. The shared client reads them off the PUT body
     // (a missing/old field reads as "no restart", the safe default).
-    let outcome = put_config(&cfg).await?;
-    Ok(outcome.restart_reasons)
+    Ok((choices_of(&stored), outcome.restart_reasons))
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn choose(cfg: &mut serde_json::Value, shown: &Choices, chosen: &Choices) -> Result<(), String> {
+    let doc = |(chains, pick): &Choices| serde_json::json!({ "chains": chains, "pick": pick });
+    let now = doc(&choices_of(cfg));
+    let mut merged =
+        crate::components::config_client::rebased(&doc(shown), &doc(chosen), &now, false)
+            .ok_or(crate::voice::CHANGED_ELSEWHERE)?;
+    cfg["field_source_chains"] = merged["chains"].take();
+    // The chain editor is the single home for per-field ownership now, so
+    // clear the legacy single-pin map (its saved pins were already folded
+    // into the chains as one-element ones).
+    cfg["field_source_overrides"] = serde_json::json!({});
+    // Auto by priority is null; an id pins that provider.
+    let pick = merged["pick"].take();
+    cfg["forecast_provider"] = if pick == "" { Default::default() } else { pick };
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1721,41 +1742,74 @@ mod tests {
         let station = cand("tempest_lan", "tempest_udp");
         assert!(!row_owns_live(Some(&station), None));
     }
+}
 
-    /// Anti-drift: the label this page matches on is the label the merge actually
-    /// writes. ssr-only because `runtime` is the server build's module (the wasm
-    /// side cannot see it, which is how the vendor literal got inlined here in the
-    /// first place); the assertion holds the two ends together in CI.
-    #[cfg(feature = "ssr")]
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Choices are saved reading by reading: what somebody else chose for
+    /// another one stays, and the same one chosen in two ways is not decided
+    /// here.
     #[test]
-    fn the_row_matches_the_writer_label_the_merge_stamps_for_a_tempest_source() {
-        use crate::config::schema::{SourceEntry, SourceKind, TempestUdpConfig};
-        let entry = SourceEntry {
-            id: "tempest_lan".to_string(),
-            priority: 100,
-            enabled: true,
-            max_age_s: None,
-            source: SourceKind::TempestUdp(TempestUdpConfig {
-                bind_addr: "0.0.0.0:50222".to_string(),
-                hub_serial: None,
-            }),
+    fn a_choice_does_not_go_over_somebody_elses() {
+        let cfg = json!({
+            "field_source_overrides": { "wind": "a" },
+            "field_source_chains": { "rain": ["a", "b"] },
+            "forecast_provider": null,
+        });
+        let shown = choices_of(&cfg);
+        assert_eq!(shown.0["wind"], ["a"], "an old pin is a list of one");
+        let mut chosen = shown.clone();
+        chosen.0.insert("rain".into(), vec!["b".into(), "a".into()]);
+
+        let mut now = cfg;
+        now["field_source_chains"]["humidity"] = json!(["c"]);
+        now["forecast_provider"] = json!("nws");
+        choose(&mut now, &shown, &chosen).unwrap();
+        assert_eq!(
+            now["field_source_chains"],
+            json!({ "wind": ["a"], "rain": ["b", "a"], "humidity": ["c"] })
+        );
+        assert_eq!(now["field_source_overrides"], json!({}));
+        assert_eq!(now["forecast_provider"], "nws");
+
+        now["field_source_chains"]["rain"] = json!(["c"]);
+        let before = now.clone();
+        assert_eq!(
+            choose(&mut now, &shown, &chosen),
+            Err(crate::voice::CHANGED_ELSEWHERE.to_string())
+        );
+        assert_eq!(now, before);
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod waiting_tests {
+    use super::*;
+
+    /// What LocalSky puts to use by itself is said in the words of the server,
+    /// with nothing to press.
+    #[test]
+    fn a_change_that_waits_by_itself_is_told_and_asks_for_nothing() {
+        let shown = |changes_waiting: Vec<String>| {
+            let owner = Owner::new();
+            owner.set();
+            let snap = crate::model::IrrigationSnapshot {
+                changes_waiting,
+                ..Default::default()
+            };
+            let (snap, _) = signal(snap);
+            view! { <ChangesWaitingBanner snap/> }.to_html()
         };
-        let stamped = crate::runtime::writer_label(&entry);
-        assert_eq!(
-            stamped, "tempest_lan",
-            "the merge stamps the config id, not a vendor name"
-        );
-        let row = cand(
-            &entry.id,
-            crate::config::kind_labels::source_kind_label(&entry.source),
-        );
-        assert_eq!(
-            row.kind, "tempest_udp",
-            "this is the station kind under test"
-        );
+        let html = shown(vec!["Used as soon as this watering is over: Front.".into()]);
         assert!(
-            row_owns_live(Some(&row), Some(stamped.as_str())),
-            "the chain row must match the exact label the merge writes"
+            html.contains("Settings saved, and not in use yet."),
+            "{html}"
         );
+        assert!(html.contains("this watering is over: Front."), "{html}");
+        assert!(!html.contains("<button"), "{html}");
+        assert!(!shown(Vec::new()).contains("health-banner"));
     }
 }

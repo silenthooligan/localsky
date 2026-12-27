@@ -40,9 +40,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::forecast::model_catalog::DEFAULT_MODEL;
-use crate::forecast::open_meteo::configured_open_meteo_model;
+use crate::forecast_feed::open_meteo::configured_open_meteo_model;
 use crate::net;
 use crate::persistence::upstream_cache::{KeptAnswers, FETCHED_HEADER, WIND};
 use crate::persistence::UpstreamCacheStore;
@@ -90,7 +90,9 @@ pub fn router(state: WindGridState) -> Router {
 }
 
 #[derive(Deserialize)]
-struct WindGridQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct WindGridQuery {
+    /// The corners of the map as `west,south,east,north`, in degrees.
     bbox: String,
 }
 
@@ -272,11 +274,13 @@ struct RawWind {
     wind_direction_10m: Vec<Option<f64>>,
 }
 
-/// One grib2json-style record. leaflet-velocity keys off
+/// What the numbers of one record are and where they lie, in the form of
+/// grib2json. leaflet-velocity keys off
 /// parameterCategory + parameterNumber (2,2 = U; 2,3 = V) and reads
 /// the grid geometry from the header; serde renames everything to the
 /// camelCase keys the plugin parses.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindHeader {
     pub(crate) parameter_category: u32,
@@ -296,9 +300,10 @@ pub(crate) struct WindHeader {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct WindRecord {
     pub(crate) header: WindHeader,
-    /// `None` (null) is a point without a value.
+    /// Row by row from the northwest corner; null at a point without a value.
     pub(crate) data: Vec<Option<f64>>,
 }
 

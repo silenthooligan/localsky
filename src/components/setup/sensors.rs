@@ -495,7 +495,8 @@ fn soil_probe_row(
         .unwrap_or_else(|| "-".to_string());
     let selected_slug = bound_slug.clone().unwrap_or_default();
 
-    // Chips: battery, temp, EC, shown only when present (Icon, no emoji).
+    // Battery, temperature and EC, shown only when present. The battery has a
+    // state (OK or Low); the others are readings, so they stay plain text.
     let mut chips: Vec<_> = Vec::new();
     if let Some(b) = c.battery_pct {
         // Plain-language qualifier so a bare "100%" reads as a status, not a
@@ -505,7 +506,7 @@ fn soil_probe_row(
         // Static style strings (not format!) so every chip in this Vec shares
         // one concrete view type.
         let pill_style = if low {
-            "--sc: var(--warn, #d9a200); display:inline-flex; align-items:center; gap:0.25rem"
+            "--sc: var(--status-stale); display:inline-flex; align-items:center; gap:0.25rem"
         } else {
             "--sc: var(--status-online); display:inline-flex; align-items:center; gap:0.25rem"
         };
@@ -518,7 +519,7 @@ fn soil_probe_row(
     }
     if let Some(t) = c.temp_f {
         chips.push(view! {
-            <span class="soil-card__pill" style="--sc: var(--accent); display:inline-flex; align-items:center; gap:0.25rem">
+            <span class="plain-kind" style="display:inline-flex; align-items:center; gap:0.25rem">
                 <Icon name="thermometer" size=12/>
                 {format!("{}{}", temp_value(t, prefs), temp_unit(prefs))}
             </span>
@@ -526,7 +527,7 @@ fn soil_probe_row(
     }
     if let Some(e) = c.ec {
         chips.push(view! {
-            <span class="soil-card__pill" style="--sc: var(--accent); display:inline-flex; align-items:center; gap:0.25rem">
+            <span class="plain-kind" style="display:inline-flex; align-items:center; gap:0.25rem">
                 <Icon name="activity" size=12/>
                 {format!("EC {e:.0}")}
             </span>
@@ -571,8 +572,8 @@ fn soil_probe_row(
 /// nudge to plug a probe in, then re-read.
 fn no_probes_hint() -> impl IntoView {
     view! {
-        <p class="sensors-section__hint" class:u-mt3=true>
-            "No soil probes are reporting on your gateway(s) yet. Make sure each soil "
+        <p class="empty-note" class:u-mt3=true>
+            "No soil probes are reporting on your gateways yet. Make sure each soil "
             "probe is paired to the gateway (in the Ecowitt WS View app) and reading, then use "
             "Re-read probes above. You can also bind them later under Settings, Sensors. "
             <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer"
@@ -588,17 +589,14 @@ fn no_probes_hint() -> impl IntoView {
 fn no_gateway_state() -> impl IntoView {
     view! {
         <Panel title="Soil probes".to_string()>
-            <div class="sensors-empty">
-                <p class:u-section-label=true>
-                    "No soil gateway added, that's fine."
-                </p>
-                <p class:u-mb3=true>
-                    "A soil probe never connects to LocalSky directly: it rides in through a "
+            <div>
+                <p class="empty-note" class:u-mb3-only=true>
+                    "No soil gateway yet, and none is needed. A soil probe never connects to LocalSky directly: it rides in through a "
                     "source. Add one and its probes show up here, ready to bind to a zone. "
                     "Without a probe, watering is scheduled from the weather model alone, which "
                     "works well. Three ways in:"
                 </p>
-                <ul class="sensors-empty__ways">
+                <ul>
                     <li>
                         <strong>"Ecowitt gateway"</strong>
                         " (recommended, cheapest). Go back to the Weather step, Scan my network, "
@@ -632,13 +630,9 @@ fn no_gateway_state() -> impl IntoView {
 fn no_zones_state() -> impl IntoView {
     view! {
         <Panel title="Soil probes".to_string()>
-            <div class="sensors-empty">
-                <p class:u-section-label=true>
-                    "Define a zone first."
-                </p>
-                <p class:u-mb3=true>
-                    "Probes bind to zones, so there is nothing to bind to until you add at least "
-                    "one zone. You can add probes any time later under Settings, Sensors."
+            <div>
+                <p class="empty-note" class:u-mb3-only=true>
+                    "No zones yet, and a probe is bound to a zone. Add a zone first. You can add probes any time later under Settings, Sensors."
                 </p>
                 <p class:u-mt3-only=true>
                     <a href="/setup/zones" class:u-accent=true>"← Back to Zones"</a>

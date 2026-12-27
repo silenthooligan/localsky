@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { installClock } from "./fixtures/fake-clock";
+import { drawn, still } from "./fixtures/settled";
 
 test.use({ serviceWorkers: "block" });
 
@@ -164,10 +165,7 @@ test("the radar loop stays within the provider's request limit", async ({ page }
   await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
   await expect(page.locator("#radar-time")).toHaveAttribute("data-provider", "rainviewer");
   // Four zoom-outs in a few seconds, the way someone looks for the rain.
-  for (let step = 0; step < 4; step += 1) {
-    await page.locator("#radar-map .leaflet-control-zoom-out").click();
-    await page.waitForTimeout(900);
-  }
+  for (let step = 0; step < 4; step += 1) await zoom(page, "out", () => stamps.length);
   // The loop plays the frames that have arrived, and more arrive as the
   // budget frees: the time under the map moves on to a second frame.
   const firstLabel = (await page.locator("#radar-time").textContent()) ?? "";
@@ -208,14 +206,15 @@ test("the radar loop stays within the provider's request limit", async ({ page }
 // refuses the tiles whose address matches, `refuseFirstTiles` refuses that
 // many tile positions (the first ones asked for) in every frame, `hang`
 // leaves those positions without any answer, `delayMs` holds each answer
-// back. `open` counts the requests being answered right now.
+// back. `open` counts the requests being answered right now, and `aheadMs` is
+// how far a test has moved the page's clock: the rule counts by that clock.
 type RadarTileHost = {
   served: number; refused: number; open: number; refuseAll: boolean; refuseOnly: RegExp | null;
-  refuseFirstTiles: number; deadTiles: string[]; hang: boolean; delayMs: number;
+  refuseFirstTiles: number; deadTiles: string[]; hang: boolean; delayMs: number; aheadMs: number;
 };
 async function radarTileHost(page: Page): Promise<RadarTileHost> {
   const host: RadarTileHost = {
-    served: 0, refused: 0, open: 0, refuseAll: false, refuseOnly: null, refuseFirstTiles: 0, deadTiles: [], hang: false, delayMs: 0,
+    served: 0, refused: 0, open: 0, refuseAll: false, refuseOnly: null, refuseFirstTiles: 0, deadTiles: [], hang: false, delayMs: 0, aheadMs: 0,
   };
   const now = Math.floor(Date.now() / 1000);
   const past = Array.from({ length: 13 }, (_, i) => ({ time: now - (12 - i) * 600, path: `/v2/radar/frame-${i}` }));
@@ -225,7 +224,7 @@ async function radarTileHost(page: Page): Promise<RadarTileHost> {
     host: "https://tilecache.rainviewer.com", radar: { past, nowcast: [] },
   } }));
   await page.route("https://tilecache.rainviewer.com/**", async route => {
-    const at = Date.now();
+    const at = Date.now() + host.aheadMs;
     stamps.push(at);
     const inWindow = stamps.filter(stamp => at - stamp < 60_000).length;
     const inBurst = stamps.filter(stamp => at - stamp < 10_000).length;
@@ -259,12 +258,36 @@ async function radarTileHost(page: Page): Promise<RadarTileHost> {
   return host;
 }
 
-// Moves the page's clock past the shortest pause of the loop, and waits until
-// everything the loop then asked for is answered.
-async function stepClock(page: Page, host: RadarTileHost) {
-  await page.clock.fastForward(13_000);
-  await page.waitForTimeout(150);
-  await expect.poll(() => host.open, { intervals: [50] }).toBe(0);
+// The map stands, every radar tile on it has its answer, and the loop asks for
+// no more at once. It goes on from a timer after each answer, so three looks in
+// a row have to agree. Tiles that never get an answer (`hang`) do not count.
+async function answered(page: Page, host: RadarTileHost) {
+  let quiet = 0;
+  await expect.poll(async () => {
+    const waiting = await page.evaluate(dead => {
+      const tiles = Array.from(document.querySelectorAll<HTMLImageElement>("#radar-map .radar-frame img.leaflet-tile"));
+      return document.querySelector("#radar-map .leaflet-zoom-anim") !== null
+        || tiles.some(tile => !tile.complete && !dead.some(position => tile.src.endsWith(position)));
+    }, host.hang ? host.deadTiles : []);
+    quiet = waiting ? 0 : quiet + 1;
+    return quiet;
+  }, { message: "every radar tile on the map has its answer", intervals: [30] }).toBeGreaterThanOrEqual(3);
+}
+
+// Moves the page's clock past the shortest pause of the loop, or by `ms`, and
+// waits until everything the loop then asked for is answered.
+async function stepClock(page: Page, host: RadarTileHost, ms = 13_000) {
+  host.aheadMs += ms;
+  await page.clock.fastForward(ms);
+  await answered(page, host);
+}
+
+// One press of a zoom button, up to where the loop has asked for all it may ask
+// for now. A zoom asks when it starts; the rest of the loop follows a quarter of
+// a second after the map has arrived, which takes a quarter as well (radar.js).
+async function zoom(page: Page, way: "in" | "out", asked: () => number) {
+  await page.locator(`#radar-map .leaflet-control-zoom-${way}`).click();
+  await still(async () => { await drawn(page); return asked(); }, 300);
 }
 
 async function openRadar(page: Page) {
@@ -348,10 +371,15 @@ test("a late answer about the install leaves the map as it was set up", async ({
   await openRadar(page);
   const map = page.locator("#radar-map");
   await expect(map).toHaveClass(/leaflet-container/);
-  const answered = page.waitForResponse("**/api/v1/info");
+  // The page writes on <html> what the answer says, also when it says the same.
+  await page.evaluate(() => {
+    const told = new Promise<void>(done => new MutationObserver(() => done())
+      .observe(document.documentElement, { attributeFilter: ["data-demo"] }));
+    Object.assign(window, { __told: told });
+  });
   release();
-  await (await answered).finished();
-  await page.waitForTimeout(500);
+  await page.evaluate(() => (window as unknown as { __told: Promise<void> }).__told);
+  await drawn(page);
   await expect(map).toHaveClass(/leaflet-container/);
   await expect(map).toHaveCSS("touch-action", "none");
   await page.locator("#radar-play").click({ timeout: 5_000 });
@@ -370,13 +398,18 @@ test("zooming out and straight back keeps the radar loop", async ({ page }) => {
   await expect(ready).toHaveCount(13, { timeout: 30_000 });
   // The second zoom cancels the tiles the first one asked for before they
   // arrive, and needs none of its own: no frame may wait for them.
+  const at = (await page.locator("#radar-map .radar-frame img.leaflet-tile").first().getAttribute("src"))!;
+  const outer = `/512/${Number(at.match(/\/512\/(\d+)\//)![1]) - 1}/`;
+  const wentOut = page.waitForRequest(request => request.url().includes(outer));
   await page.evaluate(() => {
     const out = document.querySelector<HTMLElement>("#radar-map .leaflet-control-zoom-out");
     const back = document.querySelector<HTMLElement>("#radar-map .leaflet-control-zoom-in");
     out?.click();
     window.setTimeout(() => back?.click(), 400);
   });
-  await page.waitForTimeout(3000);
+  await wentOut;
+  await expect(page.locator(`#radar-map .radar-frame img.leaflet-tile[src*="${outer}"]`)).toHaveCount(0);
+  await answered(page, host);
   await expect(ready).toHaveCount(13, { timeout: 15_000 });
   await expect(page.locator("#radar-time")).not.toContainText("did not load");
   expect(host.refused, "nothing was refused").toBe(0);
@@ -488,19 +521,16 @@ test("a frame the source no longer has keeps to its own retry time", async ({ pa
   // 120 for a try of its own. Step over the first two waits.
   for (const wait of [31_000, 61_000]) {
     const before = frame3;
-    await page.clock.fastForward(wait);
+    await stepClock(page, host, wait);
     await expect.poll(() => frame3, { message: "frame 3 is tried again when its wait is over" }).toBeGreaterThan(before);
-    await page.waitForTimeout(1_000);
+    await answered(page, host);
   }
   // Every other frame is in, so nothing draws beside frame 3 any more.
   // It still fails alone: the next try is 120 seconds away, and the loop
   // is not paused for it. A loop-wide pause would try it again after 12
   // seconds, and again 24 seconds later.
   const tries = frame3;
-  for (const wait of [13_000, 25_000]) {
-    await page.clock.fastForward(wait);
-    await page.waitForTimeout(1_000);
-  }
+  for (const wait of [13_000, 25_000]) await stepClock(page, host, wait);
   expect(frame3, "frame 3 is not tried again before its own retry time").toBe(tries);
   await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(12);
 });
@@ -582,22 +612,17 @@ test("a refusal of everything after a zoom is one shared pause, not thirteen fra
   await expect(ready).toHaveCount(13, { timeout: 30_000 });
   host.refuseAll = true;
   await page.locator("#radar-map .leaflet-control-zoom-out").click();
-  await page.waitForTimeout(1_500);
+  await expect(ready).toHaveCount(0);
+  await answered(page, host);
   // The source refuses everything for about two minutes. The frames
   // fail together, so they share the pauses of the whole loop (12, 24,
   // 48, then 60 seconds). None of them is failing alone, which would
   // send each off on a wait of its own of up to five minutes.
-  for (const wait of [13_000, 31_000, 61_000]) {
-    await page.clock.fastForward(wait);
-    await page.waitForTimeout(1_000);
-  }
+  for (const wait of [13_000, 31_000, 61_000]) await stepClock(page, host, wait);
   host.refuseAll = false;
   // The source is back. The longest shared pause is 60 seconds, so the
   // loop is whole again a little after that.
-  for (let step = 0; step < 6 && (await ready.count()) < 13; step += 1) {
-    await page.clock.fastForward(13_000);
-    await page.waitForTimeout(1_000);
-  }
+  for (let step = 0; step < 6 && (await ready.count()) < 13; step += 1) await stepClock(page, host);
   await expect(ready).toHaveCount(13);
   await expect(page.locator("#radar-time")).not.toContainText("did not load");
 });
@@ -637,8 +662,7 @@ test("a tile that never answers leaves a gap, not a stalled loop", async ({ page
   // here lets the frames in flight run into that limit.
   let most = 0;
   for (let step = 0; step < 14 && most < 9; step += 1) {
-    await page.clock.fastForward(16_000);
-    await page.waitForTimeout(700);
+    await stepClock(page, host, 16_000);
     most = Math.max(most, await ready.count());
   }
   // Not all thirteen at once: a frame with a hole is drawn again from
@@ -660,10 +684,7 @@ test("a run of frames the source no longer has does not block the ones behind it
   // before failed ones are tried again, so the eight behind them arrive.
   // Up to three pauses of the whole loop run first (12, 24 and 48
   // seconds); each step here is a little longer than the first of them.
-  for (let step = 0; step < 14 && (await ready.count()) < 8; step += 1) {
-    await page.clock.fastForward(13_000);
-    await page.waitForTimeout(800);
-  }
+  for (let step = 0; step < 14 && (await ready.count()) < 8; step += 1) await stepClock(page, host);
   await expect(ready).toHaveCount(8);
   await expect(page.locator("#radar-time")).toContainText("some radar tiles did not load, trying again");
 });
@@ -695,8 +716,12 @@ test("coming back to the page during a retry pause says why the radar is empty",
   await openRadar(page);
   const time = page.locator("#radar-time");
   await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 10_000 });
-  // Long enough for a second refusal, so the pause that follows is a long one.
-  await page.waitForTimeout(14_000);
+  // A second refusal, after the first pause of 12 seconds: the pause that
+  // follows is a long one.
+  await answered(page, host);
+  const first = host.refused;
+  await expect.poll(() => host.refused, { message: "the loop is asked for again", timeout: 20_000 }).toBeGreaterThan(first);
+  await answered(page, host);
   await page.locator(".sidebar a[href='/irrigation']").first().click();
   await expect(page).toHaveURL(/\/irrigation$/);
   host.refuseAll = false;
@@ -706,6 +731,40 @@ test("coming back to the page during a retry pause says why the radar is empty",
   await expect(time).toContainText("some radar tiles did not load, trying again", { timeout: 3_000 });
   await expect(page.locator(".radar-timeline .radar-timeline__seg.is-ready")).toHaveCount(13, { timeout: 60_000 });
   await expect(time).not.toContainText("did not load");
+});
+
+test("the notice about failed tiles stays while they are tried again", async ({ page }) => {
+  test.setTimeout(60_000);
+  // One tile is refused twice, and the second answer waits until the other
+  // frames of the loop are in.
+  let dead = "";
+  let asked = 0;
+  let answer = () => {};
+  const others = new Promise<void>(resolve => { answer = resolve; });
+  await localRadar(page, { past: () => [35, 25, 15, 5] });
+  await page.route(`**${LOCAL}/tiles/**`, async route => {
+    dead ||= route.request().url();
+    if (route.request().url() !== dead) return route.fallback();
+    if (++asked === 2) await others;
+    await route.fulfill({ status: 404, json: { error: "no tile" } });
+  });
+  await openRadar(page);
+  const notice = "some radar tiles did not load, trying again";
+  await expect(page.locator("#radar-time")).toContainText(notice, { timeout: 15_000 });
+  await page.evaluate(() => {
+    const line = document.getElementById("radar-time")!;
+    const said: string[] = (window as any).said = [];
+    new MutationObserver(() => said.push(line.textContent!)).observe(line, { childList: true, characterData: true, subtree: true });
+  });
+  // After the pause: the tile is asked for again, and the others load beside it.
+  await expect.poll(() => asked, { timeout: 20_000 }).toBe(2);
+  const ready = page.locator(".radar-timeline .radar-timeline__seg.is-ready");
+  await expect(ready).toHaveCount(3, { timeout: 15_000 });
+  answer();
+  await expect(ready, "it plays with the hole").toHaveCount(4, { timeout: 15_000 });
+  const said = await page.evaluate(() => (window as any).said as string[]);
+  expect(said.length).toBeGreaterThan(0);
+  expect(said.filter(text => !text.includes(notice))).toEqual([]);
 });
 
 test("switching the radar layer off takes the retry notice with it, and on brings it back", async ({ page }) => {
@@ -733,21 +792,15 @@ test("the request budget survives leaving the page and coming back", async ({ pa
   await page.setViewportSize({ width: 1920, height: 1080 });
   const host = await radarTileHost(page);
   await openRadar(page);
-  for (let step = 0; step < 3; step += 1) {
-    await page.locator("#radar-map .leaflet-control-zoom-out").click();
-    await page.waitForTimeout(900);
-  }
+  const asked = () => host.served + host.refused;
+  for (let step = 0; step < 3; step += 1) await zoom(page, "out", asked);
   // A route change builds a new map. The provider still counts what the
   // old one asked for, so the new one must count it too.
   await page.locator(".sidebar a[href='/irrigation']").first().click();
   await expect(page).toHaveURL(/\/irrigation$/);
   await page.locator(".sidebar a[href='/']:not(.sidebar-brand)").first().click();
   await expect(page.locator("#radar-time")).toHaveAttribute("data-provider", "rainviewer");
-  for (let step = 0; step < 2; step += 1) {
-    await page.locator("#radar-map .leaflet-control-zoom-in").click();
-    await page.waitForTimeout(900);
-  }
-  await page.waitForTimeout(3000);
+  for (let step = 0; step < 2; step += 1) await zoom(page, "in", asked);
   expect(host.refused, `the tile host refused ${host.refused} of ${host.served + host.refused} requests`).toBe(0);
 });
 
@@ -1134,9 +1187,10 @@ test("a source that goes silent under an open map leaves the loop on it, with it
   await expect(line).toHaveText(/ \(now\) · via RainViewer\.com$/);
   down = true;
   // The next list does not come. The picture is a quarter of an hour old.
+  const noted = page.waitForEvent("console", message => message.text().startsWith("Radar providers unavailable"));
   await page.clock.fastForward("05:00");
   await expect.poll(() => asked).toBe(2);
-  await page.waitForTimeout(500);
+  await noted;
   await expect(line).toHaveText(/ \(now\) · via RainViewer\.com$/);
   await page.clock.fastForward("06:00");
   await expect(line).toHaveText(/ \(21 min ago\) · via RainViewer\.com · the radar source is not answering$/);
@@ -1286,9 +1340,10 @@ test("the demo keeps no radar tiles", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#radar-map")).toBeAttached();
   await expect(page.locator("[data-radar-tiles], meta[name='localsky-radar-tiles']")).toHaveCount(0);
-  for (const path of ["frames/librewxr", "frames/bom", "tiles", "tiles/librewxr/v2/radar/1/512/1/0/0/2/1_1.png"]) {
+  for (const path of ["frames/librewxr", "frames/bom", "tiles/librewxr/v2/radar/1/512/1/0/0/2/1_1.png"]) {
     expect((await page.request.get(`/api/v1/radar/${path}`)).status(), path).toBe(404);
   }
+  expect((await (await page.request.get("/api/v1/radar/tiles")).json()).kept_bytes).toBeNull();
   // Nothing is kept, so there is no size to report, not a size of 0.
   const metrics = await (await page.request.get("/metrics")).text();
   expect(metrics).toContain("localsky_radar_tiles_total");
@@ -1341,6 +1396,48 @@ for (const width of [1440, 390]) {
     await expect(time).toContainText("some radar tiles did not load, trying again");
     expect(await height(), "a notice joined the time line").toBe(first.height);
     expect(await credits.innerHTML()).toBe(first.credits);
+  });
+}
+
+// A frame's text is longer or shorter than the one before it: "(now)", the lead
+// time of a forecast. A phone, a narrow card beside the readings and a wide one.
+for (const width of [360, 1280, 1440]) {
+  test(`the row under the map keeps its height from frame to frame, at ${width}px`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 900 });
+    let fails = false;
+    let dead = "";
+    await localRadar(page, {
+      past: () => [15, 5],
+      nowcast: () => [-5, -115],
+      tile: url => { if (fails) dead ||= url; return { status: url === dead ? 404 : 200 }; },
+    });
+    // The height for each text of one loop, by its mark.
+    const loop = () => page.evaluate(() => new Promise<Record<string, number>>(done => {
+      const line = document.getElementById("radar-time")!;
+      const row = document.querySelector<HTMLElement>(".radar-controls")!;
+      const heights: Record<string, number> = {};
+      const look = () => {
+        heights[/\(.*?\)/.exec(line.textContent!)?.[0] ?? "a frame before now"] = row.offsetHeight;
+        if (Object.keys(heights).length < 4) return;
+        watch.disconnect();
+        done(heights);
+      };
+      const watch = new MutationObserver(look);
+      watch.observe(line, { childList: true, characterData: true, subtree: true });
+    }));
+    const line = page.locator("#radar-time");
+    for (const notice of [/via RainViewer\.com$/, /via RainViewer\.com · some radar tiles did not load, trying again$/]) {
+      await openRadar(page);
+      await page.evaluate(() => document.fonts.ready);
+      // The choice of layers is kept, so the second time it is on.
+      if (!fails) await toggleLayer(page, "Forecast");
+      await expect(line).toHaveText(notice, { timeout: 15_000 });
+      const heights = await loop();
+      expect(Object.keys(heights).length).toBe(4);
+      expect(new Set(Object.values(heights)).size, JSON.stringify(heights)).toBe(1);
+      fails = true;
+    }
   });
 }
 

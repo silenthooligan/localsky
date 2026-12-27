@@ -16,13 +16,15 @@ use tokio::time::interval;
 use tracing::info;
 
 use crate::forecast::snapshot::{DailyEntry, ForecastSnapshot, HourlyEntry};
-use crate::forecast::ForecastStore;
+use crate::forecast_feed::ForecastStore;
+use crate::live_weather::TempestStore;
 use crate::model::{
     DayVerdict, Forecast, IrrigationSnapshot, RainNature, SkipCheck, SoilForecast, WaterBudget,
-    ZoneMath, ZoneState,
+    WaterPlanDay, WaterPlanZone, ZoneMath, ZoneState, ZoneVerdict,
 };
 use crate::refresher::IrrigationStore;
-use crate::tempest::state::{Snapshot as TempestSnapshot, TempestStore};
+use crate::tasks::{Heartbeat, Tasks, STALE_AFTER};
+use crate::tempest::state::Snapshot as TempestSnapshot;
 
 /// Spawn the demo-data feeder. Tick cadence 3s; synthesized "day"
 /// loops every ~8.6 min so screenshots can capture variety quickly.
@@ -39,6 +41,7 @@ use crate::tempest::state::{Snapshot as TempestSnapshot, TempestStore};
 ///   * `feed_sensor_history` writes plausible ecowitt + nws readings into the
 ///     SAME sensor_history table /api/health's last-seen fallback queries.
 pub fn spawn(
+    tasks: &Tasks,
     tempest: Arc<TempestStore>,
     irrigation: Arc<IrrigationStore>,
     forecast: Arc<ForecastStore>,
@@ -46,17 +49,22 @@ pub fn spawn(
 ) {
     info!("demo_data: spawning synthetic data feeder (LOCALSKY_DEMO=1)");
     if let Some(conn) = history.clone() {
-        tokio::spawn(history::maintain(conn));
+        let stale_after = history::EVERY * 2;
+        tasks.supervise("demo_history", stale_after, conn, history::maintain);
     }
     if let Some(conn) = history {
-        tokio::spawn(feed_sensor_history(conn, tempest.clone()));
+        let own = (conn, tempest.clone());
+        tasks.supervise("demo_sensors", STALE_AFTER, own, feed_sensor_history);
     }
-    tokio::spawn(async move {
+    let own = (tempest, irrigation, forecast);
+    tasks.supervise("demo_feeder", STALE_AFTER, own, |beat, own| async move {
+        let (tempest, irrigation, forecast) = own;
         let mut tick = interval(Duration::from_secs(3));
         let started = std::time::Instant::now();
         let mut n: u64 = 0;
         loop {
             tick.tick().await;
+            beat.mark();
             let elapsed_s = started.elapsed().as_secs() as f64;
             let t_sim = (elapsed_s * 167.0) % 86400.0;
             let now = chrono::Utc::now().timestamp();
@@ -141,8 +149,11 @@ fn stamp_source_provenance(tempest: &TempestStore, snap: &TempestSnapshot, now: 
 /// the seed configures (`source:ecowitt:soilmoisture_<slug>`), so the soil
 /// pickers, Sensors page, and sparklines all show plausible data.
 async fn feed_sensor_history(
-    conn: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
-    tempest: Arc<TempestStore>,
+    beat: Heartbeat,
+    (conn, tempest): (
+        Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+        Arc<TempestStore>,
+    ),
 ) {
     use crate::persistence::sensor_history::Reading;
     use crate::sources::bus_recorder::zone_soil_key;
@@ -158,6 +169,7 @@ async fn feed_sensor_history(
     let mut tick = interval(Duration::from_secs(60));
     loop {
         tick.tick().await;
+        beat.mark();
         let now = chrono::Utc::now().timestamp();
         // A slow deterministic wiggle so the sparklines look measured, not flat.
         let wiggle = ((now as f64) / 1800.0).sin();
@@ -601,6 +613,7 @@ fn synth_irrigation_at(
     let mut snap = IrrigationSnapshot::default();
     snap.last_refresh_epoch = now;
     snap.ha_reachable = true;
+    snap.answering_controllers = vec!["demo_controller".into()];
     // API contract (snapshot.rs): the override enums are never empty strings.
     // The engine's defaults are "auto" (sticky global + per-zone) and "none"
     // (the one-day tomorrow override); the demo serves the same vocabulary so
@@ -797,6 +810,37 @@ fn synth_irrigation_at(
             m.scheduled_seconds = today_s;
             m.cap_binding =
                 m.max_duration_seconds > 0 && today_s == m.max_duration_seconds && session_capped;
+        }
+    }
+    // Every zone answers the yard's decision, as on a live install where no
+    // rule of its own decides it.
+    let check = &snap.skip_check;
+    let source = if check.will_skip { "global" } else { "default" };
+    for z in snap.zones.iter_mut() {
+        z.verdict = Some(ZoneVerdict {
+            zone_slug: z.slug.clone(),
+            zone_name: z.name.clone(),
+            verdict: check.verdict.clone(),
+            reason: check.reason.clone(),
+            reason_code: check.reason_code.clone(),
+            source: source.into(),
+            ..Default::default()
+        });
+    }
+    snap.zone_verdicts = snap
+        .zones
+        .iter()
+        .filter_map(|z| z.verdict.clone())
+        .collect();
+    snap.water_plan = synth_water_plan(&snap, now, calendar);
+    // As on a live install, the strip follows the plan: a day no rule holds
+    // but on which no zone needs water is not a watering day.
+    for (cell, day) in snap.seven_day_verdicts.iter_mut().zip(&snap.water_plan) {
+        let waters = day.zones.iter().any(|z| z.planned_seconds > 0);
+        if cell.day_offset > 0 && cell.verdict != "skip" && !waters {
+            cell.verdict = "skip".into();
+            cell.reason = crate::assembly::NOTHING_PLANNED.into();
+            cell.reason_code = "water_balance".into();
         }
     }
     // The hero total is the sum of what the zones actually plan, not a
@@ -1051,17 +1095,6 @@ fn synth_water_budgets(now: i64, cal: crate::engine::calendar::Calendar) -> Vec<
         .collect()
 }
 
-/// The demo's soil-model pass, the same shape `apply_soil_schedule`
-/// gives a live install: every zone gets a shadow plan through the LIVE
-/// planner (`engine::soil_schedule::plan_zone`) over fabricated
-/// evidence, each budget row is tagged with its governing model, and
-/// side_yard (pinned to the soil model in the seeded config) has its
-/// today figures swapped for the soil plan's via the shared
-/// `today_row` formatter, so the governing badge, the soil block, and a
-/// soil reason all show live in screenshots.
-///
-/// Determinism: every evidence day carries `et0_mm: None`, so the
-/// replay charges the FALLBACK rung's fixed daily mean (the explicit
 /// The species each demo zone is planted with, the same assignment
 /// `seed_config` writes into its zone blocks. The synthesized snapshot
 /// used to guess a zone's agronomy from words in its slug while its own
@@ -1076,115 +1109,111 @@ pub(crate) fn demo_zone_species(slug: &str) -> crate::config::schema::GrassSpeci
     }
 }
 
-/// weekly target spread over seven days, else the species-class
-/// climatology) and no demo number moves with the season. side_yard's
-/// story: yesterday's session partially refilled the bucket, today's
-/// drying pushed depletion back over the trigger, the full refill wants
-/// more than the 60-minute cap, and the zone's explicit 1.3 in weekly
-/// target clamps today's delivery to the remaining rolling-7-day
-/// headroom, with the ceiling reason naming delivered, target, and
-/// headroom.
-fn apply_demo_soil_plans(budgets: &mut [WaterBudget]) {
-    use crate::config::schema::{GrassSpecies, SoilTexture};
-    use crate::engine::soil_schedule::{plan_zone, today_row, ZoneDayEvidence, ZoneSoilParams};
-    const THROUGHPUT_MM_HR: f64 = 14.2;
-    let today = crate::timeutil::now_local().date_naive();
-    let dates: Vec<chrono::NaiveDate> = (0..14)
-        .map(|i| today - chrono::Duration::days(13 - i))
-        .collect();
-    // (slug, species, weekly target, rain mm by day index, valve seconds
-    // by day index). Day 13 is today.
+/// A real summer ET0 on every day, so the demo's stories are built on evidence
+/// rather than on absence: days without one would charge a fallback mean.
+const DEMO_ET0_MM: f64 = 5.0;
+
+/// One demo zone as the soil model sees it: its soil and plants, and what fell
+/// and ran on each of its last days, the day it is asked about last.
+struct DemoZone {
+    params: crate::engine::soil_schedule::ZoneSoilParams,
+    days: Vec<crate::engine::soil_schedule::ZoneDayEvidence>,
+}
+
+impl DemoZone {
+    /// The live planner's answer (`engine::soil_schedule::plan_zone`). The
+    /// weekly ceiling counts what the valves gave in the last seven days, the
+    /// same arithmetic the live assembly uses.
+    fn plan(&self, rain_ahead_mm: f64) -> crate::engine::soil_schedule::SoilZonePlan {
+        let delivered_mm = self
+            .days
+            .iter()
+            .rev()
+            .take(7)
+            .map(|d| d.applied_valve_s as f64 / 3600.0 * self.params.throughput_mm_hr)
+            .sum();
+        crate::engine::soil_schedule::plan_zone(
+            &self.params,
+            &self.days,
+            Some(rain_ahead_mm),
+            delivered_mm,
+        )
+    }
+}
+
+/// The four zones over the 14 days that end with `today`.
+fn demo_zones(today: chrono::NaiveDate) -> Vec<DemoZone> {
+    use crate::config::schema::SoilTexture;
+    use crate::engine::soil_schedule::{ZoneDayEvidence, ZoneSoilParams};
+    // (slug, weekly target, rain mm by day index, valve seconds by day index).
+    // Day 13 is today.
     type DayVals = &'static [(usize, f64)];
-    let stories: [(&str, GrassSpecies, Option<f64>, DayVals, DayVals); 4] = [
+    let stories: [(&str, Option<f64>, DayVals, DayVals); 4] = [
         // Dry two weeks, last session outside the window: the bucket sits
         // at capacity depleted, the shadow refill rides the cap.
-        (
-            "back_yard",
-            GrassSpecies::Bermuda,
-            Some(1.75),
-            &[],
-            &[(5, 5400.0)],
-        ),
+        ("back_yard", Some(1.75), &[], &[(5, 5400.0)]),
         // Watered yesterday; today's drying has it just over the trigger.
-        (
-            "front_yard",
-            GrassSpecies::StAugustine,
-            None,
-            &[],
-            &[(12, 5400.0)],
-        ),
+        ("front_yard", None, &[], &[(12, 5400.0)]),
         // The soil-governed zone: watered yesterday, over the trigger
         // today, ceiling-clamped by its explicit weekly target.
-        (
-            "side_yard",
-            GrassSpecies::Bermuda,
-            Some(1.3),
-            &[],
-            &[(12, 5400.0)],
-        ),
+        ("side_yard", Some(1.3), &[], &[(12, 5400.0)]),
         // Rain-refilled bed drying slowly: holds, with days of margin.
-        (
-            "back_yard_shrubs",
-            GrassSpecies::OrnamentalShrubs,
-            None,
-            &[(8, 30.0)],
-            &[(11, 3960.0)],
-        ),
+        ("back_yard_shrubs", None, &[(8, 30.0)], &[(11, 3960.0)]),
     ];
-    for (slug, species, weekly_in, rain_days, applied_days) in stories {
-        let params = ZoneSoilParams {
-            slug: slug.to_string(),
-            species,
-            texture: SoilTexture::SandyLoam,
-            root_depth_mm: None,
-            mad_pct: None,
-            latitude_deg: 28.5,
-            capture_efficiency: 0.70,
-            throughput_mm_hr: THROUGHPUT_MM_HR,
-            max_dur_s: DEMO_MAX_RUN_MINUTES.unwrap_or(60) * 60,
-            explicit_rain_cap_mm: None,
-            explicit_weekly_budget_in: weekly_in,
-            sprinkler_type: crate::config::schema::SprinklerType::Spray,
-            soil_temp_f: None,
-        };
-        let evidence: Vec<ZoneDayEvidence> = dates
-            .iter()
-            .enumerate()
-            .map(|(i, date)| ZoneDayEvidence {
-                date: *date,
-                // A real summer ET0 on every day, so the demo's stories
-                // are built on evidence rather than on absence.
-                //
-                // These days used to carry no ET0 at all, and the
-                // deficits the demo showed came from the replay charging
-                // a fallback mean across a window with nothing in it.
-                // That is the fabricated drought a fresh install used to
-                // read, so the demo was unintentionally showing it off.
-                et0_mm: Some(5.0),
-                gross_rain_mm: rain_days
-                    .iter()
-                    .find(|(d, _)| *d == i)
-                    .map(|(_, v)| *v)
-                    .unwrap_or(0.0),
-                applied_valve_s: applied_days
-                    .iter()
-                    .find(|(d, _)| *d == i)
-                    .map(|(_, v)| *v as i64)
-                    .unwrap_or(0),
-            })
-            .collect();
-        // Trailing gross delivery for the explicit weekly ceiling: the
-        // valve seconds the evidence window's last 7 days carry, the same
-        // arithmetic the live assembly uses.
-        let delivered_7d_mm = applied_days
-            .iter()
-            .filter(|(d, _)| *d >= 7)
-            .map(|(_, s)| *s / 3600.0 * THROUGHPUT_MM_HR)
-            .sum::<f64>();
-        let plan = plan_zone(&params, &evidence, Some(0.0), delivered_7d_mm);
-        let Some(b) = budgets.iter_mut().find(|b| b.zone_slug == slug) else {
+    let on = |values: DayVals, day: usize| {
+        let found = values.iter().find(|(d, _)| *d == day);
+        found.map(|(_, v)| *v).unwrap_or(0.0)
+    };
+    stories
+        .into_iter()
+        .map(|(slug, weekly_in, rain, applied)| DemoZone {
+            params: ZoneSoilParams {
+                slug: slug.to_string(),
+                species: demo_zone_species(slug),
+                texture: SoilTexture::SandyLoam,
+                root_depth_mm: None,
+                mad_pct: None,
+                latitude_deg: 28.5,
+                capture_efficiency: 0.70,
+                throughput_mm_hr: 14.2,
+                max_dur_s: DEMO_MAX_RUN_MINUTES.unwrap_or(60) * 60,
+                explicit_rain_cap_mm: None,
+                explicit_weekly_budget_in: weekly_in,
+                sprinkler_type: crate::config::schema::SprinklerType::Spray,
+                soil_temp_f: None,
+            },
+            days: (0..14)
+                .map(|i| ZoneDayEvidence {
+                    date: today - chrono::Duration::days(13 - i as i64),
+                    et0_mm: Some(DEMO_ET0_MM),
+                    gross_rain_mm: on(rain, i),
+                    applied_valve_s: on(applied, i) as i64,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The demo's soil-model pass, the same shape `apply_soil_schedule`
+/// gives a live install: every zone gets a shadow plan through the LIVE
+/// planner over fabricated evidence, each budget row is tagged with its
+/// governing model, and side_yard (pinned to the soil model in the seeded
+/// config) has its today figures swapped for the soil plan's via the shared
+/// `today_row` formatter, so the governing badge, the soil block, and a
+/// soil reason all show live in screenshots.
+///
+/// side_yard's story: yesterday's session partially refilled the bucket,
+/// today's drying pushed depletion back over the trigger, the full refill
+/// wants more than the 60-minute cap, and the zone's explicit 1.3 in weekly
+/// target clamps today's delivery to the remaining rolling-7-day headroom,
+/// with the ceiling reason naming delivered, target, and headroom.
+fn apply_demo_soil_plans(budgets: &mut [WaterBudget]) {
+    for zone in demo_zones(crate::timeutil::now_local().date_naive()) {
+        let slug = &zone.params.slug;
+        let Some(b) = budgets.iter_mut().find(|b| b.zone_slug == *slug) else {
             continue;
         };
+        let plan = zone.plan(0.0);
         let governed = slug == "side_yard";
         b.scheduling_model = if governed { "soil" } else { "weekly" }.to_string();
         b.soil_depletion_mm = Some(plan.depletion_mm);
@@ -1196,12 +1225,129 @@ fn apply_demo_soil_plans(budgets: &mut [WaterBudget]) {
         b.soil_ceiling_binding = plan.ceiling_binding;
         if governed {
             let (today_seconds, today_reason, session_capped) =
-                today_row(&plan, DEMO_MAX_RUN_MINUTES.unwrap_or(60));
+                crate::engine::soil_schedule::today_row(&plan, DEMO_MAX_RUN_MINUTES.unwrap_or(60));
             b.today_seconds = today_seconds;
             b.today_reason = today_reason;
             b.session_capped = session_capped;
         }
     }
+}
+
+/// The days ahead on the Watering decisions page: the live soil planner run
+/// forward over the demo's own week. A held day waters nothing and its rain
+/// refills the soil; a watered day leaves less to do on the next.
+fn synth_water_plan(
+    snap: &IrrigationSnapshot,
+    now: i64,
+    calendar: crate::engine::calendar::Calendar,
+) -> Vec<WaterPlanDay> {
+    use crate::engine::soil_schedule::{today_row, ZoneDayEvidence};
+    use chrono::Datelike;
+    let Some(today) = calendar.date_of(now).map(|d| d.naive()) else {
+        return Vec::new();
+    };
+    let cap_minutes = DEMO_MAX_RUN_MINUTES.unwrap_or(60);
+    let mut zones = demo_zones(today);
+    let mut plan = Vec::new();
+    for cell in &snap.seven_day_verdicts {
+        let date = today + chrono::Duration::days(i64::from(cell.day_offset));
+        let civil = crate::engine::clock::CivilDay::from_naive(date);
+        let Some((start_of_day, _)) = calendar.day_bounds_utc(civil) else {
+            break;
+        };
+        let rain_mm = cell.precip_in.map(crate::units::in_to_mm);
+        let chance = cell.precip_probability_max;
+        let expected_mm = rain_mm.unwrap_or(0.0) * f64::from(chance.unwrap_or(0)) / 100.0;
+        let held = cell.verdict == "skip";
+        let mut rows = Vec::new();
+        for zone in zones.iter_mut() {
+            let slug = zone.params.slug.clone();
+            let budget = snap.water_budgets.iter().find(|b| b.zone_slug == slug);
+            if cell.day_offset > 0 {
+                zone.days.push(ZoneDayEvidence {
+                    date,
+                    et0_mm: Some(DEMO_ET0_MM),
+                    gross_rain_mm: 0.0,
+                    applied_valve_s: 0,
+                });
+            }
+            let soil = zone.plan(expected_mm);
+            // Today's minutes are the ones every other page shows.
+            let (needed, need, session_capped) = match budget {
+                Some(b) if cell.day_offset == 0 => {
+                    (b.today_seconds, b.today_reason.clone(), b.session_capped)
+                }
+                _ => today_row(&soil, cap_minutes),
+            };
+            let planned_seconds = if held { 0 } else { needed };
+            if let Some(day) = zone.days.last_mut() {
+                day.gross_rain_mm = expected_mm;
+                day.applied_valve_s = i64::from(planned_seconds);
+            }
+            let reason = if held {
+                format!("{}; {need}", cell.reason)
+            } else if planned_seconds == 0 {
+                need.clone()
+            } else {
+                let minutes = f64::from(planned_seconds) / 60.0;
+                format!("{minutes:.0} min planned: {need}")
+            };
+            let of_the_yard = snap.zones.iter().find(|z| z.slug == slug);
+            rows.push(WaterPlanZone {
+                name: of_the_yard.map(|z| z.name.clone()).unwrap_or_default(),
+                planned_seconds,
+                reason,
+                reason_code: if held {
+                    cell.reason_code.clone()
+                } else {
+                    "water_balance".into()
+                },
+                water_need: need,
+                depletion_mm: Some(soil.depletion_mm),
+                depletion_range_mm: Some((soil.depletion_mm, soil.depletion_mm)),
+                trigger_mm: Some(soil.raw_mm),
+                capacity_mm: Some(soil.taw_mm),
+                demand_mm: DEMO_ET0_MM
+                    * crate::engine::kc_at_doy_lat(
+                        zone.params.species,
+                        date.ordinal() as u16,
+                        DEMO_SITE.0,
+                    ),
+                demand_source: "forecast_et0".into(),
+                model: budget
+                    .map(|b| b.scheduling_model.clone())
+                    .unwrap_or_default(),
+                session_capped: planned_seconds > 0 && session_capped,
+                zone: slug,
+            });
+        }
+        let wall: u32 = rows.iter().map(|z| z.planned_seconds).sum();
+        let start = (wall > 0)
+            .then(|| {
+                crate::engine::sunrise::smart_morning_target_start(
+                    date,
+                    DEMO_SITE.0,
+                    DEMO_SITE.1,
+                    u64::from(wall),
+                    calendar,
+                )
+            })
+            .flatten()
+            .map(|at| at.timestamp());
+        plan.push(WaterPlanDay {
+            date_local: date.to_string(),
+            day_offset: cell.day_offset,
+            time_epoch: start_of_day,
+            start_epoch: start,
+            finish_epoch: start.map(|at| at + i64::from(wall)),
+            forecast_rain_mm: rain_mm,
+            expected_rain_mm: Some(expected_mm),
+            rain_probability_pct: chance,
+            evidence_complete: true,
+            zones: rows,
+        });
+    }
+    plan
 }
 
 fn synth_forecast() -> ForecastSnapshot {
@@ -1231,7 +1377,7 @@ fn synth_forecast() -> ForecastSnapshot {
                 15
             });
             e.wind_max_mph = Some(8.0);
-            e.uv_index_max = 9.0;
+            e.uv_index_max = Some(9.0);
             e.sunrise_epoch = now + d * 86400 + 6 * 3600;
             e.sunset_epoch = now + d * 86400 + 19 * 3600;
             e
@@ -1506,6 +1652,65 @@ mod seed_config_tests {
             assert_eq!(f.rain_tomorrow_prob_pct, Some(85));
             assert!(f.days_since_significant_rain > 0);
             assert!(f.heat_multiplier >= 1.0);
+        }
+    }
+
+    /// Watering decisions was empty on the public demo: no zone had an answer
+    /// and no day a plan, on the one page that explains both.
+    #[test]
+    fn demo_explains_every_zone_and_every_day_ahead() {
+        let calendar = crate::engine::calendar::Calendar::fixed_offset(-5 * 3600).unwrap();
+        for month in [1, 4, 7, 10, 12] {
+            let now =
+                chrono::DateTime::parse_from_rfc3339(&format!("2026-{month:02}-15T17:00:00Z"))
+                    .unwrap()
+                    .timestamp();
+            for t_sim in [0.0, 20_000.0, 40_000.0, 60_000.0, 80_000.0] {
+                let s = synth_irrigation_at(t_sim, now, calendar);
+                assert_eq!(s.zone_verdicts.len(), s.zones.len());
+                for z in &s.zones {
+                    let answer = z.verdict.as_ref().expect("every zone has its answer");
+                    assert_eq!(answer.verdict, s.skip_check.verdict);
+                    assert_eq!(answer.reason, s.skip_check.reason);
+                }
+                assert_eq!(s.water_plan.len(), 7);
+                let table: Vec<String> = s
+                    .water_plan
+                    .iter()
+                    .zip(&s.seven_day_verdicts)
+                    .map(|(d, cell)| {
+                        let zones: Vec<_> =
+                            d.zones.iter().map(|z| z.planned_seconds / 60).collect();
+                        format!("{} {} {zones:?}", d.date_local, cell.verdict)
+                    })
+                    .collect();
+                for (day, cell) in s.water_plan.iter().zip(&s.seven_day_verdicts) {
+                    assert_eq!(day.day_offset, cell.day_offset);
+                    assert_eq!(day.zones.len(), s.zones.len());
+                    assert!(day
+                        .zones
+                        .iter()
+                        .all(|z| !z.name.is_empty() && !z.reason.is_empty()));
+                    let waters = day.zones.iter().any(|z| z.planned_seconds > 0);
+                    assert_eq!(waters, cell.verdict != "skip", "month {month}: {table:#?}");
+                    if !waters && cell.reason_code == "water_balance" {
+                        assert_eq!(cell.reason, crate::assembly::NOTHING_PLANNED);
+                    }
+                    assert_eq!(waters, day.start_epoch.is_some());
+                    if let Some((start, finish)) = day.start_epoch.zip(day.finish_epoch) {
+                        assert!(start < finish && finish < day.time_epoch + 86_400);
+                    }
+                }
+                let today = &s.water_plan[0];
+                for (row, zone) in today.zones.iter().zip(&s.zones) {
+                    let planned = if s.zone_waters_next_run(zone) {
+                        zone.planned_run_seconds
+                    } else {
+                        0
+                    };
+                    assert_eq!(row.planned_seconds, planned, "{}", zone.slug);
+                }
+            }
         }
     }
 

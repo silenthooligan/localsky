@@ -46,10 +46,9 @@ services:
       - LLM_BASE_URL=${LLM_BASE_URL:-}
       - LLM_ADVISOR_MODEL=${LLM_ADVISOR_MODEL}
       - LLM_ADVISOR_DISABLED=${LLM_ADVISOR_DISABLED}
-      # Web Push (Phase PWA-5). VAPID keypair for signing notifications.
-      # If unset, the dispatcher logs once and silently drops every event;
-      # the rest of the app keeps running. Generate keys with the
-      # web-push CLI or openssl, see docs/notifications.md for the recipe.
+      # Web Push. LocalSky makes its own key for signing notifications.
+      # Set these only to use a key of yours; docs/notifications.md has the
+      # openssl recipe.
       - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
       - VAPID_PRIVATE_KEY_PATH=${VAPID_PRIVATE_KEY_PATH:-/keys/vapid-private.pem}
       # RFC 8292 subject: contact URL the push service may use. Override
@@ -57,9 +56,7 @@ services:
       - VAPID_SUBJECT=${VAPID_SUBJECT:-https://github.com/silenthooligan/localsky}
     volumes:
       - ./data:/data
-      # The VAPID private key lives in a host keys directory and is
-      # mounted read-only; generate one with the web-push CLI or
-      # openssl (see docs/notifications.md).
+      # Only for a Web Push key of your own (VAPID_PRIVATE_KEY_PATH).
       - ./keys:/keys:ro
     logging:
       driver: json-file

@@ -30,7 +30,7 @@ test.use({ serviceWorkers: "block", contextOptions: { reducedMotion: "reduce" } 
 // The filled button each page must show at rest: what the user came to do.
 // null where nothing on the page outranks the rest, so nothing may be filled.
 // A settings form shows its Save with the first change (OPENED).
-const MAIN: Record<string, string | null> = {
+const MAIN: Record<string, string | string[] | null> = {
   "/": null, // conditions to read
   "/irrigation": "Quick Run",
   "/irrigation/decisions": null, // a record to read
@@ -82,6 +82,9 @@ const MAIN: Record<string, string | null> = {
   "/setup/review": "Save and finish",
   "/login": "Create and sign in", // the demo has no owner yet
   "/about": null, // links
+  // Every state of the filled button, and the one of an empty page: no page to
+  // use but one that shows the parts, so all of its fills are named here.
+  "/parts": ["Save", "Add", "Busy", "Disabled", "Go to Zones"],
 };
 // The old address of the reading order opens that view.
 MAIN["/settings?section=data-sources"] = MAIN["/settings?section=devices&view=priority"];
@@ -206,15 +209,16 @@ const OPENED: Opened[] = [
     before: homeAssistant({ hacs_streaming: true }), open: haCards },
 ];
 
-// Runs in the page. The text of every button with an opaque background that is
-// neither one of the card and button surfaces nor one of the tints in QUIET,
-// whatever its class or color: a new filled class, or a chosen option that is
-// filled instead of outlined, counts like the rest. A new tint on a button has
-// to be added to QUIET on purpose. An open dialog covers the page, so it is
-// judged alone; `behind` judges the page under it instead.
-// It does not see: a label, a summary or an input type="button" styled as
-// filled; a fill carried by a child element or an inset shadow; a tint under
-// 50 percent alpha.
+// Runs in the page. The text of everything a person can press that is filled:
+// a button, a link, a label, a summary or an input, whose surface is neither one
+// of the card and button surfaces nor one of the tints in QUIET, whatever its
+// class or color. A new filled class, or a chosen option that is filled instead
+// of outlined, counts like the rest. A new tint has to be added to QUIET on
+// purpose. The surface is the element's own background, or a part of it that
+// covers half of it: a child, its ::before or ::after, or an inset shadow. A see
+// through color counts from a quarter up; the tints of a chosen row are 18
+// percent and less. An open dialog covers the page, so it is judged alone;
+// `behind` judges the page under it instead.
 // QUIET is good for the theme the suite pins (Field Green, Dark), where the
 // other surface tokens resolve to these colors. Another theme may need more.
 const QUIET = [
@@ -234,22 +238,48 @@ function filled({ quiet, behind }: { quiet: string[]; behind: boolean }): string
   }));
   probe.remove();
   const dot = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
-  const opaque = (color: string) => {
+  const fills = (color: string) => {
+    if (calm.has(color)) return false;
     dot.clearRect(0, 0, 1, 1);
     dot.fillStyle = color;
     dot.fillRect(0, 0, 1, 1);
-    return dot.getImageData(0, 0, 1, 1).data[3] > 127;
+    return dot.getImageData(0, 0, 1, 1).data[3] > 63;
   };
-  return [...(behind ? document : dialog ?? document).querySelectorAll('a, button, [role="button"], input[type="submit"]')].filter((e) => {
+  const surface = (s: CSSStyleDeclaration) => s.backgroundImage !== "none" || fills(s.backgroundColor);
+  // An inset shadow fills what its hole leaves: the box less the box moved by
+  // the shadow's offset and shrunk by its spread.
+  const shadowFills = (s: CSSStyleDeclaration, w: number, h: number) => s.boxShadow.split(/,(?![^(]*\))/).some((layer) => {
+    if (!/\binset\b/.test(layer)) return false;
+    const [x, y, , spread] = (layer.match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+    const hole = Math.max(0, w - 2 * spread - Math.max(0, Math.abs(x) - spread)) * Math.max(0, h - 2 * spread - Math.max(0, Math.abs(y) - spread));
+    return hole < (w * h) / 2 && fills(layer.replace(/\binset\b|-?[\d.]+px/g, "").trim());
+  });
+  const PRESSED = 'a, button, summary, label, [role="button"], input[type="submit"], input[type="button"], input[type="reset"]';
+  return [...(behind ? document : dialog ?? document).querySelectorAll<HTMLElement>(PRESSED)].filter((e) => {
     if (behind && dialog?.contains(e)) return false;
     // Stop all zones is the emergency panel's own control, solid on purpose
     // (DESIGN.md). A switch shows its state, it is not an action.
     if (e.matches('.stop-all-btn, [role="switch"]')) return false;
     // What is transparent or hidden is not on the screen.
-    if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || e.getBoundingClientRect().width <= 1) return false;
+    const box = e.getBoundingClientRect();
+    if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || box.width <= 1) return false;
     const s = getComputedStyle(e);
-    return s.backgroundImage !== "none" || (opaque(s.backgroundColor) && !calm.has(s.backgroundColor));
-  }).map((e) => (e.textContent ?? "").trim());
+    if (surface(s) || shadowFills(s, box.width, box.height)) return true;
+    const half = (w: number, h: number) => Math.min(w, box.width) * Math.min(h, box.height) * 2 >= box.width * box.height;
+    return [e, ...e.querySelectorAll("*")].some((part) => {
+      // A button inside a label or a summary is judged as itself, and the small
+      // picture of a theme on its card is no surface of the card.
+      if (part.closest(PRESSED) !== e || part.closest(".theme-style-preview")) return false;
+      if (part !== e && part.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+        const r = part.getBoundingClientRect(), its = getComputedStyle(part);
+        if (half(r.width, r.height) && (surface(its) || shadowFills(its, r.width, r.height))) return true;
+      }
+      return ["::before", "::after"].some((pseudo) => {
+        const its = getComputedStyle(part, pseudo);
+        return !["none", "normal"].includes(its.content) && half(parseFloat(its.width) || 0, parseFloat(its.height) || 0) && surface(its);
+      });
+    });
+  }).map((e) => (e instanceof HTMLInputElement ? e.value : e.textContent ?? "").trim());
 }
 const filledOn = (page: Page, behind = false) => page.evaluate(filled, { quiet: QUIET, behind });
 
@@ -333,7 +363,11 @@ function covered(): Promise<string[]> {
       for (const bar of pinned) {
         if (!visible(bar)) continue;
         const f = bar.getBoundingClientRect();
-        const wide = f.width >= innerWidth - 1;
+        // What is pinned inside a bar (the phone's switches) goes with it.
+        const wide = pinned.some((p) => {
+          const r = p.getBoundingClientRect();
+          return r.width >= innerWidth - 1 && r.top <= f.top + 1 && r.bottom >= f.bottom - 1;
+        });
         // A bar across the whole top or bottom edge: judge it where the page
         // starts and ends, the places a reader cannot scroll away from.
         if (wide && f.top <= innerHeight / 2 && y > 0) continue;
@@ -400,7 +434,7 @@ for (const screen of [
         expect(MAIN, "every page says which button is the main one").toHaveProperty([path]);
         if (path.startsWith("/setup/")) await saveableDraft(page);
         await open(page, path, baseURL!);
-        await expect.poll(() => filledOn(page)).toEqual(MAIN[path] === null ? [] : [MAIN[path]]);
+        await expect.poll(() => filledOn(page)).toEqual([MAIN[path] ?? []].flat());
       });
     }
     for (const state of OPENED) {
@@ -495,6 +529,36 @@ for (const screen of [
   });
 }
 
+// The check itself: each way to draw a filled button that it once passed over
+// (lesson L-2026-12-23-11), planted on a page that has none, and what stays quiet.
+test("a fill is seen on whatever a person can press and however it is drawn", async ({ page, baseURL }) => {
+  await open(page, "/about", baseURL!);
+  expect(await filledOn(page)).toEqual([]);
+  const planted = (html: string) => page.evaluate((markup) => {
+    document.querySelector("#planted")?.remove();
+    const box = document.querySelector("main")!.appendChild(document.createElement("div"));
+    box.id = "planted";
+    box.innerHTML = `<style>#planted .p { display: block; width: 120px; height: 40px; position: relative; }
+      #planted .drawn::before { content: ""; position: absolute; inset: 0; background: var(--accent); }</style>${markup}`;
+  }, html).then(() => filledOn(page));
+  const fill = "background: var(--accent)";
+  for (const [what, html] of Object.entries({
+    "a label": `<label class="p" style="${fill}">Go</label>`,
+    "a summary": `<details><summary class="p" style="${fill}">Go</summary></details>`,
+    "an input": `<input class="p" type="button" value="Go" style="${fill}">`,
+    "a child": `<button class="p" style="background: none; border: 0; padding: 0"><span class="p" style="${fill}">Go</span></button>`,
+    "a drawn child": `<button class="p drawn" style="background: none">Go</button>`,
+    "an inset shadow": `<button class="p" style="background: none; box-shadow: inset 0 0 0 20px var(--accent)">Go</button>`,
+    "an inset shadow from one side": `<button class="p" style="background: none; box-shadow: inset 120px 0 0 0 var(--accent)">Go</button>`,
+    "a tint": `<button class="p" style="background: color-mix(in oklab, var(--accent) 40%, transparent)">Go</button>`,
+  })) expect.soft(await planted(html), what).toEqual(["Go"]);
+  for (const [what, html] of Object.entries({
+    "a chosen option": `<label class="p" style="background: color-mix(in oklab, var(--accent) 18%, var(--elev-1)); box-shadow: inset 0 0 0 1.5px var(--accent)">Go</label>`,
+    "a chosen row": `<button class="p" style="background: color-mix(in oklab, var(--accent) 14%, transparent); box-shadow: var(--chosen-edge)">Go</button>`,
+    "a small mark": `<button class="p" style="background: none"><i style="display: inline-block; width: 12px; height: 12px; ${fill}"></i>Go</button>`,
+  })) expect.soft(await planted(html), what).toEqual([]);
+});
+
 test("no page is wider than a 390 or a 320 px window", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
   for (const path of [...new Set([...PAGES, ...SETTINGS.map((s) => `/settings/${s}`)])]) {
@@ -502,7 +566,7 @@ test("no page is wider than a 390 or a 320 px window", async ({ page, baseURL })
     await open(page, path, baseURL!);
     expect.soft(await widerThanWindow(page), `${path} at 390 px`).toBeLessThanOrEqual(0);
     // The help text of a page's title hangs over the page.
-    const help = page.locator(".settings-page__title .help-hint__trigger");
+    const help = page.locator(".settings-page__heading .help-hint__trigger");
     if (await help.count()) await help.click();
     await page.setViewportSize({ width: 320, height: 844 });
     await expect.soft.poll(() => widerThanWindow(page), `${path} at 320 px`).toBeLessThanOrEqual(0);

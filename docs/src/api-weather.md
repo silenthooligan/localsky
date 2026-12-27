@@ -1,10 +1,10 @@
-# Weather and forecast API
+# Weather and forecasts
 
-All paths below use `/api/v1`. Responses use field-named units, regardless of display preferences.
+All paths below use `/api/v1`. Responses use field-named units, regardless of display preferences. The parameters and fields of each route are under [Weather routes](api-routes-weather.md); this page says how to read them.
 
 ## Current weather
 
-**GET /snapshot** returns the current weather snapshot. Its name predates the source bus; readings can come from sources other than Tempest.
+**GET /snapshot** returns the [current weather snapshot](api-routes-weather.md#weathersnapshot). Its name predates the source bus; readings can come from sources other than Tempest.
 
 The legacy numeric fields require their validity context. Check `air_temp_live_epoch`, `wind_live_epoch`, `rh_live_epoch`, and `rain_live_epoch` where applicable. `last_packet_epoch` alone does not establish freshness for every field.
 
@@ -14,16 +14,7 @@ Sky cover prefers a station's cloud report, then a qualitative estimate from mea
 
 Precipitation requires a fresh gauge/radar/hail reading, not a forecast chance. Rain rates may represent an observation interval rather than an instantaneous measurement. A surface temperature alone cannot establish snow, sleet or freezing rain, so the classifier does not infer those types. `thunderstorm` requires a strike within 10 miles (16 km) and the last 15 minutes; future-dated or unlocated strikes do not establish a nearby storm. Low visibility alone is `low_visibility`, because fog, smoke and dust can all reduce it.
 
-| Field | Meaning |
-|---|---|
-| `condition` | `clear`, `mostly_clear`, `partly_cloudy`, `mostly_cloudy`, `overcast`, `fog`, `low_visibility`, `light_rain`, `rain`, `heavy_rain`, `snow`, `wintry_mix`, `hail`, `thunderstorm` or `unknown`; clients should tolerate new values |
-| `phase` | `day`, `night`, `dawn` or `dusk` (sun above the horizon but low); null without a site location |
-| `is_day` | From the sun at the configured site; null without a valid location |
-| `cloud_cover_pct` | Reported/modelled cloud fraction, percent; null for sunlight-only estimates or unavailable cover |
-| `cover_basis` | `measured_sunlight`, `observation`, `model`, `forecast` or `none` |
-| `precipitating` | A fresh measured precipitation reading is positive |
-| `windy` | Sustained wind of at least 20 mph or gusts of at least 30 mph |
-| `at_epoch` | When the evidence was evaluated |
+The fields of `sky` are under [`Sky`](api-routes-weather.md#sky). Clients should tolerate a new `condition`. `phase` is `dawn` or `dusk` while the sun is above the horizon but low. `windy` means a sustained wind of at least 20 mph or gusts of at least 30 mph.
 
 `rain_today_suspect_source` names a source whose daily rain total went down within the day, and `rain_today_suspect_epoch` is when that first happened. LocalSky keeps the higher total. Both are null otherwise. [Gauges that reset at a set time](sources.md#a-gauge-that-resets-at-a-set-time).
 
@@ -41,16 +32,7 @@ The irrigation snapshot also exposes `current_weather` for selected temperature,
 
 ## Selected forecast
 
-**GET /forecast/snapshot** returns the selected forecast:
-
-| Field | Meaning |
-|---|---|
-| `last_refresh_epoch` | Original successful forecast fetch time |
-| `source_label` | Selected provider |
-| `source_reachable` | Provider reachability state |
-| `source_is_backup` | Whether a backup is serving |
-| `timezone` | Forecast calendar timezone |
-| `daily`, `past_daily`, `hourly` | Available entries |
+**GET /forecast/snapshot** returns the [selected forecast](api-routes-weather.md#forecastsnapshot). `last_refresh_epoch` is when the provider last answered, not when you asked.
 
 Critical temperature, humidity, wind, rain, and probability fields can be null. Extended advisory fields have their own validity rules; do not treat every legacy zero as a measurement.
 
@@ -60,23 +42,11 @@ Critical temperature, humidity, wind, rain, and probability fields can be null. 
 
 **GET /forecast/window?track=merged&from=EPOCH&to=EPOCH**
 
-| Parameter | Requirement |
-|---|---|
-| `track` | Defaults to `merged`; otherwise a configured extra-model ID |
-| `from`, `to` | Ordered UTC epoch seconds |
-| Range | At most 48 hours between the bounds |
+`track` is `merged` or the id of a configured extra model. The range is at most 48 hours.
 
 Both hourly timestamps are included. Rain at timestamp T covers **[T, T + 1 hour)**. To read three hours beginning at 13:00, select the timestamps 13:00 through 15:00.
 
-The response includes provider/model identity, `fetched_at`, `age_s`, range, `hours`, `expected_hours`, `complete`, and these coverage counts:
-
-- `precipitation_hours`
-- `probability_hours`
-- `temperature_hours`
-
-Each `hourly` row has `time_epoch`, nullable `temp_f`, nullable `precip_in`, and nullable `precip_probability`.
-
-Summaries are `pop_max_pct`, `precip_max_in`, `precip_sum_in`, `temp_max_f`, and `temp_min_f`. Each summary is null if its required measurements or hourly coverage are incomplete.
+The [answer](api-routes-weather.md#forecastwindow) names the provider and model, says how old the forecast is, and counts how many hours carry rain, a chance of rain and a temperature. Each summary is null if its required measurements or hourly coverage are incomplete.
 
 A known track with no data returns 200 with zero hours and unavailable summaries. An unknown track returns 404. Invalid ranges return 400. Cached forecasts retain their original age.
 
@@ -92,15 +62,7 @@ These tracks serve queries and comparisons. They do not replace current observat
 
 **GET /forecast/archive?track=merged&from=EPOCH&to=EPOCH**
 
-Returns `{"rows": [...], "next_cursor": null}`. Rows identify `track`, `provider`, nullable `model`, `target_epoch`, `lead_h`, nullable `pop_pct`, nullable `precip_in`, and `fetched_at`.
-
-| Parameter | Behavior |
-|---|---|
-| `track` | Defaults to `merged` |
-| `from`, `to` | Inclusive target-hour bounds; at most 400 days |
-| `lead_h` | Optional, 0 through 47 |
-| `limit` | Default 1,000; range 1 through 5,000 |
-| `cursor` | Returned cursor; keep the other query parameters unchanged |
+Returns [one page of rows](api-routes-weather.md#get-forecastarchive). The range is at most 400 days. For the next page, send `next_cursor` as `cursor` and keep the other query parameters unchanged.
 
 Rows are ordered by target hour and fetch time. With `Accept: text/csv`, missing numbers are blank and the next cursor is in `X-Next-Cursor`.
 

@@ -67,7 +67,7 @@ pub fn AdvisorExplanation(verdict: Signal<String>) -> impl IntoView {
         AdvisorState::Disabled | AdvisorState::Offline => ().into_any(),
         other => view! {
             <div class="advisor-tile">
-                <span class="advisor-label">"Advisor"</span>
+                <span class="advisor-label">"AI explanation"</span>
                 <span class="advisor-body">
                     {match other {
                         AdvisorState::Loading => view! {

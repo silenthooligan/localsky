@@ -13,19 +13,10 @@
 use leptos::prelude::*;
 
 use crate::components::controllers_form::{
-    controller_kind_options, zone_slug, ControllerEditorPanel,
+    controller_kind_pretty, zone_slug, ControllerEditorPanel,
 };
 use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{Button, HelpHint};
-
-/// Human label for a controller kind, from the shared kind picker options.
-fn controller_kind_pretty(kind: &str) -> String {
-    controller_kind_options()
-        .into_iter()
-        .find(|(value, _)| value == kind)
-        .map(|(_, label)| label)
-        .unwrap_or_else(|| kind.to_string())
-}
 
 /// Minimal valid ZoneConfig stub for an imported station. Species, soil and
 /// sprinkler are deliberately generic; the Zones step is where they get real.
@@ -179,8 +170,8 @@ pub fn ControllersStep() -> impl IntoView {
             .unwrap_or_default();
         if controllers.is_empty() {
             return view! {
-                <li class="setup-empty">
-                    <p class="setup-step__body" class:u-mb3=true>
+                <li>
+                    <p class="empty-note" class:u-mb3-only=true>
                         "No controller yet. Add one below, or explore watering without hardware."
                     </p>
                     <Button

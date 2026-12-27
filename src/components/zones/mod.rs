@@ -11,7 +11,7 @@ use leptos::prelude::*;
 
 use crate::components::irrigation::anomaly_banner::AnomalyBanner;
 use crate::components::notice_center::NoticeCenter;
-use crate::components::ui::StatTile;
+use crate::components::ui::{Fact, PageHead};
 use crate::model::IrrigationSnapshot;
 use card::ZoneCard;
 pub use detail::{ZoneDetailPage, ZoneDetailView};
@@ -77,19 +77,8 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     // a Stop callback created inside a card is disposed while its own
     // response is still in flight and the user sees nothing. Built once
     // HERE, at page scope, and handed down as a prop, it outlives every
-    // rebuild. Same defect as the zone detail pane's, one file over.
-    let card_toast = crate::components::ui::use_toast();
-    let card_stop_done = Callback::new(
-        move |result: Result<Option<String>, crate::components::request_error::RequestError>| {
-            match result {
-                // A controller with no per-zone stop reports the real scope (the
-                // whole device stopped); relay it instead of implying one zone did.
-                Ok(Some(note)) => card_toast.info(note),
-                Ok(None) => {}
-                Err(e) => e.show(card_toast, "Stop failed"),
-            }
-        },
-    );
+    // rebuild.
+    let card_stop_done = crate::components::irrigation::controls::toast_note_or_err("Stop failed");
     // The page CONSUMES the app-level tuning report (provided by App()
     // via provide_tuning_summary): the Suggestions KPI, the per-card
     // attention pills, and the recommendation-aware auto-select below all
@@ -167,7 +156,12 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let detail_slug = Signal::derive(move || selected.get().unwrap_or_default());
     let has_irrigation = use_context::<crate::app::HasIrrigation>();
     // Without zones there is nothing to count and nothing to open.
-    let no_zones = Memo::new(move |_| zones_view(&snap.get(), has_irrigation) == ZonesView::Empty);
+    let no_zones =
+        Memo::new(move |_| snap.with(|s| zones_view(s, has_irrigation)) == ZonesView::Empty);
+    // The style sheet leaves a phone no room for the pane, and a card opens the
+    // zone's own page there: it is not built either.
+    let is_mobile = use_context::<RwSignal<bool>>();
+    let has_pane = move || !no_zones.get() && !is_mobile.is_some_and(|phone| phone.get());
 
     // When the user picks a different zone the detail pane swaps in place
     // (no navigation), so move focus into the pane and let SR/keyboard users
@@ -219,17 +213,18 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             // The one-time notices pop once from the centralized popup
             // (soil opt-in offer first) and leave the page clear.
             <NoticeCenter snap/>
-            <header class="page-head">
-                <p class="page-eyebrow">"Irrigation"</p>
-                <h1 class="page-title">"Zones"</h1>
-                <Show when=move || !no_zones.get()>
-                    <p class="zones-page__sub">"Every zone at a glance, click one for full detail and control."</p>
-                </Show>
-            </header>
+            <PageHead
+                title="Zones"
+                intro=Signal::derive(move || if no_zones.get() {
+                    String::new()
+                } else {
+                    "Every zone at a glance. Choose one for its details and controls.".to_string()
+                })
+            />
 
             <crate::components::irrigation::quick_run::QuickRun snap/>
 
-            // KPI summary strip. The Suggestions tile joins the page-level
+            // The counts. Suggestions joins the page-level
             // tuning report, so the weekly push's "N zones" lands on a page
             // whose first visible number matches; a dash until the report
             // loads (unknown is never a fabricated zero).
@@ -277,13 +272,15 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     .map(|r| tuning::recommendation_count(&r).to_string())
                     .unwrap_or_else(|| "-".to_string());
                 view! {
-                    <div class="zones-kpis">
-                        <StatTile label="Zones" value=count(total) icon="zones"/>
-                        <StatTile label="Running" value=running icon="play" accent="var(--verdict-run)".to_string()/>
-                        <StatTile label="Due this morning" value=count(due) icon="droplet" accent="var(--accent)".to_string()/>
-                        <StatTile label="Skipping" value=count(skipping) icon="ban" accent="var(--verdict-skip)".to_string()/>
-                        <StatTile label="Planned" value=count(planned_min as usize) unit="min" icon="gauge" accent="var(--chart-water)".to_string()/>
-                        <StatTile label="Suggestions" value=suggestions icon="zap" accent="var(--attention)".to_string()/>
+                    <div class="facts-room">
+                        <dl class="facts facts--columns zones-kpis">
+                            <Fact label="Zones" value=count(total)/>
+                            <Fact label="Running" value=running/>
+                            <Fact label="Due this morning" value=count(due)/>
+                            <Fact label="Skipping" value=count(skipping)/>
+                            <Fact label="Planned" value=if unknown { "-".to_string() } else { format!("{planned_min} min") }/>
+                            <Fact label="Suggestions" value=suggestions/>
+                        </dl>
                     </div>
                 }
                 .into_any()
@@ -342,7 +339,7 @@ pub fn ZonesPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             .into_any()
                     }}
                 </div>
-                <Show when=move || !no_zones.get()>
+                <Show when=has_pane>
                     <div
                         class="zones-detail"
                         node_ref=detail_pane

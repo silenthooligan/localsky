@@ -101,8 +101,13 @@ mod copy_guards {
         for path in crate::engine::clock::rust_sources(&components_root()) {
             let src = std::fs::read_to_string(&path).unwrap();
             let code = crate::engine::clock::without_tests(&src);
-            // `help_topic="x"` on a Panel ends in the same marker.
-            for topic in literals_after(&code, "topic=\"") {
+            // `help_topic="x"` on a Panel ends in the same marker; a page's
+            // own topic is `help="x"` on its PageHead. A field's `help` is a
+            // sentence, which the space below leaves out.
+            for topic in literals_after(&code, "topic=\"")
+                .into_iter()
+                .chain(literals_after(&code, " help=\""))
+            {
                 if topic.is_empty() || topic.contains(' ') {
                     continue;
                 }
@@ -118,7 +123,7 @@ mod copy_guards {
             }
         }
         assert!(
-            topics_seen > 15,
+            topics_seen > 25,
             "the walk found the topics ({topics_seen})"
         );
         assert!(missing.is_empty(), "{}", missing.join("\n"));
@@ -408,17 +413,19 @@ mod copy_guards {
                 continue;
             }
             let mut seen = false;
-            for path in crate::engine::clock::rust_sources(&root.join("src")) {
+            for path in crate::engine::clock::program_sources("") {
                 if path.starts_with(root.join("src/components/ui")) {
                     continue;
                 }
                 let body = std::fs::read_to_string(&path).unwrap();
                 let code = crate::engine::clock::without_tests(&body);
-                // Three shapes: a component in a view, a function call,
-                // and an enum reached by path (SheetVariant::Drawer).
+                // Four shapes: a component in a view, a function call, an
+                // enum reached by path (SheetVariant::Drawer), and a
+                // function handed to a component by its path.
                 if code.contains(&format!("<{name}"))
                     || code.contains(&format!("{name}("))
                     || code.contains(&format!("{name}::"))
+                    || code.contains(&format!("=crate::components::ui::{name} "))
                 {
                     seen = true;
                     break;

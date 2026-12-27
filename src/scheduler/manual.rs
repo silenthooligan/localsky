@@ -37,6 +37,10 @@
 //      holding it because the soil model is satisfied would defeat it. A
 //      schedule carrying `ignore_weather_safety` waives THIS rung only, and
 //      leaves a History row naming the gate it overrode.
+//      Before any of it is read, saved settings must be in use and the
+//      snapshot must be younger than they are (`RestartHold::lets_water`). A
+//      schedule that waits for that longer than it may start late is missed,
+//      and leaves one row that says what the change waited for.
 //   6. A run is a SPAN, not an instant, so the restriction gate is tested at
 //      both ends of it: the run is trimmed so it closes before the first
 //      minute it may not be open in, the way `dispatch_window::choose`
@@ -73,6 +77,7 @@ use crate::persistence::IrrigationControlStore;
 use crate::push::dispatcher::PushDispatcher;
 use crate::refresher::IrrigationStore;
 use crate::refresher::WateringPolicy;
+use crate::tasks::{Tasks, STALE_AFTER};
 
 /// Spawn the manual schedule tick. Returns immediately; the background
 /// task lives for the lifetime of the process. Spawned UNCONDITIONALLY at
@@ -131,6 +136,7 @@ use crate::refresher::WateringPolicy;
 /// sentence and the structured reason_code, so the two dispatch paths cannot
 /// disagree about the weather or word the same hold two different ways.
 pub fn spawn(
+    tasks: &Tasks,
     schedules: Arc<ArcSwap<Vec<ManualSchedule>>>,
     watering_policy: Arc<ArcSwap<WateringPolicy>>,
     controllers: ControllerRegistry,
@@ -141,21 +147,38 @@ pub fn spawn(
     push: Option<PushDispatcher>,
 ) {
     info!("manual scheduler: spawning tick (hot-reloads the schedule set + watering policy each tick)");
-    tokio::spawn(async move {
+    // What fired already outlasts a restart of the task, or a schedule could
+    // open its valves a second time in the same minute.
+    let last_fired: HashMap<Slot, NaiveDate> = HashMap::new();
+    let last_fired = Arc::new(tokio::sync::Mutex::new(last_fired));
+    // So does what a saved change has held back, or its row would be missing.
+    let held_back = Arc::new(tokio::sync::Mutex::new(Vec::<HeldBack>::new()));
+    let own = (schedules, watering_policy, controllers, runs);
+    let own = (own, active_runs, control, irrigation, push);
+    let own = (own, last_fired, held_back);
+    // A round may wait for a slow controller, one request after another.
+    let stale_after = STALE_AFTER * 2;
+    tasks.supervise("schedules", stale_after, own, |beat, own| async move {
+        let (own, last_fired, held_back) = own;
+        let (own, active_runs, control, irrigation, push) = own;
+        let (schedules, watering_policy, controllers, runs) = own;
         let mut tick = interval(Duration::from_secs(60));
         // Dedup ledger keyed on (schedule id, start_hour, start_minute) -> the
         // day-window it last fired on. Keying on the TIME as well as the id (FIX 2)
         // means re-timing an already-fired schedule to later the same day re-fires
         // at the new time: the (id, new_time) key has no entry yet, while the once-
         // per-(id,time)-per-day-window guarantee still holds.
-        let mut last_fired: HashMap<(String, u8, u8), NaiveDate> = HashMap::new();
+        let mut last_fired = last_fired.lock().await;
+        let mut held_back = held_back.lock().await;
         loop {
             tick.tick().await;
+            beat.mark();
             // Load the CURRENT schedule set live (W1.5 ArcSwap hot-reload): an edit
             // or a first-ever schedule swapped in via apply_runtime_config is read
             // here on the next tick with no restart. Empty list -> nothing fires.
             let schedules = schedules.load_full();
             if schedules.is_empty() {
+                held_back.clear();
                 continue;
             }
             // Load the CURRENT watering policy live (FIX 1): a hot-reloaded
@@ -183,26 +206,64 @@ pub fn spawn(
             // the dedup ledger survives and the next tick cannot double-fire.
             {
                 use futures::FutureExt;
-                let outcome = std::panic::AssertUnwindSafe(run_tick(
-                    now,
-                    &schedules,
-                    &watering_policy,
-                    &controllers,
-                    runs.as_ref(),
-                    active_runs.as_ref(),
-                    control.as_ref(),
-                    Some(snapshot.as_ref()),
-                    push.as_ref(),
-                    &mut last_fired,
-                ))
-                .catch_unwind()
-                .await;
+                let tick = async {
+                    let held = run_tick(
+                        now,
+                        &schedules,
+                        &watering_policy,
+                        &controllers,
+                        runs.as_ref(),
+                        active_runs.as_ref(),
+                        control.as_ref(),
+                        Some(snapshot.as_ref()),
+                        push.as_ref(),
+                        &mut last_fired,
+                    )
+                    .await;
+                    tell_missed(
+                        now,
+                        held,
+                        &mut held_back,
+                        &mut last_fired,
+                        &schedules,
+                        &controllers,
+                        runs.as_ref(),
+                    )
+                    .await;
+                };
+                let outcome = std::panic::AssertUnwindSafe(tick).catch_unwind().await;
                 if outcome.is_err() {
                     tracing::error!("manual scheduler: tick PANICKED; continuing on next tick");
                 }
             }
         }
     });
+}
+
+/// Catch-up grace: a tick that overran its minute (a slow or hung
+/// dispatch on the previous tick pushing wall-clock past the target
+/// minute boundary) must not drop the day's watering. Fire when `now` is
+/// at or just past the scheduled minute, within this many seconds; the
+/// (id, time) dedup still makes it fire exactly once. Scoped to the
+/// same day/minute window, so a cross-midnight catch-up is out of scope.
+const CATCHUP_GRACE_S: i64 = 180;
+
+/// A schedule and the time of day it starts at.
+type Slot = (String, u8, u8);
+
+fn slot(s: &ManualSchedule) -> Slot {
+    (s.id.clone(), s.start_hour, s.start_minute)
+}
+
+/// A schedule that was due while saved settings were not in use yet.
+struct HeldBack {
+    slot: Slot,
+    day: NaiveDate,
+    /// When it was to start.
+    start_epoch: i64,
+    /// What it waited for, in the words of the notice. `None` when only the
+    /// next verdict was missing.
+    why: Option<String>,
 }
 
 /// One dispatch evaluation against a SINGLE frozen instant `now`. Pulled out of
@@ -222,6 +283,8 @@ pub fn spawn(
 /// a thing the owner set and History records the use of; an absent snapshot is
 /// a thing that happened to the process, and it must never silently buy a
 /// schedule the same permission.
+///
+/// Returns the schedules that are due and wait for saved settings.
 #[allow(clippy::too_many_arguments)]
 async fn run_tick(
     now: chrono::DateTime<chrono::FixedOffset>,
@@ -233,8 +296,9 @@ async fn run_tick(
     control: Option<&IrrigationControlStore>,
     snapshot: Option<&IrrigationSnapshot>,
     push: Option<&PushDispatcher>,
-    last_fired: &mut HashMap<(String, u8, u8), NaiveDate>,
-) {
+    last_fired: &mut HashMap<Slot, NaiveDate>,
+) -> Vec<HeldBack> {
+    let mut held = Vec::new();
     // FIX 4: prune dedup entries for schedules no longer in the live set so
     // last_fired cannot grow unbounded as schedules are added then removed.
     // A re-added schedule that fired earlier today still de-dupes for the
@@ -314,13 +378,6 @@ async fn run_tick(
         if !s.weekdays.contains(&weekday) {
             continue;
         }
-        // Catch-up grace: a tick that overran its minute (a slow or hung
-        // dispatch on the previous tick pushing wall-clock past the target
-        // minute boundary) must not drop the day's watering. Fire when `now` is
-        // at or just past the scheduled minute, within CATCHUP_GRACE_S; the
-        // (id, time) dedup below still makes it fire exactly once. Scoped to the
-        // same day/minute window, so a cross-midnight catch-up is out of scope.
-        const CATCHUP_GRACE_S: i64 = 180;
         let now_secs = hour as i64 * 3600 + minute as i64 * 60 + now.second() as i64;
         let sched_secs = s.start_hour as i64 * 3600 + s.start_minute as i64 * 60;
         let delta = now_secs - sched_secs;
@@ -331,7 +388,7 @@ async fn run_tick(
         // schedule that already fired earlier today to a later slot makes a
         // fresh (id, new_time) key, so it fires again at the new time; the
         // once-per-(id,time)-per-day-window guarantee is unchanged.
-        let fire_key = (s.id.clone(), s.start_hour, s.start_minute);
+        let fire_key = slot(s);
         if last_fired.get(&fire_key) == Some(&today) {
             continue;
         }
@@ -408,6 +465,22 @@ async fn run_tick(
                 "manual scheduler: skipped run (watering restriction)"
             );
             last_fired.insert(fire_key, today);
+            continue;
+        }
+
+        // Saved settings hold watering, or the verdict is still the one from
+        // before they were in use: the morning's own rule. That is no answer
+        // for the day. The schedule stays due for as long as a missed one
+        // still starts late.
+        let hold = controllers.restart_hold();
+        let wait_for_settings = |fire_key| HeldBack {
+            slot: fire_key,
+            day: today,
+            start_epoch: now_epoch - delta,
+            why: hold.why().map(|why| why.text),
+        };
+        if snapshot.is_some_and(|snap| !hold.lets_water(snap, now_epoch)) {
+            held.push(wait_for_settings(fire_key));
             continue;
         }
 
@@ -581,7 +654,7 @@ async fn run_tick(
                 seconds: duration_s,
                 source: Source::ManualSchedule(s.id.clone()),
                 ceiling_s: Some(dispatch::ceiling_for_zone(watering_policy, &s.zone_slug)),
-                arm: Arm::AfterDispatch,
+                arm: Arm::ThisRun,
                 record_row: true,
                 cycle: None,
                 push,
@@ -619,11 +692,57 @@ async fn run_tick(
                     "manual scheduler: run dispatched"
                 );
             }
+            // Settings were saved just now. Asked again on the next tick.
+            RunOutcome::Failed { sent: false, .. } if controllers.held_back(&controller) => {
+                held.push(wait_for_settings(fire_key));
+                continue;
+            }
             // The dispatcher logged the refusal or the failure, with the
             // schedule id in its `source` field.
             RunOutcome::Refused(_) | RunOutcome::Failed { .. } => {}
         }
         last_fired.insert(fire_key, today);
+    }
+    held
+}
+
+/// Keep the schedules that wait for saved settings, and write one row for each
+/// whose minutes went by before it could start. One that is due and does not
+/// wait anymore has started, or has the row of whatever stopped it.
+async fn tell_missed(
+    now: chrono::DateTime<chrono::FixedOffset>,
+    held: Vec<HeldBack>,
+    waiting: &mut Vec<HeldBack>,
+    last_fired: &mut HashMap<Slot, NaiveDate>,
+    schedules: &[ManualSchedule],
+    controllers: &ControllerRegistry,
+    runs: Option<&RunsStore>,
+) {
+    let before = std::mem::replace(waiting, held);
+    for w in waiting.iter_mut().filter(|w| w.why.is_none()) {
+        let same = |b: &&HeldBack| b.slot == w.slot && b.day == w.day;
+        w.why = before.iter().find(same).and_then(|b| b.why.clone());
+    }
+    let over = |w: &HeldBack| {
+        now.timestamp() - w.start_epoch > CATCHUP_GRACE_S || now.date_naive() != w.day
+    };
+    for missed in before.into_iter().filter(over) {
+        // Switched off, removed or moved to another time meanwhile: nobody
+        // expects it.
+        let expected = |s: &&ManualSchedule| s.enabled && slot(s) == missed.slot;
+        let Some(s) = schedules.iter().find(expected) else {
+            continue;
+        };
+        let reason = missed.why.as_deref();
+        let reason = reason.unwrap_or(crate::controllers::restart::WATERING_HOLD_REASON);
+        record_skip(runs, controllers, s, missed.start_epoch, reason).await;
+        info!(
+            schedule = %s.id,
+            zone = %s.zone_slug,
+            reason = %reason,
+            "manual scheduler: skipped run (saved settings were not in use in time)"
+        );
+        last_fired.insert(missed.slot, missed.day);
     }
 }
 
@@ -1030,36 +1149,14 @@ fn hold_reason(
         return Some("Manual override: skip".to_string());
     }
     if control.pause_until_epoch > 0 && now_epoch > 0 && now_epoch < control.pause_until_epoch {
-        return Some(format!(
-            "Paused (vacation until {})",
-            pause_until_label(control.pause_until_epoch, cal)
+        return Some(crate::engine::skip_rules::paused_until_reason(
+            &crate::engine::skip_rules::format_pause_until(control.pause_until_epoch, cal),
         ));
     }
     if control.is_paused {
-        return Some("Paused (vacation mode)".to_string());
+        return Some(crate::engine::skip_rules::PAUSED_REASON.to_string());
     }
     None
-}
-
-/// The vacation-pause "until" stamp.
-///
-/// A deliberate character-for-character COPY of `format_pause_until` in
-/// src/engine/skip_rules.rs -- the ladder's own renderer, private to that
-/// module -- format string and `epoch {epoch}` fallback included, so the two
-/// paths cannot write the same hold two different ways. Nothing tests the twins
-/// against each other, so an edit to either silently drifts the History wording
-/// between the manual path and the morning: change both, or make that one
-/// `pub(crate)` and delete this.
-///
-/// The offset comes from the calendar AT THE EXPIRY, not at "now": a pause set
-/// in October and expiring in December would otherwise read an hour early
-/// across the November transition, and for an evening expiry name the wrong
-/// weekday.
-fn pause_until_label(epoch: i64, cal: crate::engine::calendar::Calendar) -> String {
-    match cal.at(epoch) {
-        Some(z) => z.format("%a %b %-d, %H:%M"),
-        None => format!("epoch {epoch}"),
-    }
 }
 
 /// The distinct local days in `today`'s Sunday-to-Saturday week on which the
@@ -1406,6 +1503,200 @@ mod tests {
         assert_eq!(live[0].zone_slug, "front_yard");
     }
 
+    const CHANGE: &str = "The saved settings are used as soon as this watering is over: Front.";
+
+    /// One schedule, due at `frozen_now`, and settings saved around it. Times
+    /// are seconds after its start.
+    struct Due {
+        runs: RunsStore,
+        active: ActiveRunsStore,
+        registry: ControllerRegistry,
+        schedule: ManualSchedule,
+        fired: HashMap<Slot, NaiveDate>,
+        waiting: Vec<HeldBack>,
+    }
+
+    impl Due {
+        fn new() -> Self {
+            let (runs, active) = stores();
+            Self {
+                runs,
+                active,
+                registry: dry_registry(),
+                schedule: sched_at(frozen_now(), "due", "back_yard"),
+                fired: HashMap::new(),
+                waiting: Vec::new(),
+            }
+        }
+
+        fn at(second: i64) -> chrono::DateTime<FixedOffset> {
+            frozen_now() + chrono::Duration::seconds(second)
+        }
+
+        fn saved(&self, second: i64) {
+            let change = crate::controllers::restart::Waiting {
+                text: CHANGE.into(),
+                holds_watering: true,
+                needs_restart: false,
+            };
+            let hold = self.registry.restart_hold();
+            hold.set_controllers(Some(change), Self::at(second).timestamp());
+        }
+
+        fn in_use(&self, second: i64) {
+            let hold = self.registry.restart_hold();
+            hold.set_controllers(None, Self::at(second).timestamp());
+        }
+
+        /// What the refresher makes then. A hold hides the weather.
+        fn snapshot(&self, second: i64, raining: bool) -> IrrigationSnapshot {
+            let at = Self::at(second);
+            if self.registry.restart_hold().is_pending() {
+                let mut snap = snapshot_skipping(at, "restart_required", "Held");
+                snap.restart_required = true;
+                snap
+            } else if raining {
+                snapshot_skipping(at, "rain_now", "It rains")
+            } else {
+                fresh_snapshot(at)
+            }
+        }
+
+        async fn tick(&mut self, second: i64, snapshot: Option<&IrrigationSnapshot>) {
+            let schedules = [self.schedule.clone()];
+            let held = run_tick(
+                Self::at(second),
+                &schedules,
+                &WateringPolicy::default(),
+                &self.registry,
+                Some(&self.runs),
+                Some(&self.active),
+                None,
+                snapshot,
+                None,
+                &mut self.fired,
+            )
+            .await;
+            tell_missed(
+                Self::at(second),
+                held,
+                &mut self.waiting,
+                &mut self.fired,
+                &schedules,
+                &self.registry,
+                Some(&self.runs),
+            )
+            .await;
+        }
+
+        /// The skipped rows, and whether it ran.
+        async fn history(&self) -> (Vec<(i64, String)>, bool) {
+            let rows = self.runs.window(0, i64::MAX).await.unwrap();
+            let skipped = rows.into_iter().filter(|r| r.status == "skipped");
+            let skipped = skipped.map(|r| {
+                let second = r.start_epoch - frozen_now().timestamp();
+                (second, r.skip_reason.unwrap_or_default())
+            });
+            let ran = dispatched_run_exists(&self.runs, "due").await;
+            (skipped.collect(), ran)
+        }
+    }
+
+    /// A schedule that comes due while a saved change is not in use yet starts
+    /// with the first verdict after it, once, and History has no skipped run.
+    #[tokio::test]
+    async fn a_schedule_that_meets_a_hold_starts_when_the_hold_is_over() {
+        let mut due = Due::new();
+        due.saved(-20);
+        let during = due.snapshot(5, false);
+        due.tick(10, Some(&during)).await;
+        due.in_use(50);
+        due.tick(70, Some(&during)).await;
+        assert_eq!(due.history().await, (Vec::new(), false));
+        let after = due.snapshot(65, false);
+        due.tick(130, Some(&after)).await;
+        assert_eq!(due.history().await, (Vec::new(), true));
+        due.active.disarm("back_yard").await.unwrap();
+        due.tick(190, Some(&after)).await;
+        due.tick(250, Some(&after)).await;
+        assert_eq!(due.history().await, (Vec::new(), true));
+        assert!(due.active.armed().await.unwrap().is_empty(), "started once");
+    }
+
+    /// The snapshots from before the save and from while it waited say nothing
+    /// about the weather now, so neither opens a valve.
+    #[tokio::test]
+    async fn after_a_hold_a_schedule_asks_for_the_weather_first() {
+        for made_during in [false, true] {
+            let mut due = Due::new();
+            let before = due.snapshot(-15, false);
+            due.saved(-10);
+            let during = due.snapshot(-5, true);
+            due.in_use(20);
+            let old = if made_during { during } else { before };
+            due.tick(30, Some(&old)).await;
+            assert_eq!(due.history().await, (Vec::new(), false), "{made_during}");
+            let rain = due.snapshot(80, true);
+            for second in [90, 150, 210] {
+                due.tick(second, Some(&rain)).await;
+            }
+            let told = vec![(90, "It rains".to_string())];
+            assert_eq!(due.history().await, (told, false));
+        }
+    }
+
+    /// Missed, because the change or the verdict after it took too long. One
+    /// row says so, at the time of the schedule and in the words of the notice.
+    #[tokio::test]
+    async fn a_schedule_that_a_hold_outlasts_is_told_once() {
+        for in_use in [None, Some(125)] {
+            let mut due = Due::new();
+            due.saved(-60);
+            let during = due.snapshot(0, false);
+            for second in [10, 70, 130, 190, 250] {
+                if in_use.is_some_and(|from| from < second) {
+                    due.in_use(in_use.unwrap());
+                }
+                due.tick(second, Some(&during)).await;
+                let missed = second > 180;
+                let told = missed.then(|| (0, CHANGE.to_string()));
+                let expected = (told.into_iter().collect(), false);
+                assert_eq!(due.history().await, expected, "{in_use:?} {second}");
+            }
+        }
+        // At 23:59 the day is over sooner.
+        let mut due = Due::new();
+        let start = 18 * 3600 + 59 * 60;
+        due.schedule = sched_at(Due::at(start), "due", "back_yard");
+        due.saved(start);
+        let during = due.snapshot(start, false);
+        due.tick(start + 10, Some(&during)).await;
+        due.tick(start + 70, Some(&during)).await;
+        let told = vec![(start, CHANGE.to_string())];
+        assert_eq!(due.history().await, (told, false));
+        // Nobody expects a run of one that was switched off meanwhile.
+        let mut due = Due::new();
+        due.saved(-60);
+        let during = due.snapshot(0, false);
+        due.tick(130, Some(&during)).await;
+        due.schedule.enabled = false;
+        due.tick(190, Some(&during)).await;
+        assert_eq!(due.history().await, (Vec::new(), false));
+    }
+
+    /// Settings are saved between the last look at the hold and the valve.
+    #[tokio::test]
+    async fn a_run_that_a_save_turns_back_is_due_again() {
+        let mut due = Due::new();
+        due.schedule.ignore_weather_safety = true;
+        due.saved(5);
+        due.tick(10, None).await;
+        assert!(due.fired.is_empty());
+        due.in_use(20);
+        due.tick(70, None).await;
+        assert!(due.history().await.1);
+    }
+
     #[tokio::test]
     async fn first_schedule_in_previously_empty_handle_is_dispatched() {
         // (2) A first schedule added to a previously-empty config is dispatchable:
@@ -1743,7 +2034,7 @@ mod tests {
         assert!(
             reason
                 .as_deref()
-                .is_some_and(|r| r.starts_with("Paused (vacation until ")),
+                .is_some_and(|r| r.starts_with("Paused until ")),
             "the skip row reads as the ladder's pause sentence; reason={reason:?}"
         );
     }
@@ -1813,7 +2104,7 @@ mod tests {
         );
         assert_eq!(
             skip_row_reason(&runs, "held").await.as_deref(),
-            Some("Paused (vacation mode)"),
+            Some("Paused until you resume"),
             "the skip row carries the ladder's own sentence, verbatim"
         );
     }
@@ -2032,7 +2323,7 @@ mod tests {
         assert!(
             reason
                 .as_deref()
-                .is_some_and(|r| r.starts_with("Paused (vacation until ")),
+                .is_some_and(|r| r.starts_with("Paused until ")),
             "History names the pause, not the override; reason={reason:?}"
         );
     }
@@ -2074,7 +2365,7 @@ mod tests {
         );
         assert_eq!(
             skip_row_reason(&runs, "held").await.as_deref(),
-            Some("Paused (vacation mode)"),
+            Some("Paused until you resume"),
             "History names the pause, not the override"
         );
     }

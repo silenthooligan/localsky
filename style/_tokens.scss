@@ -1,8 +1,15 @@
 @use "mixins" as *;
 
-@font-face { font-family: "DM Sans"; src: url("../fonts/dm-sans-regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "DM Sans"; src: url("../fonts/dm-sans-bold.ttf") format("truetype"); font-weight: 600 900; font-style: normal; font-display: swap; }
-@font-face { font-family: "Instrument Serif"; src: url("../fonts/instrument-serif-regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("../fonts/dm-sans-regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("../fonts/dm-sans-bold.woff2") format("woff2"); font-weight: 600 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("../fonts/instrument-serif-regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+// The stand-ins until those arrive: a font of the system, scaled to the same
+// widths and line heights, so a line breaks where it will break. Liberation Sans
+// and Arimo are what a Linux desktop has in place of Arial, cut to its widths.
+// For the titles any of these keeps the line heights; only Georgia the widths.
+@font-face { font-family: "DM Sans Stand-in"; src: local("Arial"), local("Roboto"), local("Helvetica"), local("Liberation Sans"), local("Arimo"); font-weight: 400; size-adjust: 104.8%; ascent-override: 94.7%; descent-override: 29.6%; line-gap-override: 0%; }
+@font-face { font-family: "DM Sans Stand-in"; src: local("Arial Bold"), local("Roboto Bold"), local("Helvetica Bold"), local("Liberation Sans Bold"), local("Arimo Bold"); font-weight: 600 900; size-adjust: 102.5%; ascent-override: 96.8%; descent-override: 30.2%; line-gap-override: 0%; }
+@font-face { font-family: "Instrument Serif Stand-in"; src: local("Georgia"), local("Noto Serif"), local("Times New Roman"), local("Liberation Serif"); font-weight: 400; size-adjust: 76.5%; ascent-override: 129.3%; descent-override: 40.5%; line-gap-override: 0%; }
 
 // brand ramps, the semantic token layer, the z-index ladder
 //
@@ -30,6 +37,9 @@
 // colors past this block.
 
 :root {
+  // What the browser draws itself (the list of a select, a time picker, the
+  // scrollbars) is dark or light with the theme. The light tokens set `light`.
+  color-scheme: dark;
   // OSM is a light raster; this filter applies only to geographic base tiles.
   --radar-basemap-filter: invert(1) hue-rotate(180deg) saturate(0.55) brightness(0.85);
   // ─────────────────────────────────────────────────────────────────
@@ -155,7 +165,7 @@
   --accent-uv-high: #ff8a3a;
   --accent-uv-extreme: #d96cff;
 
-  --font-editorial: "Instrument Serif", Georgia, serif;
+  --font-editorial: "Instrument Serif", "Instrument Serif Stand-in", Georgia, serif;
 
   // Measurement identity is independent of status; always label chart series.
   --chart-water: var(--accent-water);
@@ -226,9 +236,7 @@
   --text-h3:      1.1rem;
   --text-body:    1rem;
   --text-body-sm: 0.92rem;
-  --text-caption: 0.8rem;       // small labels: matrix cells, chips, dense tables
-  --text-data:    1.1rem;       // tabular numerics (hero strip, panel metrics)
-  --text-meta:    0.78rem;
+  --text-meta:    0.78rem;      // labels beside a value, notes, times, dense tables
   --text-micro:   0.68rem;
   // Letter-spacing for the eyebrow / meta caps style.
   --tracking-eyebrow: 0.16em;
@@ -240,7 +248,7 @@
 
   // Type.
   --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
-  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans", "DM Sans Stand-in", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-display: var(--font-sans);
 
   // ─────────────────────────────────────────────────────────────────
@@ -388,10 +396,13 @@
 
   // Z-index scale. One named ladder so stacking is intentional, not a race of
   // ad-hoc 9999s. Higher tier always wins; never hardcode a raw z-index.
+  --app-bar-h: 4rem;   // a phone's app bar, without the notch
+  // What a page holds scrolls under the frame around it, so everything a page
+  // may raise, its help texts included, stands below --z-nav.
   --z-base:     1;     // in-flow raised bits (active cells, chips)
-  --z-raised:  10;     // sticky headers / the mobile app bar
-  --z-nav:     20;     // the bottom tab-bar (above content, below overlays)
+  --z-raised:  10;     // a panel whose help is open, a chart's readout, the save bar
   --z-dropdown: 100;   // popovers, menus, tooltips, help bodies
+  --z-nav:    150;     // the frame: sidebar, app bar, tab bar, the running strip
   --z-backdrop: 200;   // modal/sheet scrims
   --z-modal:   300;    // sheets, dialogs, the modal panel itself
   --z-toast:   400;    // toasts / transient notifications (top of the app)
@@ -418,6 +429,7 @@
   --surface-control-bg: var(--elev-2); //         holds inputs/buttons
   --hover-ring: inset 0 0 0 1px var(--elev-border-strong);
   --press-ring: inset 0 0 0 2px var(--accent);
+  --chosen-edge: inset 3px 0 0 var(--accent); //  the row open beside its list
 
   // Fields read as RECESSED: a fill one step darker than the surface
   // holding them, and a border that clears 3:1 against every surface it
@@ -467,5 +479,5 @@
 // keyboard-only and out of the way for pointer users.
 :focus-visible {
   @include focus-ring;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }

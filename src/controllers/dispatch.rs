@@ -11,15 +11,16 @@
 // instead of re-derived per caller. `stop` and `stop_all` own the ledger
 // and history bookkeeping a stop implies, the same way.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::controllers::ceiling::{self, Admission, Usage};
 use crate::controllers::guard::RUN_SECONDS_MAX;
-use crate::controllers::reaper::effective_run_grace;
-use crate::controllers::registry::{ControllerRegistry, StopReport};
+use crate::controllers::reaper::{effective_run_grace, next_owed_pause, still_owed, StillOwed};
+use crate::controllers::registry::{ControllerRegistry, StopReport, BOOT_STOP_BOUND};
 use crate::controllers::ZoneLocks;
 use crate::persistence::runs::{NewRun, RunsStore};
-use crate::persistence::ActiveRunsStore;
+use crate::persistence::{ActiveRun, ActiveRunsError, ActiveRunsStore};
 use crate::ports::irrigation_controller::{ControllerError, IrrigationController, RunHandle};
 use crate::push::dispatcher::{PushDispatcher, PushEvent};
 
@@ -57,19 +58,24 @@ impl Source {
 }
 
 /// How the shutoff deadline (the reaper's backstop) is armed for this run.
+///
+/// Always BEFORE the valve is commanded. A deadline that cannot be written
+/// refuses the run: whatever ends this process or this request after the
+/// command, the ledger knows when the valve has to be closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arm {
-    /// Once the controller confirms: start + seconds + the enforcement
-    /// grace for this controller class. The manual paths.
-    AfterDispatch,
-    /// The caller projected a whole-cycle deadline and wants it written
-    /// BEFORE the valve is commanded (a cycle legitimately opens and closes
-    /// several times; a per-segment deadline would fire during every
-    /// soak). `deadline: None` means the ledger already carries this
+    /// This one run: start + seconds + the enforcement grace for this
+    /// controller class, corrected once the controller has said what it
+    /// will run. A failed command puts the ledger back as it was, unless
+    /// the valve may have opened (`valve_may_have_opened`). The manual paths.
+    ThisRun,
+    /// The caller projected a whole-cycle deadline (a cycle legitimately
+    /// opens and closes several times; a per-segment deadline would fire
+    /// during every soak). `deadline: None` means the ledger already carries this
     /// deadline or a later one, so nothing is written. On a failed
     /// dispatch the deadline is disarmed only when `disarm_on_failure`:
     /// true while no segment of the zone has ever confirmed (no valve was
-    /// commanded on), false once one has (the deadline is then the only
+    /// commanded on, unless the failure itself leaves that open), false once one has (the deadline is then the only
     /// thing that closes a valve whose own shutoff may be what is failing).
     BeforeDispatch {
         deadline: Option<i64>,
@@ -113,18 +119,20 @@ pub enum RunOutcome {
         handle: RunHandle,
         /// What the controller was asked for, after clamping and the ceiling.
         seconds: u32,
-        /// The shutoff deadline was written this call (false when the
-        /// ledger write failed, or nothing asked for one). A caller that
-        /// tracks what it armed retries on the next step when this is
-        /// false.
+        /// The shutoff deadline was written this call (false when nothing
+        /// asked for one, or there is no ledger).
         deadline_armed: bool,
     },
     /// The day's ceiling refused it; a `skipped` row records why.
     Refused(Usage),
     Failed {
         error: ControllerError,
+        /// The run command went out. Without it nothing was watered, whatever
+        /// the error says.
+        sent: bool,
         /// A deadline armed before the dispatch survived the failure (an
-        /// earlier segment of the zone had confirmed, so it stays).
+        /// earlier segment of the zone had confirmed, or this command may
+        /// have opened the valve, so it stays).
         deadline_armed: bool,
     },
 }
@@ -136,6 +144,9 @@ pub enum StopScope {
     /// The controller has no per-zone stop: every zone on the device stopped.
     Device,
 }
+
+/// What became of a stop.
+pub type StopResult = Result<StopScope, ControllerError>;
 
 /// The day's ceiling for a zone under the live policy: the configured
 /// max duration (or the default) times the ceiling factor.
@@ -158,6 +169,81 @@ pub fn run_deadline(started_epoch: i64, seconds: u32, per_zone_stop: bool) -> i6
     started_epoch + seconds as i64 + effective_run_grace(per_zone_stop)
 }
 
+/// Whether a failed run command may still have opened the valve: the command
+/// went out and no readable answer came back. An answer that says no, and a
+/// command that never left this host, opened nothing.
+pub(crate) fn valve_may_have_opened(error: &ControllerError) -> bool {
+    use crate::failure::FailureCode as Code;
+    match error {
+        ControllerError::Transport(f) => !matches!(
+            f.code,
+            Code::Connection
+                | Code::Dns
+                | Code::TlsCertificate
+                | Code::TlsProtocol
+                | Code::InvalidUrl
+                | Code::UnsupportedScheme
+                | Code::BlockedTarget
+                | Code::ClientBuild
+                | Code::MqttDisconnected
+                | Code::MqttDeviceOffline
+                | Code::MqttQueue
+                | Code::EsphomeDisconnected
+        ),
+        ControllerError::Remote(f) => matches!(
+            f.code,
+            Code::HttpServer
+                | Code::Body
+                | Code::BodyTooLarge
+                | Code::Decode
+                | Code::JsonSyntax
+                | Code::JsonShape
+                | Code::JsonTruncated
+        ),
+        _ => false,
+    }
+}
+
+/// How long a valve gets to confirm a stop its controller has taken. A Quick
+/// Run asks again within that time, and the reaper leaves the valve alone: a
+/// slow one is no alarm. The same as the grace after a run.
+pub const SLOW_VALVE_S: i64 = crate::controllers::reaper::ACTIVE_RUN_GRACE_S;
+
+/// For a stop that went out without the confirmation that it closed the valve,
+/// how long the valve still has. None for any other failure.
+fn time_to_confirm(error: &ControllerError) -> Option<i64> {
+    use crate::failure::FailureCode as Code;
+    let (ControllerError::Transport(f) | ControllerError::Remote(f)) = error else {
+        return None;
+    };
+    if f.code.taken_not_confirmed() {
+        return Some(SLOW_VALVE_S);
+    }
+    matches!(f.code, Code::MqttUnacknowledged | Code::EsphomeUnanswered).then_some(0)
+}
+
+/// Whether a stop met silence. Only that keeps a valve from being opened: a
+/// controller that answered and refused never has.
+fn silence(error: &ControllerError) -> bool {
+    use ControllerError as E;
+    matches!(error, E::Transport(_) | E::Offline | E::Init(_))
+}
+
+/// Write the deadline, and return the row the zone had before.
+async fn arm_first(
+    ledger: &ActiveRunsStore,
+    zone: &str,
+    controller_id: &str,
+    now_epoch: i64,
+    deadline: i64,
+) -> Result<Option<ActiveRun>, ActiveRunsError> {
+    let before = ledger.armed_for(zone).await?;
+    ledger
+        .arm(zone.into(), controller_id.into(), now_epoch, deadline)
+        .await?;
+    Ok(before)
+}
+
 impl<'a> Dispatcher<'a> {
     pub fn new(
         locks: ZoneLocks,
@@ -171,8 +257,8 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    /// Run a zone: lock, clamp, ceiling, arm-before, run_zone, row,
-    /// arm-after, failure push. The per-zone lock is held from the ceiling
+    /// Run a zone: lock, clamp, ceiling, arm, run_zone, row, deadline
+    /// correction, failure push. The per-zone lock is held from the ceiling
     /// judgment through the row insert: `admit` is a plain read of the
     /// runs table, so two concurrent runs that both judged the ceiling
     /// before either wrote its row would both pass it. It is never held
@@ -184,11 +270,52 @@ impl<'a> Dispatcher<'a> {
         let zone = req.zone;
         let command_order = self.locks.command_order();
         let _command = command_order.read().await;
+        // Picked before a save put another one in its place. Asked before
+        // anything is sent, and it stays so for as long as the barrier is held.
+        if self.locks.replaced.contains(controller) {
+            return RunOutcome::Failed {
+                error: ControllerError::Held(crate::controllers::replaced::REPLACED_REASON.into()),
+                sent: false,
+                deadline_armed: false,
+            };
+        }
+        let order = self.locks.controller_order(controller.id());
+        // The stop owed from startup goes first: a later retry of it would
+        // cut this run short.
+        if self
+            .active_runs
+            .is_some_and(|ar| ar.owed_stop_due(controller.id(), req.now_epoch))
+        {
+            let _alone = order.write().await;
+            // Only silence keeps the valve shut, and a stop that could not be
+            // sent is silence. After a refusal the stop stays owed.
+            // Which valves it is about is asked only of a controller that can
+            // close them one by one.
+            let look = controller.supports().per_zone_stop;
+            let settled = self.settle_owed_stop(controller, req.now_epoch, look).await;
+            if let Some(error) = settled.err().filter(silence) {
+                if let Some(p) = req.push {
+                    p.emit(PushEvent::DispatchFailed {
+                        zone_name: req.zone_name.to_string(),
+                        zone_slug: zone.to_string(),
+                        controller_id: controller.id().to_string(),
+                        error: error.to_string(),
+                    });
+                }
+                return RunOutcome::Failed {
+                    error,
+                    sent: false,
+                    deadline_armed: false,
+                };
+            }
+        }
+        let _shared = order.read().await;
         let lock = self.locks.lock_for(zone);
         let _serialize = lock.lock().await;
         if let Some(reason) = self.locks.manual_session.refusal(&req.session_id) {
             return RunOutcome::Failed {
                 error: ControllerError::Held(reason.into()),
+                sent: false,
                 deadline_armed: false,
             };
         }
@@ -197,6 +324,7 @@ impl<'a> Dispatcher<'a> {
                 error: ControllerError::Held(
                     crate::controllers::restart::WATERING_HOLD_REASON.into(),
                 ),
+                sent: false,
                 deadline_armed: false,
             };
         }
@@ -239,6 +367,7 @@ impl<'a> Dispatcher<'a> {
                     }
                     return RunOutcome::Failed {
                         error: ControllerError::Held(ceiling::HISTORY_UNAVAILABLE_REASON.into()),
+                        sent: false,
                         deadline_armed: false,
                     };
                 }
@@ -293,6 +422,7 @@ impl<'a> Dispatcher<'a> {
                             &e,
                             "irrigation journal command",
                         )),
+                        sent: false,
                         deadline_armed: false,
                     }
                 }
@@ -301,47 +431,63 @@ impl<'a> Dispatcher<'a> {
             None
         };
 
+        let per_zone_stop = controller.supports().per_zone_stop;
+        let deadline = match req.arm {
+            Arm::ThisRun => Some(run_deadline(req.now_epoch, seconds, per_zone_stop)),
+            Arm::BeforeDispatch { deadline, .. } => deadline,
+            Arm::None => None,
+        };
         let mut deadline_armed = false;
-        if let Arm::BeforeDispatch {
-            deadline: Some(deadline),
-            ..
-        } = req.arm
-        {
-            if let Some(ar) = self.active_runs {
-                match ar
-                    .arm(
-                        zone.to_string(),
-                        controller.id().to_string(),
-                        req.now_epoch,
-                        deadline,
-                    )
-                    .await
-                {
-                    Ok(()) => deadline_armed = true,
-                    Err(e) => tracing::warn!(zone = %zone, error = %e, "active-run arm failed"),
+        let mut unwritable = false;
+        // The row to go back to when this command opens nothing.
+        let mut before: Option<ActiveRun> = None;
+        if let (Some(ar), Some(deadline)) = (self.active_runs, deadline) {
+            match arm_first(ar, zone, controller.id(), req.now_epoch, deadline).await {
+                Ok(row) => {
+                    before = row;
+                    deadline_armed = true;
+                }
+                Err(e) => {
+                    unwritable = true;
+                    tracing::error!(zone = %zone, error = %e, "active-run arm failed; not opening the valve");
                 }
             }
         }
 
-        // A Quick Run requires a durable backstop BEFORE contacting hardware.
-        // Its cancellation can arrive while the journal write is in flight.
-        if self.locks.manual_session.owns(&req.session_id) && !deadline_armed {
+        // No run contacts hardware without its durable backstop. A Quick Run
+        // needs one even where the caller asked for none.
+        let quick_run = self.locks.manual_session.owns(&req.session_id);
+        if unwritable || (quick_run && !deadline_armed) {
             if let (Some(id), Some(rs)) = (command_id, self.runs) {
                 let _ = rs.commands().finish(id, None).await;
             }
+            let reason = if quick_run {
+                "Could not save the shutoff backstop. Quick Run was not started."
+            } else {
+                "Could not save when this valve must close, so it was not opened. Check the free space and the permissions of LocalSky's data folder."
+            };
+            if let Some(p) = req.push {
+                p.emit(PushEvent::DispatchFailed {
+                    zone_name: req.zone_name.to_string(),
+                    zone_slug: zone.to_string(),
+                    controller_id: controller.id().to_string(),
+                    error: reason.into(),
+                });
+            }
             return RunOutcome::Failed {
-                error: ControllerError::Held(
-                    "Could not save the shutoff backstop. Quick Run was not started.".into(),
-                ),
+                error: ControllerError::Held(reason.into()),
+                sent: false,
                 deadline_armed: false,
             };
         }
+        // A Quick Run's cancellation can arrive while those writes are in flight.
         if let Some(reason) = self.locks.manual_session.refusal(&req.session_id) {
             if let (Some(id), Some(rs)) = (command_id, self.runs) {
                 let _ = rs.commands().finish(id, None).await;
             }
             return RunOutcome::Failed {
                 error: ControllerError::Held(reason.into()),
+                sent: false,
                 deadline_armed,
             };
         }
@@ -392,28 +538,33 @@ impl<'a> Dispatcher<'a> {
                         }
                     }
                 }
-                if req.arm == Arm::AfterDispatch {
-                    if let Some(ar) = self.active_runs {
-                        let deadline = run_deadline(
+                if let (Arm::ThisRun, Some(ar)) = (req.arm, self.active_runs) {
+                    // The written deadline came from the request; this one
+                    // from the controller's answer. An overlapping window
+                    // the zone already had is never shortened.
+                    let mut row = ActiveRun {
+                        zone_slug: zone.to_string(),
+                        controller_id: handle.controller_id.clone(),
+                        started_epoch: handle.started_epoch,
+                        off_deadline_epoch: run_deadline(
                             handle.started_epoch,
                             ran_s,
-                            controller.supports().per_zone_stop,
-                        );
-                        match ar
-                            .arm(
-                                zone.to_string(),
-                                handle.controller_id.clone(),
-                                handle.started_epoch,
-                                deadline,
-                            )
-                            .await
-                        {
-                            Ok(()) => deadline_armed = true,
-                            Err(e) => {
-                                tracing::warn!(zone = %zone, error = %e, "active-run arm failed")
-                            }
-                        }
+                            per_zone_stop,
+                        ),
+                    };
+                    if let Some(earlier) = &before {
+                        row.started_epoch = row.started_epoch.min(earlier.started_epoch);
+                        row.off_deadline_epoch =
+                            row.off_deadline_epoch.max(earlier.off_deadline_epoch);
                     }
+                    if let Err(e) = ar.put(zone, Some(row)).await {
+                        tracing::warn!(zone = %zone, error = %e, "active-run correction failed; the deadline written before the command stands");
+                    }
+                }
+                if let Some(ar) = self.active_runs {
+                    // A stop still owed waits until this run is over.
+                    let over = run_deadline(handle.started_epoch, ran_s, per_zone_stop);
+                    ar.postpone_owed_stop(controller.id(), over.max(deadline.unwrap_or(over)));
                 }
                 RunOutcome::Dispatched {
                     handle,
@@ -429,14 +580,17 @@ impl<'a> Dispatcher<'a> {
                     error = %e,
                     "controller dispatch failed"
                 );
-                if let Arm::BeforeDispatch {
-                    disarm_on_failure: true,
-                    ..
-                } = req.arm
-                {
+                let nothing_open = match req.arm {
+                    Arm::ThisRun => true,
+                    Arm::BeforeDispatch {
+                        disarm_on_failure, ..
+                    } => disarm_on_failure,
+                    Arm::None => false,
+                } && !valve_may_have_opened(&e);
+                if nothing_open {
                     deadline_armed = false;
                     if let Some(ar) = self.active_runs {
-                        if let Err(err) = ar.disarm(zone).await {
+                        if let Err(err) = ar.put(zone, before).await {
                             tracing::warn!(zone = %zone, error = %err, "active-run disarm after dispatch failure failed");
                         }
                     }
@@ -451,6 +605,7 @@ impl<'a> Dispatcher<'a> {
                 }
                 RunOutcome::Failed {
                     error: e,
+                    sent: true,
                     deadline_armed,
                 }
             }
@@ -471,12 +626,81 @@ impl<'a> Dispatcher<'a> {
         zone: &str,
         now_epoch: i64,
     ) -> Result<StopScope, ControllerError> {
-        let command_order = self.locks.command_order();
-        let _command = command_order.write().await;
+        let order = self.locks.controller_order(controller.id());
+        let _alone = order.write().await;
         self.stop_locked(controller, zone, now_epoch).await
     }
 
-    /// Caller owns the command-order write barrier, including any conditional
+    /// Stop one zone wherever it may be open, and say what became of it on each
+    /// controller that was asked. That is the one its run was sent to, or the
+    /// one the settings name, `configured`. Settings saved since may name one
+    /// that does not have the zone yet. For as long as such a change waits, the
+    /// stop goes to the controller that has it, and to every other one that
+    /// says the zone runs there. No other stop asks for a status first.
+    /// Empty when there is no controller.
+    pub async fn stop_zone(
+        &self,
+        registry: &ControllerRegistry,
+        configured: Option<&str>,
+        zone: &str,
+        now_epoch: i64,
+    ) -> Vec<(Arc<dyn IrrigationController>, StopResult)> {
+        let mut all = Vec::new();
+        if registry.restart_hold().controllers_wait() {
+            all = registry.all();
+        }
+        let armed = match self.active_runs {
+            Some(ar) => ar.armed_for(zone).await.ok().flatten(),
+            None => None,
+        };
+        let sent_to = armed.and_then(|run| registry.get(&run.controller_id));
+        let has_it = || {
+            let mut all = all.iter();
+            let has =
+                |c: &dyn IrrigationController| c.mapped_zone_slugs().iter().any(|z| z == zone);
+            all.find(|(_, c)| has(&**c)).map(|(_, c)| c.clone())
+        };
+        let first = sent_to.or_else(has_it);
+        let Some(first) = first.or_else(|| registry.for_zone(configured)) else {
+            return Vec::new();
+        };
+        let others = all.iter().filter(|(id, _)| id != first.id());
+        let others = others.map(|(_, c)| self.stop_if_running(c, zone, now_epoch));
+        let others = futures::future::join_all(others);
+        let (stopped, others) = tokio::join!(self.stop(&first, zone, now_epoch), others);
+        let mut answers = vec![(first, stopped)];
+        answers.extend(others.into_iter().flatten());
+        // One that never had the zone has nothing open there.
+        if answers.iter().any(|(_, answer)| answer.is_ok()) {
+            answers.retain(|(_, answer)| !matches!(answer, Err(ControllerError::ZoneUnknown(_))));
+        }
+        answers
+    }
+
+    /// Stop a zone that nobody has sent to this controller, if it runs there.
+    /// The zone's deadline and rows are not about this valve, so they stay.
+    async fn stop_if_running(
+        &self,
+        controller: &Arc<dyn IrrigationController>,
+        zone: &str,
+        now_epoch: i64,
+    ) -> Option<(Arc<dyn IrrigationController>, StopResult)> {
+        let status = tokio::time::timeout(BOOT_STOP_BOUND, controller.status_fresh()).await;
+        let status = status.ok()?.ok().filter(|status| status.reachable)?;
+        let mut zones = status.zone_states.iter();
+        zones.find(|z| z.slug == zone && z.running_known && z.running)?;
+        let order = self.locks.controller_order(controller.id());
+        let _alone = order.write().await;
+        let mut scope = StopScope::Zone;
+        let stopped = controller.stop_zone(zone).await;
+        if stopped.is_ok() && !controller.supports().per_zone_stop {
+            scope = StopScope::Device;
+            self.controller_stopped(controller.id(), now_epoch).await;
+        }
+        Some((controller.clone(), stopped.map(|()| scope)))
+    }
+
+    /// Caller holds this controller's lock alone, including any conditional
     /// notification identity check. Keeps validation and actuation indivisible.
     pub(crate) async fn stop_locked(
         &self,
@@ -493,12 +717,20 @@ impl<'a> Dispatcher<'a> {
             );
             StopScope::Device
         };
-        controller.stop_zone(zone).await.inspect_err(|e| {
+        // The ledger has one row per zone, whichever controller armed it.
+        let lock = self.locks.lock_for(zone);
+        let _serialize = lock.lock().await;
+        if let Err(e) = controller.stop_zone(zone).await {
             tracing::warn!(
                 controller = %controller.id(), zone = %zone, action = "stop", error = %e,
                 "controller zone action failed"
             );
-        })?;
+            if let Some(wait) = time_to_confirm(&e) {
+                self.deadlines_due_by(controller.id(), Some(zone), now_epoch + wait)
+                    .await;
+            }
+            return Err(e);
+        }
         self.stop_bookkeeping(controller.id(), zone, scope, now_epoch)
             .await;
         Ok(scope)
@@ -511,71 +743,251 @@ impl<'a> Dispatcher<'a> {
         scope: StopScope,
         now_epoch: i64,
     ) {
-        match scope {
-            StopScope::Zone => self.locks.notification_runs.clear_zone(zone),
-            StopScope::Device => self.locks.notification_runs.clear_controller(controller_id),
+        if scope == StopScope::Device {
+            return self.controller_stopped(controller_id, now_epoch).await;
         }
+        self.locks.notification_runs.clear_zone(zone);
         if let Some(ar) = self.active_runs {
-            match scope {
-                StopScope::Device => {
-                    if let Err(e) = ar.clear_for_controllers(&[controller_id]).await {
-                        tracing::warn!(
-                            zone = %zone, controller = %controller_id, error = %e,
-                            "device-wide stop: clearing sibling deadlines failed"
-                        );
-                    }
-                }
-                StopScope::Zone => {
-                    let _ = ar.disarm(zone).await;
-                }
-            }
+            let _ = ar.disarm(zone).await;
         }
         if let Some(rs) = self.runs {
-            let truncated = match scope {
-                StopScope::Device => {
-                    rs.truncate_active_for_controller(controller_id, now_epoch)
-                        .await
-                }
-                StopScope::Zone => rs.truncate_active(zone, now_epoch).await,
-            };
-            if let Err(e) = truncated {
+            if let Err(e) = rs.truncate_active(zone, now_epoch).await {
                 tracing::debug!(zone = %zone, error = %e, "run-row truncate failed");
             }
         }
     }
 
-    /// Stop every registered controller. The deadline ledger is cleared
+    /// The books after a stop in doubt: the deadlines it was meant to settle are
+    /// due by then at the latest. The valve counts as unclosed, and the reaper
+    /// asks again then instead of at the end of a run that nobody wants anymore.
+    async fn deadlines_due_by(&self, controller_id: &str, zone: Option<&str>, due_epoch: i64) {
+        let Some(ar) = self.active_runs else { return };
+        let rows = match ar.armed().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(controller = %controller_id, error = %e, "active_runs read failed; the shutoff deadlines stay as planned");
+                return;
+            }
+        };
+        for mut row in rows {
+            let meant =
+                row.controller_id == controller_id && zone.is_none_or(|zone| zone == row.zone_slug);
+            if !meant || row.off_deadline_epoch <= due_epoch {
+                continue;
+            }
+            row.off_deadline_epoch = due_epoch;
+            let slug = row.zone_slug.clone();
+            if let Err(e) = ar.put(&slug, Some(row)).await {
+                tracing::warn!(zone = %slug, error = %e, "active-run correction failed; the shutoff deadline stays as planned");
+            }
+        }
+    }
+
+    /// The books of a zone whose morning waits with the cycles it has left. The
+    /// deadline was for all of them, and what ran of them is over, so it is due
+    /// after the usual grace. One that a run by hand has moved since stays.
+    pub async fn cycles_wait(
+        &self,
+        controller: &Arc<dyn IrrigationController>,
+        zone: &str,
+        armed_until: i64,
+        now_epoch: i64,
+    ) {
+        let Some(ar) = self.active_runs else { return };
+        let lock = self.locks.lock_for(zone);
+        let _serialize = lock.lock().await;
+        if let Ok(Some(row)) = ar.armed_for(zone).await {
+            if row.off_deadline_epoch == armed_until {
+                let grace = effective_run_grace(controller.supports().per_zone_stop);
+                self.deadlines_due_by(controller.id(), Some(zone), now_epoch + grace)
+                    .await;
+            }
+        }
+    }
+
+    /// The books after a confirmed stop of every valve on one controller:
+    /// its deadlines clear, its open rows end now, and it owes no stop.
+    async fn controller_stopped(&self, controller_id: &str, now_epoch: i64) {
+        self.locks.notification_runs.clear_controller(controller_id);
+        if let Some(ar) = self.active_runs {
+            ar.stop_confirmed(controller_id);
+            if let Err(e) = ar.clear_for_controllers(&[controller_id]).await {
+                tracing::warn!(controller = %controller_id, error = %e, "clearing a stopped controller's deadlines failed");
+            }
+        }
+        if let Some(rs) = self.runs {
+            if let Err(e) = rs
+                .truncate_active_for_controller(controller_id, now_epoch)
+                .await
+            {
+                tracing::debug!(controller = %controller_id, error = %e, "run-row truncate failed");
+            }
+        }
+    }
+
+    /// Do what an owed stop still asks for, and add to `closed` every zone that
+    /// is known to be closed with it. Caller holds this controller's lock alone.
+    pub(crate) async fn close_owed(
+        &self,
+        controller: &Arc<dyn IrrigationController>,
+        left: StillOwed,
+        closed: &mut BTreeSet<String>,
+        now_epoch: i64,
+    ) -> Result<(), ControllerError> {
+        let zones = match left {
+            StillOwed::Nothing => Vec::new(),
+            StillOwed::Zones(zones) => zones,
+            StillOwed::Everything => {
+                controller.stop_all().await?;
+                self.controller_stopped(controller.id(), now_epoch).await;
+                return Ok(());
+            }
+        };
+        let mut error: Option<ControllerError> = None;
+        // A few at once: one that cannot be confirmed takes its time, and a
+        // small board answers only so many requests together.
+        for zones in zones.chunks(4) {
+            let mut stops = Vec::new();
+            for zone in zones {
+                stops.push(async move {
+                    let stopped = self.stop_locked(controller, zone, now_epoch).await;
+                    (zone, stopped)
+                });
+            }
+            for (zone, stopped) in futures::future::join_all(stops).await {
+                match stopped {
+                    Ok(_) => {
+                        closed.insert(zone.clone());
+                    }
+                    // Silence is the answer that counts, whichever zone met it.
+                    Err(e) if !error.as_ref().is_some_and(silence) => error = Some(e),
+                    Err(_) => {}
+                }
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+
+    /// Ask for the stop a controller still owes from startup, if it owes one
+    /// that may be asked for now. With `look` it is asked first what its valves
+    /// do, and only those not known to have been closed since are stopped: the
+    /// others can only be open because somebody opened them. Caller holds this
+    /// controller's lock alone.
+    pub(crate) async fn settle_owed_stop(
+        &self,
+        controller: &Arc<dyn IrrigationController>,
+        now_epoch: i64,
+        look: bool,
+    ) -> Result<(), ControllerError> {
+        let id = controller.id();
+        let Some(ar) = self
+            .active_runs
+            .filter(|ar| ar.owed_stop_due(id, now_epoch))
+        else {
+            return Ok(());
+        };
+        let owed = ar.owed_stops().into_iter().find(|o| o.controller_id == id);
+        let mut closed = owed.map(|o| o.closed).unwrap_or_default();
+        let left = if look {
+            still_owed(controller, &mut closed).await
+        } else {
+            StillOwed::Everything
+        };
+        let settled = self
+            .close_owed(controller, left, &mut closed, now_epoch)
+            .await;
+        ar.note_closed(id, closed);
+        match settled {
+            Ok(()) => {
+                tracing::info!(controller = %id, "the stop owed since startup is settled; no valve is open from before");
+                ar.stop_confirmed(id);
+                Ok(())
+            }
+            Err(e) => {
+                let poll = controller.status_poll_interval_s();
+                if ar.back_off_owed_stop(id, now_epoch, |pause| next_owed_pause(pause, poll)) {
+                    tracing::warn!(controller = %id, error = %e, "the stop owed since startup is still not confirmed; will retry");
+                } else {
+                    tracing::debug!(controller = %id, error = %e, "the stop owed since startup is still not confirmed; will retry");
+                }
+                // A cloud is asked no more often than its status is read.
+                ar.postpone_owed_stop(id, now_epoch + i64::from(poll.unwrap_or(0)));
+                Err(e)
+            }
+        }
+    }
+
+    /// The reaper's turn at an owed stop. A controller that shows every zone
+    /// idle has nothing open, so it owes nothing: a Stop All now could only
+    /// end what somebody starts there meanwhile. Its deadline rows stay, the
+    /// reaper settles each one at its time. Caller holds this controller's
+    /// lock alone.
+    pub(crate) async fn retry_owed_stop(
+        &self,
+        controller: &Arc<dyn IrrigationController>,
+        now_epoch: i64,
+    ) {
+        // Logged there, and tried again after a pause.
+        let _ = self.settle_owed_stop(controller, now_epoch, true).await;
+    }
+
+    /// Stop every registered controller, all at once, so one that does not
+    /// answer keeps no other valve open. The deadline ledger is cleared
     /// only for the controllers that confirmed, so an unreachable one keeps
     /// its backstop and the reaper keeps retrying; open rows are truncated
     /// for the confirmed ones.
     pub async fn stop_all(&self, registry: &ControllerRegistry, now_epoch: i64) -> StopReport {
-        let command_order = self.locks.command_order();
-        let _command = command_order.write().await;
-        let report = registry.stop_everything().await;
-        for id in &report.confirmed {
-            self.locks.notification_runs.clear_controller(id);
+        let mut stops = Vec::new();
+        for (id, controller) in registry.all() {
+            stops.push(self.stop_controller(id, controller, now_epoch));
         }
-        if let Some(ar) = self.active_runs {
-            if !report.confirmed.is_empty() {
-                if let Err(e) = ar.clear_for_controllers(&report.confirmed_ids()).await {
-                    tracing::warn!(error = %e, "stop all: clearing confirmed controllers' deadlines failed");
-                }
-            }
-        }
-        for (id, e) in &report.failed {
-            tracing::warn!(
-                controller = %id, error = %e,
-                "stop all: controller did not confirm; its shutoff deadlines stay armed for reaper retry"
-            );
-        }
-        if let Some(rs) = self.runs {
-            for id in &report.confirmed {
-                if let Err(e) = rs.truncate_active_for_controller(id, now_epoch).await {
-                    tracing::debug!(controller = %id, error = %e, "run-row truncate failed");
+        let mut report = StopReport::default();
+        for (id, result) in futures::future::join_all(stops).await {
+            match result {
+                Ok(()) => report.confirmed.push(id),
+                Err(e) => {
+                    tracing::warn!(
+                        controller = %id, error = %e,
+                        "stop all: controller did not confirm; its shutoff deadlines stay armed for reaper retry"
+                    );
+                    report.failed.push((id, e.to_string()));
                 }
             }
         }
         report
+    }
+
+    /// Stop every valve of one controller, with the books that go with it.
+    pub(crate) async fn stop_controller(
+        &self,
+        id: String,
+        controller: Arc<dyn IrrigationController>,
+        now_epoch: i64,
+    ) -> (String, Result<(), ControllerError>) {
+        let order = self.locks.controller_order(&id);
+        let _alone = order.write().await;
+        let result = self.stop_controller_locked(&id, &controller, now_epoch);
+        let result = result.await;
+        (id, result)
+    }
+
+    /// Caller holds this controller's lock alone.
+    pub(crate) async fn stop_controller_locked(
+        &self,
+        id: &str,
+        controller: &Arc<dyn IrrigationController>,
+        now_epoch: i64,
+    ) -> Result<(), ControllerError> {
+        let result = controller.stop_all().await;
+        match &result {
+            Ok(()) => self.controller_stopped(id, now_epoch).await,
+            Err(e) => {
+                if let Some(wait) = time_to_confirm(e) {
+                    self.deadlines_due_by(id, None, now_epoch + wait).await;
+                }
+            }
+        }
+        result
     }
 }
 
@@ -583,11 +995,28 @@ impl<'a> Dispatcher<'a> {
 mod tests {
     use super::*;
     use crate::ports::irrigation_controller::{
-        ControllerCaps, ControllerResult, ControllerStatus, RunRecord,
+        ControllerCaps, ControllerResult, ControllerStatus, RunRecord, ZoneRuntimeStatus,
     };
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    /// An ESPHome device that is not connected got no command. One that was
+    /// told and reported nothing may be open.
+    #[test]
+    fn an_esphome_command_opened_nothing_only_when_it_was_not_sent() {
+        use crate::failure::{Failure, FailureCode};
+        let error = |code| ControllerError::transport(Failure::new(code, "test"));
+        assert!(!valve_may_have_opened(&error(
+            FailureCode::EsphomeDisconnected
+        )));
+        for code in [
+            FailureCode::EsphomeUnconfirmed,
+            FailureCode::EsphomeUnanswered,
+        ] {
+            assert!(valve_may_have_opened(&error(code)), "{code:?}");
+        }
+    }
 
     /// A controller that records what it was asked and can be told to
     /// refuse, report per-zone stop or not, and simulate.
@@ -597,12 +1026,23 @@ mod tests {
         stops: Mutex<Vec<String>>,
         stop_alls: AtomicUsize,
         fail: bool,
+        /// The run command fails with no answer, as after a timeout.
+        no_answer: bool,
+        /// Answers `stop_all` with an error of its own.
+        refuse_stop_all: bool,
+        /// Never answers a stop or a status read.
+        silent: bool,
         per_zone_stop: bool,
         simulated: bool,
         /// Whole-minute rounding, the way a cloud adapter does it.
         round_to_minutes: bool,
         run_entered: Option<Arc<tokio::sync::Notify>>,
         run_release: Option<Arc<tokio::sync::Notify>>,
+        /// The zones it has, when it says.
+        zones: &'static [&'static str],
+        /// The zone its status says is running. It has no status without one.
+        running: Option<&'static str>,
+        asked: AtomicUsize,
     }
 
     impl Probe {
@@ -613,12 +1053,22 @@ mod tests {
                 stops: Mutex::new(Vec::new()),
                 stop_alls: AtomicUsize::new(0),
                 fail: false,
+                no_answer: false,
+                refuse_stop_all: false,
+                silent: false,
                 per_zone_stop: true,
                 simulated: false,
                 round_to_minutes: false,
                 run_entered: None,
                 run_release: None,
+                zones: &[],
+                running: None,
+                asked: AtomicUsize::new(0),
             }
+        }
+
+        fn stopped(&self) -> Vec<String> {
+            self.stops.lock().unwrap().clone()
         }
     }
 
@@ -643,6 +1093,9 @@ mod tests {
         fn simulated(&self) -> bool {
             self.simulated
         }
+        fn mapped_zone_slugs(&self) -> Vec<String> {
+            self.zones.iter().map(|zone| zone.to_string()).collect()
+        }
         async fn run_zone(&self, slug: &str, duration_s: u32) -> ControllerResult<RunHandle> {
             if self.fail {
                 return Err(ControllerError::Offline);
@@ -654,6 +1107,12 @@ mod tests {
                 release.notified().await;
             }
             self.runs.lock().unwrap().push((slug.into(), duration_s));
+            if self.no_answer {
+                return Err(ControllerError::transport(crate::failure::Failure::new(
+                    crate::failure::FailureCode::Timeout,
+                    "simulated controller request",
+                )));
+            }
             let planned = if self.round_to_minutes {
                 duration_s.div_ceil(60) * 60
             } else {
@@ -668,6 +1127,9 @@ mod tests {
             })
         }
         async fn stop_zone(&self, slug: &str) -> ControllerResult<()> {
+            if self.silent {
+                std::future::pending::<()>().await;
+            }
             if self.fail {
                 return Err(ControllerError::Offline);
             }
@@ -675,14 +1137,44 @@ mod tests {
             Ok(())
         }
         async fn stop_all(&self) -> ControllerResult<()> {
+            if self.silent {
+                std::future::pending::<()>().await;
+            }
             if self.fail {
                 return Err(ControllerError::Offline);
             }
             self.stop_alls.fetch_add(1, Ordering::SeqCst);
+            if self.refuse_stop_all {
+                return Err(ControllerError::http(500, None, "simulated stop all"));
+            }
             Ok(())
         }
         async fn status(&self) -> ControllerResult<ControllerStatus> {
-            Err(ControllerError::Unsupported("status".into()))
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            if self.silent {
+                std::future::pending::<()>().await;
+            }
+            let Some(zone) = self.running else {
+                return Err(ControllerError::Unsupported("status".into()));
+            };
+            Ok(ControllerStatus {
+                observed_epoch: None,
+                reachable: true,
+                master_enabled: None,
+                water_level_pct: None,
+                rain_sensor_tripped: None,
+                current_program: None,
+                zone_states: vec![ZoneRuntimeStatus {
+                    slug: zone.into(),
+                    running: true,
+                    remaining_s: None,
+                    last_run_epoch: None,
+                    running_known: true,
+                }],
+                flow_gpm: None,
+                flow_connected: false,
+                firmware: None,
+            })
         }
         async fn run_history(&self, _since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
             Ok(vec![])
@@ -761,11 +1253,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_manual_run_writes_the_row_and_arms_after_the_controller_confirms() {
+    async fn a_manual_run_writes_the_row_and_arms_its_deadline() {
         let (runs, ar) = stores().await;
         let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
         let c = arc(Probe::new("os"));
-        let out = d.run(req("front", &c, 600, Arm::AfterDispatch)).await;
+        let out = d.run(req("front", &c, 600, Arm::ThisRun)).await;
         let RunOutcome::Dispatched { seconds, .. } = out else {
             panic!("dispatched")
         };
@@ -790,7 +1282,7 @@ mod tests {
         let mut p = Probe::new("rachio");
         p.per_zone_stop = false;
         let c = arc(p);
-        d.run(req("front", &c, 600, Arm::AfterDispatch)).await;
+        d.run(req("front", &c, 600, Arm::ThisRun)).await;
         let armed = armed(&ar).await;
         assert_eq!(
             armed[0].off_deadline_epoch,
@@ -879,7 +1371,7 @@ mod tests {
         let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
         let c = arc(Probe::new("os"));
         let mk = || {
-            let mut r = req("front", &c, 7_200, Arm::AfterDispatch);
+            let mut r = req("front", &c, 7_200, Arm::ThisRun);
             r.ceiling_s = Some(4_800);
             r
         };
@@ -903,7 +1395,8 @@ mod tests {
     }
 
     /// The outcome says whether the deadline was written, so a caller
-    /// that tracks its arms can retry after a failed ledger write.
+    /// that tracks its arms knows which deadline stands. A write that fails
+    /// opens no valve, so there is nothing to retry.
     #[tokio::test]
     async fn the_outcome_reports_whether_the_deadline_was_armed() {
         let (runs, ar) = stores().await;
@@ -911,13 +1404,13 @@ mod tests {
         let without = Dispatcher::new(ZoneLocks::default(), Some(&runs), None);
         let c = arc(Probe::new("os"));
         let RunOutcome::Dispatched { deadline_armed, .. } =
-            with.run(req("a", &c, 60, Arm::AfterDispatch)).await
+            with.run(req("a", &c, 60, Arm::ThisRun)).await
         else {
             panic!()
         };
         assert!(deadline_armed);
         let RunOutcome::Dispatched { deadline_armed, .. } =
-            without.run(req("b", &c, 60, Arm::AfterDispatch)).await
+            without.run(req("b", &c, 60, Arm::ThisRun)).await
         else {
             panic!()
         };
@@ -949,12 +1442,13 @@ mod tests {
         let controller: Arc<dyn IrrigationController> = probe.clone();
         for runs in [None, Some(&broken)] {
             let d = Dispatcher::new(ZoneLocks::default(), runs, Some(&ar));
-            let mut request = req("front", &controller, 600, Arm::AfterDispatch);
+            let mut request = req("front", &controller, 600, Arm::ThisRun);
             request.ceiling_s = Some(7200);
             assert!(matches!(
                 d.run(request).await,
                 RunOutcome::Failed {
                     error: ControllerError::Held(_),
+                    sent: false,
                     deadline_armed: false,
                 }
             ));
@@ -998,14 +1492,128 @@ mod tests {
         assert!(probe.runs.lock().unwrap().is_empty());
     }
 
+    /// Every arm mode: a ledger that takes no write means no open valve.
+    #[tokio::test]
+    async fn an_unwritable_ledger_refuses_the_run_before_the_valve() {
+        let (runs, _) = stores().await;
+        let broken = ActiveRunsStore::new(Arc::new(tokio::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        )));
+        let probe = Arc::new(Probe::new("os"));
+        let controller: Arc<dyn IrrigationController> = probe.clone();
+        let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&broken));
+        let (push, mut sent) = PushDispatcher::capturing();
+        for arm in [
+            Arm::ThisRun,
+            Arm::BeforeDispatch {
+                deadline: Some(5_000),
+                disarm_on_failure: true,
+            },
+        ] {
+            let mut request = req("front", &controller, 600, arm);
+            request.push = Some(&push);
+            let out = d.run(request).await;
+            let RunOutcome::Failed {
+                error: ControllerError::Held(reason),
+                sent: false,
+                deadline_armed: false,
+            } = &out
+            else {
+                panic!("{arm:?} opened a valve without a deadline: {out:?}")
+            };
+            assert!(reason.contains("was not opened"), "{reason}");
+            assert!(matches!(
+                sent.try_recv(),
+                Ok(PushEvent::DispatchFailed { .. })
+            ));
+        }
+        assert!(probe.runs.lock().unwrap().is_empty());
+    }
+
+    /// The deadline is on disk while the controller still has the command,
+    /// so whatever ends the run here leaves the reaper something to enforce.
+    #[tokio::test]
+    async fn the_deadline_is_armed_before_the_controller_answers() {
+        let (runs, ar) = stores().await;
+        let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let mut p = Probe::new("os");
+        p.run_entered = Some(entered.clone());
+        p.run_release = Some(Arc::new(tokio::sync::Notify::new()));
+        let c = arc(p);
+        tokio::select! {
+            _ = d.run(req("front", &c, 600, Arm::ThisRun)) => panic!("never answers"),
+            _ = entered.notified() => {}
+        }
+        let rows = armed(&ar).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].off_deadline_epoch, 1_000 + 600 + 30);
+    }
+
+    /// The row follows the controller's answer, never shortens a window the
+    /// zone already had, and a refused command puts that window back.
+    #[tokio::test]
+    async fn the_deadline_follows_the_answer_and_a_refusal_restores_the_ledger() {
+        let (runs, ar) = stores().await;
+        let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
+        let mut p = Probe::new("cloud");
+        p.round_to_minutes = true;
+        let rounds = arc(p);
+        d.run(req("front", &rounds, 200, Arm::ThisRun)).await;
+        assert_eq!(armed(&ar).await[0].off_deadline_epoch, 1_000 + 240 + 30);
+
+        ar.arm("front".into(), "cloud".into(), 900, 9_000)
+            .await
+            .unwrap();
+        let earlier = armed(&ar).await;
+        d.run(req("front", &rounds, 60, Arm::ThisRun)).await;
+        assert_eq!(armed(&ar).await, earlier, "the longer window stands");
+
+        let mut p = Probe::new("cloud");
+        p.fail = true;
+        let refuses = arc(p);
+        let out = d.run(req("front", &refuses, 7_200, Arm::ThisRun)).await;
+        assert!(matches!(
+            out,
+            RunOutcome::Failed {
+                deadline_armed: false,
+                ..
+            }
+        ));
+        assert_eq!(armed(&ar).await, earlier);
+        d.run(req("back", &refuses, 600, Arm::ThisRun)).await;
+        assert_eq!(armed(&ar).await, earlier, "no row for a valve never opened");
+    }
+
+    /// The command went out and nothing came back: the valve may be open, so
+    /// the row stays for the reaper.
+    #[tokio::test]
+    async fn a_command_without_an_answer_keeps_its_deadline() {
+        let (runs, ar) = stores().await;
+        let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
+        let mut p = Probe::new("os");
+        p.no_answer = true;
+        let c = arc(p);
+        let out = d.run(req("front", &c, 600, Arm::ThisRun)).await;
+        assert!(matches!(
+            out,
+            RunOutcome::Failed {
+                deadline_armed: true,
+                ..
+            }
+        ));
+        assert_eq!(armed(&ar).await[0].off_deadline_epoch, 1_000 + 600 + 30);
+        assert!(rows(&runs).await.is_empty(), "and no water is credited");
+    }
+
     #[tokio::test]
     async fn the_ceiling_refuses_with_a_row_and_never_touches_the_controller() {
         let (runs, ar) = stores().await;
         let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
         let c = arc(Probe::new("os"));
         // 20 minutes already ran today against a 20 minute ceiling.
-        d.run(req("front", &c, 1_200, Arm::AfterDispatch)).await;
-        let mut r = req("front", &c, 600, Arm::AfterDispatch);
+        d.run(req("front", &c, 1_200, Arm::ThisRun)).await;
+        let mut r = req("front", &c, 600, Arm::ThisRun);
         r.ceiling_s = Some(1_200);
         r.now_epoch = 2_000;
         let out = d.run(r).await;
@@ -1043,7 +1651,7 @@ mod tests {
         let mut p = Probe::new("cloud");
         p.round_to_minutes = true;
         let c = arc(p);
-        let out = d.run(req("front", &c, 200, Arm::AfterDispatch)).await;
+        let out = d.run(req("front", &c, 200, Arm::ThisRun)).await;
         let RunOutcome::Dispatched { seconds, .. } = out else {
             panic!()
         };
@@ -1080,8 +1688,8 @@ mod tests {
         let (runs, ar) = stores().await;
         let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
         let c = arc(Probe::new("os"));
-        d.run(req("front", &c, 600, Arm::AfterDispatch)).await;
-        d.run(req("back", &c, 600, Arm::AfterDispatch)).await;
+        d.run(req("front", &c, 600, Arm::ThisRun)).await;
+        d.run(req("back", &c, 600, Arm::ThisRun)).await;
         let scope = d.stop(&c, "front", 1_100).await.unwrap();
         assert_eq!(scope, StopScope::Zone);
         let armed = armed(&ar).await;
@@ -1106,9 +1714,9 @@ mod tests {
         p.per_zone_stop = false;
         let cloud = arc(p);
         let os = arc(Probe::new("os"));
-        d.run(req("front", &cloud, 600, Arm::AfterDispatch)).await;
-        d.run(req("back", &cloud, 600, Arm::AfterDispatch)).await;
-        d.run(req("garden", &os, 600, Arm::AfterDispatch)).await;
+        d.run(req("front", &cloud, 600, Arm::ThisRun)).await;
+        d.run(req("back", &cloud, 600, Arm::ThisRun)).await;
+        d.run(req("garden", &os, 600, Arm::ThisRun)).await;
         let scope = d.stop(&cloud, "front", 1_100).await.unwrap();
         assert_eq!(scope, StopScope::Device);
         let armed = armed(&ar).await;
@@ -1128,12 +1736,106 @@ mod tests {
         }
     }
 
+    fn change_waits(registry: &ControllerRegistry) {
+        let change = crate::controllers::restart::Waiting {
+            text: "The zones of a controller change.".into(),
+            holds_watering: true,
+            needs_restart: false,
+        };
+        registry.restart_hold().set_controllers(Some(change), 0);
+    }
+
+    fn all_of(probes: [&Arc<Probe>; 3]) -> ControllerRegistry {
+        let registry = ControllerRegistry::new();
+        let all = probes.map(|p| (p.clone() as Arc<dyn IrrigationController>, false));
+        registry.set(all.into());
+        registry
+    }
+
+    /// The zone was opened at the device itself, so no deadline says where, and
+    /// the saved settings have moved it to another controller. Only while that
+    /// change waits is anybody asked what runs.
+    #[tokio::test]
+    async fn a_stop_during_a_change_reaches_the_controller_with_the_zone_open() {
+        for waits in [false, true] {
+            let with = |id, running| {
+                Arc::new(Probe {
+                    running,
+                    ..Probe::new(id)
+                })
+            };
+            let (old, new) = (with("old", Some("front")), with("new", None));
+            let other = with("other", Some("back"));
+            let registry = all_of([&old, &new, &other]);
+            if waits {
+                change_waits(&registry);
+            }
+            let d = Dispatcher::new(registry.zone_locks(), None, None);
+            let answers = d.stop_zone(&registry, Some("new"), "front", 1_100).await;
+            assert!(answers.iter().all(|(_, answer)| answer.is_ok()));
+            assert_eq!(new.stopped(), ["front"]);
+            assert_eq!(old.stopped().len(), usize::from(waits));
+            assert!(other.stopped().is_empty());
+            for probe in [&old, &other] {
+                let asked = probe.asked.load(Ordering::SeqCst);
+                assert_eq!(asked, usize::from(waits));
+            }
+        }
+    }
+
+    /// The old one says nothing about its valves, and still has the zone. The
+    /// new one is not asked for a zone it does not have.
+    #[tokio::test]
+    async fn a_stop_during_a_change_goes_to_the_controller_that_has_the_zone() {
+        let old = Arc::new(Probe {
+            zones: &["front"],
+            ..Probe::new("old")
+        });
+        let new = Arc::new(Probe::new("new"));
+        let registry = all_of([&old, &new, &Arc::new(Probe::new("other"))]);
+        change_waits(&registry);
+        let d = Dispatcher::new(registry.zone_locks(), None, None);
+        let answers = d.stop_zone(&registry, Some("new"), "front", 1_100).await;
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].0.id(), "old");
+        assert_eq!(old.stopped(), ["front"]);
+        assert!(new.stopped().is_empty());
+    }
+
+    /// The controller the run was sent to does not answer. Its deadline is what
+    /// closes the valve later, whatever another controller has said.
+    #[tokio::test]
+    async fn a_stop_on_another_controller_leaves_the_deadline_of_the_run() {
+        let (runs, ar) = stores().await;
+        let silent = Arc::new(Probe {
+            fail: true,
+            ..Probe::new("silent")
+        });
+        let other = Arc::new(Probe {
+            running: Some("front"),
+            ..Probe::new("other")
+        });
+        let registry = all_of([&silent, &other, &Arc::new(Probe::new("third"))]);
+        change_waits(&registry);
+        let row = ar.arm("front".into(), "silent".into(), 1_000, 1_630);
+        row.await.unwrap();
+        let d = Dispatcher::new(registry.zone_locks(), Some(&runs), Some(&ar));
+        let answers = d.stop_zone(&registry, None, "front", 1_100).await;
+        let ok = |(c, answer): &(Arc<dyn IrrigationController>, StopResult)| {
+            (c.id().to_string(), answer.is_ok())
+        };
+        let answers: Vec<(String, bool)> = answers.iter().map(ok).collect();
+        let expected = [("silent".into(), false), ("other".into(), true)];
+        assert_eq!(answers, expected);
+        assert_eq!(armed(&ar).await[0].off_deadline_epoch, 1_630);
+    }
+
     #[tokio::test]
     async fn a_failed_stop_leaves_the_books_alone() {
         let (runs, ar) = stores().await;
         let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
         let c = arc(Probe::new("os"));
-        d.run(req("front", &c, 600, Arm::AfterDispatch)).await;
+        d.run(req("front", &c, 600, Arm::ThisRun)).await;
         let mut p = Probe::new("os");
         p.fail = true;
         let down = arc(p);
@@ -1152,7 +1854,7 @@ mod tests {
         p.fail = true;
         let down = arc(p);
         registry.set(vec![(ok.clone(), true), (down.clone(), false)]);
-        d.run(req("a", &ok, 600, Arm::AfterDispatch)).await;
+        d.run(req("a", &ok, 600, Arm::ThisRun)).await;
         ar.arm("b".into(), "down".into(), 1_000, 1_700)
             .await
             .unwrap();
@@ -1196,7 +1898,7 @@ mod tests {
                 stop.await;
             };
             let (outcome, ()) = tokio::join!(
-                dispatcher.run(req("front", &controller, 600, Arm::AfterDispatch)),
+                dispatcher.run(req("front", &controller, 600, Arm::ThisRun)),
                 stopping,
             );
             assert!(matches!(outcome, RunOutcome::Dispatched { .. }));
@@ -1214,6 +1916,127 @@ mod tests {
         }
     }
 
+    /// The rule per controller: one that never answers holds up neither a
+    /// Stop on another controller, with the reaper busy on it, nor the other
+    /// half of a Stop All.
+    #[tokio::test]
+    async fn a_silent_controller_delays_no_other_controllers_stop() {
+        use std::time::Duration;
+        let (runs, ar) = stores().await;
+        let mut p = Probe::new("a_silent");
+        p.silent = true;
+        let silent = arc(p);
+        let probe = Arc::new(Probe::new("b_ok"));
+        let ok: Arc<dyn IrrigationController> = probe.clone();
+        let registry = ControllerRegistry::new();
+        registry.set(vec![(silent, true), (ok.clone(), false)]);
+        let d = Dispatcher::new(registry.zone_locks(), Some(&runs), Some(&ar));
+        d.run(req("lawn", &ok, 600, Arm::ThisRun)).await;
+        ar.arm("beds".into(), "a_silent".into(), 0, 100)
+            .await
+            .unwrap();
+
+        let stop = async {
+            // Let the reaper get as far as the silent controller.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(Duration::from_secs(2), d.stop(&ok, "lawn", 1_100)).await
+        };
+        tokio::select! {
+            _ = crate::controllers::reaper::reap_once(&ar, &registry, 200) => {
+                panic!("the silent controller never answers")
+            }
+            stopped = stop => {
+                assert_eq!(stopped.expect("not held up").unwrap(), StopScope::Zone);
+            }
+        }
+
+        d.run(req("lawn", &ok, 600, Arm::ThisRun)).await;
+        let lawn_closed = async {
+            while probe.stop_alls.load(Ordering::SeqCst) == 0 || armed(&ar).await.len() > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = d.stop_all(&registry, 1_200) => panic!("the silent controller never answers"),
+            closed = tokio::time::timeout(Duration::from_secs(2), lawn_closed) => {
+                closed.expect("the other controller stops at once, books and all");
+            }
+        }
+        assert_eq!(armed(&ar).await[0].zone_slug, "beds", "its backstop holds");
+    }
+
+    /// A run on a controller that owes its startup stop asks for that stop
+    /// first, so no later retry can cut the run short.
+    #[tokio::test]
+    async fn an_owed_stop_is_paid_before_the_next_run() {
+        let (runs, ar) = stores().await;
+        let probe = Arc::new(Probe::new("mq"));
+        let c: Arc<dyn IrrigationController> = probe.clone();
+        let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
+        ar.owe_stop("mq", 900);
+        let out = d.run(req("front", &c, 600, Arm::ThisRun)).await;
+        assert!(matches!(out, RunOutcome::Dispatched { .. }), "{out:?}");
+        assert_eq!(probe.stop_alls.load(Ordering::SeqCst), 1);
+        assert!(ar.owed_stops().is_empty());
+        assert_eq!(armed(&ar).await.len(), 1, "the new run keeps its row");
+
+        // Out of reach: nothing opens, and the stop stays owed.
+        let mut p = Probe::new("mq");
+        p.fail = true;
+        let down = arc(p);
+        ar.owe_stop("mq", 1_000);
+        let out = d.run(req("back", &down, 600, Arm::ThisRun)).await;
+        assert!(matches!(out, RunOutcome::Failed { sent: false, .. }));
+        assert_eq!(ar.owed_stops().len(), 1);
+    }
+
+    /// The deadline of a morning's cycles comes forward when the rest of them
+    /// waits, and the one of a run by hand since then does not.
+    #[tokio::test]
+    async fn the_deadline_of_cycles_that_wait_comes_forward() {
+        let (runs, ar) = stores().await;
+        let c = arc(Probe::new("os"));
+        let d = Dispatcher::new(ZoneLocks::default(), Some(&runs), Some(&ar));
+        for zone in ["front", "back"] {
+            let arm = ar.arm(zone.into(), "os".into(), 1_000, 9_000);
+            arm.await.unwrap();
+        }
+        let by_hand = ar.arm("back".into(), "os".into(), 2_000, 9_500);
+        by_hand.await.unwrap();
+        for zone in ["front", "back"] {
+            d.cycles_wait(&c, zone, 9_000, 2_000).await;
+        }
+        let until = async |zone: &str| {
+            let row = ar.armed_for(zone).await.unwrap().unwrap();
+            row.off_deadline_epoch
+        };
+        assert_eq!(until("front").await, 2_000 + effective_run_grace(true));
+        assert_eq!(until("back").await, 9_500);
+    }
+
+    /// A controller that waters but refuses Stop All keeps watering, and the
+    /// stop it owes does not come back in the middle of that run.
+    #[tokio::test]
+    async fn an_owed_stop_the_controller_refuses_waits_for_the_run_to_end() {
+        let (runs, ar) = stores().await;
+        let mut p = Probe::new("ha");
+        p.refuse_stop_all = true;
+        let probe = Arc::new(p);
+        let c: Arc<dyn IrrigationController> = probe.clone();
+        let registry = ControllerRegistry::new();
+        registry.set(vec![(c.clone(), true)]);
+        let d = Dispatcher::new(registry.zone_locks(), Some(&runs), Some(&ar));
+        ar.owe_stop("ha", 900);
+        let out = d.run(req("front", &c, 600, Arm::ThisRun)).await;
+        assert!(matches!(out, RunOutcome::Dispatched { .. }), "{out:?}");
+        assert_eq!(probe.stop_alls.load(Ordering::SeqCst), 1);
+        crate::controllers::reaper::reap_once(&ar, &registry, 1_300).await;
+        assert_eq!(probe.stop_alls.load(Ordering::SeqCst), 1, "mid-run");
+        crate::controllers::reaper::reap_once(&ar, &registry, 1_630).await;
+        assert_eq!(probe.stop_alls.load(Ordering::SeqCst), 2, "run over");
+        assert_eq!(ar.owed_stops().len(), 1, "still owed");
+    }
+
     #[tokio::test]
     async fn pending_restart_refuses_run_but_still_allows_stop() {
         let (runs, active) = stores().await;
@@ -1224,7 +2047,7 @@ mod tests {
         let dispatcher = Dispatcher::new(locks, Some(&runs), Some(&active));
         let controller = arc(Probe::new("controller"));
         let result = dispatcher
-            .run(req("front", &controller, 600, Arm::AfterDispatch))
+            .run(req("front", &controller, 600, Arm::ThisRun))
             .await;
         assert!(matches!(
             result,
@@ -1239,5 +2062,35 @@ mod tests {
             dispatcher.stop(&controller, "front", 1_100).await.unwrap(),
             StopScope::Zone
         );
+    }
+
+    /// What waits for a restart and concerns no valve holds no run.
+    #[tokio::test]
+    async fn a_waiting_change_that_holds_no_watering_lets_a_run_through() {
+        let (runs, active) = stores().await;
+        let locks = ZoneLocks::default();
+        let hold = locks.restart_hold();
+        let dispatcher = Dispatcher::new(locks, Some(&runs), Some(&active));
+        let controller = arc(Probe::new("controller"));
+        let waiting = |holds_watering| crate::controllers::restart::Waiting {
+            text: "The settings for AI explanations changed.".into(),
+            holds_watering,
+            needs_restart: true,
+        };
+        hold.set_waiting(vec![waiting(false)]);
+        let ran = dispatcher
+            .run(req("front", &controller, 600, Arm::ThisRun))
+            .await;
+        assert!(matches!(ran, RunOutcome::Dispatched { .. }), "{ran:?}");
+        hold.set_waiting(vec![waiting(false), waiting(true)]);
+        let held = dispatcher
+            .run(req("back", &controller, 600, Arm::ThisRun))
+            .await;
+        assert!(matches!(held, RunOutcome::Failed { .. }), "{held:?}");
+        hold.set_waiting(Vec::new());
+        let ran = dispatcher
+            .run(req("back", &controller, 600, Arm::ThisRun))
+            .await;
+        assert!(matches!(ran, RunOutcome::Dispatched { .. }), "{ran:?}");
     }
 }

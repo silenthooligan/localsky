@@ -5,7 +5,7 @@
 
 use crate::components::forecast::glyph::weather_code_glyph;
 use crate::components::ui::ChartKey;
-use crate::components::units_fmt::{fmt_optional_temp_short, use_unit_prefs, UnitPrefs};
+use crate::components::units_fmt::{fmt_optional_temp_short, use_unit_prefs, UnitPrefs, UNKNOWN};
 use crate::engine::sunrise::{solar_elevation_deg, HORIZON_DEG};
 use crate::forecast::snapshot::{ForecastSnapshot, HourlyEntry};
 use crate::timefmt::{format_hm, format_wday_short};
@@ -144,7 +144,7 @@ fn HourlyChart(
                         y={(rain_baseline + rain_h / 2.0).to_string()}
                         text-anchor="middle" class="hourly-time">
                         <title>{format!("Rain chance unknown at {}", format_local_hour(e.time_epoch, &tz))}</title>
-                        "—"
+                        {UNKNOWN}
                     </text>
                 }.into_any();
             };

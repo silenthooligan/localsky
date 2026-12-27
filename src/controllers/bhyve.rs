@@ -49,6 +49,8 @@ const API_BASE: &str = "https://api.orbitbhyve.com/v1";
 pub struct Bhyve {
     id: String,
     config: BhyveConfig,
+    /// `API_BASE`, or a test's own server.
+    api_base: String,
     client: Client,
     /// Cached session token; a 401 invalidates it.
     session_token: TokenCache,
@@ -91,8 +93,17 @@ impl crate::sources::auth::ReauthError for CallError {
     }
 }
 
+/// A sign-in that fails ends the call before its command goes out. That holds
+/// when nobody knows what became of the sign-in, too.
+fn not_sent(error: ControllerError) -> ControllerError {
+    match error {
+        ControllerError::Transport(f) | ControllerError::Remote(f) => ControllerError::Init(f),
+        refused => refused,
+    }
+}
+
 impl Bhyve {
-    /// Infallible today (`net::client` falls back to reqwest's defaults
+    /// Infallible today (`net::command_client` falls back to reqwest's defaults
     /// rather than failing); the `Result` stays for the registry's
     /// uniform construction path.
     pub fn new(id: impl Into<String>, config: BhyveConfig) -> Result<Self, ControllerError> {
@@ -106,7 +117,8 @@ impl Bhyve {
         Ok(Self {
             id: id.into(),
             config,
-            client: crate::net::client(Duration::from_secs(15)),
+            api_base: API_BASE.into(),
+            client: crate::net::command_client(Duration::from_secs(15)),
             session_token: TokenCache::new(),
             zones,
             last_status: Arc::new(Mutex::new(None)),
@@ -116,7 +128,7 @@ impl Bhyve {
     /// Exchange email + password for a session token. Caching is the
     /// `TokenCache`'s job; this only talks to /session.
     async fn login(&self) -> Result<String, ControllerError> {
-        let url = format!("{API_BASE}/session");
+        let url = format!("{}/session", self.api_base);
         let body = json!({ "session": { "email": &self.config.email, "password": &self.config.password } });
         let resp = self
             .client
@@ -218,7 +230,12 @@ impl Bhyve {
     ) -> Result<Value, ControllerError> {
         with_reauth(
             &self.session_token,
-            || async move { self.login().await.map_err(CallError::Other) },
+            || async move {
+                self.login()
+                    .await
+                    .map_err(not_sent)
+                    .map_err(CallError::Other)
+            },
             |e: &CallError| matches!(e, CallError::TokenRejected),
             |token| self.send_with_token(&method, &url, body.as_ref(), token),
         )
@@ -271,7 +288,8 @@ impl IrrigationController for Bhyve {
     async fn run_zone(&self, slug: &str, duration_s: u32) -> ControllerResult<RunHandle> {
         let station = self.zones.station_for(slug)?;
         let url = format!(
-            "{API_BASE}/devices/{dev}/manual",
+            "{base}/devices/{dev}/manual",
+            base = self.api_base,
             dev = self.config.device_id
         );
         // B-hyve takes run_time in MINUTES, rounded up.
@@ -305,7 +323,8 @@ impl IrrigationController for Bhyve {
 
     async fn stop_all(&self) -> ControllerResult<()> {
         let url = format!(
-            "{API_BASE}/devices/{dev}/manual",
+            "{base}/devices/{dev}/manual",
+            base = self.api_base,
             dev = self.config.device_id
         );
         let body = json!({ "action": "stop" });
@@ -316,7 +335,7 @@ impl IrrigationController for Bhyve {
     }
 
     async fn status(&self) -> ControllerResult<ControllerStatus> {
-        let url = format!("{API_BASE}/devices/{dev}", dev = self.config.device_id);
+        let url = format!("{}/devices/{}", self.api_base, self.config.device_id);
         match self.authed_request(reqwest::Method::GET, url, None).await {
             Ok(v) => {
                 // One entry per bound zone, in station order.
@@ -406,6 +425,40 @@ mod tests {
             ControllerError::ZoneUnknown(_)
         ));
         assert_eq!(b.mapped_zone_slugs(), vec!["back_yard", "front_lawn"]);
+    }
+
+    fn at(base: String) -> Bhyve {
+        let mut b = Bhyve::new("bh", cfg()).unwrap();
+        b.api_base = base;
+        b
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_says_whether_it_was_sent() {
+        let signed_in = |base: String| async move {
+            let b = at(base);
+            b.session_token.set("token".into()).await;
+            b
+        };
+        crate::controllers::conformance::assert_a_run_says_whether_it_was_sent(
+            signed_in,
+            "back_yard",
+        )
+        .await;
+    }
+
+    /// The cloud takes the sign-in and does not answer it: the run behind it
+    /// never went out.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_behind_an_unanswered_sign_in_was_not_sent() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b = at(format!("http://{}", silent.local_addr().unwrap()));
+        let error = b.run_zone("back_yard", 60).await.unwrap_err();
+        assert_eq!(
+            error.diagnostic().code,
+            crate::failure::FailureCode::Timeout
+        );
+        assert!(!crate::controllers::dispatch::valve_may_have_opened(&error));
     }
 
     #[test]

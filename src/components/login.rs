@@ -149,7 +149,7 @@ pub fn LoginPage() -> impl IntoView {
                         </FormField>
                         <Button
                             variant="primary"
-                            class="setup-apply-btn login-card__submit"
+                            class="login-card__submit"
                             disabled=Signal::derive(move || busy.get())
                             loading=Signal::derive(move || busy.get())
                             on_click=Callback::new(move |_| submit(()))

@@ -65,7 +65,7 @@ use axum::{
     body::Body,
     extract::{FromRequestParts, Query, State},
     http::request::Parts,
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{delete, get, post},
     Router,
@@ -76,8 +76,8 @@ use tower_http::limit::RequestBodyLimitLayer;
 use crate::api::secret_address;
 use crate::auth::middleware::client_ip_parts;
 use crate::auth::RequestIdentity;
-use crate::config::wizard::{WizardDraft, WizardError, WizardStore};
-use crate::config::FileConfigStore;
+use crate::config_files::wizard::{WizardDraft, WizardError, WizardStore};
+use crate::config_files::FileConfigStore;
 use crate::ports::config_store::ConfigStore;
 
 #[derive(Clone)]
@@ -89,7 +89,7 @@ pub struct WizardApiState {
     pub auth_rt: Option<Arc<crate::auth::AuthRuntime>>,
     /// Live Tempest store: passive discovery (a broadcasting hub shows
     /// up here without any probe).
-    pub tempest_store: Option<Arc<crate::tempest::state::TempestStore>>,
+    pub tempest_store: Option<Arc<crate::live_weather::TempestStore>>,
     /// Live runtime handles for config hot-reload. Present when a live engine
     /// is wired (`boot::api`); `None` in unit tests with no running engine. On
     /// apply, the engine-tunable subset of the new config is re-applied here so
@@ -258,7 +258,10 @@ async fn get_draft(State(s): State<WizardApiState>) -> impl IntoResponse {
     let res = tokio::task::spawn_blocking(move || store.load()).await;
     let draft = match res {
         Ok(Ok(d)) => d,
-        Ok(Err(WizardError::NotPresent)) => WizardDraft::default(),
+        Ok(Err(WizardError::NotPresent)) => WizardDraft {
+            based_on: based_on(&s.config_store).await,
+            ..WizardDraft::default()
+        },
         Ok(Err(e)) => return wizard_err(e).into_response(),
         Err(e) => {
             return wizard_err(WizardError::Io(Box::new(crate::diagnostics::from_error(
@@ -283,6 +286,16 @@ async fn get_draft(State(s): State<WizardApiState>) -> impl IntoResponse {
         crate::api::config::redact_secrets(cfg);
     }
     Json(v).into_response()
+}
+
+/// What a new draft remembers of the settings it will replace. Nothing before
+/// the first setup: there is nothing to lose then, and the revision would only
+/// ask a question when LocalSky was started again halfway.
+async fn based_on(config: &FileConfigStore) -> Option<String> {
+    if !config.is_initialized() {
+        return None;
+    }
+    config.revision().await.ok().map(|now| now.to_string())
 }
 
 async fn put_draft(
@@ -353,7 +366,7 @@ async fn put_draft(
             Json(ApiError {
                 error: "unmatched_redacted_secret".into(),
                 detail: Some(format!(
-                    "redacted placeholder(s) with no stored value at: {}; supply the real secret",
+                    "no stored value for the redacted placeholder at: {}; supply the real secret",
                     leftover.join(", ")
                 )),
             }),
@@ -400,7 +413,7 @@ async fn delete_draft(State(s): State<WizardApiState>) -> impl IntoResponse {
     }
 }
 
-async fn post_apply(State(s): State<WizardApiState>) -> impl IntoResponse {
+async fn post_apply(State(s): State<WizardApiState>, headers: HeaderMap) -> impl IntoResponse {
     let draft_store = s.draft_store.clone();
     let load_res = tokio::task::spawn_blocking(move || draft_store.load()).await;
     let mut draft = match load_res {
@@ -415,9 +428,8 @@ async fn post_apply(State(s): State<WizardApiState>) -> impl IntoResponse {
         }
     };
     // Fill the defaults the wizard promises for skipped steps (sources,
-    // timezone, units), auto-mark the sole controller default, and provision
-    // a VAPID keypair if Web Push was enabled with no keys. This runs BEFORE
-    // validation so the validator sees the finalized config (e.g. the
+    // timezone, units) and auto-mark the sole controller default. This runs
+    // BEFORE validation so the validator sees the finalized config (e.g. the
     // now-marked default controller), matching what gets written to disk.
     // `fresh_install` gates the soil-model default to a genuine first run
     // (no config on disk yet): the wizard is re-enterable as an editor
@@ -436,6 +448,11 @@ async fn post_apply(State(s): State<WizardApiState>) -> impl IntoResponse {
     // back the pre-commit (empty) `ha_adoption`, un-retiring all seven helper
     // reads with nothing left to re-mark them until a restart.
     let _write_guard = s.config_store.begin_write().await;
+    // The draft replaces the settings, so the page may name the ones it was
+    // started from (`based_on`).
+    if let Some(refused) = crate::api::config::refuse_old_copy(&s.config_store, &headers).await {
+        return refused;
+    }
     let prev_cfg = s.config_store.load().await.ok();
     // Region-rank the cloud sources this apply INTRODUCES, exactly like the
     // PUT /api/config path: the wizard's cloud toggles ride the draft (they
@@ -493,13 +510,13 @@ async fn post_apply(State(s): State<WizardApiState>) -> impl IntoResponse {
             // can still resume from the draft, which is harmless.
             let ds = s.draft_store.clone();
             let _ = tokio::task::spawn_blocking(move || ds.clear()).await;
-            Json(serde_json::json!({
+            let answer = Json(serde_json::json!({
                 "saved": v,
                 "first_setup": fresh_install,
                 "restart_required": apply_outcome.restart_required,
                 "restart_reasons": apply_outcome.restart_reasons,
-            }))
-            .into_response()
+            }));
+            crate::api::config::at_new_revision(answer.into_response(), &s.config_store).await
         }
         Err(e) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -515,7 +532,11 @@ async fn post_apply(State(s): State<WizardApiState>) -> impl IntoResponse {
 // ---- Adapter test endpoints. ----
 
 #[derive(Debug, Deserialize)]
-struct TestSourceBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SourceTest"))]
+pub(super) struct TestSourceBody {
+    /// The source as it would stand under `sources` in the configuration.
+    #[cfg_attr(test, schemars(with = "serde_json::Map<String, serde_json::Value>"))]
     pub source: crate::config::schema::SourceEntry,
 }
 
@@ -537,7 +558,11 @@ async fn post_test_source(
 }
 
 #[derive(Debug, Deserialize)]
-struct TestControllerBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ControllerTest"))]
+pub(super) struct TestControllerBody {
+    /// The controller as it would stand under `controllers` in the configuration.
+    #[cfg_attr(test, schemars(with = "serde_json::Map<String, serde_json::Value>"))]
     pub controller: crate::config::schema::ControllerEntry,
 }
 
@@ -856,7 +881,11 @@ fn controller_error_detail(e: &crate::ports::irrigation_controller::ControllerEr
 }
 
 #[derive(Debug, Deserialize)]
-struct TestLlmBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "AiServiceTest"))]
+pub(super) struct TestLlmBody {
+    /// The AI service as it would stand under `llm` in the configuration.
+    #[cfg_attr(test, schemars(with = "serde_json::Map<String, serde_json::Value>"))]
     pub llm: crate::config::schema::LlmConfig,
 }
 
@@ -1018,9 +1047,13 @@ async fn post_scan_zones(
 // resolves post-apply.
 
 #[derive(Debug, Deserialize)]
-struct ProbeSoilBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "SoilProbeSearch"))]
+pub(super) struct ProbeSoilBody {
+    /// The address of the gateway at home.
     /// Gateway IP or hostname on the LAN (from the draft source's config.host).
     host: String,
+    /// The id the source has or will have.
     /// Draft source id, used to build canonical `source:<id>:soilmoisture<N>`
     /// channel ids that match the eventual live binding. Defaults to
     /// "ecowitt_gw" (the id the discovery "Add" button uses).
@@ -1033,7 +1066,9 @@ fn default_probe_source_id() -> String {
 }
 
 #[derive(Debug, Serialize)]
-struct ProbeChannel {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FoundSoilProbe"))]
+pub(super) struct ProbeChannel {
     /// Channel number as the gateway reports it ("1".."N").
     channel: String,
     /// Canonical engine address, identical to a live `soil_sensor_id`:
@@ -1246,8 +1281,8 @@ async fn get_state(State(s): State<WizardApiState>) -> impl IntoResponse {
 /// live config (license already accepted on the original run), so the
 /// wizard becomes an editor over the existing setup instead of a wipe.
 async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse {
-    let mut cfg = match s.config_store.load().await {
-        Ok(c) => c,
+    let (cfg, revision) = match s.config_store.current().await {
+        Ok(current) => current,
         Err(e) => {
             return (
                 StatusCode::CONFLICT,
@@ -1259,11 +1294,8 @@ async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse
                 .into_response()
         }
     };
-    if cfg.notifications.web_push.is_none() {
-        cfg.notifications.web_push = crate::push::dispatcher::environment_key_config();
-    }
     let draft = WizardDraft {
-        current_step: crate::config::wizard::WizardStep::Location,
+        current_step: crate::config_files::wizard::WizardStep::Location,
         weather_only: !cfg.has_irrigation(),
         config: cfg,
         license_accepted: true,
@@ -1275,6 +1307,7 @@ async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse
         last_updated_epoch: chrono::Utc::now().timestamp(),
         seeded_source_ids: Vec::new(),
         sources_seeded_at: None,
+        based_on: Some(revision.to_string()),
     };
     let store = s.draft_store.clone();
     match tokio::task::spawn_blocking(move || store.save(&draft)).await {
@@ -1293,7 +1326,7 @@ async fn post_seed_current(State(s): State<WizardApiState>) -> impl IntoResponse
 /// GET /api/wizard/discover -> everything findable at home right now:
 /// passive Tempest (any hub already broadcasting on UDP 50222), Ecowitt
 /// gateways (UDP broadcast, and the sweep), OpenSprinkler controllers (the
-/// sweep). User-initiated only; total wall time a few seconds. `searched`
+/// sweep), ESPHome devices (mDNS). User-initiated only; total wall time a few seconds. `searched`
 /// names the home networks the sweep looked at, and `hears_broadcasts` is
 /// false when LocalSky sits on Docker's own network.
 async fn get_discover(
@@ -1320,8 +1353,9 @@ async fn get_discover(
     // interface and Docker network of the host, and without a limit the
     // request once ran for minutes with the wizard's spinner turning.
     const SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
-    let (heard, swept) = tokio::join!(
+    let (heard, esphome, swept) = tokio::join!(
         crate::discovery::ecowitt::discover_ecowitt(std::time::Duration::from_secs(3)),
+        crate::discovery::esphome::discover_esphome(std::time::Duration::from_secs(3)),
         crate::discovery::sweep::sweep(&reach.nets, SWEEP_BUDGET),
     );
     // A scan returns identity only; it cannot tell a gateway with soil probes
@@ -1341,6 +1375,7 @@ async fn get_discover(
         "tempest": tempest,
         "ecowitt": ecowitt,
         "opensprinkler": swept.controllers,
+        "esphome": esphome,
         "searched": reach.searched(),
         "hears_broadcasts": !reach.on_docker_network,
     }))
@@ -1349,7 +1384,9 @@ async fn get_discover(
 // ---- Geocode proxy. Lets the location step do address -> lat/lon. ----
 
 #[derive(Debug, Deserialize)]
-struct GeocodeQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct GeocodeQuery {
+    /// An address or the name of a place.
     q: String,
 }
 
@@ -1358,7 +1395,9 @@ struct GeocodeQuery {
 /// Census hits are formatted into the same shape. `source` says which
 /// authority answered (`osm` or `census`) so the UI can show it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct GeocodeResult {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FoundPlace"))]
+pub(super) struct GeocodeResult {
     display_name: String,
     lat: String,
     lon: String,
@@ -1960,7 +1999,7 @@ mod draft_redaction_tests {
             }),
         });
         WizardDraft {
-            current_step: crate::config::wizard::WizardStep::Sources,
+            current_step: crate::config_files::wizard::WizardStep::Sources,
             config: cfg,
             license_accepted: true,
             telemetry_choice: Some(false),
@@ -1969,6 +2008,7 @@ mod draft_redaction_tests {
             seeded_source_ids: Vec::new(),
             sources_seeded_at: None,
             weather_only: false,
+            based_on: None,
         }
     }
 
@@ -2028,7 +2068,7 @@ mod draft_redaction_tests {
         );
         assert_eq!(
             stored.current_step,
-            crate::config::wizard::WizardStep::Controllers
+            crate::config_files::wizard::WizardStep::Controllers
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2298,7 +2338,9 @@ mod draft_cloud_apply_tests {
             "a draft carrying a spliced cloud source must save"
         );
 
-        let apply = post_apply(State(s.clone())).await.into_response();
+        let apply = post_apply(State(s.clone()), HeaderMap::new())
+            .await
+            .into_response();
         assert_eq!(
             apply.status(),
             StatusCode::OK,
@@ -2354,7 +2396,8 @@ mod first_apply_restart_tests {
                     crate::config::schema::PersistenceConfig::default(),
                 )),
                 dispatch_context: crate::controllers::ZoneLocks::default(),
-                tempest_store: Arc::new(crate::tempest::state::TempestStore::new()),
+                running: crate::runtime::Running::of(Some(&cfg)),
+                tempest_store: Arc::new(crate::live_weather::TempestStore::new()),
                 forecast_priority: Arc::new(arc_swap::ArcSwap::from_pointee(
                     std::collections::HashMap::new(),
                 )),
@@ -2414,7 +2457,9 @@ mod first_apply_restart_tests {
             .await
             .into_response();
         assert_eq!(put.status(), StatusCode::NO_CONTENT, "the draft must save");
-        let apply = post_apply(State(s.clone())).await.into_response();
+        let apply = post_apply(State(s.clone()), HeaderMap::new())
+            .await
+            .into_response();
         assert_eq!(apply.status(), StatusCode::OK, "the apply must succeed");
         body_json(apply).await
     }
@@ -2424,8 +2469,7 @@ mod first_apply_restart_tests {
     /// read "configured" while the running process had wired NOTHING. It
     /// booted with no config, so the controller registry is empty
     /// (boot/control.rs fills it only on the (Some(cfg), Some(runs)) arm) and
-    /// no source adapter was spawned (boot/sources.rs is gated the same way),
-    /// and neither is rebuilt after boot. The apply must say so. Against the
+    /// is not filled after boot. The apply must say so. Against the
     /// old handler every assertion below fails: the body carried
     /// restart_required=false and an empty reason list, because the residue
     /// diff in apply_runtime_config had no previous config to compare against
@@ -2467,10 +2511,56 @@ mod first_apply_restart_tests {
             "the watering loop resolves its zone list at boot: {reasons:?}"
         );
         assert!(
-            reasons.iter().any(|r| r.contains("weather sources")),
-            "the sources the apply just seeded have no adapter running: {reasons:?}"
+            !reasons.iter().any(|r| r.contains("weather sources")),
+            "the sources of the draft are connected with the save: {reasons:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Setup over a finished install replaces everything. Settings that were
+    /// changed after it was opened are not lost to its last button unseen.
+    #[tokio::test]
+    async fn setup_does_not_go_over_settings_changed_since_it_was_opened() {
+        let dir = std::env::temp_dir().join(format!(
+            "localsky-wizard-test-{}-basedon",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = state_in(&dir);
+        put_and_apply(&s, happy_path_draft()).await;
+
+        let seeded = post_seed_current(State(s.clone())).await.into_response();
+        assert_eq!(seeded.status(), StatusCode::OK);
+        let draft = body_json(get_draft(State(s.clone())).await.into_response()).await;
+        let started_from = draft["based_on"].as_str().expect("the draft names it");
+        let mut names_it = HeaderMap::new();
+        names_it.insert(
+            crate::config::REVISION_HEADER,
+            started_from.parse().unwrap(),
+        );
+
+        let mut changed = s.config_store.load().await.unwrap();
+        changed.deployment.display_name = "Somebody else".into();
+        s.config_store.save(&changed).await.unwrap();
+        let apply = post_apply(State(s.clone()), names_it).await.into_response();
+        assert_eq!(apply.status(), StatusCode::CONFLICT);
+        assert_eq!(body_json(apply).await["error"], "config_changed");
+        let now = s.config_store.load().await.unwrap();
+        assert_eq!(now.deployment.display_name, "Somebody else");
+        assert!(
+            s.draft_store.exists(),
+            "what was entered in setup is still there"
+        );
+
+        // The second press says that it may.
+        let apply = post_apply(State(s.clone()), HeaderMap::new())
+            .await
+            .into_response();
+        assert_eq!(apply.status(), StatusCode::OK);
+        let now = s.config_store.load().await.unwrap();
+        assert_ne!(now.deployment.display_name, "Somebody else");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2539,7 +2629,7 @@ mod first_apply_restart_tests {
     fn disabled_hardware_and_an_empty_yard_owe_no_restart() {
         let mut cfg = crate::config::schema::Config::default();
         assert!(
-            crate::runtime::first_apply_boot_residue(&cfg).is_empty(),
+            crate::runtime::never_built(&cfg).is_empty(),
             "an empty config has nothing a boot would have wired"
         );
 
@@ -2563,14 +2653,14 @@ mod first_apply_restart_tests {
             .unwrap(),
         );
         assert!(
-            crate::runtime::first_apply_boot_residue(&cfg).is_empty(),
+            crate::runtime::never_built(&cfg).is_empty(),
             "boot skips a disabled controller and a disabled source, so neither is owed"
         );
 
         cfg.controllers[0].enabled = true;
-        let reasons = crate::runtime::first_apply_boot_residue(&cfg);
+        let reasons = crate::runtime::never_built(&cfg);
         assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(reasons[0].contains("controllers"), "{reasons:?}");
+        assert!(reasons[0].text.contains("controllers"), "{reasons:?}");
     }
 }
 

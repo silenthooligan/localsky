@@ -4,12 +4,10 @@
 // Idempotent on `date` (UPSERT) so a partial-day insert is replaced by
 // the end-of-day total as the refresher updates through the day.
 
-use std::sync::Arc;
-
+use super::Database;
 use chrono::{Datelike, NaiveDate};
-use rusqlite::{params, Connection};
+use rusqlite::params;
 use thiserror::Error;
-use tokio::sync::Mutex;
 
 use crate::engine::forecast_bias::Observation as BiasObservation;
 
@@ -23,12 +21,12 @@ pub enum ForecastObservationsError {
 
 #[derive(Debug, Clone)]
 pub struct ForecastObservationsStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: Database,
 }
 
 impl ForecastObservationsStore {
-    pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+    pub fn new(conn: impl Into<Database>) -> Self {
+        Self { conn: conn.into() }
     }
 
     /// Record the day's predicted+observed tuple. The first call for a
@@ -295,7 +293,7 @@ impl ForecastObservationsStore {
         &self,
         window_days: i64,
     ) -> Result<Vec<BiasObservation>, ForecastObservationsError> {
-        let c = self.conn.clone();
+        let c = self.conn.reader();
         let rows =
             tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<(String, f64, f64)>> {
                 let conn = c.blocking_lock();
@@ -361,7 +359,7 @@ impl ForecastObservationsStore {
         from: NaiveDate,
         to: NaiveDate,
     ) -> Result<Vec<BiasObservation>, ForecastObservationsError> {
-        let c = self.conn.clone();
+        let c = self.conn.reader();
         let from_str = from.format("%Y-%m-%d").to_string();
         let to_str = to.format("%Y-%m-%d").to_string();
         let rows =
@@ -683,6 +681,8 @@ mod tests {
     use super::*;
     use crate::persistence::runner;
     use rusqlite::Connection;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     async fn fresh_store() -> ForecastObservationsStore {
         let mut c = Connection::open_in_memory().unwrap();

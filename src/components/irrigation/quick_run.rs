@@ -1,9 +1,7 @@
 //! The same one-time run picker on Irrigation and Zones. Page-owned state
 //! survives snapshot updates; the server owns every watering timer.
-use crate::{
-    components::ui::{Button, Icon, Sheet},
-    model::{quick_run::*, IrrigationSnapshot},
-};
+use crate::components::ui::{Button, Icon, Sheet};
+use crate::model::{quick_run::*, IrrigationSnapshot};
 use leptos::prelude::*;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -175,7 +173,7 @@ pub fn QuickRun(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 </Show>
                 {move || state.get().filter(|s| !s.available).map(|s| view! {
                     <p class="quick-run__note">{s.reason.unwrap_or_else(|| "Quick Run is unavailable.".into())}</p>
-                    <a class="btn btn--secondary" href=crate::base::url("/settings?section=devices")>"Controller settings"</a>
+                    <Button variant="secondary" href=crate::base::url("/settings?section=devices")>"Controller settings"</Button>
                 })}
                 <Show when=move || state.get().is_some_and(|s| s.available) && editing.get() && !active.get()>
                     <p class="quick-run__intro">"Choose zones and run times. Your schedule stays the same."</p>
@@ -191,11 +189,11 @@ pub fn QuickRun(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     </fieldset>
                     <div class="quick-run__list-heading">
                         <h3>"Zones"</h3>
-                        <button type="button" class="btn btn--ghost btn--sm" disabled=move || pending.get()
-                            on:click=move |_| picks.update(|rows| {
+                        <Button variant="ghost" size="sm" disabled=Signal::derive(move || pending.get())
+                            on_click=Callback::new(move |_| picks.update(|rows| {
                                 let select = !rows.iter().filter(|r| r.max_minutes > 0).all(|r| r.selected);
                                 for row in rows { row.selected = select && row.max_minutes > 0; }
-                            })>{move || if !picks.get().is_empty() && picks.get().iter().filter(|r| r.max_minutes > 0).all(|r| r.selected) { "Clear selection" } else { "Select all" }}</button>
+                            }))>{move || if !picks.get().is_empty() && picks.get().iter().filter(|r| r.max_minutes > 0).all(|r| r.selected) { "Clear selection" } else { "Select all" }}</Button>
                     </div>
                     <div class="quick-run__zones">
                         <For each={move || picks.get().into_iter().map(|p| p.zone).collect::<Vec<_>>()} key=|zone| zone.clone()
@@ -239,7 +237,7 @@ pub fn QuickRun(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <div class="quick-run__actions">
                         <Show when=move || active.get() fallback=move || view! {
                             <Button icon="play" on_click=Callback::new(move |_| reset.run(()))>"New Quick Run"</Button>
-                            <a class="btn btn--secondary" href=crate::base::url("/history?view=runs")>"View History"</a>
+                            <Button variant="secondary" href=crate::base::url("/history?view=runs")>"View History"</Button>
                         }>
                             <Button variant="danger" icon="stop" loading=Signal::derive(move || pending.get()) on_click=Callback::new(move |_| mutate.run(true))>
                                 {move || if state.get().and_then(|s| s.run).is_some_and(|r| r.stop_unconfirmed) { "Stop all watering" } else { "Stop Quick Run" }}

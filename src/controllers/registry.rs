@@ -14,10 +14,22 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 
-use crate::ports::irrigation_controller::IrrigationController;
+use crate::failure::FailureCode;
+use crate::ports::irrigation_controller::{
+    ControllerError, ControllerResult, IrrigationController,
+};
+
+/// How long startup gives a controller that is still connecting. The MQTT
+/// client retries about every two seconds.
+const BOOT_CONNECT_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest startup waits for the stops, all controllers at once. Past
+/// the adapters' own request timeout, so an adapter reports its own error.
+pub const BOOT_STOP_BOUND: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
 pub struct ControllerRegistry {
@@ -81,6 +93,38 @@ impl ControllerRegistry {
             .store(Arc::new(RegistryState { by_id, default_id }));
     }
 
+    /// Take controllers out and put others in, all at once. The rest stay as
+    /// they are, with their connection and what they know. The caller holds the
+    /// command barrier alone, so no run is on its way to one that goes. `new`
+    /// comes from another registry, so it is wrapped already.
+    pub fn replace(
+        &self,
+        out: &[String],
+        new: Vec<(String, Arc<dyn IrrigationController>)>,
+        default_id: Option<&str>,
+    ) {
+        let mut by_id = self.inner.load().by_id.clone();
+        for id in out {
+            self.locks.notification_runs.clear_controller(id);
+            if let Some(old) = by_id.remove(id) {
+                self.locks.replaced.add(&old);
+            }
+        }
+        by_id.extend(new);
+        let default_id = default_id.filter(|id| by_id.contains_key(*id));
+        let default_id = default_id.or_else(|| by_id.keys().min().map(String::as_str));
+        let default_id = default_id.map(str::to_string);
+        self.inner
+            .store(Arc::new(RegistryState { by_id, default_id }));
+    }
+
+    /// Whether a run that was not sent only has to wait: saved settings hold
+    /// the yard, or have put another controller in the place of this one. It
+    /// can go out again, to whatever controller the zone has then.
+    pub fn held_back(&self, controller: &Arc<dyn IrrigationController>) -> bool {
+        self.restart_hold().is_pending() || self.locks.replaced.contains(controller)
+    }
+
     pub fn get(&self, id: &str) -> Option<Arc<dyn IrrigationController>> {
         self.inner.load().by_id.get(id).cloned()
     }
@@ -130,34 +174,16 @@ impl ControllerRegistry {
         }
     }
 
-    /// Stop every registered controller, and say which ones confirmed.
-    ///
-    /// A stop that reaches only the default controller leaves the others'
-    /// valves open, and clearing the whole deadline ledger afterwards
-    /// removes the one backstop that would have closed them. The caller
-    /// clears rows only for the ids in `confirmed`; the rest stay armed
-    /// for the reaper to retry.
-    pub async fn stop_everything(&self) -> StopReport {
-        let controllers: Vec<(String, Arc<dyn IrrigationController>)> = {
-            let s = self.inner.load();
-            let mut v: Vec<_> = s
-                .by_id
-                .iter()
-                .map(|(id, c)| (id.clone(), c.clone()))
-                .collect();
-            v.sort_by(|a, b| a.0.cmp(&b.0));
-            v
-        };
-        let mut report = StopReport::default();
-        for (id, c) in controllers {
-            match c.stop_all().await {
-                Ok(()) => report.confirmed.push(id),
-                // The caller (controllers::dispatch) reports the failures
-                // with what they mean for the deadline ledger.
-                Err(e) => report.failed.push((id, e.to_string())),
-            }
-        }
-        report
+    /// Every registered controller, sorted by id.
+    pub fn all(&self) -> Vec<(String, Arc<dyn IrrigationController>)> {
+        let s = self.inner.load();
+        let mut v: Vec<_> = s
+            .by_id
+            .iter()
+            .map(|(id, c)| (id.clone(), c.clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
     }
 
     pub fn ids(&self) -> Vec<String> {
@@ -173,28 +199,53 @@ impl ControllerRegistry {
     /// next boot. A legitimately-running cycle is re-evaluated by the scheduler;
     /// cutting a run short is the safe direction versus a stranded-open valve.
     /// Best-effort: an unreachable controller is logged and returned in the failed
-    /// list, never fatal. Returns the ids whose stop_all errored.
-    pub async fn reconcile_stop_all(&self) -> Vec<String> {
-        // Clone the Arcs out before any await so the ArcSwap load guard is not
-        // held across the controller network calls.
-        let controllers: Vec<(String, Arc<dyn IrrigationController>)> = {
-            let s = self.inner.load();
-            s.by_id
-                .iter()
-                .map(|(id, c)| (id.clone(), c.clone()))
-                .collect()
-        };
-        let mut failed = Vec::new();
-        for (id, c) in controllers {
-            match c.stop_all().await {
-                Ok(()) => tracing::info!(controller = %id, "boot reconcile: closed all zones"),
-                Err(e) => {
-                    tracing::warn!(controller = %id, error = %e, "boot reconcile: stop_all failed (controller unreachable?)");
-                    failed.push(id);
-                }
-            }
+    /// list, never fatal. All at once, each with a moment to connect, and never
+    /// longer than `BOOT_STOP_BOUND`. Returns the ids that did not confirm,
+    /// sorted, each with what the controller answered, when it did.
+    pub async fn reconcile_stop_all(&self) -> Vec<(String, Option<FailureCode>)> {
+        let mut stops = Vec::new();
+        for (id, c) in self.all() {
+            stops.push(async move {
+                let answer = match tokio::time::timeout(BOOT_STOP_BOUND, stop_once_connected(&c))
+                    .await
+                {
+                    Ok(Ok(())) => {
+                        tracing::info!(controller = %id, "boot reconcile: closed all zones");
+                        return None;
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(controller = %id, error = %e, "boot reconcile: stop_all failed (controller unreachable?)");
+                        Some(e.diagnostic().code)
+                    }
+                    Err(_) => {
+                        tracing::warn!(controller = %id, "boot reconcile: stop_all not answered in time");
+                        None
+                    }
+                };
+                Some((id, answer))
+            });
         }
-        failed
+        let unconfirmed = futures::future::join_all(stops).await;
+        unconfirmed.into_iter().flatten().collect()
+    }
+}
+
+/// `stop_all`, asked again while the client is still connecting to its broker
+/// or its device.
+async fn stop_once_connected(c: &Arc<dyn IrrigationController>) -> ControllerResult<()> {
+    let give_up = tokio::time::Instant::now() + BOOT_CONNECT_WAIT;
+    loop {
+        match c.stop_all().await {
+            Err(ControllerError::Transport(f))
+                if matches!(
+                    f.code,
+                    FailureCode::MqttDisconnected | FailureCode::EsphomeDisconnected
+                ) && tokio::time::Instant::now() < give_up =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answer => return answer,
+        }
     }
 }
 
@@ -214,9 +265,6 @@ pub struct StopReport {
 impl StopReport {
     pub fn none_confirmed(&self) -> bool {
         self.confirmed.is_empty()
-    }
-    pub fn confirmed_ids(&self) -> Vec<&str> {
-        self.confirmed.iter().map(String::as_str).collect()
     }
 }
 
@@ -299,7 +347,7 @@ mod tests {
 
     // --- boot reconciliation -------------------------------------------
     use crate::ports::irrigation_controller::{
-        ControllerCaps, ControllerError, ControllerResult, ControllerStatus, RunHandle, RunRecord,
+        ControllerCaps, ControllerStatus, RunHandle, RunRecord,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -404,7 +452,8 @@ mod tests {
             (rec("bad", calls.clone(), true), false),
         ]);
         let failed = r.reconcile_stop_all().await;
-        assert_eq!(failed, vec!["bad".to_string()]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "bad");
         assert_eq!(
             calls.load(Ordering::SeqCst),
             2,

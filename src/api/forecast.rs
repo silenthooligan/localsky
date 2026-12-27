@@ -3,7 +3,7 @@
 // bias multiplier (when enough observations are recorded).
 
 use crate::engine::forecast_bias::{BiasModel, DEFAULT_WINDOW_DAYS, MIN_OBSERVATIONS};
-use crate::forecast::ForecastStore;
+use crate::forecast_feed::ForecastStore;
 use crate::persistence::ForecastObservationsStore;
 use axum::{
     extract::{Query, State},
@@ -17,11 +17,9 @@ use axum::{
 };
 use chrono::Datelike;
 use futures::stream::Stream;
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{convert::Infallible, sync::Arc, time::Duration};
-use tokio::sync::Mutex;
 use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use tokio_stream::StreamExt;
 
@@ -32,7 +30,7 @@ struct ForecastApiState {
     archive: Option<crate::persistence::forecast_archive::ForecastArchiveStore>,
 }
 
-pub fn router(store: Arc<ForecastStore>, db: Option<Arc<Mutex<Connection>>>) -> Router {
+pub fn router(store: Arc<ForecastStore>, db: Option<crate::persistence::Database>) -> Router {
     let archive_store = db
         .clone()
         .map(crate::persistence::forecast_archive::ForecastArchiveStore::new);
@@ -53,10 +51,14 @@ pub fn router(store: Arc<ForecastStore>, db: Option<Arc<Mutex<Connection>>>) -> 
 }
 
 #[derive(Deserialize)]
-struct WindowQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct WindowQuery {
+    /// `merged` for the forecast the app uses, or the id of an extra model.
     #[serde(default = "merged_track")]
     track: String,
+    /// The first hour, in Unix seconds.
     from: i64,
+    /// The last hour, in Unix seconds; at most 48 hours after `from`.
     to: i64,
 }
 
@@ -64,14 +66,25 @@ fn merged_track() -> String {
     "merged".into()
 }
 
+/// How many rows a page of the archive has when nobody says.
+const PAGE_SIZE: usize = 1000;
+
 #[derive(Deserialize)]
-struct ArchiveParams {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct ArchiveParams {
+    /// `merged` for the forecast the app uses, or the id of an extra model.
     #[serde(default = "merged_track")]
     track: String,
+    /// The first hour, in Unix seconds.
     from: i64,
+    /// The last hour, in Unix seconds; at most 400 days after `from`.
     to: i64,
+    /// Only forecasts made this many hours ahead.
     lead_h: Option<u32>,
+    /// `next_cursor` of the page before. Keep the other parameters as they were.
     cursor: Option<String>,
+    /// How many rows one page has.
+    #[cfg_attr(test, schemars(extend("default" = PAGE_SIZE)))]
     limit: Option<usize>,
 }
 
@@ -80,7 +93,9 @@ async fn archive(
     Query(query): Query<ArchiveParams>,
     headers: HeaderMap,
 ) -> axum::response::Response {
-    use crate::persistence::forecast_archive::{ArchiveQuery, MAX_PAGE_SIZE, RETENTION_DAYS};
+    use crate::persistence::forecast_archive::{
+        ArchiveQuery, MAX_LEAD_H, MAX_PAGE_SIZE, RETENTION_DAYS,
+    };
     let bad_request =
         |error: &str| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))).into_response();
     if let Err(error) =
@@ -88,9 +103,11 @@ async fn archive(
     {
         return bad_request(error);
     }
-    let limit = query.limit.unwrap_or(1000);
-    if limit == 0 || limit > MAX_PAGE_SIZE || query.lead_h.is_some_and(|lead| lead > 47) {
-        return bad_request("limit must be 1..5000 and lead_h must be 0..47");
+    let limit = query.limit.unwrap_or(PAGE_SIZE);
+    if limit == 0 || limit > MAX_PAGE_SIZE || query.lead_h.is_some_and(|lead| lead > MAX_LEAD_H) {
+        return bad_request(&format!(
+            "limit must be 1..{MAX_PAGE_SIZE} and lead_h must be 0..{MAX_LEAD_H}"
+        ));
     }
     let after = match query.cursor.as_deref() {
         None => None,
@@ -206,7 +223,7 @@ async fn window(
 
 async fn tracks(
     State(state): State<ForecastApiState>,
-) -> Json<Vec<crate::forecast::tracks::TrackStatus>> {
+) -> Json<Vec<crate::forecast::window::TrackStatus>> {
     Json(state.store.tracks.status(chrono::Utc::now().timestamp()))
 }
 
@@ -247,22 +264,31 @@ async fn stream(
 }
 
 #[derive(Serialize)]
-struct BiasResponse {
-    /// Multiplier currently active given today's month. Apply to a
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ForecastBias"))]
+pub(super) struct BiasResponse {
+    /// What to multiply the forecast rain with this month. Apply to a
     /// raw forecast rain amount before passing it into the skip-rule
     /// inputs.
     current_month_multiplier: f64,
     current_month: u32,
+    /// Below this many compared days a month's multiplier stays 1.
     min_observations_required: usize,
+    /// How far back the comparison goes.
     window_days: i64,
     months: Vec<MonthBiasRow>,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ForecastBiasMonth"))]
 struct MonthBiasRow {
     month: u32,
+    /// Below 1 when the forecast promised more rain than fell.
     multiplier: f64,
+    /// How many days were compared.
     samples: usize,
+    /// The same as a sentence.
     description: String,
 }
 
@@ -318,6 +344,8 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
+    use rusqlite::Connection;
+    use tokio::sync::Mutex;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -385,7 +413,7 @@ mod tests {
             ..Default::default()
         };
         archive.record("merged", None, &snapshot).await.unwrap();
-        let app = router(Arc::new(ForecastStore::new()), Some(db));
+        let app = router(Arc::new(ForecastStore::new()), Some(db.into()));
         for accept in ["application/json", "text/csv"] {
             let response = app
                 .clone()

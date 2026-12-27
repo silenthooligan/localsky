@@ -12,6 +12,8 @@
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
 
+use crate::tasks::TaskHealth;
+
 /// Counter metric names + HELP text. `render()` emits one TYPE block per entry,
 /// then every sample whose name matches (or a single `name 0` so the series
 /// always exists for scrapers/alerts even before the first event).
@@ -269,6 +271,51 @@ pub fn render() -> String {
             }
         }
     }
+    out
+}
+
+/// The background tasks as `Tasks::report` has them at this moment.
+pub fn render_tasks(tasks: &[TaskHealth]) -> String {
+    let mut out = String::new();
+    let mut series = |name: &str, kind: &str, help: &str, value: fn(&TaskHealth) -> u64| {
+        out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+        for task in tasks {
+            let labels = label("task", &task.name);
+            out.push_str(&format!("{name}{{{labels}}} {}\n", value(task)));
+        }
+    };
+    series(
+        "localsky_task_heartbeat_age_seconds",
+        "gauge",
+        "Time since each background task last gave a sign of life",
+        |t| t.heartbeat_age_s,
+    );
+    series(
+        "localsky_task_restarts_total",
+        "counter",
+        "How often each background task ended and was started again",
+        |t| t.restarts,
+    );
+    out
+}
+
+/// The same without names, for a caller who may not see which tasks this
+/// installation runs: how many are in each state, and every restart together.
+pub fn render_task_totals(tasks: &[TaskHealth]) -> String {
+    let mut out = String::from(
+        "# HELP localsky_tasks Background tasks by state\n# TYPE localsky_tasks gauge\n",
+    );
+    for status in ["ok", "restarting", "stale"] {
+        let count = tasks.iter().filter(|t| t.status == status).count();
+        let labels = label("status", status);
+        out.push_str(&format!("localsky_tasks{{{labels}}} {count}\n"));
+    }
+    let restarts: u64 = tasks.iter().map(|t| t.restarts).sum();
+    out.push_str(&format!(
+        "# HELP localsky_task_restarts_total How often background tasks ended and were started again\n\
+         # TYPE localsky_task_restarts_total counter\n\
+         localsky_task_restarts_total {restarts}\n"
+    ));
     out
 }
 

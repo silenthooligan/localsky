@@ -30,6 +30,17 @@ async function sandbox(page: Page) {
   });
 }
 
+/** Setup of an install that is in use, reached the way it is there: by the
+ *  link on About. The page itself comes from the demo and says so, until the
+ *  app has read `/api/info`. */
+async function openFromAbout(page: Page) {
+  await page.goto('/about');
+  await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');
+  await expect(page.locator('html')).not.toHaveAttribute('data-demo','true');
+  await page.getByRole('main').getByRole('link',{name:/^Setup wizard/}).click();
+  await expect(page).toHaveURL(/\/setup(\/|$)/);
+}
+
 async function geometry(page: Page) {
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
@@ -183,6 +194,11 @@ for (const width of [320,768]) test(`expanded wizard forms and reference guides 
   await page.getByPlaceholder('Back Yard').fill('Courtyard');
   await page.getByRole('button',{name:'Add zone',exact:true}).click();
   await expect(page.locator('.setup-zone-list')).toContainText('Courtyard');
+  // The line gives the grass as it is written in the form, never the key it is stored under.
+  const zoneLine = page.locator('.setup-zone-list li').filter({hasText:'Courtyard'});
+  await expect(zoneLine.locator('.setup-zone-list__kind')).toHaveText(/^[A-Z][A-Za-z. \/]+$/);
+  await expect(zoneLine).not.toContainText('_');
+  await expect(zoneLine.locator('code')).toHaveCount(0);
   await expect(page.locator('.sheet--open')).toHaveCount(0);
   await page.getByRole('combobox',{name:'Jump to step',exact:true}).selectOption('account');
   await page.getByRole('radio',{name:/From outside my home network/}).check();
@@ -206,7 +222,7 @@ for (const width of [320,1440]) test(`existing setup keeps its choices readable 
   await page.setViewportSize({width,height:900});
   await sandbox(page);
   await page.route('**/api/wizard/state',route=>route.fulfill({json:{config_present:true,draft_present:true}}));
-  await page.goto('/setup/location');
+  await openFromAbout(page);
   await expect(page.getByRole('heading',{name:'This LocalSky is already set up'})).toBeVisible();
   await expect(page.getByRole('combobox',{name:'Jump to step',exact:true})).toHaveCount(0);
   await page.getByRole('combobox',{name:'Theme',exact:true}).selectOption('slate');
@@ -237,8 +253,7 @@ test('setup waits for its state and keeps the draft untouched when loading fails
     return fail ? route.fulfill({status:503,json:{error:'unavailable'}})
       : route.fulfill({json:{config_present:true,draft_present:true}});
   });
-  await page.goto('/setup');
-  await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');
+  await openFromAbout(page);
   await expect(page.getByText('Loading your setup…',{exact:true})).toBeVisible();
   expect(draftRequests).toEqual([]);
   release();

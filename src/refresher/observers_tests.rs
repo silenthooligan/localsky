@@ -4,12 +4,13 @@ use super::*;
 use crate::model::{IrrigationSnapshot, SoilProbeFault, ZoneState};
 use crate::push::PushEvent;
 use crate::refresher::store::IrrigationStore;
+use crate::tasks::Tasks;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 fn deps(push: crate::push::PushDispatcher) -> ObserverDeps {
     // A fresh forecast, so the stale-forecast edge stays out of the way.
-    let forecast_store = crate::forecast::ForecastStore::new();
+    let forecast_store = crate::forecast_feed::ForecastStore::new();
     forecast_store.store(crate::forecast::snapshot::ForecastSnapshot {
         last_refresh_epoch: chrono::Utc::now().timestamp(),
         ..Default::default()
@@ -18,7 +19,7 @@ fn deps(push: crate::push::PushDispatcher) -> ObserverDeps {
         history_conn: None,
         push,
         forecast_store: Arc::new(forecast_store),
-        tempest_store: Arc::new(crate::tempest::state::TempestStore::new()),
+        tempest_store: Arc::new(crate::live_weather::TempestStore::new()),
         controllers: crate::controllers::registry::ControllerRegistry::new(),
         source: SnapshotSource::Native,
         balance_dirty: Arc::new(AtomicBool::new(false)),
@@ -79,7 +80,7 @@ fn kinds(events: &[PushEvent]) -> Vec<&'static str> {
 async fn a_stored_snapshot_drives_the_push_edges() {
     let store = Arc::new(IrrigationStore::new());
     let (push, mut rx) = crate::push::PushDispatcher::capturing();
-    let _task = spawn_observers(store.clone(), deps(push));
+    spawn_observers(&Tasks::new(), store.clone(), deps(push));
     tokio::task::yield_now().await;
 
     store.store(snap(&[("front", false)]));
@@ -121,7 +122,7 @@ async fn a_stored_snapshot_drives_the_push_edges() {
 async fn a_restored_snapshot_from_a_failed_read_triggers_nothing() {
     let store = Arc::new(IrrigationStore::new());
     let (push, mut rx) = crate::push::PushDispatcher::capturing();
-    let _task = spawn_observers(store.clone(), deps(push));
+    spawn_observers(&Tasks::new(), store.clone(), deps(push));
     tokio::task::yield_now().await;
     let good = snap(&[("front", false)]);
     store.store(good.clone());
@@ -139,7 +140,7 @@ async fn a_restored_snapshot_from_a_failed_read_triggers_nothing() {
 async fn faults_push_once_and_quarantines_once_per_episode() {
     let store = Arc::new(IrrigationStore::new());
     let (push, mut rx) = crate::push::PushDispatcher::capturing();
-    let _task = spawn_observers(store.clone(), deps(push));
+    spawn_observers(&Tasks::new(), store.clone(), deps(push));
     tokio::task::yield_now().await;
     store.store(snap(&[("front", false)]));
     drain(&mut rx).await;

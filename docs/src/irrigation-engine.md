@@ -1,81 +1,56 @@
-# How watering decisions work
+# How LocalSky decides
 
-LocalSky evaluates each zone's water need, the available weather evidence, and the controls that apply before planning a run. Open **Irrigation → Watering decisions** to see the result and its reasons.
+LocalSky waters a zone when the soil has dried out, no rain is about to do the job, and nothing speaks against it. It decides again every morning.
 
-## The decision in five steps
+## A morning in five steps
 
-1. **Read the evidence.** Select usable weather inputs and retain their sources and observation times.
-2. **Estimate zone demand.** Combine the zone's plants, soil, roots, recent rain, and completed watering.
-3. **Look ahead.** Evaluate forecast rain and whether the zone can wait until a later watering opportunity.
-4. **Apply controls.** Check holds, restrictions, required data, weather protections, and zone limits.
-5. **Fit the run.** Convert the required depth to time, split cycles where needed, and fit eligible zones into the watering window.
+1. **Read the weather.** Take the best reading for each value, and note where it comes from and how old it is.
+2. **Work out what each zone needs.** Plants and sun take water out of the soil. Rain and earlier watering put it back.
+3. **Look ahead.** Is rain coming, and can the zone wait for it?
+4. **Check the rules.** Pauses, restrictions, wind, cold, missing data, the zone's own limits.
+5. **Plan the run.** Turn the water into minutes, split long runs, and finish before sunrise.
 
-The app, scheduler, and control path use the shared decision logic. The optional AI advisor explains results; it does not choose the watering.
+To see the result, open <kbd>Irrigation</kbd> and choose **Watering decisions**. Each reason is explained under [Why watering is held](skip-breakdown.md).
+
+> [!NOTE]
+> The decision comes from fixed rules and simple arithmetic. The same weather and the same settings always give the same answer.
 
 ## The soil model
 
-The soil model is the default for new installations. Existing installations can retain their saved model, and each zone can override the engine default.
+Think of the soil around the roots as a tank. Plants empty it, rain and sprinklers fill it. When it is down to a certain mark, the zone is due. LocalSky then fills it up again.
 
-The model tracks **depletion**: water used from the root zone. Evapotranspiration increases depletion. Effective rain and delivered irrigation reduce it. Water beyond the modeled storage capacity cannot remain available to the plant indefinitely.
+- The **soil type** and the **depth of the roots** set how big the tank is. Sand holds little, clay holds much.
+- The **plant** sets how fast it empties and how dry it may get.
+- **More rain than fits** runs off or drains away. That is why a storm does not buy the same number of days everywhere.
 
-The soil and plant catalogs provide starting values for:
+LocalSky works this out from the weather and the runs of the last 14 days. It is an estimate, not a measurement. At first it knows little and shows a range instead of one number. A [soil probe](first-soil-sensor.md) adds a real reading.
 
-- **Total available water (TAW):** storage between field capacity and wilting point.
-- **Readily available water (RAW):** the depletion threshold used to trigger irrigation.
-- Root depth, crop coefficients, and infiltration behavior.
+New installations use this model.
 
-LocalSky reconstructs the balance from up to 14 days of recorded evidence. It tests wet and dry starting states. Until the history sufficiently constrains the result, it retains an uncertainty range rather than publishing a precise deficit.
+## The weekly model
 
-The fallback shown for a zone depends on its available evidence and configuration. A new installation must not be interpreted as having a measured full or empty soil bucket.
+The other way: a fixed amount of water per week, split over a number of mornings, with the rain counted. You choose under Settings, **Watering method**, or for one zone in its editor. [The weekly water budget](water-budget.md)
 
-## Recent rain and future rain
+## Rain that fell, and rain that may come
 
-**Observed rain** belongs to the historical water balance. **Forecast rain** belongs to the future scenario. They are kept separate.
+LocalSky keeps the two apart. Rain that fell is in the tank. Rain that is only forecast is a reason to wait, more so when it is likely and close. If the zone cannot wait that long, it gets a smaller run to bridge the gap. A forecast that does not come true adds no water.
 
-A large storm is limited by the zone's storage and capture characteristics. Sandy soil and a shallow root zone can retain less water than a deeper, higher-capacity zone. The same rain total therefore need not produce the same watering interval everywhere.
+## When it waters
 
-When rain is expected, the planner evaluates whether waiting can meet the zone's need without an unacceptable dry period. Probability and coverage matter. Repeated forecasts that fail to deliver do not supply observed water.
+Normal watering ends 15 minutes before sunrise. LocalSky counts back from there: minutes, pauses, and the time to switch zones. On a cold morning the run can move to a warmer time of the day.
 
-The progressive plan carries earlier projected rain, demand, and watering into later days. Tomorrow is not assessed from an empty history.
+If LocalSky restarts in the middle of a morning, it closes every valve and then goes on with the plan it had saved. First it asks everything again: a rain delay, your restrictions, the weather. No zone gets more than the plan gave it, or more than its longest run allows now. A morning you stopped stays stopped. When LocalSky cannot tell how long an interrupted run took, that run counts as done. More than two hours after the planned end nothing more runs that day, and **History** says what was left out and why.
 
-## Weather demand
-
-Reference evapotranspiration, **ETâ‚€**, estimates atmospheric demand. LocalSky uses FAO-56 Penman-Monteith calculations where inputs support them, with the implemented alternatives for reduced data. Crop coefficients adapt reference demand to the configured plants and season.
-
-FAO-56 defines the reference method and the root-zone water-balance framework. LocalSky's scheduling rules, limits, and defaults are its implementation of those methods; the application itself is not a peer-reviewed field trial. [FAO reference ET](https://www.fao.org/4/x0490e/x0490e06.htm), [FAO soil water balance](https://www.fao.org/4/x0490e/x0490e0e.htm).
-
-## Weekly scheduling
-
-The alternative weekly model works toward a configured water target, crediting rain and applied irrigation and splitting the remainder across eligible sessions.
-
-A soil-governed zone uses its soil need for cadence. An explicitly configured weekly target remains a delivery ceiling. Check the model shown for the zone before changing sessions per week.
-
-[Weekly scheduling details](water-budget.md)
-
-## Holds and overrides
-
-Owner pauses, restrictions, unavailable required evidence, and enabled protections can hold watering. A configured missing or untrusted soil probe holds the affected zone. Automatic plans require complete next-24-hour rain evidence.
-
-Force can bypass specified recommendations; it cannot make unavailable planning data valid or clear every hold. Manual schedules have their own explicit weather-waiver option and remain subject to protected controls.
-
-[Rules and thresholds](skip-rules.md) · [Manual schedules](schedules.md)
-
-## Timing and capacity
-
-Normal watering works backward from sunrise minus 15 minutes, including cycle-and-soak time. Eligible freeze conditions can move the run to a later safe window.
-
-A zone's run cap, watering restrictions, supply policy, and the available window limit what can be delivered. The plan reports those limits. If the requested water does not fit, changing a label or increasing a weekly target does not increase the system's physical capacity.
-
-[Duration math](zone-math.md) · [Tuning suggestions](tuning-report.md)
+Some things limit how much fits: the zone's **Max run time**, your restrictions, and the time before sunrise. The plan says so when a zone gets less than it needs. A higher target does not help then.
 
 ## Cycle and soak
 
-When application rate exceeds the modeled infiltration rate, LocalSky can divide watering into cycles with soak gaps. Soil texture, slope, sprinkler rate, and configured soak settings affect the split. The schedule includes those gaps, so valve-open minutes and total elapsed time differ.
+Some sprinklers put water down faster than the soil can take it. LocalSky then waters in short passes with pauses between them, so the water sinks in. The pauses count toward the time a morning takes, not toward the minutes of water.
 
-A longer allowed session does not remove cycle and soak. Check actual runoff and coverage when tuning these inputs.
+While one zone soaks, another can water. Turn this off under Settings, **Watering method**, **Interleave cycles across zones**, if you have a well that needs the pause.
 
-## Check the outcome
+## The method behind it
 
-Use **Today** and the Daily log for recorded automatic outcomes. Use the Run log for actual watering records. Later rain alone cannot establish that an earlier decision was wrong; evaluate the evidence that was available at dispatch.
+The water that plants and soil lose to the air is called evapotranspiration, ET0 for short. LocalSky works it out with the FAO-56 Penman-Monteith formula of the United Nations' food organization, or a simpler one when readings are missing. A crop coefficient fits it to your plants and the season. The rules, limits and defaults are LocalSky's own.
 
-[History](history.md) · [Plant catalog](grass-species.md) · [Soil catalog](soil-textures.md)
+[FAO: reference ET](https://www.fao.org/4/x0490e/x0490e06.htm) · [FAO: soil water balance](https://www.fao.org/4/x0490e/x0490e0e.htm) · [Zone water needs and minutes](zone-math.md)

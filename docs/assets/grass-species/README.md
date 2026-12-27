@@ -8,7 +8,7 @@ they're picking the right grass.
 
 One image per species slug, JPG, **1200x800** (3:2 landscape), under
 200 KB after optimization. Filename matches the GrassSpecies variant
-in src/config/schema.rs converted to snake_case:
+in crates/localsky-model/src/config/schema.rs converted to snake_case:
 
 - st_augustine.jpg
 - bermuda.jpg

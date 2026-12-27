@@ -10,11 +10,13 @@ use leptos::prelude::*;
 
 use super::page::SettingsPage;
 #[cfg(feature = "hydrate")]
-use crate::components::config_client::{get_config, put_config};
+use crate::components::config_client::{change, get_config, or_save_again};
+use crate::components::config_rows::{use_came_back, Removed, RestartNote};
 use crate::components::settings_ui::SettingsResult;
-#[cfg(feature = "hydrate")]
-use crate::components::ui::use_toast;
-use crate::components::ui::{Button, ConfirmSheet, FormField, Icon, Panel, SkeletonRows};
+use crate::components::ui::{
+    use_toast, Button, ConfirmSheet, FormField, Icon, Panel, SkeletonRows,
+};
+use crate::config::put_back::Removable;
 use crate::docs::doc_url;
 
 /// One integration capability card: icon, name, plain-language meaning,
@@ -54,6 +56,15 @@ fn HaCard(
     }
 }
 
+#[cfg(feature = "hydrate")]
+fn stored_prefix(cfg: &serde_json::Value) -> String {
+    cfg["deployment"]["ha_sprinkler_prefix"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("opensprinkler")
+        .to_string()
+}
+
 /// The legacy HA readback prefix is explicit configuration, never discovery.
 #[component]
 fn HaEntityPrefix() -> impl IntoView {
@@ -79,11 +90,7 @@ fn HaEntityPrefix() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match get_config().await {
                 Ok(cfg) => {
-                    let value = cfg["deployment"]["ha_sprinkler_prefix"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("opensprinkler")
-                        .to_string();
+                    let value = stored_prefix(&cfg);
                     prefix.set(value.clone());
                     saved_prefix.set(value);
                     if let Some(zone) = cfg["zones"].as_object().and_then(|z| z.keys().next()) {
@@ -105,15 +112,21 @@ fn HaEntityPrefix() -> impl IntoView {
             let value = prefix.get_untracked();
             saving.set(true);
             result_msg.set(String::new());
+            let mut shown = saved_prefix.get_untracked();
             leptos::task::spawn_local(async move {
-                let result = async {
-                    let mut cfg = get_config().await?;
+                let result = change(|cfg| {
+                    let now = stored_prefix(cfg);
+                    if now != shown && now != value {
+                        // Another Save goes over this one, knowingly.
+                        shown = now;
+                        return Err(crate::voice::CHANGED_ELSEWHERE.into());
+                    }
                     cfg["deployment"]["ha_sprinkler_prefix"] = value.clone().into();
-                    put_config(&cfg).await
-                }
+                    Ok(())
+                })
                 .await;
                 match result {
-                    Ok(outcome) => {
+                    Ok((_, outcome)) => {
                         saved_prefix.set(value);
                         result_ok.set(true);
                         result_msg.set(if outcome.restart_required() {
@@ -125,6 +138,8 @@ fn HaEntityPrefix() -> impl IntoView {
                         dismissed.set(false);
                     }
                     Err(e) => {
+                        saved_prefix.set(shown);
+                        let e = or_save_again(e);
                         result_ok.set(false);
                         result_msg.set(format!("Could not save the HA entity prefix: {e}"));
                     }
@@ -172,10 +187,17 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
     let loaded = RwSignal::new(false);
     let reload = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
+    let toast = use_toast();
+    let came_back = use_came_back();
+    let restart_note = RestartNote {
+        reasons: RwSignal::new(Vec::new()),
+        dismissed: RwSignal::new(false),
+    };
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         let _ = reload.get();
+        let _ = came_back.count();
         leptos::task::spawn_local(async move {
             if let Ok(resp) = gloo_net::http::Request::get("/api/v1/health").send().await {
                 if let Ok(v) = resp.json::<serde_json::Value>().await {
@@ -188,51 +210,51 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
     #[cfg(not(feature = "hydrate"))]
     let _ = (ha, loaded, reload, busy);
 
-    // Two-step confirms. A click only asks; the work runs from the
-    // sheet's on_confirm. The signals live here, in the page component,
-    // because the handlers are built inside per-row closures while the
-    // sheets mount once at the bottom of the page view.
-    let pending_remove: RwSignal<Option<String>> = RwSignal::new(None);
-    let remove_open = RwSignal::new(false);
-    let switch_native_open = RwSignal::new(false);
-    let switch_ha_open = RwSignal::new(false);
-
-    // Remove a passthrough source by id (read-modify-write the config).
-    let do_remove_source = move |id: String| {
+    // Remove a bridge at once. The notice offers Undo; a refused save shows
+    // the bridge again.
+    let remove_bridge = move |id: String| {
+        if busy.get_untracked() {
+            return;
+        }
+        let before = ha.get_untracked();
+        ha.update(|ha| {
+            if let Some(bridges) = ha
+                .as_mut()
+                .and_then(|h| h.get_mut("passthrough_sources"))
+                .and_then(|b| b.as_array_mut())
+            {
+                bridges.retain(|b| b.get(0).and_then(|v| v.as_str()) != Some(id.as_str()));
+            }
+        });
+        let removed = Removed {
+            kind: Removable::Source,
+            name: id.clone(),
+            id,
+        };
         #[cfg(feature = "hydrate")]
         {
-            if busy.get_untracked() {
-                return;
-            }
             busy.set(true);
             leptos::task::spawn_local(async move {
-                let result = async {
-                    let mut cfg = get_config().await?;
-                    if let Some(arr) = cfg.get_mut("sources").and_then(|v| v.as_array_mut()) {
-                        arr.retain(|s| s.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+                match removed.save(restart_note, toast, came_back).await {
+                    Ok(_) => reload.update(|n| *n += 1),
+                    Err(e) => {
+                        ha.set(before);
+                        toast.error(e);
                     }
-                    put_config(&cfg).await.map(|_| ())
-                }
-                .await;
-                match result {
-                    Ok(()) => {
-                        use_toast().success("Bridge removed. It takes effect on the next pass.");
-                        reload.update(|n| *n += 1);
-                    }
-                    Err(e) => use_toast().error(format!("Remove failed: {e}")),
                 }
                 busy.set(false);
             });
         }
         #[cfg(not(feature = "hydrate"))]
-        let _ = id;
+        let _ = (before, removed, toast, came_back);
     };
-    let confirm_remove = Callback::new(move |()| {
-        if let Some(id) = pending_remove.get_untracked() {
-            do_remove_source(id);
-        }
-        pending_remove.set(None);
-    });
+
+    // Two-step confirms. A click only asks; the work runs from the
+    // sheet's on_confirm. The signals live here, in the page component,
+    // because the handlers are built inside per-row closures while the
+    // sheets mount once at the bottom of the page view.
+    let switch_native_open = RwSignal::new(false);
+    let switch_ha_open = RwSignal::new(false);
 
     // Switch the irrigation engine's data source (deployment.mode).
     let do_switch_mode = move |to_standalone: bool| {
@@ -243,8 +265,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
             }
             busy.set(true);
             leptos::task::spawn_local(async move {
-                let result = async {
-                    let mut cfg = get_config().await?;
+                let result = change(|cfg| {
                     if let Some(dep) = cfg.get_mut("deployment").and_then(|d| d.as_object_mut()) {
                         dep.insert(
                             "mode".into(),
@@ -255,11 +276,11 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             },
                         );
                     }
-                    put_config(&cfg).await.map(|_| ())
-                }
+                    Ok(())
+                })
                 .await;
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         use_toast().success(crate::voice::SAVED_NEEDS_RESTART);
                         reload.update(|n| *n += 1);
                     }
@@ -279,6 +300,10 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
             title="Home Assistant"
             intro="How LocalSky and Home Assistant work together, if you use it."
         >
+            <super::data_sources::RestartBanner
+                reasons=restart_note.reasons
+                dismissed=restart_note.dismissed
+            />
             {move || {
                 if !loaded.get() {
                     return view! { <SkeletonRows count=3/> }.into_any();
@@ -346,14 +371,14 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             <ol class="ha-connect__steps">
                                 <li>
                                     <strong>"Install the integration."</strong>
-                                    " In Home Assistant, open HACS, search for LocalSky, install, restart HA."
+                                    " In Home Assistant, open Settings, Marketplace, search for LocalSky and select Install. Before Home Assistant 2026.11, use HACS."
                                 </li>
                                 <li>
                                     <strong>"Add it."</strong>
                                     " Under Settings, Devices & services, Home Assistant finds this LocalSky on your network by itself."
                                 </li>
                             </ol>
-                            <crate::components::ui::Button variant="primary" size="sm" href=doc_url("hacs") target="_blank" >"Open the setup guide"</crate::components::ui::Button>
+                            <crate::components::ui::Button variant="primary" size="sm" href=doc_url("home-assistant") target="_blank" >"Open the setup guide"</crate::components::ui::Button>
                         </Panel>
                     })}
 
@@ -376,8 +401,8 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                         <Panel>
                             <HaCard
                                 icon="gauge"
-                                title="Watering brain"
-                                meaning="This instance is mirroring watering logic that still lives in Home Assistant. That's a migration mode, not the destination: LocalSky's engine is the brain (ET model, the weekly water balance, rules, scheduling), and HA stays the dashboard."
+                                title="Where the readings come from"
+                                meaning="LocalSky decides the watering itself and still reads the weather and your zones out of Home Assistant. This is for the move only. After you switch, LocalSky reads its own station, gateway and forecast."
                                 chip="Mirroring HA (migration)".to_string()
                                 tone="warn".to_string()
                             >
@@ -396,8 +421,8 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                         {(!ha_mode && env_configured).then(|| view! {
                             <HaCard
                                 icon="gauge"
-                                title="Watering brain"
-                                meaning="LocalSky computes everything itself (ET, the weekly water balance, rules, the morning schedule). HA mode exists only for mirroring an irrigation setup that still lives in Home Assistant."
+                                title="Where the readings come from"
+                                meaning="LocalSky reads its own station, gateway and forecast, and decides the watering from them and your rules. Reading out of Home Assistant is only for a yard that is still being moved over."
                                 chip="LocalSky engine".to_string()
                                 tone="on".to_string()
                             >
@@ -440,10 +465,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                         {(feeds == 0).then(|| view! {
                                             <crate::components::ui::Button variant="ghost" size="sm"
                                                 disabled=Signal::derive(move || busy.get())
-                                                on_click=Callback::new(move |_| {
-                                                    pending_remove.set(Some(id_for_remove.clone()));
-                                                    remove_open.set(true);
-                                                })>"Remove"</crate::components::ui::Button>
+                                                on_click=Callback::new(move |_| remove_bridge(id_for_remove.clone()))>"Remove"</crate::components::ui::Button>
                                         })}
                                     </HaCard>
                                 }
@@ -479,24 +501,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
             }}
 
             // Confirms. Mounted unconditionally, outside the loaded
-            // branch and the per-bridge loop; each one hides itself.
-            <ConfirmSheet
-                visible=remove_open
-                title="Remove this bridge?"
-                body=Signal::derive(move || match pending_remove.get() {
-                    Some(id) => format!(
-                        "'{id}' currently feeds nothing, so no data is lost. \
-                         A config snapshot is kept for rollback."
-                    ),
-                    None => "This bridge currently feeds nothing, so no data is lost. \
-                             A config snapshot is kept for rollback."
-                        .to_string(),
-                })
-                confirm_label=Signal::derive(|| "Remove".to_string())
-                danger=true
-                on_confirm=confirm_remove
-            />
-
+            // branch; each one hides itself.
             <ConfirmSheet
                 visible=switch_native_open
                 title="Switch watering decisions to LocalSky's native engine?"

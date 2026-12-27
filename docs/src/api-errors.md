@@ -44,8 +44,43 @@ For HA passthrough, a bulk `/api/states` HTTP 500 triggers bounded individual re
 - **GET /api/v1/health?strict=1:** 503 when health is not OK.
 - **GET /api/v1/diagnostics:** privileged diagnostic bundle. `HEAD` answers `204` when the caller may read it, and collects nothing.
 - **GET /api/v1/diagnostics/summary:** privileged settings summary for a public issue, as `{ lines: [{ label, value }], text }`. Values are versions, yes or no, counts and LocalSky's own identifiers; nothing typed by the owner and no coordinates. Labels can change between versions.
-- **GET /metrics:** operational Prometheus metrics.
+- **GET /metrics:** operational Prometheus metrics. Anybody may read them; [the background tasks by name](#scrape-with-a-token) need a token where sign-in is required.
 
 Review a support bundle before sharing it. Configuration secrets are scrubbed, but location, names, and operational history can still be personal.
 
-[Error code catalog](source-errors.md) · [Troubleshooting](troubleshooting.md) · [API reference](api.md)
+### Background tasks
+
+LocalSky does its work in background tasks: one watches the valves, one records readings, one fetches the forecast. A task that fails starts again by itself, after a wait that grows from 2 seconds to 5 minutes. A task that passes on readings or alerts never waits longer than 10 seconds. Full health detail lists them under `tasks[]`:
+
+| Field | Meaning |
+|---|---|
+| `name` | The task, such as `valve_reaper` or `sensor_recorder`. A weather source is `source:` and its id. |
+| `label` | The task in plain words, as the Settings overview names it. |
+| `status` | `ok`; `stale` when it has given no sign of life for longer than `stale_after_s`; `restarting` when it failed and has not run for two minutes since. |
+| `running` | `false` while it waits to start again. |
+| `heartbeat_age_s` | Seconds since its last sign of life. |
+| `stale_after_s` | The limit for this task. A task that works once a day has a longer one. |
+| `restarts` | How often it was started again since LocalSky started. |
+
+A task that is `stale` or `restarting` makes the overall status `degraded`. A weather source does so only through its own entry in `sources[]`, which also says how long it has been quiet. While a task has trouble, <kbd>Settings</kbd> names it under **Background jobs**, beside the list of sections on a wide screen, and says what to do.
+
+`valve_reaper` closes a valve that is still open past its time. When it is `stale`, LocalSky also sends an **Urgent equipment alert**.
+
+`/metrics` has the same for each task: `localsky_task_heartbeat_age_seconds{task="..."}` and `localsky_task_restarts_total{task="..."}`.
+
+### Scrape with a token
+
+Where sign-in is required, `/metrics` names the tasks only to a caller who is signed in, sends an API token or comes from a trusted network. Without one of these it has `localsky_tasks{status="ok"}`, the same for `restarting` and `stale`, and one `localsky_task_restarts_total` for all tasks together. Every other metric is the same for both.
+
+[Create a token](authentication.md#create-a-token-for-an-integration) for Prometheus and give it to the job:
+
+```yaml
+scrape_configs:
+  - job_name: localsky
+    authorization:
+      credentials: lsk_your_token
+    static_configs:
+      - targets: ["YOUR_SERVER:8090"]
+```
+
+[Error code catalog](source-errors.md) · [Fields of an error](api-routes-server.md#error) · [Troubleshooting](troubleshooting.md) · [API reference](api.md)

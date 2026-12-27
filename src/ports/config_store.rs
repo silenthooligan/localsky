@@ -44,6 +44,7 @@ impl ConfigStoreError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ConfigVersion {
     pub version: u32,
     pub applied_at_epoch: i64,

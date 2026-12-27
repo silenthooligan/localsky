@@ -506,6 +506,15 @@ mod tests {
                 field: "Air temperature",
                 source: "Open-Meteo".into(),
             }],
+            tasks: vec![crate::tasks::TaskHealth {
+                name: "valve_reaper".into(),
+                label: "Valve safety check".into(),
+                status: "ok",
+                running: true,
+                heartbeat_age_s: 0,
+                stale_after_s: 300,
+                restarts: 0,
+            }],
         };
         assert_json_snapshot!("health_v1", health);
     }
@@ -556,7 +565,7 @@ mod tests {
                     slug: "back_yard".into(),
                     display_name: "Back Yard".into(),
                     status: "recommendation".into(),
-                    lines: vec!["Watered 5 time(s) in the last 14 days.".into()],
+                    lines: vec!["Watered 5 times in the last 14 days.".into()],
                     recommendation: Some(TuningRecommendation {
                         id: "0000000000000000".into(),
                         field: "precip_rate_mm_hr".into(),
@@ -581,7 +590,7 @@ mod tests {
                     display_name: "Front Yard".into(),
                     status: "ok".into(),
                     lines: vec![
-                        "Watered 4 time(s) in the last 14 days.".into(),
+                        "Watered 4 times in the last 14 days.".into(),
                         "A soil probe would unlock the drying-rate and sprinkler-rate checks \
                          for this zone."
                             .into(),

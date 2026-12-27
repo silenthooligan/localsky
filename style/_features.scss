@@ -9,14 +9,6 @@
 // Rule Lab (marquee feature 2)
 // ═══════════════════════════════════════════════════════════════════════
 .rulelab-page { display: flex; flex-direction: column; gap: var(--space-5); max-width: 1280px; width: 100%; }
-.rulelab-tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--elev-border); }
-.rulelab-tab {
-  appearance: none; background: none; border: none; cursor: pointer;
-  padding: var(--space-3) var(--space-4); font: inherit; font-weight: 600; color: var(--text-dim);
-  border-bottom: 2px solid transparent; margin-bottom: -1px;
-}
-.rulelab-tab:hover { color: var(--text-bright); }
-.rulelab-tab.is-active { color: var(--accent); border-bottom-color: var(--accent); }
 // contain:inline-size is a belt-and-suspenders guard against a mobile
 // LAYOUT-VIEWPORT blowout: it stops any nowrap descendant's min-content width
 // (here the long .rulelab-gates__cta .btn label) from propagating out to the
@@ -82,13 +74,12 @@
 .cond-editor { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-4); background: var(--elev-2); border: 1px solid var(--elev-border-strong); border-radius: var(--radius-md); }
 .cond-editor__field { display: flex; flex-direction: column; gap: var(--space-1); }
 .cond-editor__field span { font-size: var(--text-meta); color: var(--text-dim); }
-.cond-editor__check { display: flex; align-items: center; gap: var(--space-2); }
 .cond-editor__match { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-meta); color: var(--text-dim); }
 .cond-rows { display: flex; flex-direction: column; gap: var(--space-2); }
 .cond-rows__row { --control-h: var(--control-h-dense); display: flex; align-items: center; gap: var(--space-2); }
 .cond-rows__op { max-width: 4rem; }
 .cond-rows__val { max-width: 6rem; }
-.cond-rows__del { border: none; background: none; color: var(--text-faint); font-size: 1.2rem; cursor: pointer; padding: 0 var(--space-2); }
+.cond-rows__del { border: none; background: none; color: var(--text-faint); font-size: var(--text-h2); cursor: pointer; padding: 0 var(--space-2); }
 .cond-rows__del:hover { color: var(--verdict-skip); }
 @media (max-width: 600px) {
   .cond-rows__row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px; }
@@ -138,14 +129,9 @@
   flex-shrink: 0;
   transition: background var(--motion-fast) var(--ease-out);
   &:hover { background: var(--surface-soft); }
-  &.is-active { background: color-mix(in oklab, var(--accent) 14%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+  &.is-active { background: color-mix(in oklab, var(--accent) 14%, transparent); box-shadow: var(--chosen-edge); }
 }
 .rulelab-history__day { font-weight: 600; color: var(--text-bright); display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
-.rulelab-history__count {
-  font-size: var(--text-meta); font-weight: 500; color: var(--text-faint);
-  background: var(--elev-1); border: 1px solid var(--elev-border);
-  padding: 1px 6px; border-radius: var(--radius-sm);
-}
 .rulelab-history__pill {
   justify-self: end;
  font-size: var(--text-micro); font-weight: 800;
@@ -159,26 +145,25 @@
   .rulelab-history { position: static; flex-direction: row; flex-wrap: nowrap; max-height: none; overflow-x: auto; scroll-snap-type: x proximity; }
   .rulelab-history__item { flex: 0 0 220px; scroll-snap-align: start; }
 }
-.rulelab-page__sub { margin: 0; color: var(--text-dim); }
-.rulelab-empty {
-  color: var(--text-faint); padding: var(--space-7); text-align: center;
-  background: var(--elev-1); border: 1px dashed var(--elev-border); border-radius: var(--radius);
-}
-
 // P3-8: Watering Week calendar.
 .wk-page {
   max-width: 64rem; width: 100%;
   display: flex; flex-direction: column; gap: var(--space-4);
 }
-.wk-page__sub { margin: 0; color: var(--text-dim); max-width: 70ch; line-height: 1.55; }
 .wk-legend { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); font-size: var(--text-meta); color: var(--text-dim); }
 .wk-legend__item { display: inline-flex; align-items: center; gap: 6px; }
 .wk-legend__dot { width: 10px; height: 10px; border-radius: 50%; background: var(--wk-accent, var(--text-faint)); }
-.wk-list { display: flex; flex-direction: column; gap: var(--space-2); }
+// The rows share the list's columns, so the decisions stand under each other
+// whatever the widest weather is.
+.wk-list {
+  display: grid;
+  grid-template-columns: 8.75rem minmax(8rem, auto) 1fr;
+  gap: var(--space-2) var(--space-4);
+}
+.wk-list > * { grid-column: 1 / -1; }
 .wk-row {
   display: grid;
-  grid-template-columns: 7.5rem minmax(8rem, auto) 1fr;
-  gap: var(--space-4);
+  grid-template-columns: subgrid;
   align-items: center;
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg);
@@ -199,10 +184,6 @@
 .wk-row__plan { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .wk-row__badge { font-weight: 700; color: var(--wk-accent, var(--text-bright)); }
 .wk-row__reason { font-size: var(--text-body-sm); color: var(--text-dim); }
-.wk-empty {
-  color: var(--text-faint); padding: var(--space-7); text-align: center;
-  background: var(--elev-1); border: 1px dashed var(--elev-border); border-radius: var(--radius);
-}
 // Weekly rows and their legend share blue watering and amber holds.
 .wk-row--run, .wk-legend__item--run { --wk-accent: var(--verdict-run); }
 .wk-row--rain, .wk-legend__item--rain { --wk-accent: var(--verdict-skip); }
@@ -214,7 +195,8 @@
 .wk-row--pause { --wk-accent: var(--text-faint); }
 .wk-row--skip, .wk-legend__item--skip { --wk-accent: var(--verdict-skip); }
 @media (max-width: 560px) {
-  .wk-row { grid-template-columns: 5.5rem 1fr; row-gap: var(--space-1); }
+  .wk-list { grid-template-columns: 6.75rem 1fr; }
+  .wk-row { row-gap: var(--space-1); }
   .wk-row__weather { grid-column: 2; justify-content: flex-start; }
   .wk-row__plan { grid-column: 1 / -1; }
 }
@@ -229,17 +211,17 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-1);
 }
-.rulelab-verdict__eyebrow { font-size: var(--text-caption); font-weight: 600; color: var(--text-dim); }
+.rulelab-verdict__eyebrow { font-size: var(--text-meta); font-weight: 600; color: var(--text-dim); }
 .rulelab-verdict__row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .rulelab-verdict__pill { font-size: var(--text-h2); line-height: 1.2; font-weight: 700; color: var(--v); }
 .rulelab-verdict__reason { color: var(--text-bright); line-height: 1.6; }
-.rulelab-verdict__source { color: var(--text-dim); font-size: var(--text-caption); }
+.rulelab-verdict__source { color: var(--text-dim); font-size: var(--text-meta); }
 .rulelab-path { background: var(--elev-1); border: 1px solid var(--elev-border-strong); border-radius: var(--radius-lg); overflow: hidden; }
 .rulelab-path__head {
   padding: var(--space-4) var(--space-5);
   background: var(--surface-soft); border-bottom: 1px solid var(--elev-border);
   h2 { margin: 0; font-size: var(--text-h3); color: var(--text-bright); }
-  p { margin: var(--space-1) 0 0; font-size: var(--text-caption); color: var(--text-dim); }
+  p { margin: var(--space-1) 0 0; font-size: var(--text-meta); color: var(--text-dim); }
 }
 .rulelab-ladder { list-style: none; margin: 0; padding: var(--space-2) var(--space-4); }
 .rule-row {
@@ -253,13 +235,13 @@
 .rule-row__step {
   display: grid; place-items: center; align-self: start; width: 2rem; height: 2rem;
   border: 1px solid var(--elev-border-strong); border-radius: 50%;
-  background: var(--elev-1); color: var(--text-dim); font-size: var(--text-caption); font-variant-numeric: tabular-nums;
+  background: var(--elev-1); color: var(--text-dim); font-size: var(--text-meta); font-variant-numeric: tabular-nums;
 }
 .rule-row__body { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding-block: 2px; overflow-wrap: anywhere; }
 .rule-row__head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .rule-row__label { font-weight: 600; color: var(--text-bright); }
-.rule-row__detail { font-size: var(--text-caption); color: var(--text-dim); line-height: 1.5; }
-.rule-row__badge { flex: none; font-size: var(--text-caption); font-weight: 600; }
+.rule-row__detail { font-size: var(--text-meta); color: var(--text-dim); line-height: 1.5; }
+.rule-row__badge { flex: none; font-size: var(--text-meta); font-weight: 600; }
 .rule-row__badge--fired { color: var(--accent-row); }
 .rule-row__badge--passed { color: var(--accent-good); }
 .rule-row__badge--skipped { color: var(--text-dim); }
@@ -269,7 +251,7 @@
   .rule-row__step { margin-top: var(--space-2); border-color: var(--accent-row); color: var(--accent-row); }
 }
 .rule-row.is-muted { opacity: 1; }
-.rule-row__overridden { font-size: var(--text-caption); color: var(--text); line-height: 1.5; }
+.rule-row__overridden { font-size: var(--text-meta); color: var(--text); line-height: 1.5; }
 @media (max-width: 600px) {
   .rulelab-verdict, .rulelab-path__head { padding: var(--space-4); }
   .rulelab-ladder { padding-inline: var(--space-3); }
@@ -284,7 +266,6 @@
 // Simulator (marquee feature 1)
 // ═══════════════════════════════════════════════════════════════════════
 .sim-page { display: flex; flex-direction: column; gap: var(--space-6); max-width: 1280px; width: 100%; }
-.sim-page__sub { margin: 0; color: var(--text-dim); }
 
 .sim-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-6); align-items: start; }
 
@@ -330,15 +311,7 @@
 .sim-result__empty {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
   min-height: 260px;
-  padding: var(--space-6);
-  text-align: center;
-  color: var(--text-faint);
-  border: 1px dashed var(--elev-border);
-  border-radius: var(--radius-lg);
 }
 .sim-verdict {
   display: flex; flex-direction: column; gap: var(--space-4);
@@ -365,7 +338,7 @@
 // No-change case: one prominent verdict + a plain-language note.
 .sim-verdict__single { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); }
 .sim-verdict__pill--lg { font-size: var(--text-h1); padding: 12px 28px; }
-.sim-verdict__samenote { color: var(--text-muted); font-weight: 500; text-align: center; }
+.sim-verdict__samenote { color: var(--text-dim); font-weight: 500; text-align: center; }
 
 .sim-diff { border-top: 1px solid var(--elev-line); padding-top: var(--space-4); }
 .sim-diff__title { margin: 0 0 var(--space-2); font-size: var(--text-meta); text-transform: uppercase; letter-spacing: var(--tracking-eyebrow); color: var(--text-faint); }
@@ -397,34 +370,28 @@ body:has(.hist-page) { overflow-anchor: none; }
 @media (min-width: 1400px) {
   .hist-page { max-width: 90rem; }
   .hist-columns { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
-  .hist-insights .hist-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 // Nothing recorded yet: the header and what will appear here, and no more.
-.hist-page--empty > :not(.hist-page__header, .hist-nothing),
+.hist-page--empty > :not(.page-head, .hist-nothing),
 .hist-page--empty .hist-page__tools { display: none; }
-.hist-page__header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
-// flex-wrap lets the 5-button toolbar (30d / 90d / 1yr + Print + Download CSV)
+// flex-wrap lets the toolbar (Print + Download CSV)
 // drop to a second row instead of forcing a nowrap min-content width that
 // expands the mobile LAYOUT VIEWPORT to ~465px on a 390px phone. These are real
 // tappable buttons, so wrap (keep them all on-screen) rather than a
 // contain:inline-size scroller. The gap already spaces both axes.
 .hist-page__tools { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.hist-range {
-  font-family: var(--font-mono); font-weight: 700; font-size: var(--text-meta);
-  padding: 0.45rem 0.7rem; border-radius: var(--radius-sm);
-  background: var(--elev-1); border: 1px solid var(--elev-border); color: var(--text-dim);
-  cursor: pointer; transition: all var(--motion-fast) var(--ease-out);
-  &:hover { color: var(--text); border-color: var(--elev-border-strong); }
-  &.is-on { @include selected; border-color: transparent; }
+.hist-kpis {
+  --fact: 13rem;
+  @include facts-across(2, 26rem);
+  @include facts-across(4, 48rem);
 }
-.hist-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); }
 .hist-insights-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .daily-log__list { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
 .daily-log__row { flex: 1; min-width: 0; display: grid; grid-template-columns: 9.5rem minmax(0, 24rem) auto; justify-content: start; gap: var(--space-3); padding-block: var(--space-1); align-items: baseline; }
-.daily-log__row time, .daily-log__row > span { font-weight: 400; color: var(--text-muted); font-size: var(--text-body-sm); }
+.daily-log__row time, .daily-log__row > span { font-weight: 400; color: var(--text-dim); font-size: var(--text-body-sm); }
 .daily-log__body { display: grid; gap: var(--space-3); }
 .daily-log__body p { margin: 0; }
-.daily-log__body small { color: var(--text-muted); }
+.daily-log__body small { color: var(--text-dim); }
 @media (max-width: 760px) {
   .daily-log__row { grid-template-columns: 1fr auto; }
   .daily-log__row > strong { grid-column: 1 / -1; grid-row: 2; font-size: var(--text-body-sm); }
@@ -436,21 +403,6 @@ body:has(.hist-page) { overflow-anchor: none; }
 }
 .hist-panel__hint { margin: var(--space-3) 0 0; color: var(--text-faint); font-size: var(--text-meta); }
 // P3-4: forecast scoreboard.
-.scoreboard__headline {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-}
-.scoreboard__big {
-  font-size: 2.2rem;
-  font-weight: 800;
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-.scoreboard__big-sub { color: var(--text-dim); font-size: var(--text-body); }
-.scoreboard__empty { margin: 0; color: var(--text-dim); max-width: 60ch; line-height: 1.6; }
 .scoreboard__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .scoreboard__row {
   display: grid;
@@ -458,7 +410,7 @@ body:has(.hist-page) { overflow-anchor: none; }
   align-items: center;
   gap: var(--space-3);
   padding: 0.5rem 0.4rem;
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-sm);
   font-size: var(--text-body-sm);
 }
 .scoreboard__row:nth-child(even) { background: color-mix(in oklab, var(--text-faint) 6%, transparent); }
@@ -473,8 +425,6 @@ body:has(.hist-page) { overflow-anchor: none; }
   .scoreboard__date { display: none; }
   .scoreboard__rain { grid-column: 2; justify-self: start; }
 }
-.hist-empty { color: var(--text-faint); padding: var(--space-5); text-align: center; }
-
 // Watering calendar heatmap: a week-aligned GitHub-contribution grid.
 // Column 1 is a month-label rail; columns 2-8 are weekdays (Sunday-first).
 // Rows flow downward as weeks (oldest week on top). The cell intensity is
@@ -505,7 +455,7 @@ body:has(.hist-page) { overflow-anchor: none; }
   justify-self: end;
 }
 .hist-cal__cell {
-  aspect-ratio: 1; border-radius: 3px; border: 1px solid var(--elev-border);
+  aspect-ratio: 1; border-radius: var(--radius-sm); border: 1px solid var(--elev-border);
   min-height: 15px;
 }
 // Leading/trailing placeholders keep the 7-column rhythm without reading as data.
@@ -522,10 +472,10 @@ body:has(.hist-page) { overflow-anchor: none; }
 }
 .hist-bar__label { color: var(--text-bright); font-weight: 600; font-size: var(--text-meta); }
 .hist-bar__track {
-  height: 12px; border-radius: 6px; background: var(--elev-1);
+  height: 12px; border-radius: var(--radius-sm); background: var(--elev-1);
   border: 1px solid var(--elev-border); overflow: hidden;
 }
-.hist-bar__fill { display: block; height: 100%; border-radius: 6px; min-width: 2px; transition: width var(--motion-base) var(--ease-out); }
+.hist-bar__fill { display: block; height: 100%; border-radius: var(--radius-sm); min-width: 2px; transition: width var(--motion-base) var(--ease-out); }
 .hist-bar__val { color: var(--text-faint); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) {
   .hist-bar { grid-template-columns: 6rem 1fr auto; gap: var(--space-2); }
@@ -540,12 +490,8 @@ body:has(.hist-page) { overflow-anchor: none; }
 .hist-zone-row__total { font-family: var(--font-mono); color: var(--text-dim); }
 
 @include phone {
-  .hist-kpis { grid-template-columns: repeat(2, 1fr); }
   .hist-zone-row { grid-template-columns: 6rem 1fr auto; gap: var(--space-3); }
 }
-
-// The page eyebrow: the small caps label above a page title. This was
-// the same six declarations written out eight times, once per page.
 
 .settings-group { display: flex; flex-direction: column; gap: var(--space-3); }
 .settings-group__head { display: flex; flex-direction: column; gap: var(--space-1); }
@@ -596,23 +542,19 @@ body:has(.hist-page) { overflow-anchor: none; }
   &:last-child { border-bottom: none; }
   &.is-selected {
     background: color-mix(in oklab, var(--accent) 12%, transparent);
-    box-shadow: inset 3px 0 0 var(--accent);
+    box-shadow: var(--chosen-edge);
   }
 }
 
 // Default detail pane: live system overview (version/uptime/status +
 // source freshness + controller list with jump links).
 .settings-overview { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-lg); }
-.settings-overview__stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--space-3); }
+.settings-overview__stats { @include facts-across(3, 22rem); }
 
-.settings-overview__status { font-size: var(--text-h3); color: var(--text-bright); }
-.settings-overview__status.is-ok { color: var(--status-online); }
-.settings-overview__status.is-warn { color: var(--verdict-wind); }
 .settings-overview__section { display: flex; flex-direction: column; gap: var(--space-2); }
 .settings-overview__section-head { display: flex; align-items: center; gap: var(--space-2); }
 .settings-overview__section-head h3 { margin: 0; font-size: var(--text-body); color: var(--text-bright); }
 .settings-overview__jump { border: none; background: none; color: var(--accent); font-size: var(--text-meta); font-weight: 600; cursor: pointer; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); }
-.settings-overview__jump:hover { background: var(--elev-2); }
 .settings-overview__list { list-style: none; margin: 0; padding: 0; @include row-columns(16rem, var(--space-1) var(--space-2)); }
 .settings-overview__row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--elev-2); border-radius: var(--radius-sm); font-size: var(--text-body-sm); }
 .settings-overview__row-name { color: var(--text); font-weight: 600; margin-right: auto; }
@@ -652,12 +594,9 @@ body:has(.hist-page) { overflow-anchor: none; }
     display: none !important;
   }
   .page { margin: 0 !important; }
-  .hist-panel, .stat-tile { box-shadow: none !important; border-color: #ccc !important; }
+  .hist-panel { box-shadow: none !important; border-color: #ccc !important; }
   body { background: #fff !important; }
 }
-
-.sim-result__empty-title { margin: var(--space-2) 0 0; color: var(--text-dim); font-weight: 700; }
-.sim-result__empty-body { margin: 0; font-size: var(--text-body-sm); max-width: 34ch; }
 
 // Login is a gate, not an app page: hide the navigation chrome around
 // it so the card stands alone (CSS-only via :has, no hydration risk).
@@ -675,6 +614,8 @@ body:has(.hist-page) { overflow-anchor: none; }
 // kiosk/readonly and on the login gate.
 // ------------------------------------------------------------------
 .beta-fb { display: flex; justify-content: flex-end; }
+// It stands under what the page is still loading, and would jump.
+.page:has(.ui-skel-rows) > .beta-fb { visibility: hidden; }
 .beta-fb__pill {
   display: inline-flex;
   align-items: center;
@@ -715,7 +656,6 @@ body:has(.hist-page) { overflow-anchor: none; }
   border: 1px solid var(--elev-border-strong);
   background: var(--elev-2);
   color: var(--text);
-  font-family: inherit;
   font-size: var(--text-body-sm);
 }
 .beta-fb__note { margin: 0; font-size: var(--text-meta); color: var(--text-dim); line-height: 1.45; }
@@ -810,7 +750,7 @@ html[data-kiosk="true"] .beta-fb,
 
 // The end of either log: how much of it is drawn, and the button for more.
 .log-end { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
-.log-end__line { margin: 0; color: var(--text-muted); font-size: var(--text-body-sm); }
+.log-end__line { margin: 0; color: var(--text-dim); font-size: var(--text-body-sm); }
 
 // Chart x-axis tick row.
 .ui-line-chart__xaxis {
@@ -827,7 +767,7 @@ html[data-kiosk="true"] .beta-fb,
 .cond-row__order { display: flex; flex-direction: column; gap: 2px; }
 .cond-row__arrow {
   border: 1px solid var(--elev-border-strong); background: none; color: var(--text-faint);
-  border-radius: 4px; width: 22px; height: 18px; line-height: 1; font-size: 9px; cursor: pointer;
+  border-radius: var(--radius-sm); width: 22px; height: 18px; line-height: 1; font-size: var(--text-micro); cursor: pointer;
 }
 .cond-row__arrow:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .cond-row__arrow:disabled { opacity: 0.3; cursor: default; }
@@ -850,7 +790,6 @@ html[data-kiosk="true"] .beta-fb,
 .rule-template__desc { font-size: var(--text-body-sm); color: var(--text-faint); line-height: 1.4; }
 
 .hist-panel__head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); flex-wrap: wrap; }
-.runlog-range { display: flex; gap: 4px; }
 .runlog-tools { --control-h: var(--control-h-dense); display: flex; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 .runlog-tools__search {
   flex: 1; min-width: 200px; padding: 6px 12px; min-height: var(--control-h);
@@ -865,8 +804,6 @@ html[data-kiosk="true"] .beta-fb,
   color: var(--text); font-size: var(--text-body-sm);
   &:focus-visible { @include focus-ring; border-color: var(--accent); box-shadow: var(--focus-halo); }
 }
-
-.runlog-range__btn.is-active { @include selected; border-color: transparent; }
 
 // Touch ergonomics (WCAG 2.5.5 / Apple HIG ~44px minimum). These segmented +
 // pill controls were 15-40px tall: fine for a mouse, cramped for a finger.
@@ -885,8 +822,10 @@ html[data-kiosk="true"] .beta-fb,
   }
   .mode-toggle__seg,
   .override-seg__btn,
-  .runlog-range__btn,
-  .log-end .btn,
+  .btn,
+  .device-row__zone,
+  .rhai-help__tpl,
+  .radar-layers-btn,
   .ui-segmented__option {
     min-height: 44px;
     display: inline-flex;
@@ -901,6 +840,7 @@ html[data-kiosk="true"] .beta-fb,
   // used because the paired chain arrows would overlap each other's
   // halos and keep mis-firing.
   .data-source-chain__move,
+  .ui-stepper__btn,
   .help-hint__trigger,
   .ui-toast__close,
   .health-banner__dismiss,
@@ -956,9 +896,8 @@ html[data-kiosk="true"] .beta-fb,
   padding-block: 0.7rem;
 }
 .radar-settings__source-name { color: var(--text); font-weight: 500; }
-.radar-settings__source-meta { color: var(--text-dim); font-size: 0.85rem; }
+.radar-settings__source-meta { color: var(--text-dim); font-size: var(--text-body-sm); }
 // The credit links sit inside quiet lines: underlined, in the line's color.
 .radar-settings__list a { color: inherit; }
 .radar-settings__kept { margin: var(--space-2) 0 0; font-size: var(--text-body-sm); color: var(--text-dim); }
 
-.settings-hub__sub { margin: 0; color: var(--text-dim); max-width: 60ch; }

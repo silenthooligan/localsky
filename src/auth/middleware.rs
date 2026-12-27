@@ -45,8 +45,9 @@ use axum::{
 use tokio::sync::Mutex;
 
 use crate::config::schema::AuthMode;
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::ports::config_store::ConfigStore;
+use crate::tasks::{Tasks, STALE_AFTER};
 
 use super::AuthStore;
 
@@ -168,10 +169,12 @@ impl AuthRuntime {
 
     /// Spawn the policy refresher: re-reads the config + user count on a
     /// 10s cadence. Cheap (one small TOML parse + one COUNT(*)).
-    pub fn spawn_refresh(self: &Arc<Self>, cfg_store: Arc<FileConfigStore>) {
-        let rt = self.clone();
-        tokio::spawn(async move {
+    pub fn spawn_refresh(self: &Arc<Self>, tasks: &Tasks, cfg_store: Arc<FileConfigStore>) {
+        let own = (self.clone(), cfg_store);
+        tasks.supervise("auth_policy", STALE_AFTER, own, |beat, own| async move {
+            let (rt, cfg_store) = own;
             loop {
+                beat.mark();
                 // ACCT-02: map the load result to the next policy. A
                 // present config rebuilds policy from it; a NotFound config
                 // EXPLICITLY reverts to disabled (nothing on disk can back
@@ -276,7 +279,8 @@ fn is_info(path: &str) -> bool {
 /// only aggregate operational counters (verdict mix, refresh/degraded counts,
 /// controller/cloud error counts, last-fetch latency) -- no secrets, config, or
 /// PII -- so a scraper (the monitoring host) reaches it without credentials. A deployment
-/// that wants it private firewalls /metrics at the proxy.
+/// that wants it private firewalls /metrics at the proxy. As on /api/health, who
+/// is signed in gets more: the background tasks by name.
 fn is_metrics(path: &str) -> bool {
     path == "/metrics"
 }
@@ -640,8 +644,9 @@ fn is_privileged_path(method: &Method, path: &str) -> bool {
 
     // POST /api/sensors/soil/remove retires a zone's soil probe: it is another
     // alternate config-write + destructive path. It persists localsky.toml
-    // (clears zone.soil_sensor_id), deletes the probe's recorded history, and
-    // can drive an authenticated unregister call to the configured gateway. It
+    // (clears zone.soil_sensor_id) and, two minutes later, deletes the probe's
+    // recorded history and can drive an authenticated unregister call to the
+    // configured gateway. It
     // must clear the same anonymous-internet bar as /api/config, so an
     // unauthenticated caller in Disabled mode cannot strip soil bindings (which
     // feed watering-safety skip logic) or wipe sensor history. State-changing
@@ -873,10 +878,12 @@ impl NoStoreGate {
     /// [`AuthRuntime::spawn_refresh`]. No user-count poll (there is no store);
     /// trusted_networks/proxies/origins still come from the config so a LAN
     /// owner's Origin + trusted-IP rules apply even without persistence.
-    pub fn spawn_refresh(self: &Arc<Self>, cfg_store: Arc<FileConfigStore>) {
-        let gate = self.clone();
-        tokio::spawn(async move {
+    pub fn spawn_refresh(self: &Arc<Self>, tasks: &Tasks, cfg_store: Arc<FileConfigStore>) {
+        let own = (self.clone(), cfg_store);
+        tasks.supervise("auth_policy", STALE_AFTER, own, |beat, own| async move {
+            let (gate, cfg_store) = own;
             loop {
+                beat.mark();
                 if let Some(policy) = AuthRuntime::policy_for_load_result(cfg_store.load().await) {
                     gate.policy.store(Arc::new(policy));
                 }
@@ -1238,7 +1245,6 @@ pub async fn enforce(
     if is_public_asset(&path)
         || is_auth_endpoint(&path)
         || is_info(&path)
-        || is_metrics(&path)
         || path.starts_with("/ingest")
         || path.starts_with("/api/v1/ingest")
         || is_docs(&path)
@@ -1282,9 +1288,10 @@ pub async fn enforce(
         return next.run(req).await;
     }
 
-    // Health stays reachable for liveness probes; the handler trims the
-    // body for anonymous callers based on the extension we set here.
-    if is_health(&path) {
+    // Health stays reachable for liveness probes, metrics for a scraper; the
+    // handlers trim the body for anonymous callers based on the extension we
+    // set here.
+    if is_health(&path) || is_metrics(&path) {
         req.extensions_mut().insert(RequestIdentity::Anonymous);
         return next.run(req).await;
     }
@@ -1314,7 +1321,7 @@ mod tests {
         assert!(is_public_asset("/brand-mark.svg"));
         assert!(is_public_asset("/manifest.webmanifest"));
         assert!(is_public_asset("/favicon.ico"));
-        assert!(is_public_asset("/fonts/dm-sans-regular.ttf"));
+        assert!(is_public_asset("/fonts/dm-sans-regular.woff2"));
         assert!(is_public_asset("/vendor/leaflet/leaflet.css"));
         assert!(!is_public_asset("/site/photos/zone.jpg"));
         assert!(!is_public_asset("/api/v1/snapshot"));
@@ -1331,6 +1338,7 @@ mod tests {
         assert!(is_privileged_path(&Method::PUT, "/api/v1/config"));
         assert!(is_privileged_path(&Method::PUT, "/api/config/raw"));
         assert!(is_privileged_path(&Method::POST, "/api/config/rollback"));
+        assert!(is_privileged_path(&Method::POST, "/api/config/put_back"));
         assert!(is_privileged_path(&Method::POST, "/api/v1/config/preview"));
         // GET /config/raw is privileged (full-surface editor read).
         assert!(is_privileged_path(&Method::GET, "/api/config/raw"));
@@ -1340,6 +1348,7 @@ mod tests {
         assert!(is_privileged_path(&Method::GET, "/api/v1/backup"));
         assert!(is_privileged_path(&Method::POST, "/api/v1/backup/restore"));
         assert!(is_privileged_path(&Method::GET, "/api/v1/backup/snapshots"));
+        assert!(is_privileged_path(&Method::GET, "/api/v1/backup/last"));
         assert!(is_privileged_path(&Method::GET, "/api/backup"));
 
         // Irrigation actuation is privileged: POST /irrigation/action opens valves.
@@ -2239,6 +2248,13 @@ mod tests {
                 "203.0.113.5",
                 StatusCode::UNAUTHORIZED,
                 "backup surface refused for public-anonymous",
+            ),
+            (
+                Method::GET,
+                "/api/v1/backup/last",
+                "203.0.113.5",
+                StatusCode::UNAUTHORIZED,
+                "the last automatic backup refused for a caller who is not signed in",
             ),
             (
                 Method::GET,

@@ -10,7 +10,6 @@ permissions:
   contents: read
 
 env:
-  # Match the immutable Docker builder and accepted release toolchain.
   CARGO_TERM_COLOR: always
 
 concurrency:
@@ -31,15 +30,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch (action ships no semver tags)
-        with:
-          toolchain: '1.97.1'
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy
-        run: cargo clippy --no-default-features --features ssr --all-targets -- -D warnings
+        run: cargo clippy --workspace --no-default-features --features ssr --all-targets -- -D warnings
 
   test:
     name: test
@@ -54,14 +50,12 @@ jobs:
         os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch (action ships no semver tags)
-        with:
-          toolchain: '1.97.1'
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo test
         # Every test binary runs even after one fails, so a platform's failures
         # all show in one run.
-        run: cargo test --locked --no-default-features --features ssr --tests --no-fail-fast -j 1
+        run: cargo test --workspace --locked --no-default-features --features ssr --tests --no-fail-fast -j 1
 
   build-wasm:
     name: cargo leptos build smoke
@@ -72,17 +66,14 @@ jobs:
       - uses: ./.github/actions/build-tools
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch (action ships no semver tags)
-        with:
-          toolchain: '1.97.1'
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: install cargo-leptos
         run: |
           version=$(python3 -c 'import json; print(json.load(open(".github/build-tools.json"))["cargo_leptos"])')
           cargo install --locked cargo-leptos --version "=$version"
       - name: build
-        run: cargo leptos build --release
+        run: cargo leptos build --release --split
 
   markdown-lint:
     name: markdownlint (no em dashes)
@@ -107,9 +98,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch (action ships no semver tags)
-        with:
-          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust
       - name: install cargo-audit (prebuilt)
         uses: cargo-bins/cargo-binstall@e00d2c94cc0067b77737821097a62d91c0301baa # v1.21.1
       - run: cargo binstall --no-confirm cargo-audit

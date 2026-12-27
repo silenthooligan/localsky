@@ -231,9 +231,9 @@ pub fn LlmStep() -> impl IntoView {
 
     view! {
         <div class="setup-step">
-            <h2 class="setup-step__title">"AI advisor "<span class="setup-step__optional">"optional"</span><HelpHint topic="llm"/></h2>
+            <h2 class="setup-step__title">"AI explanations "<span class="setup-step__optional">"optional"</span><HelpHint topic="llm"/></h2>
             <p class="setup-step__body">
-                "Add AI explanations of your weather and watering. The advisor never controls watering. Auto looks for a local AI service when LocalSky starts."
+                "A language model can put your weather and watering into plain words. It never controls watering. Auto looks for a local AI service when LocalSky starts."
             </p>
 
             <Panel title="Provider".to_string()>
@@ -246,7 +246,7 @@ pub fn LlmStep() -> impl IntoView {
                         ("openai_compat".into(), "OpenAI-compatible".into()),
                         ("none".into(), "None".into()),
                     ]
-                    aria_label="LLM provider".to_string()
+                    aria_label="AI provider".to_string()
                 />
             </Panel>
 

@@ -143,7 +143,7 @@ pub fn ZonesStep() -> impl IntoView {
         persist.run(());
     });
 
-    // (slug, display name, species) for the added-zones list.
+    // (display name, species key) for the added-zones list.
     let zone_list = move || {
         config_json
             .get()
@@ -161,8 +161,8 @@ pub fn ZonesStep() -> impl IntoView {
                             .get("species")
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
-                            .replace('_', " ");
-                        (slug.clone(), name, species)
+                            .to_string();
+                        (name, species)
                     })
                     .collect::<Vec<_>>()
             })
@@ -192,13 +192,26 @@ pub fn ZonesStep() -> impl IntoView {
                             <ul class="setup-zone-list">
                                 {zones
                                     .into_iter()
-                                    .map(|(slug, name, species)| {
+                                    .map(|(name, species)| {
+                                        // The grass as it is written in the form, never
+                                        // the key it is stored under; a zone without one
+                                        // shows its name alone.
+                                        let kind = (!species.is_empty()).then(|| {
+                                            crate::components::settings::zones::pretty_species(
+                                                &species,
+                                            )
+                                        });
                                         view! {
                                             <li>
                                                 <strong>{name}</strong>
-                                                " - "
-                                                {species}
-                                                " ("<code>{slug}</code>")"
+                                                {kind
+                                                    .map(|k| {
+                                                        view! {
+                                                            <span class="setup-zone-list__kind">
+                                                                {k}
+                                                            </span>
+                                                        }
+                                                    })}
                                             </li>
                                         }
                                             .into_any()
@@ -331,7 +344,7 @@ pub fn ZonesStep() -> impl IntoView {
                 </p>
                 {species_groups().into_iter().map(|(title, hint, cards)| view! {
                     <section>
-                        <h4 style="margin: 1.1rem 0 0; color: var(--text); font-family: var(--font-display); font-size: 0.95rem">{title}</h4>
+                        <h4 style="margin: 1.1rem 0 0; color: var(--text); font-family: var(--font-display); font-size: var(--text-body)">{title}</h4>
                         <p class="species-card__meta" style="margin: 0.15rem 0 0">{hint}</p>
                         <div class="species-gallery">
                             {cards.into_iter().map(|s| view! {

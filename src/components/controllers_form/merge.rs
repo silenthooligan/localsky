@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 /// One zone/station reported by POST /api/v1/wizard/scan_zones. Client-side
 /// mirror of `ports::irrigation_controller::DiscoveredZone` (that module is
-/// ssr-only); the `discovered_zone_wire_shape_matches_ports` test pins the
-/// field parity.
+/// ssr-only); `discovered_zone_wire_shape_matches_ports` in
+/// `both_sides_tests` pins the field parity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveredZone {
     pub station_id: String,
@@ -430,20 +430,6 @@ mod tests {
             .collect()
     }
 
-    // The client-side DiscoveredZone must decode exactly what the ssr-side
-    // ports type serializes onto the wire ({station_id, name}).
-    #[test]
-    fn discovered_zone_wire_shape_matches_ports() {
-        let wire = serde_json::to_value(crate::ports::irrigation_controller::DiscoveredZone {
-            station_id: "1f00aa00-0000-4000-8000-000000000001".into(),
-            name: "Front Lawn".into(),
-        })
-        .unwrap();
-        let mirrored: DiscoveredZone = serde_json::from_value(wire).unwrap();
-        assert_eq!(mirrored.station_id, "1f00aa00-0000-4000-8000-000000000001");
-        assert_eq!(mirrored.name, "Front Lawn");
-    }
-
     #[test]
     fn zone_slug_matches_wizard_rules() {
         assert_eq!(zone_slug("Front Lawn"), "front_lawn");
@@ -530,6 +516,7 @@ mod tests {
     fn zone_entry_bound_kinds_are_no_map_kinds_and_config_is_untouched() {
         for kind in [
             "opensprinkler_direct",
+            "esphome_native",
             "http_generic",
             "mqtt_command",
             "ha_service_call",

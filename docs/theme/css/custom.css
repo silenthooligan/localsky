@@ -1,4 +1,4 @@
-/* LocalSky's field guide: local fonts also work inside an offline installation. */
+/* The guide's colors, fonts and frame: local fonts also work inside an offline installation. */
 @font-face {
   font-family: 'DM Sans'; src: url('../fonts/dm-sans-regular.ttf') format('truetype');
   font-style: normal; font-weight: 400; font-display: swap;
@@ -23,8 +23,6 @@
   --ls-sans: 'DM Sans', Arial, sans-serif;
   --ls-green: var(--links);
   --ls-muted: var(--sidebar-fg);
-  --ls-button-bg: var(--fg);
-  --ls-button-fg: var(--bg);
 }
 .light {
   --bg: #f4f3eb; --fg: #182c2b;
@@ -40,6 +38,8 @@
   --searchbar-shadow-color: transparent; --searchresults-header-fg: #546360;
   --searchresults-border-color: #cbd0c6; --searchresults-li-bg: #e3eadd; --search-mark-bg: #d3dfb7;
   --ls-green: #276c58; --ls-muted: #546360; --ls-code-bg: #e9ece2; --color-scheme: light;
+  --blockquote-note-color: #126089; --blockquote-important-color: #126089; --blockquote-tip-color: #276c58;
+  --blockquote-warning-color: #8a4b0f; --blockquote-caution-color: #a03528;
 }
 .ayu {
   --bg: #122929; --fg: #f4f3eb;
@@ -55,14 +55,15 @@
   --searchbar-shadow-color: transparent; --searchresults-header-fg: #b3c4b9;
   --searchresults-border-color: #3d5550; --searchresults-li-bg: #203c37; --search-mark-bg: #375944;
   --ls-green: #a8d8bd; --ls-muted: #b3c4b9; --ls-code-bg: #193332; --color-scheme: dark;
+  --blockquote-note-color: #99cee7; --blockquote-important-color: #99cee7; --blockquote-tip-color: #a8d8bd;
+  --blockquote-warning-color: #f0bd82; --blockquote-caution-color: #f3a99c;
 }
 html { font-family: var(--ls-sans); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { background: var(--bg); -webkit-font-smoothing: antialiased; }
 .sidebar { border-right: 1px solid var(--sidebar-spacer); }
 .sidebar .sidebar-scrollbox { padding: 28px 22px; }
 .chapter .part-title {
-  font-family: var(--mono-font); font-size: 1.1rem; line-height: 1.5;
-  letter-spacing: .1em; text-transform: uppercase; margin: 2.8rem 0 1.2rem; color: var(--ls-muted);
+  font-size: 1.4rem; font-weight: 700; line-height: 1.5; margin: 2.8rem 0 .8rem; color: var(--fg);
 }
 .chapter li.chapter-item { line-height: 1.55; margin-top: .65em; }
 .chapter li.chapter-item > a { padding: .2em 0; }
@@ -70,35 +71,30 @@ body { background: var(--bg); -webkit-font-smoothing: antialiased; }
 #mdbook-menu-bar { align-items: center; border-bottom: 1px solid var(--table-border-color); }
 #mdbook-menu-bar .icon-button { min-width: 44px; min-height: 44px; box-sizing: border-box; }
 #mdbook-menu-bar .icon-button .fa-svg { padding: 0; }
-.menu-title { font-size: 1.8rem; color: var(--fg); overflow: visible; text-overflow: clip; white-space: normal; }
-.ls-brand { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; vertical-align: middle; }
-.ls-brand img { display: block; width: 44px; height: 44px; }
-.ls-wordmark { font-weight: 700; letter-spacing: .1em; }
+.menu-title { font-size: 1.8rem; font-weight: 400; color: var(--fg); cursor: auto; overflow: visible; text-overflow: clip; white-space: normal; }
+.ls-brand { display: inline-flex; align-items: center; gap: 10px; vertical-align: middle; color: inherit; text-decoration: none; }
+.ls-brand img { display: block; }
+.ls-wordmark { font-weight: 700; letter-spacing: .06em; }
 .ls-wordmark em { font-style: normal; color: var(--links); }
-.ls-docs-tag {
-  font-family: var(--mono-font); font-size: 1rem; font-weight: 400;
-  text-transform: uppercase; letter-spacing: .12em; padding-left: 14px; margin-left: 4px;
-  border-left: 1px solid var(--table-border-color); line-height: 2;
-}
-#ls-home-link {
+.ls-guide { color: var(--ls-muted); }
+.menu-bar .ls-home-link {
   display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px;
-  font-size: 1.2rem; color: var(--icons); text-decoration: none;
+  font-size: 1.4rem; color: var(--icons); text-decoration: none;
 }
-#ls-home-link:hover { color: var(--icons-hover); text-decoration: underline; }
+.menu-bar .ls-home-link:hover { color: var(--icons-hover); text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--links); outline-offset: 4px; }
-.theme-popup { border-radius: 0; }
+.theme-popup { border-radius: 6px; }
+.theme-popup .theme { font-family: inherit; }
 @media (max-width: 1100px) {
-  #ls-home-link, .right-buttons a[rel='edit'], .right-buttons a[href='print.html'] { display: none; }
+  .menu-bar .ls-home-link, .right-buttons a[rel='edit'], .right-buttons a[href='print.html'] { display: none; }
 }
 @media (max-width: 760px) {
   :root { --page-padding: 20px; --menu-bar-height: 112px; }
   #mdbook-menu-bar { padding: 10px 16px; box-sizing: border-box; }
   .menu-title { order: -1; flex: 1 0 100%; text-align: left; line-height: 44px; }
-  .ls-brand img { width: 40px; height: 40px; }
   .left-buttons { margin: 0; }
   .right-buttons { margin: 0 0 0 auto; }
   #mdbook-menu-bar .fa-svg, #mdbook-menu-bar .icon-button { line-height: 44px; }
-  .ls-docs-tag { font-size: 1rem; }
   .sidebar .sidebar-scrollbox { padding: 24px 18px; }
 }
 @media print {

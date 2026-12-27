@@ -1,7 +1,7 @@
 // /ingest/* routes. POST receivers for the sensor sources that work by
 // device-pushed HTTP instead of LocalSky-pulled polls. Wires the
-// Ecowitt local + HTTP webhook adapters constructed by
-// Runtime::build_receiver_sources into the live Axum router.
+// Ecowitt local + HTTP webhook adapters the source runner has set up
+// into the live Axum router.
 //
 // Mounted by the boot at /ingest and /api/v1/ingest. Always returns 200 on
 // successful parse (per the Ecowitt + generic-webhook conventions)
@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -22,12 +23,12 @@ use std::collections::HashMap;
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::warn;
 
-use crate::sources::{EcowittLocal, HttpWebhook};
+use crate::runtime::Receivers;
 
 #[derive(Clone)]
 pub struct IngestState {
-    pub ecowitt: Vec<Arc<EcowittLocal>>,
-    pub webhooks: Vec<Arc<HttpWebhook>>,
+    /// Read for each POST: a save changes which receivers there are.
+    pub receivers: Arc<ArcSwap<Receivers>>,
     /// When set, received readings are recorded so the source shows live
     /// freshness + values on the Sensors page (validation), independent of
     /// the not-yet-consumed event bus.
@@ -58,7 +59,8 @@ async fn ecowitt_handler(
     State(state): State<IngestState>,
     Form(form): Form<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    if state.ecowitt.is_empty() {
+    let receivers = state.receivers.load_full();
+    if receivers.ecowitt.is_empty() {
         warn!("ecowitt POST received but no EcowittLocal source is configured");
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -66,7 +68,7 @@ async fn ecowitt_handler(
         )
             .into_response();
     }
-    for adapter in &state.ecowitt {
+    for adapter in &receivers.ecowitt {
         adapter.handle_post(&form);
     }
 
@@ -84,14 +86,14 @@ async fn ecowitt_handler(
     // ingest. Without this gate an attacker who knows only the source id could
     // POST forged readings that bypassed the secret on the event bus but still
     // landed in sensor_history through this second door.
-    let first_accepted = state
+    let first_accepted = receivers
         .ecowitt
         .first()
         .map(|src| src.secret_matches(&form))
         .unwrap_or(false);
     if let (Some(store), Some(src), true) = (
         state.sensor_history.as_ref(),
-        state.ecowitt.first(),
+        receivers.ecowitt.first(),
         first_accepted,
     ) {
         let source_id = src.id().to_string();
@@ -125,7 +127,9 @@ async fn ecowitt_handler(
 }
 
 #[derive(Deserialize)]
-struct WebhookQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct WebhookQuery {
+    /// The token of the source, unless the header `X-LocalSky-Token` has it.
     token: Option<String>,
 }
 
@@ -138,7 +142,8 @@ async fn webhook_handler(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let Some(adapter) = state.webhooks.iter().find(|w| w.id() == id) else {
+    let receivers = state.receivers.load_full();
+    let Some(adapter) = receivers.webhooks.iter().find(|w| w.id() == id) else {
         return (StatusCode::NOT_FOUND, "webhook id not configured").into_response();
     };
     let provided_token = q.token.as_deref().or_else(|| {

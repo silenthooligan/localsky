@@ -47,6 +47,28 @@ async function checkTableValues(page, name, theme, width) {
   }
 }
 
+// The home page has one title and a picture that loads and fits its column.
+async function checkHome(page, width) {
+  const titles = await page.locator('h1:visible').allTextContents();
+  if (titles.length !== 1) throw new Error(`introduction: expected one title, found ${titles.join(', ')}`);
+  const picture = page.locator('main figure img').first();
+  await picture.evaluate(image => image.decode());
+  const fits = await picture.evaluate(image => image.naturalWidth > 0
+    && image.getBoundingClientRect().width <= image.closest('main').getBoundingClientRect().width + 1);
+  if (!fits) throw new Error(`introduction: the picture is wider than its column at ${width}px`);
+}
+
+// Only the two designed themes are offered, and an older choice of another falls back.
+async function checkThemes(page) {
+  await page.goto('http://127.0.0.1:8765/index.html');
+  const names = await page.locator('#mdbook-theme-list button').allTextContents();
+  if (names.join(',') !== 'Auto,Light,Dark') throw new Error(`Theme menu offers ${names.join(', ')}`);
+  await page.evaluate(() => localStorage.setItem('mdbook-theme', 'coal'));
+  await page.reload();
+  const theme = await page.evaluate(() => document.documentElement.className);
+  if (/coal/.test(theme) || !/light|ayu/.test(theme)) throw new Error(`An old theme choice gives "${theme}"`);
+}
+
 (async () => {
   const browser = await chromium.launch();
   const checks = [];
@@ -60,10 +82,11 @@ async function checkTableValues(page, name, theme, width) {
         if (new URL(route.request().url()).hostname !== '127.0.0.1') return route.abort();
         return route.continue();
       });
+      await checkThemes(page);
       for (const theme of ['ayu', 'light']) {
         await page.goto('http://127.0.0.1:8765/index.html');
         await page.evaluate(value => localStorage.setItem('mdbook-theme', value), theme);
-        for (const name of ['introduction', 'developers', 'api-quickstart', 'api-weather', 'irrigation-engine', 'backup-restore', 'authentication', 'api-irrigation', 'soil-textures']) {
+        for (const name of ['introduction', 'getting-started', 'developers', 'api-quickstart', 'api-weather', 'irrigation-engine', 'backup-restore', 'authentication', 'api-irrigation', 'soil-textures']) {
           const response = await page.goto(`http://127.0.0.1:8765/${name}.html`);
           if (response.status() !== 200) throw new Error(`${name}: HTTP ${response.status()}`);
           await page.locator('main h1').waitFor();
@@ -77,12 +100,16 @@ async function checkTableValues(page, name, theme, width) {
             fs.writeFileSync(`docs-browser-proof/axe-${name}-${theme}-${viewport.width}.json`, JSON.stringify(results.violations, null, 2));
             failures.push(`${name} (${theme}, ${viewport.width}px): ${results.violations.map(v => v.id).join(', ')}`);
           }
-          if (name === 'introduction' || name === 'developers') {
-            await page.screenshot({ path: `docs-browser-proof/${name}-${theme}-${viewport.width}.png`, fullPage: true });
-            const cards = page.locator('.ls-doc-path');
-            if (await cards.count() !== 3) throw new Error(`${name}: expected three task cards`);
-            await cards.first().click();
-            if (!page.url().includes(name === 'introduction' ? 'getting-started' : 'api-quickstart')) throw new Error('Task card navigation failed');
+          if (name === 'introduction') {
+            await checkHome(page, viewport.width);
+            await page.locator('.ls-where a').first().click();
+            await page.waitForURL(/getting-started/);
+          }
+          if (name === 'developers') {
+            const rows = page.locator('.ls-doc-path');
+            if (await rows.count() !== 3) throw new Error('developers: expected three starting points');
+            await rows.first().click();
+            await page.waitForURL(/api-quickstart/);
           }
           checks.push({ page: name, theme, width: viewport.width, overflow: false, accessibility: results.violations.length ? 'failed' : 'passed' });
         }

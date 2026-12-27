@@ -9,11 +9,12 @@ use super::*;
 use crate::assembly::*;
 use crate::controllers::registry::ControllerRegistry;
 use crate::forecast::snapshot::ForecastSnapshot;
-use crate::forecast::ForecastStore;
-use crate::history::IngestState;
+use crate::forecast_feed::ForecastStore;
+use crate::live_weather::TempestStore;
 use crate::model::IrrigationSnapshot;
 use crate::refresher::store::IrrigationStore;
-use crate::tempest::state::TempestStore;
+use crate::run_history::IngestState;
+use crate::tasks::Tasks;
 use chrono::Utc;
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,26 +53,24 @@ pub(crate) struct PushEdges {
 }
 
 /// Subscribe to every stored snapshot and run the observers on each.
-pub fn spawn_observers(
-    store: Arc<IrrigationStore>,
-    deps: ObserverDeps,
-) -> tokio::task::JoinHandle<()> {
-    let mut rx = store.subscribe_every();
-    tokio::spawn(async move {
+pub fn spawn_observers(tasks: &Tasks, store: Arc<IrrigationStore>, deps: ObserverDeps) {
+    // Shared by every start of the task: what was seen before a panic is not
+    // announced a second time after it.
+    let seen = (
+        store.subscribe_every(),
+        IngestState::new(),
+        PushEdges::default(),
+    );
+    let own = (Arc::new(Mutex::new(seen)), Arc::new(deps));
+    tasks.supervise_events("snapshot_observers", own, |beat, own| async move {
+        let (seen, deps) = own;
+        let mut seen = seen.lock().await;
+        let (rx, ingest, edges) = &mut *seen;
         let forecast_obs_store = forecast_observations_store(deps.history_conn.as_ref()).await;
-        let mut ingest = IngestState::new();
-        let mut edges = PushEdges::default();
         loop {
-            match rx.recv().await {
+            match beat.while_waiting(rx.recv()).await {
                 Ok(snap) => {
-                    observe(
-                        &deps,
-                        forecast_obs_store.as_ref(),
-                        &mut ingest,
-                        &mut edges,
-                        &snap,
-                    )
-                    .await;
+                    observe(&deps, forecast_obs_store.as_ref(), ingest, edges, &snap).await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!(
@@ -82,7 +81,7 @@ pub fn spawn_observers(
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    })
+    });
 }
 
 /// One stored snapshot's side effects, in the order the loop used to run
@@ -122,7 +121,8 @@ pub(crate) async fn observe(
         // water this tick: the observer records those rows as source
         // 'dry_run' so they never become watering evidence.
         let simulated = IngestState::simulated_running_slugs(&deps.controllers).await;
-        let runs_written = ingest.observe(db, snap, &simulated).await;
+        let runs_written = ingest.observe(db, snap, &simulated).await
+            + ingest.read_back(db, snap, &deps.controllers).await;
         if runs_written > 0 {
             deps.balance_dirty.store(true, Ordering::SeqCst);
         }

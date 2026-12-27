@@ -22,6 +22,7 @@ pub mod login;
 pub mod mobile_nav;
 pub mod notice_center;
 pub mod page_header;
+pub mod parts;
 pub mod pressure;
 pub mod radar;
 pub mod rain;

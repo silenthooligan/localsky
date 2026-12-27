@@ -68,6 +68,7 @@ async fn every_adapter_reaches_a_server_of_the_mounted_authority() {
             "broker_host": "127.0.0.1", "broker_port": port, "tls": true, "zone_command_map": {},
         }))
         .unwrap(),
+        &Default::default(),
     );
     accepted(&clients, 2, "MQTT controller").await;
 

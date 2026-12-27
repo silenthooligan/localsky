@@ -31,6 +31,7 @@
 .stop-all--armed {
   background: color-mix(in oklab, var(--accent-danger) 10%, var(--elev-1));
   border-color: color-mix(in oklab, var(--accent-danger) 45%, transparent);
+  // off-scale: the emergency stop stays distinct from every other card while water runs (DESIGN.md).
   box-shadow: 0 4px 22px color-mix(in oklab, var(--accent-danger) 22%, transparent);
 }
 
@@ -122,10 +123,20 @@
     flex: 1 1 0;
     min-width: 0;
   }
+
+  // The longest text of the loop, unseen and behind the one on screen, so the
+  // line keeps its height from frame to frame (writeTimeLine in radar.js).
+  &::before {
+    content: attr(data-longest);
+    float: left;
+    width: 100%;
+    margin-right: -100%;
+    visibility: hidden;
+  }
 }
 
 .radar-attr {
-  font-size: 0.7rem;
+  font-size: var(--text-micro);
   color: var(--text-faint);
   text-decoration: none;
   &:hover { color: var(--text-dim); }
@@ -143,7 +154,7 @@
 .leaflet-control-attribution {
   background: var(--bg-panel) !important;
   color: var(--text-faint) !important;
-  font-size: 0.65rem !important;
+  font-size: var(--text-micro) !important;
   a { color: var(--text-dim) !important; }
 }
 
@@ -156,7 +167,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0 var(--space-4);
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   color: var(--text-faint);
   letter-spacing: 0.05em;
 }
@@ -168,9 +179,11 @@
 }
 
 .not-found {
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-3);
   padding: 4rem 1rem;
   text-align: center;
   color: var(--text-dim);
+  p { margin: 0; max-width: 40ch; }
 }
 
 @include phone {
@@ -209,9 +222,7 @@
     -webkit-backdrop-filter: var(--blur-chrome);
     backdrop-filter: var(--blur-chrome);
     border-top: 1px solid var(--glass-border);
-    box-shadow:
-      0 -2px 10px rgba(0, 0, 0, 0.08),
-      var(--specular);
+    box-shadow: var(--shadow-2);
   }
 
   .mobile-tab {
@@ -226,7 +237,7 @@
     min-height: 44px; // HIG/Material touch-target floor
     color: var(--text-dim);
     text-decoration: none;
-    border-radius: 10px;
+    border-radius: var(--radius);
     transition: color 0.15s ease, transform 0.08s ease, background 0.15s ease;
   }
 
@@ -236,12 +247,11 @@
   }
 
   .mobile-tab-glyph {
-    font-size: 1.2rem;
     line-height: 1;
   }
 
   .mobile-tab-label {
-    font-size: 0.65rem;
+    font-size: var(--text-micro);
     letter-spacing: 0.04em;
     text-transform: uppercase;
     font-family: var(--font-display);
@@ -307,8 +317,7 @@
       color-mix(in oklab, var(--accent-warn) 16%, transparent),
       color-mix(in oklab, var(--accent-warn) 5%, transparent)
     ),
-    var(--glass-bg)), $border: (1px solid color-mix(in oklab, var(--accent-warn) 35%, transparent)), $radius: (var(--radius)), $shadow: (0 6px 24px color-mix(in oklab, var(--accent-warn) 14%, transparent),
-    var(--specular)));
+    var(--glass-bg)), $border: (1px solid color-mix(in oklab, var(--accent-warn) 35%, transparent)), $radius: (var(--radius)), $shadow: (var(--shadow-2)));
 
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
@@ -342,7 +351,7 @@
 }
 
 .anomaly-banner-line {
-  font-size: 0.85rem;
+  font-size: var(--text-meta);
   color: var(--text-bright);
   line-height: 1.35;
   white-space: nowrap;
@@ -352,7 +361,7 @@
 
 .anomaly-banner-link {
   flex: 0 0 auto;
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--accent-warn);
@@ -395,20 +404,20 @@
 .bottom-sheet-body {
   margin: 0;
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: var(--text-body-sm);
 }
 
 .bottom-sheet-actions {
   display: grid;
   grid-template-columns: 1fr 2fr;
   gap: 0.55rem;
-  margin-top: 0.25rem;
+  margin-top: var(--space-4);
 }
 
 .bottom-sheet-actions .btn {
   flex: 1;
   min-height: 48px;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   letter-spacing: 0.04em;
 }
 
@@ -422,7 +431,7 @@
 .notice-popup__line {
   margin: 0 0 0.6rem 0;
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: var(--text-body-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -436,7 +445,7 @@
   .btn {
     flex: 1 1 auto;
     min-height: 44px;
-    font-size: 0.9rem;
+    font-size: var(--text-body-sm);
     letter-spacing: 0.04em;
   }
 }

@@ -177,26 +177,26 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let pressure_chip = move || {
         let s = snap.get();
         let trend = &s.pressure_trend_inhg;
-        let (arrow, klass) = if !s.has_station() {
+        let arrow = if !s.has_station() {
             // One barometer's trend, as in the Pressure card.
-            ("", "")
+            ""
         } else if trend.len() >= 2 {
             let first = trend.first().map(|(_, v)| *v).unwrap_or(s.pressure_inhg);
             let last = trend.last().map(|(_, v)| *v).unwrap_or(s.pressure_inhg);
             let delta = last - first;
             if delta > 0.05 {
-                ("↗", "trend--up")
+                "\u{2197}"
             } else if delta < -0.05 {
-                ("↘", "trend--down")
+                "\u{2198}"
             } else {
-                ("→", "trend--flat")
+                "\u{2192}"
             }
         } else {
-            ("—", "trend--pending")
+            "-"
         };
         view! {
             <crate::components::ui::StatTile layout="inline" role="listitem" label="PRESS"
-                value=fmt_pressure(s.pressure_inhg, prefs.get()) detail=arrow detail_class=format!("trend {klass}")/>
+                value=fmt_pressure(s.pressure_inhg, prefs.get()) detail=arrow detail_class="trend"/>
 
         }
     };
@@ -234,7 +234,7 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                             class="hero-source"
                             href="/settings?section=devices&view=priority"
                             title="Temperature source"
-                            style="display:inline-flex;align-items:center;gap:0.2em;font-size:0.7rem;\
+                            style="display:inline-flex;align-items:center;gap:0.2em;font-size:var(--text-meta);\
                                    line-height:1;color:var(--text-dim);text-decoration:none;\
                                    margin-top:0.15rem;"
                         >

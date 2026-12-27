@@ -128,3 +128,27 @@ pub fn SegmentedControl(
         </div>
     }
 }
+
+/// Switches between views of the same thing whose choice the address keeps:
+/// `shown` says which one is up (Back and a link change it too), `go` opens
+/// the one a person picks. No option is marked while `shown` names none.
+#[component]
+pub fn ViewSwitch(
+    #[prop(into)] shown: Signal<String>,
+    /// (value, label) pairs, left to right.
+    options: Vec<(&'static str, &'static str)>,
+    #[prop(into)] aria_label: String,
+    go: Callback<String>,
+) -> impl IntoView {
+    let picked = RwSignal::new(shown.get_untracked());
+    Effect::new(move |_| picked.set(shown.get()));
+    let options = options
+        .into_iter()
+        .map(|(value, label)| (value.to_string(), label.to_string()))
+        .collect();
+    view! {
+        <div class="view-switch">
+            <SegmentedControl value=picked options aria_label on_change=go/>
+        </div>
+    }
+}

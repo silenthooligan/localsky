@@ -1,81 +1,98 @@
 # Summary
 
-[Welcome to LocalSky](introduction.md)
+[Welcome](introduction.md)
 
 # Start
 
-- [Install LocalSky](getting-started.md)
+- [Install with Docker](getting-started.md)
 - [Install on Home Assistant OS](home-assistant-app.md)
-- [Connect Home Assistant](hacs.md)
-- [Move watering from HA](migrating-from-ha.md)
-- [Local and offline operation](standalone.md)
+- [The setup wizard](setup-wizard.md)
+- [Water your first zone](first-zone.md)
+- [LocalSky on your phone](phone.md)
 
-# Use the app
+# Every day
 
-- [Your daily view](daily-use.md)
-- [Today's status and tomorrow's plan](advisor.md)
-- [The week ahead](verdict-strip.md)
-- [Runs, skips, and history](history.md)
+- [Today](daily-use.md)
+- [The week](verdict-strip.md)
+- [Colors and statuses](statuses.md)
+- [Watering did not run](did-not-run.md)
+- [Pause, skip, vacation and winter](pause-and-skip.md)
+- [History](history.md)
 - [Notifications](notifications.md)
-- [Display units](units.md)
+- [Units](units.md)
 - [Appearance](theme.md)
 
-# Connect your devices
+# Your yard
 
-- [Device setup](devices.md)
-- [Weather and soil sensors](sensors.md)
-- [Choose reading sources](sources.md)
-- [Choose forecast sources](forecast.md)
-- [Provider capabilities](provider-matrix.md)
-- [Irrigation controllers](controllers.md)
-- [DIY controllers](diy-controllers.md)
-- [Set up zones](zones.md)
-- [Connect a soil probe](first-soil-sensor.md)
-- [Calibrate soil probes](soil-sensors.md)
-- [Disable or remove a device](removing-devices.md)
-- [Radar and maps](radar.md)
+- [Zones](zones.md)
+- [Your devices](devices.md)
+- [Controllers](controllers.md)
+  - [DIY controllers](diy-controllers.md)
+- [Weather stations and sensors](sensors.md)
+- [Choosing sources](sources.md)
+  - [Forecast sources](forecast.md)
+  - [What each provider offers](provider-matrix.md)
+- [Soil probes](first-soil-sensor.md)
+  - [Calibrating soil probes](soil-sensors.md)
+- [Radar](radar.md)
+- [Removing a device](removing-devices.md)
 
-# Understand watering
+# How watering works
 
-- [How watering decisions work](irrigation-engine.md)
-- [Why watering is held](skip-breakdown.md)
-- [Rules and thresholds](skip-rules.md)
-- [Zone water needs and duration](zone-math.md)
-- [Weekly scheduling](water-budget.md)
-- [Manual schedules](schedules.md)
-- [Watering restrictions](restrictions.md)
-- [Review tuning suggestions](tuning-report.md)
-- [Plant catalog](grass-species.md)
-- [Soil catalog](soil-textures.md)
-- [Optional AI advisor](llm.md)
+- [How LocalSky decides](irrigation-engine.md)
+  - [Why watering is held](skip-breakdown.md)
+- [The weekly water budget](water-budget.md)
+  - [Zone water needs and minutes](zone-math.md)
+- [Schedules](schedules.md)
+- [Restrictions](restrictions.md)
+- [Tuning](tuning-report.md)
 
-# Maintain your installation
+# Home Assistant
 
-- [Accounts and API tokens](authentication.md)
-- [Remote access and HTTPS](reverse-proxy.md)
-- [Update LocalSky](upgrading.md)
-- [Backup, restore, and recovery](backup-restore.md)
+- [Connect Home Assistant](home-assistant.md)
+- [Move watering to LocalSky](migrating-from-ha.md)
+- [Running without Home Assistant](standalone.md)
+
+# Look after it
+
+- [Accounts and sign-in](authentication.md)
+- [Remote access](reverse-proxy.md)
+- [Updating](upgrading.md)
+- [Backup and restore](backup-restore.md)
 - [Troubleshooting](troubleshooting.md)
-- [Error codes](source-errors.md)
-- [Common questions](faq.md)
+- [Questions and answers](faq.md)
+- [Words used in this guide](glossary.md)
 
-# Build with LocalSky
+# Reference
+
+- [The rule list](skip-rules.md)
+- [Grass and plant table](grass-species.md)
+- [Soil table](soil-textures.md)
+- [Configuration file](configuration.md)
+- [Controller examples](controller-reference.md)
+- [Advanced settings](advanced.md)
+- [Location and time zone](location.md)
+- [Error codes](source-errors.md)
+- [AI explanations (optional)](llm.md)
+
+# For developers
 
 - [Developer guide](developers.md)
 - [Your first API request](api-quickstart.md)
-- [Live updates with SSE](api-streams.md)
-- [Connect AI tools](ai-integrations.md)
 - [API reference](api.md)
   - [Weather and forecasts](api-weather.md)
   - [Irrigation and history](api-irrigation.md)
   - [Devices and data ingest](api-devices.md)
   - [Configuration and administration](api-admin.md)
-  - [Errors and diagnostics](api-errors.md)
-  - [Versions and migrations](api-versions.md)
-
-# Configuration reference
-
-- [Controller examples](controller-reference.md)
-- [Configuration fields](configuration.md)
-- [Advanced options](advanced.md)
-- [Location and timezone](location.md)
+- [All routes](api-routes.md)
+  - [Server routes](api-routes-server.md)
+  - [Weather routes](api-routes-weather.md)
+  - [Watering routes](api-routes-watering.md)
+  - [Zone routes](api-routes-zones.md)
+  - [Device routes](api-routes-devices.md)
+  - [Settings routes](api-routes-settings.md)
+  - [Setup and backup routes](api-routes-setup.md)
+- [Live updates with SSE](api-streams.md)
+- [Errors and diagnostics](api-errors.md)
+- [Versions and migrations](api-versions.md)
+- [Connect AI tools](ai-integrations.md)

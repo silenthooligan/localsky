@@ -55,9 +55,9 @@
 @container (max-width: 450px) {
   .weather-grid .wind-row, .weather-grid .lightning-row, .weather-grid .solar-row { grid-template-columns: minmax(0, 1fr); justify-items: center; }
   .weather-grid .wind-bars, .weather-grid .lightning-stats { width: 100%; }
-  .weather-grid .rain-stats { grid-template-columns: minmax(0, 1fr); }
   .weather-grid .pressure-row { flex-wrap: wrap; }
-  .weather-grid .big-number { font-size: clamp(1.4rem, 9cqi, 2.6rem); white-space: nowrap; }
+  // off-scale: in a narrow panel the number takes a share of its width, so it stays on one line.
+  .weather-grid .big-number { font-size: max(var(--text-h2), 9cqi); white-space: nowrap; }
   .weather-grid .compass, .weather-grid .strike-radar { width: 90px; height: 90px; }
 }
 
@@ -81,7 +81,7 @@
 // to the left of the wordmark.
 .header-brand {
   font-family: var(--font-display);
-  font-size: 1.05rem;
+  font-size: var(--text-h3);
   font-weight: 800;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -108,7 +108,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.75rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-dim);
@@ -117,7 +117,6 @@
     height: 8px;
     border-radius: 50%;
     background: var(--accent-good);
-    box-shadow: 0 0 8px var(--accent-good);
     animation: pulse-scale 1.6s infinite ease-in-out;
   }
 }
@@ -167,9 +166,7 @@
 }
 
 .hero-glyph {
-  font-size: clamp(2.5rem, 5vw, 3.5rem);
   line-height: 1;
-  filter: drop-shadow(0 2px 8px color-mix(in oklab, currentColor 30%, transparent));
 }
 
 .hero-headline {
@@ -186,7 +183,6 @@
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-tight);
   color: var(--text-bright);
-  text-shadow: 0 0 30px color-mix(in oklab, var(--accent) 18%, transparent);
 }
 
 .hero-condition {
@@ -285,9 +281,6 @@
     justify-content: space-between;
     margin-top: 0;
   }
-  .hero-temp {
-    font-size: clamp(2.5rem, 12vw, 3.5rem);
-  }
 }
 
 // ---------------- Grid + Panels ----------------
@@ -353,13 +346,14 @@
 
 .big-number {
   font-family: var(--font-mono);
-  font-size: clamp(2rem, 4vw, 2.6rem);
+  font-size: var(--text-h1);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1;
 }
 
 .big-unit {
+  // off-scale: a unit keeps its share of the number it follows, whatever size that has.
   font-size: 0.75em;
   color: var(--text-dim);
   margin-left: 0.2em;

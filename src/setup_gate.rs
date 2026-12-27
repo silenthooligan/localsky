@@ -20,7 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 
 /// Where an unconfigured install is sent.
 pub const SETUP_PATH: &str = "/setup";

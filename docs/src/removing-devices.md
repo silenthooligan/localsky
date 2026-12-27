@@ -1,81 +1,55 @@
-# Disable or remove a device
+# Removing a device
 
-Disable a device to keep its configuration while taking it out of use. Remove it when you no longer want its configuration or bindings. Read the confirmation: removing a probe can also remove stored readings or attempt a gateway change.
+You can switch a device off and keep its settings, or remove it. Removing works at once, and you can undo it.
 
-## Disable vs remove
+## Switch it off, or remove it
 
-- **Disable** keeps the configuration but stops LocalSky using the thing. A
-  source has an `enabled` flag; turning it off leaves the binding in place so
-  you can turn it back on later. Nothing changes on the device.
-- **Remove** clears the binding entirely. For a soil probe, that means the
-  zone stops depending on it, and the "soil probe offline" warning for that
-  zone clears (a zone with no soil sensor simply waters on schedule and
-  forecast).
+1. Open <kbd>Settings</kbd>, **Devices**, **Your devices**.
+2. To pause it, turn off the switch in its row. LocalSky stops using it and keeps its settings.
+3. To remove it, press <kbd>Remove</kbd>.
+4. A controller that is watering finishes that run first. If LocalSky asks for a restart, the controller has not confirmed that its valves are closed: press <kbd>Restart now</kbd>.
 
-## Releasing Tempest for another application
+A controller that is off does not water its zones. A soil probe that you remove no longer holds its zone: the zone then plans from the weather and the soil.
 
-Open **Settings > Devices**, find the Tempest source, and turn it off or use
-**Remove**. Disabling keeps its configuration; removing also clears source
-selections and zone bindings that reference it. Neither action changes the hub.
+## Undo
 
-The Tempest listener checks saved configuration every 15 seconds. Disabling or
-removing its source closes the UDP socket on that check, so another application
-can use port **50222** before LocalSky restarts. Complete any requested LocalSky
-restart to finish updating source connections and clear the watering hold.
-Adding a new source, including HA passthrough, needs that restart to start reading.
+The notice after a removal has <kbd>Undo</kbd> for a few seconds, on every page. It puts the device back with its password, its place in the order of sources and its probes.
 
-The hub broadcasts to the local network. Separate hosts can receive the same
-broadcasts independently; two applications sharing the same host network can
-conflict over the listening address and port. If HA's WeatherFlow integration
-failed during that conflict, reload its integration entry after LocalSky releases
-its socket. You can then [feed WeatherFlow readings through HA](migrating-from-ha.md#keeping-weatherflow-in-home-assistant)
-without changing Docker networking or editing TOML.
+Too late? Go back to an [earlier version of the settings](backup-restore.md#i-broke-my-config-and-the-ui-still-loads), or add the device again. For a probe, see below.
 
-## Removing a soil probe
+## Remove a soil probe
 
-Soil probes are managed wherever you see them:
+1. Open <kbd>Settings</kbd>, **Sensors**. The menu's **Sensors** page works too: open the probe there.
+2. Press <kbd>Remove probe</kbd>.
 
-- **Settings, Devices**: the gateway or source that carries soil probes lists
-  each probe on its row with a bind-to-zone selector and a **Remove** action
-  right there. The row also links to the full soil-probe manager.
-- **Sensors** (the main sensors view): click a probe and its detail view
-  carries a **Remove probe** action; the **Soil probes** button below the
-  list opens the full manager.
+The probe leaves its zone and the lists at once. Two minutes later LocalSky deletes its readings.
 
-The Remove action is the same everywhere. It
-changes four things on the LocalSky side:
+To get it back later, open Settings, **Sensors**. Under **Removed probes**, press <kbd>Show again</kbd>, then bind the probe to its zone. A probe that no longer sends anything is not in that list.
 
-1. Clears the probe's binding from whatever zone used it.
-2. Suppresses that zone's offline warning (a removed probe is not a fault).
-3. Deletes the probe's recorded readings, so it disappears from the device
-   list and the sensor pickers instead of lingering until data retention
-   ages it out.
-4. Keeps the probe out of the lists when its origin still offers it. That
-   covers a sensor LocalSky finds in Home Assistant and a channel a source
-   keeps reporting. LocalSky cannot delete either one at its origin.
+## Free the Tempest port for another program
 
-If the probe lives on an **Ecowitt gateway** and you have set the gateway login
-on that source (see below), LocalSky can also **unregister the sensor on the
-gateway** in the same click, so it stops showing there too. The confirmation
-says what will happen. The result reports the LocalSky side and the gateway
-side separately, and never claims a gateway removal that did not occur.
+Only one program on a computer can listen to a Tempest hub in the usual way. To give the port to another one, for example Home Assistant's WeatherFlow integration:
 
-### Bringing a removed probe back
+1. In LocalSky, switch off or remove the Tempest source. LocalSky lets go of port **50222** within 15 seconds.
+2. Reload the integration in Home Assistant if it had failed.
 
-**Settings, Sensors** lists every probe held back this way under **Removed
-probes**. Choose **Show again** to return it to the lists. The list is
-`ui.hidden_soil_probes` in the configuration file. Binding a probe to a zone
-in the configuration file also lists it again, whatever that list says.
+LocalSky can then [take its readings from Home Assistant](migrating-from-ha.md#keeping-weatherflow-in-home-assistant). On two different computers, both can listen at the same time.
 
-### Gateway registration
+## Also remove it from the device itself
 
-Removing a probe from LocalSky does not automatically remove it from its upstream gateway. Where supported and authorized by a configured gateway login, LocalSky can disable the Ecowitt slot too. The result reports LocalSky cleanup and gateway cleanup separately. Otherwise, remove the registration in the gateway interface.
+LocalSky can forget a device, but it can seldom delete it at its source.
 
-### Enabling gateway removal
+| Device | In LocalSky | At the source |
+|---|---|---|
+| Probes on an Ecowitt gateway | Removed | Also removed, if LocalSky has the gateway's login. Otherwise remove it in the gateway's own page. |
+| Home Assistant sensors | Removed | Delete the entity in Home Assistant. |
+| MQTT sensors | Removed | The device that sends keeps sending. |
+| Zones of a cloud controller | Removed | Delete the zone in the maker's app. |
+| OpenSprinkler stations | Removed | The station stays on the controller. |
 
-Gateway removal is off until you give LocalSky the gateway's web login. The
-polling that reads your sensors does not need it (those endpoints are open on
-the LAN), so this is only for management writes. Add it to the Ecowitt source:
+### Let LocalSky remove probes from an Ecowitt gateway
+
+Reading the probes needs no login. Removing them on the gateway does. Add the login of the gateway's web page to its source in the [configuration file](configuration.md):
 
 ```toml
 [[sources]]
@@ -86,22 +60,4 @@ username = "admin"
 password = "your-gateway-password"
 ```
 
-Without a login, the Remove button still clears the LocalSky binding; it just
-tells you to delete the sensor in the gateway UI yourself.
-
-## What each device class allows
-
-Not every device can be managed from LocalSky, because they do not all expose a
-way to remove things. Review the supported operation for each device:
-
-| Device | Remove from LocalSky | Also remove upstream? |
-|---|---|---|
-| Ecowitt gateway sensors | Yes (clears the binding) | Yes, when the gateway login is set |
-| Home Assistant entities | Yes (stops consuming) | No, delete the entity in HA |
-| MQTT sensors | Yes (stops consuming) | No, the publisher owns the topic |
-| Cloud controller zones (Rachio, B-hyve, Hydrawise) | Yes (clears the binding) | No, zones are defined in the vendor app |
-| OpenSprinkler stations | Yes (clears the binding) | Station disable is on the roadmap |
-
-Where LocalSky cannot reach the device, removing in LocalSky still does the
-useful half (stops using it, clears the warnings) and points you at the one
-manual step that remains.
+If the gateway does not answer when its turn comes, the probe stays under **Removed probes** and the log says why. If LocalSky restarts within the two minutes, the probe stays on the gateway.

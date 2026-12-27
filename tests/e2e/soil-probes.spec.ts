@@ -74,7 +74,7 @@ for (const width of [1280, 390]) {
 }
 
 for (const width of [1280, 390]) {
-  test(`a removed Home Assistant probe leaves the lists and can be shown again at ${width}px`, async ({ page }, testInfo) => {
+  test(`a removed Home Assistant probe leaves the lists and comes back at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
     const id = "ha:sensor.old_planter_soil_moisture";
     let stored: any = {
@@ -84,6 +84,7 @@ for (const width of [1280, 390]) {
     };
     const writes: any[] = [];
     const removes: any[] = [];
+    const undone: any[] = [];
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     const inventory = () => {
@@ -112,7 +113,12 @@ for (const width of [1280, 390]) {
       if (path === "/api/sensors/soil/remove" && request.method() === "POST") {
         removes.push(request.postDataJSON());
         stored.ui.hidden_soil_probes.push(id);
-        return route.fulfill({ json: { zones_unbound: 0, gateway: "skipped", detail: "kept out of the sensor lists" } });
+        return route.fulfill({ json: { zones_unbound: 0, gateway: "skipped", detail: "" } });
+      }
+      if (path === "/api/config/put_back" && request.method() === "POST") {
+        undone.push(request.postDataJSON());
+        stored.ui.hidden_soil_probes = [];
+        return route.fulfill({ json: { saved: 2, restart_required: false, restart_reasons: [] } });
       }
       if (!["GET", "HEAD"].includes(request.method())) return route.fulfill({ status: 409, json: { error: "Unexpected fixture write" } });
       return route.continue();
@@ -123,15 +129,26 @@ for (const width of [1280, 390]) {
     await expect(probe).toBeVisible();
     await expect(page.locator(".quiet-list__row")).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Remove probe", exact: true }).click();
-    await expect(page.getByText("LocalSky clears its zone binding and stops listing it.", { exact: false })).toBeVisible();
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
-    await expect.poll(() => removes.length).toBe(1);
-    expect(removes[0]).toEqual({ probe_id: id, also_gateway: true });
-
-    // It is gone from the probe cards and offered back under Removed probes.
-    await expect(probe).toHaveCount(0);
+    // It goes at once, without a question.
+    const remove = page.getByRole("button", { name: "Remove probe", exact: true });
     const row = page.locator(".quiet-list__row");
+    await remove.click();
+    await expect(page.getByText("Old planter soil moisture (HA) removed.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(removes).toEqual([{ probe_id: id, also_gateway: true }]);
+    await expect(probe).toHaveCount(0);
+    await expect(row).toHaveCount(1);
+
+    // Undo puts it back where it was.
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(page.getByText("Old planter soil moisture (HA) is back.", { exact: true })).toBeVisible();
+    expect(undone).toEqual([{ kind: "probe", id }]);
+    await expect(probe).toBeVisible();
+    await expect(row).toHaveCount(0);
+
+    // Removed again and left: it is offered back under Removed probes.
+    await remove.click();
+    await expect(probe).toHaveCount(0);
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("sensor.old_planter_soil_moisture (Home Assistant)");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -142,6 +159,16 @@ for (const width of [1280, 390]) {
     expect(stored.ui.hidden_soil_probes).toEqual([]);
     await expect(probe).toBeVisible();
     await expect(row).toHaveCount(0);
+
+    // Gone from the list on the server since the page was loaded: it says so
+    // and saves nothing.
+    await remove.click();
+    await expect(row).toHaveCount(1);
+    stored.ui.hidden_soil_probes = [];
+    await row.getByRole("button").click();
+    await expect(page.getByText("This probe is not among the removed ones any more.")).toBeVisible();
+    await expect(row).toHaveCount(0);
+    expect(writes).toHaveLength(1);
     expect(errors).toEqual([]);
   });
 }

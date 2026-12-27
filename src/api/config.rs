@@ -13,17 +13,26 @@
 //   GET  /api/config/snapshots    -> file snapshots (<config_dir>/snapshots)
 //   POST /api/config/rollback     -> {"ts": <snapshot ts>} restore (also
 //                                    accepts legacy ?to=<ts>)
+//   POST /api/config/put_back     -> {"kind": "source"|"zone"|"probe", "id"} put a
+//                                    removed one back whole, from the snapshots
 //
-// Not wired into the main api router yet. Phase 5 composition root passes
-// a constructed FileConfigStore via state.
+// Every answer that carries the settings names their revision in the
+// REVISION_HEADER. A write that replaces them (PUT /, PUT /raw, rollback) may
+// name the one it was made from and is refused with 409 when the settings are
+// at another one by then. A write that names none goes through, as it did
+// before there were revisions. A write that changes one thing in the stored
+// settings (put_back, zones/apply) needs no check: it never held a copy.
+//
+// boot::api wires this into the api router, at /api/config and at
+// /api/v1/config, with the store and the runtime the engine uses.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Json},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Json, Response},
     routing::{get, post},
     Router,
 };
@@ -32,8 +41,12 @@ use serde::{Deserialize, Serialize};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use crate::api::secret_address;
+use crate::config::put_back::{put_back, PutBack, Removable};
 use crate::config::schema::Config;
-use crate::config::FileConfigStore;
+use crate::config::validate::ValidationReport;
+use crate::config::REVISION_HEADER;
+use crate::config_files::store::Revision;
+use crate::config_files::FileConfigStore;
 use crate::ports::config_store::{ConfigStore, ConfigStoreError};
 use crate::runtime::RuntimeHandles;
 
@@ -78,6 +91,51 @@ async fn apply_runtime_config_if_live(
     }
 }
 
+/// The answer with the revision of the settings it is about.
+fn at_revision(mut answer: Response, revision: &Revision) -> Response {
+    if let Ok(value) = HeaderValue::from_str(&revision.to_string()) {
+        answer.headers_mut().insert(REVISION_HEADER, value);
+    }
+    answer
+}
+
+/// The answer to a write that is done, with the revision the settings are at
+/// after it. The caller still holds the write guard.
+pub(crate) async fn at_new_revision(answer: Response, store: &FileConfigStore) -> Response {
+    match store.revision().await {
+        Ok(now) => at_revision(answer, &now),
+        // The write is done. Without its revision the next save asks again.
+        Err(_) => answer,
+    }
+}
+
+/// The refusal of a write that was made from an older copy of the settings, or
+/// `None` when it may go on. A write that names no revision always may. Asked
+/// under the write guard, before anything is written.
+pub(crate) async fn refuse_old_copy(
+    store: &FileConfigStore,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    let made_from = headers.get(REVISION_HEADER)?;
+    let now = match store.revision().await {
+        Ok(now) => now,
+        Err(e) => {
+            let e = ConfigStoreError::io(&e, "config read file");
+            return Some(store_err(e).into_response());
+        }
+    };
+    if made_from.as_bytes() == now.to_string().as_bytes() {
+        return None;
+    }
+    let refusal = ApiError {
+        diagnostic: None,
+        error: "config_changed".into(),
+        detail: Some(crate::voice::CHANGED_ELSEWHERE.into()),
+    };
+    let refusal = (StatusCode::CONFLICT, Json(refusal)).into_response();
+    Some(at_revision(refusal, &now))
+}
+
 /// Upper bound on a config write (LS-API-09). A full localsky.toml with
 /// many zones/sources/rules is a few tens of KiB at most; 2 MiB is a
 /// comfortable ceiling that still refuses an over-large body before it is
@@ -94,6 +152,7 @@ pub fn router(state: ConfigApiState) -> Router {
         .route("/preview", post(preview_config))
         .route("/snapshots", get(get_snapshots))
         .route("/rollback", post(post_rollback))
+        .route("/put_back", post(post_put_back))
         .route("/raw", get(get_raw_toml).put(put_raw_toml))
         .route("/field_sources", get(get_field_sources))
         .route("/source_catalog", get(get_source_catalog))
@@ -108,6 +167,7 @@ pub fn router(state: ConfigApiState) -> Router {
 /// One configured source as a candidate per-field owner, for the Data sources
 /// settings picker.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 struct FieldSourceCandidate {
     /// Source id (the override value the UI PUTs into `field_source_overrides`).
     id: String,
@@ -180,6 +240,7 @@ struct FieldSourceCandidate {
 /// rain-tomorrow). Distinct from the per-field `FieldSourceCandidate`: a
 /// forecast is arbitrated whole-snapshot, not per-field.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 struct ForecastCandidate {
     /// Source id (the value the UI PUTs into `forecast_provider`).
     id: String,
@@ -196,7 +257,9 @@ struct ForecastCandidate {
 /// current overrides. The page derives the live owner from the irrigation
 /// snapshot's `field_sources`, so this read is config-shaped + cacheable.
 #[derive(Debug, Serialize)]
-struct FieldSourcesResponse {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FieldSources"))]
+pub(super) struct FieldSourcesResponse {
     /// (field_name, display label) for each user-facing field, in display order.
     user_fields: Vec<(&'static str, &'static str)>,
     /// Enabled sources + the fields each provides.
@@ -444,6 +507,8 @@ async fn get_field_sources(
 /// localization, watering_risk, key_tier, emits_current_rain, pop_is_synthetic,
 /// honesty_rank) sit at the top level alongside the runtime additions below.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "WeatherService"))]
 struct CloudCatalogEntry {
     /// The honest static facts (flattened to the top level): `kind`,
     /// `data_nature`, `real_time`, `localization`, `watering_risk`, `key_tier`,
@@ -527,7 +592,9 @@ struct CloudCatalogEntry {
 /// field set, the region recommendation, region-appropriateness, the upgrade
 /// marker, and whether it is already configured here.
 #[derive(Debug, Serialize)]
-struct SourceCatalogResponse {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "WeatherServices"))]
+pub(super) struct SourceCatalogResponse {
     /// The deployment latitude/longitude the region recommendation was resolved
     /// against, echoed so the UI can label "recommended here" with the place.
     lat: f64,
@@ -538,8 +605,11 @@ struct SourceCatalogResponse {
 
 /// The place the catalog is asked about, when it is not the configured one.
 #[derive(Debug, Default, Deserialize)]
-struct CatalogPlace {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct CatalogPlace {
+    /// Ask about this place, together with `lon`. The configured place when left out.
     lat: Option<f64>,
+    /// Its longitude.
     lon: Option<f64>,
 }
 
@@ -821,7 +891,9 @@ async fn get_source_catalog(
 }
 
 #[derive(Debug, Deserialize, Default)]
-struct RawQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct RawQuery {
+    /// With 1, passwords and keys are in the text. Only for somebody who is signed in or on a trusted network.
     /// Opt in to full-fidelity (unredacted) TOML. Honored only for an
     /// authenticated owner identity; ignored otherwise. Read as a STRING,
     /// see [`query_flag`]: a bare `bool` here rejected the documented
@@ -894,34 +966,25 @@ async fn get_raw_toml(
         Some(crate::auth::RequestIdentity::User(_) | crate::auth::RequestIdentity::TrustedNetwork)
     );
     let reveal = query_flag(q.reveal.as_ref()) && is_owner;
-    match tokio::fs::read_to_string(store.path()).await {
-        Ok(s) => {
-            let body = if reveal {
-                s
-            } else {
+    match store.current_text().await {
+        Ok((text, revision)) => {
+            let body = match text {
+                Some(s) if reveal => s,
                 // Withhold (empty) rather than ship raw bytes if the file
                 // somehow fails to parse for redaction: never leak.
-                redact_toml_str(&s).unwrap_or_default()
+                Some(s) => redact_toml_str(&s).unwrap_or_default(),
+                None => String::new(),
             };
-            (
+            let answer = (
                 StatusCode::OK,
                 [(
                     axum::http::header::CONTENT_TYPE,
                     "text/plain; charset=utf-8",
                 )],
                 body,
-            )
-                .into_response()
+            );
+            at_revision(answer.into_response(), &revision)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
-            StatusCode::OK,
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "text/plain; charset=utf-8",
-            )],
-            String::new(),
-        )
-            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiError {
@@ -939,7 +1002,9 @@ async fn get_raw_toml(
 /// Query flags shared by both whole-config write paths, `PUT /api/config`
 /// and `PUT /api/config/raw`.
 #[derive(Debug, Default, Deserialize)]
-struct ConfigSaveParams {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct ConfigSaveParams {
+    /// With 1, save also when a zone seems to have been renamed. Its history stays under the old name.
     /// Save even though the zone key set changed in a way that looks like a
     /// rename. The refusal message explains what a rename breaks and names
     /// this flag; nothing sets it automatically.
@@ -983,7 +1048,7 @@ fn zone_key_rename_detail(
         return None;
     }
     Some(format!(
-        "this save drops the zone key(s) {} and adds {}. A zone's slug is permanent: it is \
+        "this save drops {} ({}) and adds {}. A zone's slug is permanent: it is \
          the key its run history, its auto/skip/run override, its in-flight run ledger, its \
          tuning dismissals, its soil sensor channel, its Home Assistant entity ids, its \
          retained MQTT discovery topics, and its /zones/<slug> links are all stored under. \
@@ -991,6 +1056,7 @@ fn zone_key_rename_detail(
          is CALLED, edit its display_name and leave the key alone. If these really are two \
          unrelated zones (one deleted, one added), save the removal and the addition as two \
          separate saves, or repeat this one with ?allow_zone_key_change=1.",
+        crate::voice::counted(removed.len(), "zone key"),
         removed
             .iter()
             .map(|k| format!("\"{k}\""))
@@ -1020,11 +1086,15 @@ fn zone_key_rename_detail(
 async fn put_raw_toml(
     State(ConfigApiState { store, runtime, .. }): State<ConfigApiState>,
     Query(params): Query<ConfigSaveParams>,
+    headers: HeaderMap,
     body: String,
 ) -> impl IntoResponse {
     // Same read-modify-write guard as PUT /: the stored-config load below
     // feeds the unredaction, so a concurrent writer must queue.
     let _write_guard = store.begin_write().await;
+    if let Some(refused) = refuse_old_copy(&store, &headers).await {
+        return refused;
+    }
     // Validate by parsing through the same path as the loader. Reuses
     // the Validate step in src/config/loader.rs::validate.
     let parsed: Config = match toml::from_str(&body) {
@@ -1080,7 +1150,7 @@ async fn put_raw_toml(
                 diagnostic: None,
                 error: "unmatched_redacted_secret".into(),
                 detail: Some(format!(
-                    "redacted placeholder(s) with no stored value at: {}. If you renamed a \
+                    "no stored value for the redacted placeholder at: {}. If you renamed a \
                      source or controller id in the raw TOML, its stored secrets cannot be \
                      matched from the redacted text. Either rename it in Settings > Devices \
                      (which migrates its secrets and references automatically), or paste the \
@@ -1182,13 +1252,13 @@ async fn put_raw_toml(
             // not at the next restart. `restart_required` flags any change that
             // only a boot can wire (see runtime::apply_runtime_config).
             let outcome = apply_runtime_config_if_live(&runtime, prev_cfg.as_ref(), &parsed).await;
-            Json(serde_json::json!({
+            let answer = Json(serde_json::json!({
                 "ok": true,
                 "validation": report,
                 "restart_required": outcome.restart_required,
                 "restart_reasons": outcome.restart_reasons,
-            }))
-            .into_response()
+            }));
+            at_new_revision(answer.into_response(), &store).await
         }
         Err(e) => store_err(e).into_response(),
     }
@@ -1232,15 +1302,15 @@ pub(crate) fn as_shown(cfg: &Config) -> Result<serde_json::Value, serde_json::Er
 async fn get_config(
     State(ConfigApiState { store, .. }): State<ConfigApiState>,
 ) -> impl IntoResponse {
-    match store.load().await {
-        Ok(cfg) => {
+    match store.current().await {
+        Ok((cfg, revision)) => {
             // Redact secrets before returning. The JSON wire format
             // never exposes API keys, bearer tokens, MD5 passwords, or
             // VAPID privates; clients display a sentinel and PUT-side
             // logic on the operator's edit-form preserves the existing
             // value when the sentinel is sent back unchanged.
             match as_shown(&cfg) {
-                Ok(v) => Json(v).into_response(),
+                Ok(v) => at_revision(Json(v).into_response(), &revision),
                 Err(e) => store_err(ConfigStoreError::io(&e, "config.get_config serialize"))
                     .into_response(),
             }
@@ -1256,7 +1326,7 @@ async fn get_config(
         Err(ConfigStoreError::NotFound) => {
             let cfg = crate::config::Config::default();
             match serde_json::to_value(&cfg) {
-                Ok(v) => Json(v).into_response(),
+                Ok(v) => at_revision(Json(v).into_response(), &store.unsaved_revision()),
                 Err(e) => store_err(ConfigStoreError::io(
                     &e,
                     "config.get_config serialize default",
@@ -1409,6 +1479,7 @@ fn redact_field(field: &str, v: &mut serde_json::Value) {
                     || lk == "token"
                     || lk == "shared_secret"
                     || lk == "access_token"
+                    || lk == "encryption_key"
                     || lk == "app_key"
                     || lk == "client_secret"
                     || lk == "refresh_token"
@@ -1542,6 +1613,7 @@ pub(crate) fn remaining_sentinels(v: &serde_json::Value, path: &str, out: &mut V
 async fn put_config(
     State(ConfigApiState { store, runtime, .. }): State<ConfigApiState>,
     Query(params): Query<ConfigSaveParams>,
+    headers: HeaderMap,
     Json(mut candidate_json): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     // Serialize the whole read-modify-write against every other config
@@ -1550,6 +1622,9 @@ async fn put_config(
     // concurrent writer landing between this load and the save would
     // otherwise be silently clobbered.
     let _write_guard = store.begin_write().await;
+    if let Some(refused) = refuse_old_copy(&store, &headers).await {
+        return refused;
+    }
     // Load the current Config so we can restore any redacted secrets.
     let original = match store.load().await {
         Ok(cfg) => match serde_json::to_value(&cfg) {
@@ -1591,7 +1666,7 @@ async fn put_config(
                 diagnostic: None,
                 error: "unmatched_redacted_secret".into(),
                 detail: Some(format!(
-                    "redacted placeholder(s) with no stored value at: {}; supply the real secret",
+                    "no stored value for the redacted placeholder at: {}; supply the real secret",
                     leftover.join(", ")
                 )),
             }),
@@ -1651,15 +1726,7 @@ async fn put_config(
     // returned alongside the success body.
     let report = crate::config::validate::validate(&cfg);
     if !report.ok() {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({
-                "error": "config_invalid",
-                "detail": report.error_summary(),
-                "validation": report,
-            })),
-        )
-            .into_response();
+        return refuse_invalid(&report);
     }
     // The previous on-disk config, for the restart-required diff. `original`
     // is the unredacted stored config (Null when no config existed yet, e.g.
@@ -1676,7 +1743,40 @@ async fn put_config(
     // enablement here, before persist. Idempotent: only touches ids absent from
     // `prev_cfg`, so a user's customized existing source is preserved on re-save.
     crate::config::region::normalize_new_cloud_sources(prev_cfg.as_ref(), &mut cfg);
-    match store.save(&cfg).await {
+    // Whoever keeps count of the revision goes on from the copy it has, so it
+    // gets the settings as they were stored: this route fills some in.
+    let shown = headers
+        .contains_key(REVISION_HEADER)
+        .then(|| as_shown(&cfg).ok())
+        .flatten();
+    save_and_apply(&store, &runtime, prev_cfg.as_ref(), &cfg, &report, shown).await
+}
+
+/// The answer to a configuration that does not pass validation. The report
+/// rides along so the page can show the message at its field.
+fn refuse_invalid(report: &ValidationReport) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({
+            "error": "config_invalid",
+            "detail": report.error_summary(),
+            "validation": report,
+        })),
+    )
+        .into_response()
+}
+
+/// Save a validated configuration, apply it to the running system and say
+/// what still waits for a restart. `shown` goes with the answer as `config`.
+async fn save_and_apply(
+    store: &FileConfigStore,
+    runtime: &Option<RuntimeHandles>,
+    prev: Option<&Config>,
+    cfg: &Config,
+    report: &ValidationReport,
+    shown: Option<serde_json::Value>,
+) -> Response {
+    match store.save(cfg).await {
         Ok(v) => {
             // Genuine hot-reload: re-apply the engine-tunable subset to the
             // LIVE running system (source priorities, per-field overrides,
@@ -1684,33 +1784,122 @@ async fn put_config(
             // rather than at the next restart. `restart_required` flags the
             // residue only a boot can wire (new source connection, zone set,
             // listen address, ...) for the Wave-2 "restart required" banner.
-            let outcome = apply_runtime_config_if_live(&runtime, prev_cfg.as_ref(), &cfg).await;
-            Json(serde_json::json!({
+            let outcome = apply_runtime_config_if_live(runtime, prev, cfg).await;
+            let mut answer = serde_json::json!({
                 "saved": v,
                 "validation": report,
                 "restart_required": outcome.restart_required,
                 "restart_reasons": outcome.restart_reasons,
-            }))
-            .into_response()
+            });
+            if let Some(shown) = shown {
+                answer["config"] = shown;
+            }
+            at_new_revision(Json(answer).into_response(), store).await
         }
         Err(e) => store_err(e).into_response(),
     }
 }
 
+/// POST /api/config/put_back body. It names what to put back and can hold
+/// nothing else: a request that also carries a value is refused.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PutBack"))]
+#[serde(deny_unknown_fields)]
+pub(super) struct PutBackBody {
+    kind: Removable,
+    /// The id of the source or probe, or the slug of the zone.
+    id: String,
+}
+
+/// Put one removed source, zone or soil probe back whole. Every value comes from the
+/// configurations LocalSky keeps itself (`config::put_back`), the request only
+/// says which one. Everything changed since the removal stays.
+async fn post_put_back(
+    State(ConfigApiState { store, runtime, .. }): State<ConfigApiState>,
+    Json(PutBackBody { kind, id }): Json<PutBackBody>,
+) -> Response {
+    // The same guard as PUT /: nothing may be saved between this load and the
+    // save below.
+    let _write_guard = store.begin_write().await;
+    let current = match store.load().await {
+        Ok(cfg) => cfg,
+        Err(e) => return store_err(e).into_response(),
+    };
+    let kept = match store.kept().await {
+        Ok(kept) => kept,
+        Err(e) => return store_err(e).into_response(),
+    };
+    let decoded = serde_json::to_value(&current).and_then(|mut now| {
+        let kept: Vec<_> = kept
+            .iter()
+            .filter_map(|cfg| serde_json::to_value(cfg).ok())
+            .collect();
+        let found = put_back(&mut now, kind, &id, &kept);
+        Ok((found, serde_json::from_value::<Config>(now)?))
+    });
+    let (found, cfg) = match decoded {
+        Ok(done) => done,
+        Err(e) => {
+            return store_err(ConfigStoreError::io(&e, "config.put_back decode")).into_response();
+        }
+    };
+    let report = crate::config::validate::validate(&cfg);
+    match found {
+        PutBack::Done if !report.ok() => refuse_invalid(&report),
+        // Not `normalize_new_cloud_sources`, as PUT / does for a source that is
+        // new: this one had its priority already.
+        PutBack::Done => {
+            save_and_apply(&store, &runtime, Some(&current), &cfg, &report, None).await
+        }
+        PutBack::AlreadyThere => {
+            let waiting = runtime
+                .map(|h| h.dispatch_context.restart_hold().reasons())
+                .unwrap_or_default();
+            let answer = Json(serde_json::json!({
+                "saved": null,
+                "validation": report,
+                "restart_required": !waiting.is_empty(),
+                "restart_reasons": waiting,
+            }));
+            at_new_revision(answer.into_response(), &store).await
+        }
+        PutBack::NoCopy => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                diagnostic: None,
+                error: "no_saved_copy".into(),
+                detail: Some(format!(
+                    "LocalSky has no copy of this {} any more. Add it again.",
+                    kind.noun()
+                )),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 /// POST /api/config/zones/apply body: one tuning recommendation to write.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "TuningChange"))]
 pub(crate) struct ZoneApplyBody {
+    /// The slug of the zone.
     pub zone_slug: String,
+    /// The `id` of the suggestion.
     /// The recommendation id the client is acting on; the server
     /// regenerates the zone's recommendation and refuses (409) when the
     /// id no longer derives from current data.
     pub recommendation_id: String,
+    /// Its `field`.
     /// ZoneConfig field the client believes it is applying; must match
     /// the regenerated recommendation.
     pub field: String,
+    /// Its `suggested_value`.
     /// The value the client is applying (JSON; null clears an override).
     #[serde(default)]
     pub value: serde_json::Value,
+    /// The `window_days` of the report it is from.
     /// The report window (days) the recommendation was served at; the
     /// server re-derives at this window (clamped 7..=30 like the GET).
     /// Absent = the default window. Window-dependent checks produce
@@ -2091,13 +2280,21 @@ async fn get_schema() -> impl IntoResponse {
 }
 
 #[derive(Debug, Deserialize)]
-struct PreviewBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ConfigPreview"))]
+pub(super) struct PreviewBody {
+    /// The configuration to check, whole.
+    #[cfg_attr(test, schemars(with = "serde_json::Map<String, serde_json::Value>"))]
     candidate: Config,
 }
 
 #[derive(Debug, Serialize)]
-struct PreviewResult {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ConfigPreviewed"))]
+pub(super) struct PreviewResult {
+    /// It can be saved.
     ok: bool,
+    /// What is wrong with it, as sentences.
     errors: Vec<String>,
 }
 
@@ -2116,10 +2313,14 @@ async fn preview_config(
 }
 
 /// GET /api/v1/config/snapshots -> the on-disk snapshot history
-/// (<config_dir>/snapshots/<ts>.toml), newest first.
+/// (<config_dir>/snapshots/<ts>.toml), newest first. It names the revision the
+/// settings are at beside the list, for the rollback that is chosen from it.
 async fn get_snapshots(
     State(ConfigApiState { store, .. }): State<ConfigApiState>,
 ) -> impl IntoResponse {
+    // Read before the list: a save in between makes the rollback ask again
+    // instead of going through on a list that lacks it.
+    let revision = store.revision().await;
     match store.list_snapshots().await {
         Ok(list) => {
             let snapshots: Vec<_> = list
@@ -2133,19 +2334,28 @@ async fn get_snapshots(
                     })
                 })
                 .collect();
-            Json(serde_json::json!({ "snapshots": snapshots })).into_response()
+            let answer = Json(serde_json::json!({ "snapshots": snapshots })).into_response();
+            match revision {
+                Ok(revision) => at_revision(answer, &revision),
+                Err(_) => answer,
+            }
         }
         Err(e) => store_err(e).into_response(),
     }
 }
 
 #[derive(Debug, Deserialize, Default)]
-struct RollbackQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct RollbackQuery {
+    /// The `ts` of a kept configuration, when the body does not have it.
     to: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
-struct RollbackBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Rollback"))]
+pub(super) struct RollbackBody {
+    /// The `ts` of a kept configuration.
     ts: u32,
 }
 
@@ -2155,6 +2365,7 @@ struct RollbackBody {
 async fn post_rollback(
     State(ConfigApiState { store, runtime, .. }): State<ConfigApiState>,
     Query(q): Query<RollbackQuery>,
+    headers: HeaderMap,
     body: Option<Json<RollbackBody>>,
 ) -> impl IntoResponse {
     let Some(ts) = body.map(|Json(b)| b.ts).or(q.to) else {
@@ -2172,6 +2383,9 @@ async fn post_rollback(
     // the restart diff, and the swap itself must not interleave with a
     // concurrent writer's load-mutate-save.
     let _write_guard = store.begin_write().await;
+    if let Some(refused) = refuse_old_copy(&store, &headers).await {
+        return refused;
+    }
     // Pre-rollback config for the restart-required diff (best-effort; a missing
     // current config simply skips the diff and reloads only the tunables).
     let prev_cfg = store.load().await.ok();
@@ -2187,14 +2401,14 @@ async fn post_rollback(
             // JSON wire format.
             let mut v = serde_json::to_value(&cfg).unwrap_or(serde_json::Value::Null);
             redact_secrets(&mut v);
-            Json(serde_json::json!({
+            let answer = Json(serde_json::json!({
                 "ok": true,
                 "restored_ts": ts,
                 "config": v,
                 "restart_required": outcome.restart_required,
                 "restart_reasons": outcome.restart_reasons,
-            }))
-            .into_response()
+            }));
+            at_new_revision(answer.into_response(), &store).await
         }
         Err(e) => store_err(e).into_response(),
     }
@@ -2280,6 +2494,7 @@ mod tests {
         let resp = put_config(
             State(ConfigApiState::store_only(store.clone())),
             Query(ConfigSaveParams::default()),
+            HeaderMap::new(),
             Json(body),
         )
         .await
@@ -2300,6 +2515,7 @@ mod tests {
         let resp = put_raw_toml(
             State(ConfigApiState::store_only(store.clone())),
             Query(ConfigSaveParams::default()),
+            HeaderMap::new(),
             text,
         )
         .await
@@ -2384,10 +2600,14 @@ auth_token = "LEAK-token"
         let state = State(ConfigApiState::store_only(store.clone()));
         let params = Query(ConfigSaveParams::default());
         let resp = if raw {
-            put_raw_toml(state, params, text).await.into_response()
+            put_raw_toml(state, params, HeaderMap::new(), text)
+                .await
+                .into_response()
         } else {
             let body = Json(serde_json::from_str(&text).unwrap());
-            put_config(state, params, body).await.into_response()
+            put_config(state, params, HeaderMap::new(), body)
+                .await
+                .into_response()
         };
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -2418,6 +2638,210 @@ auth_token = "LEAK-token"
                 wanted["deployment"]["display_name"] = "Another name".into();
                 assert_eq!(loaded(&store).await, wanted, "raw: {raw}");
             }
+        }
+    }
+
+    /// The stores above with a gateway in use everywhere a source can be, and
+    /// an order of the owner's own.
+    async fn stores_in_use(tag: &str) -> [Arc<FileConfigStore>; 2] {
+        let stores = stores_with_secrets(tag);
+        for store in &stores {
+            let mut cfg = loaded(store).await;
+            for source in cfg["sources"].as_array_mut().unwrap() {
+                match source["id"].as_str() {
+                    Some("open_meteo") => source["priority"] = 12.into(),
+                    Some("nws") => source["enabled"] = false.into(),
+                    _ => {}
+                }
+            }
+            cfg["field_source_overrides"] =
+                serde_json::json!({ "dew_point_f": "ecowitt_gw", "uv_index": "open_meteo" });
+            cfg["forecast_provider"] = "open_meteo".into();
+            for (zone, channel) in [("back-yard", 1), ("front-yard", 2)] {
+                cfg["zones"][zone]["soil_probes"] = serde_json::json!([
+                    { "sensor_id": format!("source:ecowitt_gw:soilmoisture_{channel}") }
+                ]);
+            }
+            let cfg: Config = serde_json::from_value(cfg).unwrap();
+            store.save(&cfg).await.unwrap();
+        }
+        stores
+    }
+
+    /// Take one thing out the way a page does: from the settings as they are
+    /// shown, and all the rest is sent back.
+    async fn remove(store: &Arc<FileConfigStore>, kind: Removable, id: &str) {
+        let shown = read_as_shown(store, false).await;
+        let mut shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        crate::config::put_back::take_out(&mut shown, kind, id);
+        let (status, answer) = send(store, false, shown.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    async fn ask_back(
+        store: &Arc<FileConfigStore>,
+        body: serde_json::Value,
+    ) -> (StatusCode, String) {
+        let ask = axum::http::Request::post("/put_back")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let app = router(ConfigApiState::store_only(store.clone()));
+        let resp = tower::ServiceExt::oneshot(app, ask).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    /// Every source and every zone: its password, its place in the list, its
+    /// own priority and all that pointed to it.
+    #[tokio::test]
+    async fn what_was_removed_comes_back_whole() {
+        for store in stores_in_use("put-back").await {
+            let before = loaded(&store).await;
+            assert_eq!(before.to_string().matches("LEAK").count(), 7);
+            let sources = before["sources"].as_array().unwrap().iter();
+            let sources = sources.map(|s| (Removable::Source, s["id"].as_str().unwrap()));
+            let zones = before["zones"].as_object().unwrap().keys();
+            let zones = zones.map(|slug| (Removable::Zone, slug.as_str()));
+            for (kind, id) in sources.chain(zones) {
+                remove(&store, kind, id).await;
+                assert_ne!(loaded(&store).await, before, "{id}");
+                let body = serde_json::json!({ "kind": kind, "id": id });
+                let (status, answer) = ask_back(&store, body.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{id}: {answer}");
+                assert!(!answer.contains("LEAK"), "{answer}");
+                assert_eq!(loaded(&store).await, before, "{id}");
+
+                // Asked twice, the second one changes nothing.
+                let file = std::fs::read(store.path()).unwrap();
+                let kept = store.list_snapshots().await.unwrap().len();
+                let (status, answer) = ask_back(&store, body).await;
+                assert_eq!(status, StatusCode::OK, "{id}: {answer}");
+                let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                assert!(answer["saved"].is_null(), "{answer}");
+                assert_eq!(std::fs::read(store.path()).unwrap(), file);
+                assert_eq!(store.list_snapshots().await.unwrap().len(), kept);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_put_back_keeps_what_was_changed_since() {
+        for store in stores_in_use("put-back-between").await {
+            let mut wanted = loaded(&store).await;
+            remove(&store, Removable::Source, "ecowitt_gw").await;
+            let mut edited = loaded(&store).await;
+            for cfg in [&mut edited, &mut wanted] {
+                cfg["deployment"]["display_name"] = "Another name".into();
+                cfg["field_source_chains"]["wind_mph"] = serde_json::json!(["open_meteo"]);
+                cfg["field_source_overrides"]["dew_point_f"] = "tempest_lan".into();
+                cfg["zones"]["back-yard"]["soil_probes"] = serde_json::json!([{
+                    "sensor_id": "ha:sensor.back_yard_soil",
+                    "excluded_from_decisions": false,
+                    "stale_after_s": 3600
+                }]);
+            }
+            let (status, answer) = send(&store, false, edited.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let body = serde_json::json!({ "kind": "source", "id": "ecowitt_gw" });
+            let (status, answer) = ask_back(&store, body).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(loaded(&store).await, wanted);
+        }
+    }
+
+    /// The request can name a thing and no more, and a refusal changes
+    /// nothing.
+    #[tokio::test]
+    async fn a_put_back_takes_nothing_from_the_request() {
+        for store in stores_in_use("put-back-refused").await {
+            remove(&store, Removable::Source, "ecowitt_gw").await;
+            let file = std::fs::read(store.path()).unwrap();
+            for body in [
+                serde_json::json!({ "kind": "source", "id": "never_there" }),
+                serde_json::json!({ "kind": "zone", "id": "ecowitt_gw" }),
+                serde_json::json!({ "kind": "source", "id": "../localsky" }),
+            ] {
+                let (status, answer) = ask_back(&store, body).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+                assert!(answer.contains("no_saved_copy"), "{answer}");
+            }
+            for body in [
+                serde_json::json!({
+                    "kind": "source", "id": "ecowitt_gw", "host": "192.0.2.99"
+                }),
+                serde_json::json!({
+                    "kind": "source", "id": "ecowitt_gw",
+                    "config": { "host": "192.0.2.99", "password": "***redacted***" }
+                }),
+                serde_json::json!({ "kind": "controller", "id": "opensprinkler" }),
+                serde_json::json!({ "kind": "source" }),
+            ] {
+                let (status, answer) = ask_back(&store, body).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+                assert!(!answer.contains("LEAK"), "{answer}");
+            }
+            assert_eq!(std::fs::read(store.path()).unwrap(), file);
+        }
+    }
+
+    /// A bridge set up again by hand under the same name keeps the address and
+    /// the token it was given. The old token never joins the new address.
+    #[tokio::test]
+    async fn a_saved_password_stays_with_its_address() {
+        for store in stores_in_use("put-back-address").await {
+            remove(&store, Removable::Source, "ha").await;
+            let mut cfg = loaded(&store).await;
+            cfg["sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": "ha", "priority": 20, "enabled": true, "kind": "ha_passthrough",
+                    "config": {
+                        "base_url": "http://192.0.2.99:8123", "bearer_token": "typed-again"
+                    }
+                }));
+            let (status, answer) = send(&store, false, cfg.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let by_hand = loaded(&store).await;
+
+            let body = serde_json::json!({ "kind": "source", "id": "ha" });
+            let (status, _) = ask_back(&store, body.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(loaded(&store).await, by_hand);
+
+            // Removed again, the row that comes back is the newest one, whole.
+            remove(&store, Removable::Source, "ha").await;
+            let (status, _) = ask_back(&store, body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(loaded(&store).await, by_hand);
+            let rows = by_hand["sources"].to_string();
+            assert!(rows.contains("typed-again") && !rows.contains("LEAK-bearer"));
+        }
+    }
+
+    /// What cannot run any more does not come back: the answer says why, and
+    /// the settings stay as they are.
+    #[tokio::test]
+    async fn a_put_back_is_validated_like_every_save() {
+        for store in stores_in_use("put-back-invalid").await {
+            remove(&store, Removable::Zone, "back-yard").await;
+            let mut cfg = loaded(&store).await;
+            cfg["controllers"] = serde_json::json!([]);
+            for zone in cfg["zones"].as_object_mut().unwrap().values_mut() {
+                zone["controller_id"] = "".into();
+            }
+            let (status, answer) = send(&store, false, cfg.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let before = loaded(&store).await;
+            let body = serde_json::json!({ "kind": "zone", "id": "back-yard" });
+            let (status, answer) = ask_back(&store, body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+            assert!(answer.contains("zone_controller_missing"), "{answer}");
+            assert_eq!(loaded(&store).await, before);
         }
     }
 
@@ -2472,6 +2896,196 @@ auth_token = "LEAK-token"
         }
     }
 
+    /// One request to the routes, with the revision it was made from or none.
+    /// The answer: its status, the revision it names and its body.
+    async fn ask(
+        store: &Arc<FileConfigStore>,
+        method: &str,
+        path: &str,
+        made_from: Option<&str>,
+        body: String,
+    ) -> (StatusCode, Option<String>, String) {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json");
+        if let Some(revision) = made_from {
+            request = request.header(REVISION_HEADER, revision);
+        }
+        let request = request.body(axum::body::Body::from(body)).unwrap();
+        let app = router(ConfigApiState::store_only(store.clone()));
+        let answer = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        let revision = answer.headers().get(REVISION_HEADER);
+        let revision = revision.map(|r| r.to_str().unwrap().to_string());
+        let status = answer.status();
+        let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        let text = String::from_utf8(bytes.unwrap().to_vec()).unwrap();
+        (status, revision, text)
+    }
+
+    /// The settings as a page reads them, and their revision.
+    async fn read(store: &Arc<FileConfigStore>, path: &str) -> (String, String) {
+        let (status, revision, text) = ask(store, "GET", path, None, String::new()).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {text}");
+        (text, revision.expect("a read names the revision"))
+    }
+
+    fn stored_text(store: &FileConfigStore) -> String {
+        std::fs::read_to_string(store.path()).unwrap()
+    }
+
+    /// Two people read the same settings and both save. The second one does not
+    /// take the first one's change back: it is refused, and nothing is written.
+    #[tokio::test]
+    async fn a_save_from_an_old_copy_is_refused_and_writes_nothing() {
+        for path in ["/", "/raw"] {
+            let (store, _) = adopted_store(&format!("two-writers{}", path.len())).await;
+            let (shown, revision) = read(&store, path).await;
+            let first = shown.replace("Test", "The first");
+            let second = shown.replace("Test", "The second");
+            assert_ne!(first, shown);
+
+            let (status, next, answer) = ask(&store, "PUT", path, Some(&revision), first).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+            let after_first = stored_text(&store);
+            assert!(after_first.contains("The first"));
+
+            let sent = second.clone();
+            let (status, now, answer) = ask(&store, "PUT", path, Some(&revision), sent).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
+            let refusal: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(refusal["error"], "config_changed");
+            assert_eq!(refusal["detail"], crate::voice::CHANGED_ELSEWHERE);
+            assert_eq!(stored_text(&store), after_first, "{path}");
+
+            // The save that went through names the revision that is current
+            // now, and so does the refusal.
+            assert_eq!(next, now);
+            assert_eq!(next.as_ref(), Some(&read(&store, path).await.1));
+            let (status, last, answer) = ask(&store, "PUT", path, next.as_deref(), second).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+            assert!(stored_text(&store).contains("The second"));
+            assert_ne!(last, next);
+        }
+    }
+
+    /// A script or an integration that knows nothing of revisions saves as it
+    /// always did, over whatever is there, and reads the same answer.
+    #[tokio::test]
+    async fn a_save_that_names_no_revision_goes_through_as_before() {
+        for path in ["/", "/raw"] {
+            let (store, _) = adopted_store(&format!("no-revision{}", path.len())).await;
+            let (shown, _) = read(&store, path).await;
+            for name in ["The first", "The second"] {
+                let sent = shown.replace("Test", name);
+                let (status, _, answer) = ask(&store, "PUT", path, None, sent).await;
+                assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+                assert!(stored_text(&store).contains(name));
+                let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                let mut fields: Vec<_> = answer.as_object().unwrap().keys().cloned().collect();
+                fields.sort();
+                let done = if path == "/" { "saved" } else { "ok" };
+                let mut before = [done, "validation", "restart_required", "restart_reasons"];
+                before.sort();
+                assert_eq!(fields, before, "{path}");
+            }
+        }
+    }
+
+    /// The server fills in what a page left out, and the page goes on from its
+    /// own copy: with the revision it gets the settings as they were stored.
+    #[tokio::test]
+    async fn a_save_that_names_its_revision_gets_the_stored_settings_back() {
+        let (store, _) = adopted_store("stored-back").await;
+        let (shown, revision) = read(&store, "/").await;
+        let mut sent: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        // No priority: the server gives a new cloud source the one of its region.
+        sent["sources"] = serde_json::json!([
+            { "id": "nws", "kind": "nws", "enabled": true, "config": { "user_agent": "test" } }
+        ]);
+        let (status, next, answer) =
+            ask(&store, "PUT", "/", Some(&revision), sent.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        let (now, revision) = read(&store, "/").await;
+        let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+        assert_eq!(answer["config"], now);
+        assert_eq!(next, Some(revision));
+    }
+
+    /// Two people set up the same new install: there is no document yet, and
+    /// the second one still does not write over the first.
+    #[tokio::test]
+    async fn the_first_save_of_an_install_is_checked_too() {
+        let path = ledger_dir("first-save").join("localsky.toml");
+        let store = Arc::new(FileConfigStore::new(path));
+        let (shown, revision) = read(&store, "/").await;
+        let mut sent: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        sent["deployment"]["location"]["lat"] = serde_json::json!(30.07);
+        sent["deployment"]["location"]["lon"] = serde_json::json!(-81.47);
+        for (name, wanted) in [
+            ("House 1", StatusCode::OK),
+            ("House 2", StatusCode::CONFLICT),
+        ] {
+            sent["deployment"]["display_name"] = name.into();
+            let (status, _, answer) =
+                ask(&store, "PUT", "/", Some(&revision), sent.to_string()).await;
+            assert_eq!(status, wanted, "{answer}");
+        }
+        assert!(stored_text(&store).contains("House 1"));
+    }
+
+    /// Going back to a version replaces everything, so it is chosen from a list
+    /// that shows the settings as they are.
+    #[tokio::test]
+    async fn a_rollback_chosen_from_an_old_list_is_refused() {
+        let (store, mut cfg) = adopted_store("rollback-old-list").await;
+        cfg.deployment.display_name = "The second".into();
+        store.save(&cfg).await.unwrap();
+        let (list, revision) = read(&store, "/snapshots").await;
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        let go_back = serde_json::json!({ "ts": list["snapshots"][0]["ts"] }).to_string();
+
+        cfg.deployment.display_name = "Somebody else".into();
+        store.save(&cfg).await.unwrap();
+        let before = stored_text(&store);
+        let back = go_back.clone();
+        let (status, now, answer) = ask(&store, "POST", "/rollback", Some(&revision), back).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(stored_text(&store), before);
+
+        let (status, next, answer) =
+            ask(&store, "POST", "/rollback", now.as_deref(), go_back).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(stored_text(&store).contains("Test"));
+        assert_eq!(next, Some(read(&store, "/").await.1));
+    }
+
+    /// Undo changes one thing in the stored settings, so it asks for nothing
+    /// and keeps what somebody else saved in between.
+    #[tokio::test]
+    async fn undo_goes_through_beside_a_change_from_somewhere_else() {
+        let (store, mut cfg) = adopted_store("undo-beside").await;
+        let sources = serde_json::json!([
+            { "id": "nws", "kind": "nws", "config": { "user_agent": "test" } }
+        ]);
+        cfg.sources = serde_json::from_value(sources).unwrap();
+        store.save(&cfg).await.unwrap();
+        cfg.sources.clear();
+        store.save(&cfg).await.unwrap();
+        cfg.deployment.display_name = "Somebody else".into();
+        store.save(&cfg).await.unwrap();
+
+        let undo = serde_json::json!({ "kind": "source", "id": "nws" }).to_string();
+        let (status, next, answer) = ask(&store, "POST", "/put_back", None, undo).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (now, revision) = read(&store, "/").await;
+        let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+        assert_eq!(now["sources"][0]["id"], "nws");
+        assert_eq!(now["deployment"]["display_name"], "Somebody else");
+        assert_eq!(next, Some(revision));
+    }
+
     /// A rollback restores values; the ledger is not a value and stays.
     #[tokio::test]
     async fn a_rollback_keeps_the_ledger() {
@@ -2488,6 +3102,7 @@ auth_token = "LEAK-token"
         let resp = post_rollback(
             State(ConfigApiState::store_only(store.clone())),
             Query(RollbackQuery { to: None }),
+            HeaderMap::new(),
             Some(Json(RollbackBody { ts })),
         )
         .await
@@ -2974,6 +3589,7 @@ auth_token = "LEAK-token"
         let resp = put_raw_toml(
             State(ConfigApiState::store_only(store)),
             Query(ConfigSaveParams::default()),
+            HeaderMap::new(),
             body,
         )
         .await
@@ -3518,7 +4134,8 @@ auth_token = "LEAK-token"
                 crate::config::schema::PersistenceConfig::default(),
             )),
             dispatch_context: crate::controllers::ZoneLocks::default(),
-            tempest_store: Arc::new(crate::tempest::state::TempestStore::new()),
+            running: crate::runtime::Running::of(None),
+            tempest_store: Arc::new(crate::live_weather::TempestStore::new()),
             forecast_priority: Arc::new(ArcSwap::from_pointee(std::collections::HashMap::new())),
             watering_policy: Arc::new(ArcSwap::from_pointee(
                 crate::refresher::WateringPolicy::default(),

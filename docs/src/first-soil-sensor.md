@@ -1,52 +1,45 @@
-# Connect a soil probe
+# Soil probes
 
-Start by getting one reliable reading into LocalSky, then bind it to the correct zone.
+A soil probe measures how wet the soil of one zone is. LocalSky then skips the zone while the soil is wet enough. Probes are optional.
 
-## 1. Connect its source
+## 1. Connect it
 
-| Probe is available through… | Add |
+| The probe is on | Add under Settings, Devices |
 |---|---|
-| Ecowitt gateway | Native gateway source |
-| Home Assistant | HA passthrough source |
-| MQTT | Subscription with a soil mapping |
-| HTTP | Supported webhook or REST mapping |
+| An Ecowitt gateway | The gateway. Add the probe to the gateway first. |
+| Home Assistant | Home Assistant as a source. [Use its sensors](home-assistant.md#use-home-assistant-weather-sensors). |
+| MQTT | An MQTT source with **Soil moisture** for the exact topic |
+| HTTP | A webhook or REST source with **Soil moisture** |
 
-For Ecowitt, confirm that the probe is registered on the gateway first. For HA, confirm that the entity has a valid value and unit.
+For MQTT and HTTP, also set **Bind to zone** in the source.
 
-## 2. Confirm readings
+## 2. Wait for a reading
 
-Open **Sensors** and find the probe. Check its value, unit, battery where available, and observation time. Wait for a real update before binding it.
-
-For MQTT, HTTP, and other mapped channels, set **Bind to zone** on the source mapping. Configured mapped channels appear in the picker before the first reading; wait for a live sample before relying on them.
+Open <kbd>Sensors</kbd>. The probe is in the list with a percentage and the time of its reading. Go on only when the reading is new.
 
 ## Binding a probe to a zone
 
-Open **Zones → Edit zone → Soil probes** and choose the channel. Save and follow any restart prompt.
+1. Open <kbd>Settings</kbd>, **Zones**, and press <kbd>Edit</kbd> on the zone.
+2. Open **Advanced** and find **Soil probes**.
+3. Press <kbd>Add soil probe</kbd> and choose the probe.
+4. Press <kbd>Save zone changes</kbd>.
 
-Binding from a probe card can move the probe from a previous zone. Editing a zone changes that zone's binding, so review existing assignments if the same probe is selected elsewhere.
+The zone's page now shows **Moisture**. You can also choose the zone on the probe's card on the Sensors page; that takes the probe away from the zone it had.
 
-The source mapping routes the reading; the zone selection tells the engine which probe to use. Some custom paths need both.
+> [!WARNING]
+> A zone with a probe is not watered while none of its probes gives a usable reading. If the probe breaks, remove it from the zone, and the zone waters by the weather again.
 
-## 3. Calibrate
+## 3. Set the limits
 
-Set supported dry/wet calibration values and the target band for the zone. Place the probe at representative root depth and check its response after watering.
-
-Avoid setting another soil texture merely to make a displayed percentage look better. Texture describes the soil; calibration describes the sensor response.
-
-## 4. Review the decision
-
-Open the zone and Watering decisions. Confirm that the selected probe is current and that any hold names the relevant evidence.
-
-When no configured probe is fresh, valid, and included, the zone is held. Other usable probes can continue to supply its reading. A zone with no probe binding can use the weather and soil model.
+Put the probe at the depth of the roots, in a spot that gets the usual amount of water. Then set the limits in the zone. [Soil probe limits](soil-sensors.md) shows how.
 
 ## Common problems
 
 | Problem | Check |
 |---|---|
-| Probe absent from picker | Is the source configured? Is the zone mapping set where required? |
-| Percentage never moves | Battery, placement, gateway registration, and original timestamps |
-| No temperature or EC | Whether the probe hardware supports those measurements |
-| Binding affects the wrong area | Zone assignment and physical probe placement |
-| Precise future percentage unavailable | Calibration and evidence coverage |
+| The probe is not in the list | Is its source added? Is **Bind to zone** set for MQTT or HTTP? |
+| The percentage never changes | The battery, the place in the ground, the gateway |
+| No temperature or conductivity | Some probes, such as the WH51, do not measure them |
+| The wrong zone reacts | Which zone the probe is chosen in, and where it really is |
 
-[Calibration and behavior](soil-sensors.md) · [Weather sources](sensors.md) · [Troubleshooting](troubleshooting.md)
+[Soil probe limits](soil-sensors.md) · [Weather stations and sensors](sensors.md)

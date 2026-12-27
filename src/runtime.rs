@@ -17,9 +17,20 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use tracing::warn;
 
+mod controller_runner;
+mod running;
+mod source_runner;
+mod wiring;
+
+pub use controller_runner::{live_zones, ControllerParts, ControllerRunner, LiveZones};
+#[cfg(test)]
+pub(crate) use running::never_built;
+pub use running::Running;
+pub use source_runner::{Receivers, SourceParts, SourceRunner};
+
 use crate::config::schema::{Config, ControllerKind, LlmProviderKind, SourceEntry, SourceKind};
 use crate::controllers::{
-    Bhyve, DryRunController, HaServiceCall, HttpGeneric, Hydrawise, MqttCommand,
+    Bhyve, DryRunController, EsphomeNative, HaServiceCall, HttpGeneric, Hydrawise, MqttCommand,
     OpenSprinklerDirect, Rachio, Rainbird,
 };
 use crate::llm::providers::{
@@ -356,7 +367,9 @@ pub fn source_field_names(cfg: &Config, entry: &SourceEntry) -> Vec<&'static str
         // here so the picker can never drift from what `current_fields` actually
         // emits (cross-agent contract).
         SourceKind::OpenMeteo(_) => {
-            return field_set_names(crate::forecast::open_meteo::OPEN_METEO_CURRENT_FIELDS.to_vec())
+            return field_set_names(
+                crate::forecast_feed::open_meteo::OPEN_METEO_CURRENT_FIELDS.to_vec(),
+            )
         }
         // NWS/OpenWeather/Pirate/Met.no/WeatherKit are ALL selectable per-field
         // current-conditions sources now: each emits real current scalars (A4
@@ -402,6 +415,32 @@ pub fn forecast_priority_map(cfg: &Config) -> std::collections::HashMap<String, 
         }
     }
     map
+}
+
+/// What each source's numbers are, by its kind: measured, read from radar or
+/// modelled. Told to the store before the source reports anything.
+pub fn tell_source_natures(weather: &crate::live_weather::TempestStore, cfg: &Config) {
+    use crate::model::RainNature;
+    use crate::sources::cloud_catalog::{cloud_meta, CloudDataNature};
+    let known = || {
+        let sources = cfg.sources.iter();
+        sources.filter_map(|s| cloud_meta(&s.source).map(|meta| (s.id.clone(), meta)))
+    };
+    let rain = |meta: CloudDataNature| match meta {
+        CloudDataNature::Observation => RainNature::Measured,
+        CloudDataNature::RadarQpe => RainNature::RadarQpe,
+        _ => RainNature::Model,
+    };
+    weather.set_rain_natures(known().map(|(id, m)| (id, rain(m.rain_nature))).collect());
+    let conditions = ["air_temp_f", "wind_mph", "rh_pct"];
+    weather.set_observed_condition_fields(
+        known()
+            .map(|(id, meta)| {
+                let observed = |field| meta.field_nature(field) == CloudDataNature::Observation;
+                (id, conditions.map(observed))
+            })
+            .collect(),
+    );
 }
 
 /// The writer LABEL a source's observations carry on the merge bus: its
@@ -648,7 +687,9 @@ pub struct RuntimeHandles {
     /// The SAME dispatch context the controller registry gives every run path.
     /// Config apply and dispatch share its command barrier and restart latch.
     pub dispatch_context: crate::controllers::ZoneLocks,
-    pub tempest_store: Arc<crate::tempest::state::TempestStore>,
+    /// What the running parts were built from, to say what a save still needs.
+    pub running: Running,
+    pub tempest_store: Arc<crate::live_weather::TempestStore>,
     pub forecast_priority: Arc<ArcSwap<std::collections::HashMap<String, i32>>>,
     pub watering_policy: Arc<ArcSwap<crate::refresher::WateringPolicy>>,
     /// The manual-schedule set the manual dispatcher loads at the top of every
@@ -695,13 +736,9 @@ pub struct RuntimeHandles {
 /// the caller can tell the UI a restart is still required for those parts.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ConfigApplyOutcome {
-    /// True once a config change touches a field that ONLY
-    /// the boot path wires (a new/removed/re-kinded source connection or
-    /// controller, the zone set, listen address, auth mode, MQTT publisher
-    /// gating, ...). The Wave-2 UI shows a "restart required" banner when true.
-    /// The hot-reloadable tunables (priorities, per-field overrides, forecast
-    /// provider, watering policy) are ALWAYS applied live regardless of this
-    /// flag; it reports the accumulated residue until process restart.
+    /// True while a stored setting needs a restart to be used
+    /// (`Running::waiting`), or a restore does. Everything else of the save is
+    /// in use whatever this says.
     pub restart_required: bool,
     /// Human-readable reasons restart_required is true, for the UI banner +
     /// logs. Empty when restart_required is false.
@@ -718,9 +755,8 @@ pub struct ConfigApplyOutcome {
 /// same builders boot uses).
 ///
 /// `prev` is the config as it was BEFORE this apply (the on-disk config the
-/// caller loaded to round-trip redacted secrets). `None` on a fresh install
-/// (no prior config), in which case anything startup would have wired is
-/// held until restart, just as on later connection changes.
+/// caller loaded to round-trip redacted secrets). `None` on a fresh install:
+/// what a start builds from settings was not built then, and waits.
 pub async fn apply_runtime_config(
     handles: &RuntimeHandles,
     prev: Option<&Config>,
@@ -729,10 +765,10 @@ pub async fn apply_runtime_config(
     // Finish already-entered commands before changing live wiring assumptions.
     // New commands wait here, then see the latched hold before hardware I/O.
     let order = handles.dispatch_context.command_order();
-    let outcome = {
+    {
         let _guard = order.write().await;
-        apply_runtime_config_locked(handles, prev, new_cfg)
-    };
+        apply_runtime_config_locked(handles, prev, new_cfg);
+    }
     // A gauge's reset time applies at once: the day so far is rebuilt from the
     // readings on record.
     let gauges = handles
@@ -740,7 +776,7 @@ pub async fn apply_runtime_config(
         .set_rain_resets(rain_reset_map(new_cfg));
     if let Some(history) = handles.history.clone().filter(|_| !gauges.is_empty()) {
         let now = chrono::Utc::now().timestamp();
-        crate::weather::rain_replay::replay_gauge_days(
+        crate::live_weather::rain_replay::replay_gauge_days(
             history,
             &handles.tempest_store,
             &gauges,
@@ -748,7 +784,19 @@ pub async fn apply_runtime_config(
         )
         .await;
     }
-    outcome
+    // Runs may start meanwhile: the live store ranks the sources by the new
+    // settings already.
+    handles.running.follow(new_cfg).await;
+    outcome(handles)
+}
+
+/// What waits for a restart now.
+fn outcome(handles: &RuntimeHandles) -> ConfigApplyOutcome {
+    let restart_reasons = handles.dispatch_context.restart_hold().reasons();
+    ConfigApplyOutcome {
+        restart_required: !restart_reasons.is_empty(),
+        restart_reasons,
+    }
 }
 
 fn apply_runtime_config_locked(
@@ -757,80 +805,7 @@ fn apply_runtime_config_locked(
     new_cfg: &Config,
 ) -> ConfigApplyOutcome {
     let active_policy = handles.watering_policy.load_full();
-    let requested_location = (
-        new_cfg.deployment.location.lat,
-        new_cfg.deployment.location.lon,
-    );
-    let requested_timezone = crate::timeutil::resolve_tz(new_cfg).map(|tz| tz.name().to_string());
-    let location_changed = prev.is_some() && active_policy.location != requested_location;
-    let timezone_changed = prev.is_some() && active_policy.timezone_name != requested_timezone;
-    // --- Compute the boot-only residue for the restart-required contract. ---
-    let mut reasons: Vec<String> = Vec::new();
     if let Some(prev) = prev {
-        if location_changed || timezone_changed {
-            reasons.push("Your location or timezone changed.".to_string());
-        }
-        // Source CONNECTIONS are spawned once at boot (one task per adapter).
-        // Re-ranking an existing source hot-reloads above, but adding/removing
-        // a source, toggling enabled, or changing a source's kind needs a boot
-        // to (de)spawn its adapter task. Compare the (id, kind tag, enabled)
-        // identity set, ignoring priority + the per-field override map (both
-        // hot-reloaded).
-        if source_wiring_fingerprint(prev) != source_wiring_fingerprint(new_cfg) {
-            reasons.push("A weather source was added, removed or changed.".to_string());
-        }
-        // Controllers are built once at boot (build_controllers); the dispatch
-        // registry is not hot-swapped here.
-        if controller_wiring_fingerprint(prev) != controller_wiring_fingerprint(new_cfg) {
-            reasons.push("A sprinkler controller was added, removed or changed.".to_string());
-        }
-        // The refresher's active zone list is resolved once at spawn time.
-        // Adding/removing/renaming a zone slug needs a restart (the per-zone
-        // soil/budget params inside an EXISTING zone DO hot-reload via the
-        // watering policy above; only the zone SET is boot-bound).
-        let prev_zones: std::collections::BTreeSet<&String> = prev.zones.keys().collect();
-        let new_zones: std::collections::BTreeSet<&String> = new_cfg.zones.keys().collect();
-        if prev_zones != new_zones {
-            reasons.push("Zones were added, removed or renamed.".to_string());
-        }
-        // The zone->station map is baked into each controller at construction,
-        // so a station remap (or moving a zone to another controller) on an
-        // otherwise-unchanged zone set still needs a boot.
-        if zone_station_fingerprint(prev) != zone_station_fingerprint(new_cfg) {
-            reasons.push("A zone now uses another controller or valve.".to_string());
-        }
-        // Listen address / Leptos site config is read once at boot.
-        if prev.deployment.mode != new_cfg.deployment.mode {
-            reasons.push("LocalSky now reads zone states from somewhere else (Home Assistant or the controller itself).".to_string());
-        }
-        // HA action entity ids are captured by the API router at boot. Keep
-        // readback and actuation on one prefix until both can be rebuilt.
-        if prev.deployment.ha_sprinkler_prefix != new_cfg.deployment.ha_sprinkler_prefix {
-            reasons.push("The Home Assistant controller entity prefix changed.".to_string());
-        }
-        // MQTT discovery publisher is spawned (or not) once at boot.
-        if mqtt_publish_fingerprint(prev) != mqtt_publish_fingerprint(new_cfg) {
-            reasons.push("The MQTT discovery settings for Home Assistant changed.".to_string());
-        }
-        // Web Push dispatcher resolves its VAPID keypair once at boot.
-        if web_push_fingerprint(prev) != web_push_fingerprint(new_cfg) {
-            reasons.push("The keys for push notifications changed.".to_string());
-        }
-        // The LLM advisor client is built once at boot from cfg.llm.
-        if llm_fingerprint(prev) != llm_fingerprint(new_cfg) {
-            reasons.push("The AI advisor's settings changed.".to_string());
-        }
-        // Rhai rules are compiled into the refresher at boot. A changed,
-        // added, removed or disabled rule must not silently leave the old
-        // rule set active while the API claims the save is already applied.
-        if scripting_fingerprint(prev) != scripting_fingerprint(new_cfg) {
-            reasons.push("Your watering scripts changed.".to_string());
-        }
-        // soak_minutes + interleave_cycles are NOT here: they ride the
-        // watering policy swapped above, and both the smart-morning tick and
-        // the refresher's next-run estimate read the live policy each
-        // evaluation, so a change applies at the next scheduler tick.
-
         // Safety notice: a zone's per-run limit raised past the 60 minute
         // default is an override-style act. The UI confirmed it before the
         // save; every subscribed device is told it happened. Informational
@@ -847,11 +822,13 @@ fn apply_runtime_config_locked(
             }
         }
     }
+    // --- What the running parts were not built from. ---
     if prev.is_none() {
-        reasons.extend(first_apply_boot_residue(new_cfg));
+        handles.running.first_save(new_cfg);
     }
-    handles.dispatch_context.restart_hold().latch(reasons);
-    let reasons = handles.dispatch_context.restart_hold().reasons();
+    let hold = handles.dispatch_context.restart_hold();
+    hold.set_waiting(handles.running.waiting(new_cfg));
+    handles.running.saved(new_cfg);
 
     // --- Hot-reload the tunables that drive the LIVE engine/merge. ---
     // 1. Source priorities + per-field overrides: mutate the SHARED TempestStore
@@ -886,6 +863,8 @@ fn apply_runtime_config_locked(
     handles
         .forecast_priority
         .store(Arc::new(forecast_priority_map(new_cfg)));
+    // The owner's skip rules, for the next watering decision.
+    handles.running.load_scripts(new_cfg);
     // 3. Watering policy (skip-rule thresholds, restrictions, seasonal dial,
     //    manual schedules, soil/budget zones, units): swap the handle the
     //    refresher loads each tick.
@@ -906,38 +885,7 @@ fn apply_runtime_config_locked(
         .retention
         .store(Arc::new(new_cfg.persistence.clone()));
 
-    ConfigApplyOutcome {
-        restart_required: !reasons.is_empty(),
-        restart_reasons: reasons,
-    }
-}
-
-/// The boot-only residue of the FIRST apply on a process that came up with
-/// no config: everything boot would have wired and did not, because at boot
-/// there was nothing to wire it from. One line per mechanism, in the same
-/// voice as the diff-based reasons `runtime::apply_runtime_config` produces,
-/// because both land in the same restart banner.
-///
-/// Only what boot ACTUALLY builds counts: `build_controllers` and
-/// `build_sources` each skip a disabled entry, so a config carrying nothing
-/// but disabled hardware owes no restart for it. An empty list means this
-/// install has nothing a boot would have wired, and the wizard is free to
-/// walk straight to the dashboard.
-pub(crate) fn first_apply_boot_residue(cfg: &crate::config::schema::Config) -> Vec<String> {
-    let mut reasons: Vec<String> = Vec::new();
-    if cfg.controllers.iter().any(|c| c.enabled) {
-        reasons.push("Your controllers are not connected yet.".to_string());
-    }
-    if !cfg.zones.is_empty() {
-        reasons.push("Your zones are not on the watering schedule yet.".to_string());
-    }
-    if cfg.scripting.skip_rules.iter().any(|rule| rule.enabled) {
-        reasons.push("Your watering scripts are not active yet.".to_string());
-    }
-    if cfg.sources.iter().any(|src| src.enabled) {
-        reasons.push("Your weather sources are not connected yet.".to_string());
-    }
-    reasons
+    outcome(handles)
 }
 
 /// Zones whose per-run limit this write raised ABOVE the 60 minute
@@ -963,141 +911,6 @@ pub fn run_cap_raises(prev: &Config, new_cfg: &Config) -> Vec<(String, String, u
     out
 }
 
-/// Identity of the source-connection wiring: (id, kind tag, enabled, inner
-/// config) per source, sorted. The serialized inner config is included so a
-/// change to an adapter's host / token / poll interval / calibration flips
-/// restart_required: source adapters hold their config MOVED-IN at spawn() and
-/// do NOT hot-reload it (only `priority` and the per-field override/chain maps
-/// hot-reload, and those live on the SourceEntry / Config, not inside
-/// `e.source`, so they are excluded here). A gauge's reset time does live
-/// there, but no adapter reads it (`rain_reset_map` does), so it is left out:
-/// setting it must not hold watering for a restart. serde_json is
-/// deterministic for a given config (struct field order + sorted BTreeMaps).
-fn source_wiring_fingerprint(cfg: &Config) -> Vec<(String, &'static str, bool, String)> {
-    let mut v: Vec<(String, &'static str, bool, String)> = cfg
-        .sources
-        .iter()
-        .map(|e| {
-            (
-                e.id.clone(),
-                crate::config::kind_labels::source_kind_label(&e.source),
-                e.enabled,
-                serde_json::to_string(&without_reset_times(&e.source)).unwrap_or_default(),
-            )
-        })
-        .collect();
-    v.sort();
-    v
-}
-
-fn without_reset_times(source: &SourceKind) -> SourceKind {
-    let mut source = source.clone();
-    match &mut source {
-        SourceKind::Mqtt(c) => c.subscriptions.iter_mut().for_each(|s| s.resets_at = None),
-        SourceKind::HttpWebhook(c) => c.fields.iter_mut().for_each(|f| f.resets_at = None),
-        SourceKind::RestPoll(c) => c.fields.iter_mut().for_each(|f| f.resets_at = None),
-        SourceKind::HaPassthrough(c) => c.rain_resets_at = None,
-        _ => {}
-    }
-    source
-}
-
-/// Identity of the controller wiring: (id, kind tag, enabled, default, inner
-/// config) per controller, sorted. Like the source fingerprint, the serialized
-/// inner config is included so an OpenSprinkler host / credential / any adapter
-/// field edit flips restart_required (controllers are built once at boot and the
-/// dispatch registry is not hot-swapped).
-fn controller_wiring_fingerprint(cfg: &Config) -> Vec<(String, &'static str, bool, bool, String)> {
-    let mut v: Vec<(String, &'static str, bool, bool, String)> = cfg
-        .controllers
-        .iter()
-        .map(|e| {
-            (
-                e.id.clone(),
-                crate::config::kind_labels::controller_kind_label(&e.controller),
-                e.enabled,
-                e.default,
-                serde_json::to_string(&e.controller).unwrap_or_default(),
-            )
-        })
-        .collect();
-    v.sort();
-    v
-}
-
-/// Per-zone controller binding: (zone slug, controller_id, controller_station),
-/// sorted. The zone->station map is baked into each controller at construction
-/// (e.g. OpenSprinklerDirect), so remapping a zone's station or moving a zone to
-/// a different controller needs a boot to take effect even when the controller
-/// ENTRY and the zone SET are both unchanged. Without this a valve rewire (say
-/// front_yard station 2 -> 3) would report "applied, no restart needed" and keep
-/// actuating the old physical station until an unrelated restart.
-fn zone_station_fingerprint(cfg: &Config) -> Vec<(String, String, String)> {
-    let mut v: Vec<(String, String, String)> = cfg
-        .zones
-        .iter()
-        .map(|(slug, z)| {
-            (
-                slug.clone(),
-                z.controller_id.clone(),
-                z.controller_station.clone(),
-            )
-        })
-        .collect();
-    v.sort();
-    v
-}
-
-/// The [llm] advisor provider config, so changing it flags a restart: the
-/// advisor client (AdvisorState) is built ONCE at boot from cfg.llm. Without
-/// this a user who configures an LLM provider in Settings (whose wizard Test
-/// passes via a different path) gets no restart banner and the live advisor
-/// keeps its boot-time (often env-only / disabled) client.
-fn llm_fingerprint(cfg: &Config) -> Option<String> {
-    cfg.llm
-        .as_ref()
-        .map(|l| serde_json::to_string(l).unwrap_or_default())
-}
-
-/// Ordered identity of the boot-compiled rule set. Order matters: the first
-/// hold supplies the reason. Labels remain part of the active audit wording.
-fn scripting_fingerprint(cfg: &Config) -> Vec<(&str, &str, bool, &str)> {
-    cfg.scripting
-        .skip_rules
-        .iter()
-        .map(|r| (r.id.as_str(), r.name.as_str(), r.enabled, r.script.as_str()))
-        .collect()
-}
-
-/// The Web Push (VAPID) identity, so enabling or changing notifications.web_push
-/// flags a restart: the push dispatcher resolves its VAPID keypair EXACTLY ONCE
-/// at boot and, when it is absent, silently drops every event. Without this a
-/// user who enables Web Push in the wizard/settings gets no restart banner and
-/// notifications never fire until a manual restart.
-fn web_push_fingerprint(cfg: &Config) -> Option<(String, String, String)> {
-    cfg.notifications.web_push.as_ref().map(|w| {
-        (
-            w.vapid_public.clone(),
-            w.vapid_private_path.clone(),
-            w.vapid_subject.clone(),
-        )
-    })
-}
-
-/// Whether the HA MQTT discovery publisher would be started, plus its whole
-/// broker entry, so a change to the gating or to anything about the connection
-/// flags a restart (the publisher task is spawned once at boot). The entry is
-/// compared whole: a list of chosen fields left the login out, and would have
-/// kept a publisher sending in the clear after TLS was switched on.
-fn mqtt_publish_fingerprint(cfg: &Config) -> (bool, Option<String>) {
-    let broker = cfg
-        .notifications
-        .mqtt
-        .as_ref()
-        .map(|m| serde_json::to_string(m).unwrap_or_default());
-    (cfg.features.enable_mqtt_publish, broker)
-}
-
 /// Map a WeatherField list to its canonical override names, dropping any field
 /// without a name (the structured-forecast variants), de-duplicated + sorted
 /// for a stable picker order.
@@ -1116,6 +929,8 @@ pub fn build_controllers(
     // unavailable, so a valve left open by a crash can still be reconciled
     // closed at boot (real controllers never need the runs store).
     runs: Option<RunsStore>,
+    // Where the connection of an MQTT or ESPHome controller runs.
+    tasks: &crate::tasks::Tasks,
 ) -> Vec<(Arc<dyn IrrigationController>, bool)> {
     let mut out: Vec<(Arc<dyn IrrigationController>, bool)> = Vec::new();
     for entry in &cfg.controllers {
@@ -1248,7 +1063,11 @@ pub fn build_controllers(
                 // an optional state topic), which a single station string
                 // cannot express. MQTT zones bind in the controller's
                 // zone_command_map and nowhere else; the zone editor says so.
-                Some(Arc::new(MqttCommand::new(entry.id.clone(), c.clone())))
+                Some(Arc::new(MqttCommand::new(
+                    entry.id.clone(),
+                    c.clone(),
+                    tasks,
+                )))
             }
             ControllerKind::HttpGeneric(c) => {
                 // Build zone -> board-station map from cfg.zones for this
@@ -1271,15 +1090,13 @@ pub fn build_controllers(
                     Err(e) => skip(&entry.id, "http_generic", e),
                 }
             }
-            ControllerKind::EsphomeNative(_) => {
-                // Deferred: ESPHome native API uses a custom binary
-                // protocol; needs a dedicated crate or hand-rolled
-                // implementation. Tracked separately. No binding of either
-                // kind dispatches for this controller because the adapter
-                // never gets built; ESPHome hardware runs through
-                // mqtt_command or http_generic today.
-                warn!(controller = %entry.id, "ESPHome native controller not yet built; skipping");
-                None
+            ControllerKind::EsphomeNative(c) => {
+                let mut c = c.clone();
+                overlay_zone_entries(&mut c.zone_entity_map, cfg, &entry.id, esphome_entity);
+                match EsphomeNative::new(entry.id.clone(), c, tasks) {
+                    Ok(ctl) => Some(Arc::new(ctl)),
+                    Err(e) => skip(&entry.id, "esphome_native", e),
+                }
             }
         };
         if let Some(c) = constructed {
@@ -1294,7 +1111,8 @@ pub fn build_controllers(
 // the SAME code. Re-exported under the names this module has always used
 // so the overlay call sites and their tests read unchanged.
 use crate::station_id::{
-    ha_entity_id, hydrawise_relay_id, opensprinkler_station, rachio_zone_id, station_number,
+    esphome_entity, ha_entity_id, hydrawise_relay_id, opensprinkler_station, rachio_zone_id,
+    station_number,
 };
 
 /// Overlay `cfg.zones` entries bound to `controller_id` onto a cloud
@@ -1388,7 +1206,7 @@ fn overlay_zone_entries<V: PartialEq + std::fmt::Debug>(
 /// No RunsStore and an empty zone map, these endpoints only need device
 /// reachability (`status()`) and zone enumeration (`discover_zones()`),
 /// neither of which depends on the zone mapping. Returns Err for kinds
-/// that can't be probed (fire-and-forget / HA-mediated / not-yet-built).
+/// that can't be probed (fire-and-forget / HA-mediated).
 pub fn build_test_controller(
     entry: &crate::config::schema::ControllerEntry,
 ) -> Result<Arc<dyn IrrigationController>, String> {
@@ -1415,6 +1233,13 @@ pub fn build_test_controller(
         ControllerKind::Rainbird(c) => {
             Arc::new(Rainbird::new(entry.id.clone(), c.clone()).map_err(|e| e.to_string())?)
         }
+        // Connects, reads what the device has, and hangs up. Nothing is
+        // commanded, and the short connection is not one of the background
+        // tasks a person sees.
+        ControllerKind::EsphomeNative(c) => Arc::new(
+            EsphomeNative::new(entry.id.clone(), c.clone(), &Default::default())
+                .map_err(|e| e.to_string())?,
+        ),
         // DIY HTTP boards are pollable: GET /status proves reachability and
         // GET /zones backs the wizard's "scan zones" import.
         ControllerKind::HttpGeneric(c) => Arc::new(
@@ -1881,7 +1706,8 @@ mod tests {
         let h = RuntimeHandles {
             retention: Arc::new(ArcSwap::from_pointee(cfg.persistence.clone())),
             dispatch_context: crate::controllers::ZoneLocks::default(),
-            tempest_store: Arc::new(crate::tempest::state::TempestStore::new()),
+            running: Running::of(Some(cfg)),
+            tempest_store: Arc::new(crate::live_weather::TempestStore::new()),
             forecast_priority: Arc::new(ArcSwap::from_pointee(std::collections::HashMap::new())),
             watering_policy: Arc::new(ArcSwap::from_pointee(
                 crate::refresher::WateringPolicy::from_config(cfg),
@@ -2642,82 +2468,95 @@ mod tests {
         assert_eq!(live[0].zone_slug, "front_yard");
     }
 
+    /// The next watering decision runs the rules that were saved, and the save
+    /// asks for no restart.
     #[test]
-    fn script_changes_require_restart_and_keep_new_watering_held() {
+    fn a_skip_rule_takes_effect_with_the_save_that_changes_it() {
         use crate::config::schema::ScriptRule;
-        let mut initial = cfg_two_live_sources(60, 90, &[]);
-        initial.scripting.skip_rules = vec![ScriptRule {
+        use crate::engine::scripting::CompiledScripts;
+        let rule = |script: &str| ScriptRule {
             id: "owner".into(),
             name: "Owner rule".into(),
             enabled: true,
-            script: "false".into(),
-        }];
-        for change in ["add", "edit", "disable", "remove", "rename"] {
-            let h = handles_with(&initial);
-            let mut edited = initial.clone();
-            match change {
-                "add" => edited.scripting.skip_rules.push(ScriptRule {
-                    id: "new_rule".into(),
-                    name: "New rule".into(),
-                    enabled: true,
-                    script: "bad syntax (".into(),
-                }),
-                "edit" => edited.scripting.skip_rules[0].script = "true".into(),
-                "disable" => edited.scripting.skip_rules[0].enabled = false,
-                "remove" => edited.scripting.skip_rules.clear(),
-                "rename" => edited.scripting.skip_rules[0].name = "Renamed owner rule".into(),
-                _ => unreachable!(),
+            script: script.into(),
+        };
+        let with = |rules: Vec<ScriptRule>| {
+            let mut cfg = cfg_two_live_sources(60, 90, &[]);
+            cfg.scripting.skip_rules = rules;
+            cfg
+        };
+        let wind = crate::engine::skip_rules::Inputs {
+            wind_now_mph: 8.0,
+            ..Default::default()
+        };
+        let mut before = with(vec![rule("wind_now_mph > 50.0")]);
+        let read_by_refresher = Arc::new(ArcSwap::from_pointee(CompiledScripts::default()));
+        let mut h = handles_with(&before);
+        h.running = Running::of(Some(&before)).with_scripts(read_by_refresher.clone());
+        let off = ScriptRule {
+            enabled: false,
+            ..rule("true")
+        };
+        for (rules, reason) in [
+            (vec![rule("wind_now_mph > 50.0")], None),
+            (vec![rule("wind_now_mph > 5.0")], Some("Owner rule")),
+            (vec![rule("\"It is too windy.\"")], Some("It is too windy.")),
+            (vec![off], None),
+            (vec![rule("bad syntax (")], Some("could not be evaluated")),
+            (Vec::new(), None),
+        ] {
+            let after = with(rules);
+            let saved = apply_runtime_config(&h, Some(&before), &after);
+            assert!(!saved.restart_required, "{:?}", saved.restart_reasons);
+            let hold = read_by_refresher.load().apply_user_skip(&wind);
+            match reason {
+                Some(reason) => assert!(hold.unwrap().reason.contains(reason), "{reason}"),
+                None => assert!(hold.is_none()),
             }
-            let outcome = apply_runtime_config(&h, Some(&initial), &edited);
-            assert!(outcome.restart_required, "{change}");
-            assert!(outcome
-                .restart_reasons
-                .iter()
-                .any(|r| r.contains("scripts")));
-            assert!(h.dispatch_context.restart_hold().is_pending());
             assert_eq!(
                 h.watering_policy.load().script_rules_enabled,
-                edited.scripting.skip_rules.iter().any(|r| r.enabled)
+                after.scripting.skip_rules.iter().any(|r| r.enabled)
             );
-            let repeated = apply_runtime_config(&h, Some(&edited), &edited);
-            assert_eq!(
-                repeated.restart_reasons, outcome.restart_reasons,
-                "later saves cannot clear it"
-            );
-            assert!(
-                !handles_with(&edited)
-                    .dispatch_context
-                    .restart_hold()
-                    .is_pending(),
-                "a fresh boot accepts the compiled set"
-            );
+            before = after;
         }
-        assert!(first_apply_boot_residue(&initial)
-            .iter()
-            .any(|r| r.contains("scripts")));
     }
 
-    #[test]
-    fn restart_required_true_when_a_source_connection_is_added() {
-        // Adding a brand-new source connection cannot hot-reload (its adapter
-        // task is spawned at boot): the apply re-loads the tunables AND flags
-        // restart_required so the Wave-2 UI shows a restart banner.
-        let cfg0 = cfg_two_live_sources(60, 90, &[]);
-        let h = handles_with(&cfg0);
-
-        // New config adds a third source.
+    /// The save that adds a source starts it. It asks for no restart, and the
+    /// morning goes on.
+    #[tokio::test]
+    async fn a_source_runs_after_the_save_that_adds_it() {
+        let station = |id: &str| -> SourceEntry {
+            let demo = serde_json::json!({ "id": id, "kind": "demo_replay", "config": {} });
+            serde_json::from_value(demo).unwrap()
+        };
+        let mut cfg0 = Config::default();
+        cfg0.sources = vec![station("yard")];
+        let mut h = handles_with(&cfg0);
+        let tasks = crate::tasks::Tasks::new();
+        let missing = std::env::temp_dir().join("localsky-runtime-has-no-file.toml");
+        let runner = SourceRunner::new(SourceParts {
+            tasks: tasks.clone(),
+            bus: tokio::sync::broadcast::channel(16).0,
+            weather: h.tempest_store.clone(),
+            reachable: h.source_reachable.clone(),
+            config: Arc::new(crate::config_files::FileConfigStore::new(missing)),
+            kept: None,
+            demo: false,
+        });
+        runner.apply(&cfg0).await;
+        h.running = Running::of(Some(&cfg0)).with_sources(runner);
         let mut cfg1 = cfg0.clone();
-        cfg1.sources.push(forecast_entry("nws", 70, true));
-        let outcome = apply_runtime_config(&h, Some(&cfg0), &cfg1);
-        assert!(
-            outcome.restart_required,
-            "adding a source connection must flag restart_required"
-        );
-        assert!(
-            outcome.restart_reasons.iter().any(|r| r.contains("source")),
-            "the reason names the source change: {:?}",
-            outcome.restart_reasons
-        );
+        cfg1.sources.push(station("roof"));
+        let saved = super::apply_runtime_config(&h, Some(&cfg0), &cfg1).await;
+        assert!(!saved.restart_required, "{:?}", saved.restart_reasons);
+        assert!(!h.dispatch_context.restart_hold().is_pending());
+        let runs = |id: &str| {
+            let name = format!("{}{id}", crate::tasks::SOURCE_PREFIX);
+            tasks.report().iter().any(|t| t.name == name)
+        };
+        assert!(runs("yard") && runs("roof"));
+        super::apply_runtime_config(&h, Some(&cfg1), &cfg0).await;
+        assert!(runs("yard") && !runs("roof"));
     }
 
     #[test]
@@ -2737,50 +2576,84 @@ mod tests {
         );
     }
 
+    fn cfg_with_controller() -> Config {
+        let mut cfg = cfg_two_live_sources(60, 90, &[]);
+        cfg.deployment.location.lat = 40.0;
+        cfg.deployment.location.lon = -75.0;
+        cfg.controllers.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "yard", "default": true, "kind": "dry_run",
+                "config": { "simulate_runs": false }
+            }))
+            .unwrap(),
+        );
+        cfg
+    }
+
+    /// A save is judged against what runs. Another save does not hide the
+    /// change, and one that takes it back leaves nothing to wait for.
     #[tokio::test]
-    async fn restart_hold_survives_unrelated_saves_and_clears_only_on_new_runtime() {
-        let cfg0 = cfg_two_live_sources(60, 90, &[]);
+    async fn a_controller_change_holds_watering_until_the_settings_that_run_are_back() {
+        let cfg0 = cfg_with_controller();
         let mut h = handles_with(&cfg0);
         let registry = crate::controllers::ControllerRegistry::new();
         h.dispatch_context = registry.zone_locks();
+        let hold = registry.restart_hold();
         let mut cfg1 = cfg0.clone();
-        cfg1.sources.push(forecast_entry("nws", 70, true));
+        cfg1.controllers[0].id = "garden".into();
         let first = super::apply_runtime_config(&h, Some(&cfg0), &cfg1).await;
         assert!(first.restart_required);
-        assert_eq!(registry.restart_hold().reasons(), first.restart_reasons);
+        assert!(hold.is_pending());
+        assert_eq!(hold.reasons(), first.restart_reasons);
 
         let mut cfg2 = cfg1.clone();
         cfg2.engine.skip_rules.rain_skip_in = 0.81;
         let later = super::apply_runtime_config(&h, Some(&cfg1), &cfg2).await;
-        assert!(
-            later.restart_required,
-            "an unrelated save cannot clear startup residue"
-        );
         assert_eq!(later.restart_reasons, first.restart_reasons);
+        assert!(hold.is_pending(), "an unrelated save ends no hold");
         assert_eq!(h.watering_policy.load().skip_rules.rain_skip_in, 0.81);
-        // Reverting the edited wiring still requires restart: a live adapter
-        // may already have consumed part of the intermediate configuration.
-        assert!(
-            super::apply_runtime_config(&h, Some(&cfg2), &cfg0)
-                .await
-                .restart_required
-        );
 
-        let booted = handles_with(&cfg2);
-        assert!(!booted.dispatch_context.restart_hold().is_pending());
-        let mut threshold_only = cfg2.clone();
-        threshold_only.engine.skip_rules.rain_skip_in = 0.82;
-        assert!(
-            !super::apply_runtime_config(&booted, Some(&cfg2), &threshold_only)
-                .await
-                .restart_required
-        );
-        assert_eq!(booted.watering_policy.load().skip_rules.rain_skip_in, 0.82);
+        let back = super::apply_runtime_config(&h, Some(&cfg2), &cfg0).await;
+        assert!(!back.restart_required, "{:?}", back.restart_reasons);
+        assert!(!hold.is_pending());
+
+        // What a restore or a shutdown latched is not for a save to end.
+        hold.latch(["LocalSky is restarting".to_string()]);
+        let latched = super::apply_runtime_config(&h, Some(&cfg0), &cfg0).await;
+        assert!(latched.restart_required);
+        assert!(hold.is_pending());
+    }
+
+    /// Only a change that decides which valve opens, or when, holds watering.
+    #[test]
+    fn the_publisher_and_the_advisor_hold_no_watering() {
+        let cfg0 = cfg_with_controller();
+        let changed = |edit: &dyn Fn(&mut Config)| {
+            let h = handles_with(&cfg0);
+            let mut cfg1 = cfg0.clone();
+            edit(&mut cfg1);
+            let outcome = apply_runtime_config(&h, Some(&cfg0), &cfg1);
+            assert!(outcome.restart_required);
+            let hold = h.dispatch_context.restart_hold();
+            assert_eq!(hold.reasons(), outcome.restart_reasons);
+            hold.is_pending()
+        };
+        assert!(!changed(&|c| c.notifications.mqtt =
+            serde_json::from_value(
+                serde_json::json!({ "host": "192.0.2.9", "port": 1883 })
+            )
+            .unwrap()));
+        assert!(changed(&|c| c.controllers.clear()));
+        assert!(changed(&|c| c.controllers[0].enabled = false));
+        assert!(changed(&|c| c.deployment.location.lat += 1.0));
+        assert!(changed(
+            &|c| c.deployment.mode = crate::config::schema::DeploymentMode::HomeAssistant
+        ));
     }
 
     #[tokio::test]
     async fn first_config_apply_latches_the_same_startup_hold() {
-        let cfg = cfg_two_live_sources(60, 90, &[]);
+        let cfg = cfg_with_controller();
         let h = handles_with(&Config::default());
         let first = super::apply_runtime_config(&h, None, &cfg).await;
         assert!(first.restart_required);
@@ -2788,7 +2661,7 @@ mod tests {
         assert!(first
             .restart_reasons
             .iter()
-            .any(|r| r.contains("weather sources")));
+            .any(|r| r.contains("controllers")));
         assert_eq!(
             super::apply_runtime_config(&h, Some(&cfg), &cfg)
                 .await
@@ -3005,7 +2878,7 @@ mod tests {
             }
         }
 
-        let fp0 = source_wiring_fingerprint(&cfg);
+        let fp0 = wiring::sources(&cfg);
 
         // JSON round trip: the GET /api/config -> PUT /api/config path.
         let json_round: Config =
@@ -3013,7 +2886,7 @@ mod tests {
                 .expect("json round trip");
         assert_eq!(
             fp0,
-            source_wiring_fingerprint(&json_round),
+            wiring::sources(&json_round),
             "an untouched-sources JSON round trip must not change the source fingerprint"
         );
 
@@ -3022,30 +2895,26 @@ mod tests {
             .expect("toml round trip");
         assert_eq!(
             fp0,
-            source_wiring_fingerprint(&toml_round),
+            wiring::sources(&toml_round),
             "a TOML-loaded prev config must fingerprint identically to the JSON candidate"
         );
     }
 
     #[test]
-    fn restart_required_true_when_a_source_inner_config_changes() {
+    fn a_source_with_other_settings_is_another_source() {
         // Editing an EXISTING source's inner config (host / token / interval /
-        // calibration) cannot hot-reload: adapters hold their config moved-in at
-        // spawn(). Same id/kind/enabled, only the Tempest hub_serial changed, so
-        // the OLD (id, kind, enabled)-only fingerprint reported no restart while
-        // the adapter kept the stale value.
+        // calibration) reaches no running adapter: it holds its config moved-in
+        // at spawn(). Same id/kind/enabled, only the Tempest hub_serial changed,
+        // and an (id, kind, enabled)-only fingerprint kept the stale value.
         let cfg0 = cfg_two_live_sources(60, 90, &[]);
-        let h = handles_with(&cfg0);
         let mut cfg1 = cfg0.clone();
         if let SourceKind::TempestUdp(c) = &mut cfg1.sources[0].source {
             c.hub_serial = Some("HB-00042".into());
         }
-        let outcome = apply_runtime_config(&h, Some(&cfg0), &cfg1);
-        assert!(
-            outcome.restart_required,
-            "changing a source's inner config must flag restart_required: {:?}",
-            outcome.restart_reasons
-        );
+        let (was, is) = (wiring::sources(&cfg0), wiring::sources(&cfg1));
+        let changed: Vec<_> = is.iter().filter(|(id, f)| was[*id] != **f).collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, "tempest");
     }
 }
 
@@ -3190,7 +3059,7 @@ mod cloud_zone_overlay_tests {
     }
 
     async fn dispatch_front_yard(cfg: &Config) {
-        let controllers = build_controllers(cfg, None);
+        let controllers = build_controllers(cfg, None, &Default::default());
         assert_eq!(controllers.len(), 1, "the rachio controller builds");
         let (ctl, _default) = &controllers[0];
         ctl.run_zone("front_yard", 300)
@@ -3281,7 +3150,7 @@ mod cloud_zone_overlay_tests {
             "zone_uuid_map": {},
             "base_url": "https://rachio.invalid",
         })));
-        let controllers = build_controllers(&cfg, None);
+        let controllers = build_controllers(&cfg, None, &Default::default());
         assert_eq!(controllers.len(), 1, "the rachio controller builds");
         let (ctl, _default) = &controllers[0];
         let err = ctl
@@ -3557,7 +3426,7 @@ mod cloud_zone_overlay_tests {
             }))
             .unwrap(),
         );
-        let built = build_controllers(&cfg, None);
+        let built = build_controllers(&cfg, None, &Default::default());
         assert_eq!(built.len(), 1, "the ha controller builds");
         assert_eq!(
             built[0].0.mapped_zone_slugs(),

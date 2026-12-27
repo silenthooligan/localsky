@@ -160,7 +160,7 @@ pub(super) fn DailyLog(
                     logs.truncate(drawable);
                     logs
                 });
-                if logs.with_untracked(Vec::is_empty) { return view! { <p>"No daily decisions or watering events recorded in this range."</p> }.into_any(); }
+                if logs.with_untracked(Vec::is_empty) { return view! { <p class="empty-note">"No daily decisions or watering events recorded in this range."</p> }.into_any(); }
                 let here = Signal::derive(move || logs.with(Vec::len));
                 let day: super::pages::DrawDay = std::sync::Arc::new(move |i| {
                     match logs.with_untracked(|logs| logs.get(i).cloned()) {

@@ -26,9 +26,7 @@ use leptos::tachys::view::any_view::IntoAny;
 
 use super::page::SettingsPage;
 use crate::components::config_rows::{sanitize_name, ConfigRows};
-use crate::components::settings_ui::{
-    BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsResult,
-};
+use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsCard, SettingsKv};
 use crate::components::ui::{
     row_style, Button, ConfirmSheet, FormField, Panel, SegmentedControl, Sheet, SheetVariant,
     SkeletonRows, Toggle,
@@ -167,14 +165,8 @@ pub fn SettingsSchedules() -> impl IntoView {
             .unwrap_or_default();
         if arr.is_empty() {
             return view! {
-                <li class="settings-list__item">
-                    <span class="settings-list__icon" aria-hidden="true"><crate::components::ui::Icon name="calendar" size=18/></span>
-                    <span class="settings-list__text">
-                        <span class="settings-list__label">"No manual schedules configured"</span>
-                        <span class="settings-list__helptext">
-                            "LocalSky waters on the mornings a zone needs it. Add a schedule for a zone that runs at a fixed time instead."
-                        </span>
-                    </span>
+                <li class="empty-note">
+                    "No schedules yet. LocalSky waters on the mornings a zone needs it. Add a schedule for a zone that runs at a fixed time instead."
                 </li>
             }
             .into_any();
@@ -274,7 +266,7 @@ pub fn SettingsSchedules() -> impl IntoView {
                 />
             </Sheet>
 
-            <SettingsResult result_msg=rows.result_msg result_ok=rows.result_ok/>
+            {rows.result()}
         </SettingsPage>
     }
 }
@@ -803,7 +795,7 @@ fn ScheduleCard(
     // days. That was the unlabelled default and nothing said it out loud,
     // so a schedule added as a workaround silently locked smart out.
     let suppression_kv = if enabled && mode == "override" && !weekdays.is_empty() {
-        format!("Smart watering is off for {zone} on {weekdays}")
+        format!("Automatic watering is off for {zone} on {weekdays}")
     } else if enabled && mode == "floor" {
         // A Floor run is watering evidence like any other: it feeds the
         // weekly balance AND resets the session-spacing anchor. The old
@@ -811,7 +803,7 @@ fn ScheduleCard(
         // schedule fires as often as its own session cadence, which is
         // every 1-session-a-week bed on a weekly schedule.
         format!(
-            "Smart watering may add runs for {zone}, but not until the zone's session spacing              has passed since this run"
+            "Automatic watering may add runs for {zone}, but not until the zone's session spacing              has passed since this run"
         )
     } else {
         "Nothing suppressed (schedule disabled)".to_string()
@@ -899,7 +891,7 @@ fn ScheduleCard(
                     <SettingsKv label="Duration" value=dur_kv/>
                     <SettingsKv label="Mode" value=mode_kv/>
                     <SettingsKv label="Weather gates" value=waiver_kv/>
-                    <SettingsKv label="Effect on smart" value=suppression_kv/>
+                    <SettingsKv label="Automatic watering" value=suppression_kv/>
                 }.into_any())
                 actions=Box::new(move || view! {
                     <Button

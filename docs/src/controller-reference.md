@@ -1,6 +1,6 @@
-# Controller configuration examples
+# Controller examples
 
-Use Settings → Devices for normal setup. These examples document adapter fields for configuration tooling. Substitute your own identifiers and credentials; verify supported hardware before enabling watering.
+Use Settings, Devices for normal setup. These examples document adapter fields for configuration tooling. Substitute your own identifiers and credentials; verify supported hardware before enabling watering.
 
 
 ## LocalSky integration

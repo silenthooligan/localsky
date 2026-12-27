@@ -147,7 +147,7 @@ test("weather only: from the empty page to the dashboard, on a phone", async ({ 
   expect(cfg.deployment.units).toBe("imperial");
 });
 
-test("watering added later: one question, then the same page goes on", async ({ page, request }) => {
+test("watering added later works without a restart", async ({ page, request }) => {
   test.setTimeout(120_000);
   await open(page, "/setup");
   await page.getByRole("button", { name: "Edit current setup", exact: true }).click();
@@ -196,29 +196,31 @@ test("watering added later: one question, then the same page goes on", async ({ 
   await expect(page.getByText(/Two days a week/)).toBeVisible();
   await expect(page.getByText(/A backup of your previous settings is kept/)).toBeVisible();
   await expect(page.getByText("LocalSky waters a zone when its soil has dried out.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Save and finish", exact: true }).click();
-
-  // This installation may be watering, so it is asked, in one notice, with
-  // what is not wired in the running process. A moment after the save the
-  // app-level notice takes over from the step's own.
-  const banner = page.locator(".health-banner", { hasText: "Restart required to apply." });
-  await expect(banner).toBeVisible({ timeout: 30_000 });
-  await expect(page).toHaveURL(/\/setup\/review/);
-  await expect(page.locator("main.page > .health-banner")).toBeVisible({ timeout: 20_000 });
-  await expect(banner).toHaveCount(1);
-  await expect(banner).toContainText(/a sprinkler controller was added/i);
-  await expect(banner).toContainText(/zones were added/i);
-  await expect(page.getByRole("button", { name: "Save and finish", exact: true })).toHaveCount(0);
-
+  // The running process takes the controller and the zone over with the save, so
+  // nobody is asked anything and the dashboard opens.
   const before = await started(request);
-  await banner.getByRole("button", { name: "Restart LocalSky now" }).click();
-  const confirm = page.locator(".sheet--open");
-  await expect(confirm.getByText("Restart LocalSky now?")).toBeVisible();
-  await confirm.getByRole("button", { name: "Restart now", exact: true }).click();
+  await page.getByRole("button", { name: "Save and finish", exact: true }).click();
   await expect(page).not.toHaveURL(/\/setup/, { timeout: 60_000 });
   await hydrated(page);
-  expect(await started(request)).toBeGreaterThan(before);
-  await expect(banner).toHaveCount(0);
+  expect(await started(request)).toBe(before);
+  await expect(page.locator(".health-banner", { hasText: "Restart required to apply." })).toHaveCount(0);
+  const live = async () => (await request.get("/api/v1/irrigation/snapshot")).json();
+  // The zone is there, and no saved change holds watering.
+  await expect.poll(async () => {
+    const now = await live();
+    return [now.zones.map((z: any) => z.slug), now.restart_required, now.changes_waiting ?? []];
+  }, { timeout: 30_000 }).toEqual([["front_lawn"], false, []]);
+  // It waters, on the controller that came with the save, and it stops.
+  const act = async (data: object) => {
+    const answer = await request.post("/api/v1/irrigation/action", { data });
+    expect(answer.status(), await answer.text()).toBe(200);
+    expect((await answer.json()).dispatched).toBe("controller:simulated");
+  };
+  const waters = async () => (await live()).zones[0].running;
+  await act({ kind: "run", zone: "front_lawn", seconds: 120 });
+  await expect.poll(waters, { timeout: 30_000 }).toBe(true);
+  await act({ kind: "stop", zone: "front_lawn" });
+  await expect.poll(waters, { timeout: 30_000 }).toBe(false);
 
   // The config exists, and says what the wizard was told.
   const health = await (await request.get("/api/v1/health")).json();
@@ -261,6 +263,54 @@ test("a zone edit from settings persists", async ({ page, request }) => {
   expect(cfg.zones.front_lawn.display_name).toBe("Front Lawn (edited)");
 });
 
+test("a rule changed on the page that brought it is kept, and no other rule is touched", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const compare = (metric: string, op: string, value: number) => ({ compare: { metric, op, value } });
+  const stored = async () => (await (await request.get("/api/v1/config")).json()).conditions?.rules ?? [];
+  const store = async (rules: unknown[]) => {
+    const config = await (await request.get("/api/v1/config")).json();
+    config.conditions = { ...config.conditions, rules };
+    const saved = await request.put("/api/v1/config", { data: config });
+    expect(saved.ok(), await saved.text()).toBe(true);
+  };
+  const names = page.locator(".cond-row--rule .cond-row__name");
+  const wind = page.locator(".cond-row--rule").filter({ hasText: "Wind guard" });
+  const original = await stored();
+  await store([
+    { id: "wind", name: "Wind guard", enabled: true, scope: "all_zones", condition: { all: [compare("wind_now_mph", "gt", 12)] }, action: "skip" },
+    { id: "nested", name: "Nested rule", enabled: false, scope: { zones: ["front_lawn"] }, condition: { not: compare("zone_soil_pct", "gte", 70.5) }, action: { adjust_multiplier: { factor: 1.25 } } },
+    { id: "cold", name: "Cold mornings", enabled: true, scope: "all_zones", condition: compare("temp_now_f", "lt", 45), action: "extend" },
+  ]);
+  try {
+    const before = await stored();
+    expect(before).toHaveLength(3);
+    // The server leaves the rows out of a page when it is slow to read them.
+    await expect(async () => {
+      const response = await page.goto("/rules", { waitUntil: "domcontentloaded" });
+      expect(await response!.text(), "the page brings its rules").toContain("Cold mornings");
+    }).toPass({ timeout: 30_000 });
+    await hydrated(page);
+    await expect(names).toHaveText(["Wind guard", "Nested rule", "Cold mornings"]);
+    await expect(wind.locator(".cond-row__sum")).toContainText("> 12");
+
+    await wind.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.locator(".cond-editor");
+    await editor.getByRole("spinbutton", { name: "Threshold", exact: true }).fill("18");
+    await editor.getByRole("button", { name: "Save rule", exact: true }).click();
+    await expect(editor).toHaveCount(0, { timeout: 15_000 });
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await hydrated(page);
+    await expect(names).toHaveText(["Wind guard", "Nested rule", "Cold mornings"]);
+    await expect(wind.locator(".cond-row__sum")).toContainText("> 18");
+    const [changed, ...others] = await stored();
+    expect(changed).toEqual({ ...before[0], condition: { all: [compare("wind_now_mph", "gt", 18)] } });
+    expect(others).toEqual(before.slice(1));
+  } finally {
+    await store(original);
+  }
+});
+
 test("an ordinary install hands the map its own radar pictures, and stops when the owner says so", async ({ request }) => {
   // The browser suite's other server is the demo, which keeps no pictures.
   const marks = async () => {
@@ -287,6 +337,12 @@ test("an ordinary install hands the map its own radar pictures, and stops when t
     await keep(true);
   }
   expect(await marks()).toEqual({ map: "/api/v1/radar", head: "/api/v1/radar" });
+});
+
+test("an ordinary install has no page of the shared parts", async ({ page }) => {
+  const answer = await page.goto("/parts", { waitUntil: "networkidle" });
+  expect(answer!.status()).toBe(404);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Page not found");
 });
 
 test("re-entering setup explicitly chooses current settings, a saved draft, or a blank draft", async ({page,request})=>{

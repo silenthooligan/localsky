@@ -45,7 +45,6 @@
 }
 
 .radar-map .leaflet-control-attribution {
-  font-size: 9px;
   padding: 1px 5px;
   color: var(--text-dim);
 }
@@ -61,7 +60,7 @@
     width: 40px !important;
     height: 40px !important;
     line-height: 40px !important;
-    font-size: 1.25rem;
+    font-size: var(--text-h2);
   }
   // The zoom buttons share the bottom edge here: the credit line ends before them.
   .radar-panel .radar-map .leaflet-control-attribution { margin-right: calc(40px + var(--space-4)); }
@@ -69,7 +68,7 @@
     flex-wrap: wrap;
     padding: 0.5rem 0.85rem 0.7rem;
     gap: 0.55rem;
-    font-size: 0.72rem;
+    font-size: var(--text-meta);
   }
   .radar-time {
     flex-basis: 100%;
@@ -117,17 +116,23 @@
   pointer-events: auto;
   transition-delay: 0s;
 }
+// These keep the layers inside them to themselves. A sheet that opens in one
+// has to come out, or the phone's tab bar lies over its buttons.
+:is(.panel, .stop-all):has(.sheet--open) { isolation: auto; }
 .sheet__panel {
   transform: translateY(8px);
   transition: transform var(--motion-base, 0.18s) var(--ease-out);
 }
-.sheet--open .sheet__panel { transform: translateY(0); }
+// `none`, not a movement of nothing: a held transform makes the panel the frame
+// of a question asked from inside it, which then opens over the panel alone. And
+// only the sheet's own panel, not the one of that question.
+.sheet--open > .sheet__panel { transform: none; }
 
 // The drawer variant. On a phone it is the same bottom sheet, because a
 // side panel on a 390px screen is a modal that wastes an edge.
 @include desk {
   .sheet--drawer { align-items: stretch; justify-content: flex-end; }
-  .sheet--drawer .sheet__panel {
+  .sheet--drawer > .sheet__panel {
     width: min(100%, 480px);
     max-height: none;
     height: 100%;
@@ -139,7 +144,7 @@
     padding-top: calc(1rem + var(--watering-mode-offset));
     transform: translateX(16px);
   }
-  .sheet--drawer.sheet--open .sheet__panel { transform: translateX(0); }
+  .sheet--drawer.sheet--open > .sheet__panel { transform: none; }
 }
 
 .sheet__backdrop {
@@ -179,18 +184,23 @@
 .sheet__handle {
   width: 36px;
   height: 4px;
-  border-radius: 2px;
+  border-radius: 999px;
   background: var(--text-faint);
-  margin-right: auto;
+  // Above the title, in the middle of the panel's edge.
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
 }
 @include desk { .sheet__handle { display: none; } }
-.sheet__title { margin: 0; font-size: 1.1rem; color: var(--text); }
+.sheet__title { margin: 0; font-size: var(--text-h3); color: var(--text); }
 .sheet__close {
   background: transparent;
   border: none;
   color: var(--text-dim);
-  font-size: 1.6rem;
+  font-size: var(--text-stat);
   line-height: 1;
+  margin-left: auto;
   padding: 0 0.25rem;
   cursor: pointer;
   min-height: 44px;
@@ -221,7 +231,7 @@
 .ui-toggle__label-block { flex: 1; cursor: pointer; }
 .ui-toggle__label-text { display: flex; flex-direction: column; gap: 0.2rem; }
 .ui-toggle__label { color: var(--text); font-weight: 500; }
-.ui-toggle__helptext { color: var(--text-dim); font-size: 0.85rem; }
+.ui-toggle__helptext { color: var(--text-dim); font-size: var(--text-body-sm); }
 .ui-toggle__switch {
   position: relative;
   flex: none;
@@ -313,18 +323,19 @@
   align-self: stretch;
   background: var(--input-bg);
   border: 1px solid var(--input-border);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 4px;
   gap: 2px;
 }
+// Between views of the same thing (ViewSwitch): as wide as its words.
+.view-switch { width: fit-content; max-width: 100%; }
 .ui-segmented__option {
   flex: 1 1 auto;
   background: transparent;
   border: none;
   color: var(--text-dim);
   padding: 0.55rem 0.85rem;
-  border-radius: 7px;
-  font-family: inherit;
+  border-radius: var(--radius-sm);
   font-size: var(--text-body-sm);
   font-weight: 500;
   white-space: nowrap;
@@ -350,7 +361,6 @@
   border: 1px solid var(--input-border);
   border-radius: var(--radius-sm);
   color: var(--text-dim);
-  font-family: inherit;
   font-size: var(--text-body-sm);
   font-weight: 500;
   cursor: pointer;
@@ -366,13 +376,13 @@
   gap: 0.35rem;
   margin-bottom: 1.1rem;
 }
-.ui-form-field__label { color: var(--text); font-weight: 500; font-size: 0.95rem; }
-.ui-form-field__helptext { color: var(--text-dim); font-size: 0.85rem; }
+.ui-form-field__label { color: var(--text); font-weight: 500; font-size: var(--text-body); }
+.ui-form-field__helptext { color: var(--text-dim); font-size: var(--text-body-sm); }
 .ui-form-field__input { display: block; }
-.ui-form-field__error { color: var(--accent-danger); font-size: 0.85rem; }
+.ui-form-field__error { color: var(--accent-danger); font-size: var(--text-body-sm); }
 .ui-form-field--error .ui-form-field__input :is(input, select, textarea) {
   border-color: var(--accent-danger);
-  box-shadow: 0 0 0 1px var(--accent-danger);
+  &:not(:focus) { outline: 1px solid var(--accent-danger); }
 }
 
 // ---- .ui-skel (loading skeletons) ----
@@ -430,27 +440,6 @@
   color: var(--text);
   font-weight: 600;
 }
-.condition-card__rows {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  .kv {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: var(--space-3);
-    align-items: baseline;
-  }
-  .k { color: var(--text-dim); font-size: var(--text-body-sm); }
-  .v {
-    margin: 0 0 0 auto;
-    color: var(--text-bright);
-    font-family: var(--font-mono);
-    font-size: var(--text-body-sm);
-    text-align: right;
-  }
-}
 .condition-card__summary { margin: 0; font-weight: 600; color: var(--text-bright); }
 .condition-card__note { margin: 0; font-size: var(--text-body-sm); color: var(--text-dim); line-height: 1.5; }
 .condition-card__temperatures {
@@ -497,9 +486,9 @@
   color: var(--text-dim);
 }
 .forecast-pending__title { color: var(--text); font-weight: 600; }
-.forecast-pending__body { font-size: 0.9rem; line-height: 1.45; max-width: 60ch; }
+.forecast-pending__body { font-size: var(--text-body-sm); line-height: 1.45; max-width: 60ch; }
 .forecast-pending__link {
-  font-size: 0.9rem;
+  font-size: var(--text-body-sm);
   font-weight: 600;
   color: var(--accent);
   text-decoration: none;
@@ -516,8 +505,8 @@
   padding: 2.5rem 1.5rem;
   color: var(--text-dim);
 }
-.ui-empty__icon { font-size: 2.5rem; margin-bottom: 0.75rem; color: var(--text-faint); display: flex; justify-content: center; }
-.ui-empty__title { color: var(--text); margin: 0.25rem 0 0.5rem; }
+.ui-empty__icon { margin-bottom: 0.75rem; color: var(--text-faint); display: flex; justify-content: center; }
+.ui-empty__title { color: var(--text); margin: 0.25rem 0 0.5rem; font-size: var(--text-h3); }
 .ui-empty__body { margin: 0 0 1.25rem; line-height: 1.5; }
 .ui-empty__cta {
   display: inline-block;
@@ -565,21 +554,17 @@
   font-weight: 600;
   &:hover { text-decoration: underline; }
 }
+.settings-page__heading { margin-top: var(--space-1); }
 .settings-page__title {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: var(--space-2);
-  margin: var(--space-1) 0 0;
+  margin: 0;
   font-family: var(--font-editorial);
   color: var(--text-bright);
   font-size: var(--text-h1);
   font-weight: 400;
+  // A line of its own height: the title's font arrives after the page, and
+  // everything under it would move.
+  line-height: 1.1;
   letter-spacing: var(--tracking-tight);
-  // The help text hangs from the title, so it starts at the page's edge and
-  // stays inside a narrow window.
-  .help-hint { position: static; margin: 0; letter-spacing: normal; }
 }
 // A sentence under a title or beside a control.
 .settings-page__subtitle, .settings-note {
@@ -589,10 +574,21 @@
   font-size: var(--text-body-sm);
   line-height: 1.5;
 }
+// A list or a page with nothing in it, where the next step is not a button here.
+.empty-note {
+  margin: 0; max-width: 68ch; color: var(--text-dim); line-height: 1.5;
+  a { color: var(--accent); text-decoration: underline; }
+}
 .settings-page__header .settings-page__subtitle { margin-top: var(--space-1); font-size: var(--text-body); }
 .panel__body > :is(.settings-page__subtitle, .settings-note):not(:last-child) { margin-bottom: var(--space-4); }
 // Things that each stand alone in a panel: a hairline between, no box around.
 .settings-rows > * + * { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--elev-line); }
+
+// The last backup: its button beside the value, or under it on a phone.
+.backup-last {
+  > dt, > dd { align-self: baseline; }
+  > dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-3); }
+}
 
 // A faint hairline under a panel's title.
 :is(.settings-page, .zone-editor-host) .panel__header {
@@ -622,7 +618,7 @@
   min-width: 3.4rem;
   text-align: right;
   font-weight: 700;
-  font-size: 1.15rem;
+  font-size: var(--text-h3);
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
@@ -656,32 +652,11 @@
   min-width: 0;
 }
 .data-source-row__field { color: var(--text-bright); font-weight: 600; }
-.data-source-row__owner { color: var(--text-dim); font-size: var(--text-caption); }
+.data-source-row__owner { color: var(--text-dim); font-size: var(--text-meta); }
 .data-source-row__picker { min-width: 14rem; max-width: 100%; }
 @media (max-width: 540px) {
   .data-source-row { align-items: stretch; }
   .data-source-row__picker { min-width: 0; width: 100%; }
-}
-
-// Per-field source TIER chips + plain-language explainers. A source tier is
-// "Your device" (a local physical sensor), "Cloud service" (a cloud weather
-// service supplying a current value), or "Forecast" (forecast only). The chip
-// colors the distinction so a usable cloud current source no longer reads as
-// forecast-only jargon.
-.source-tier-chip {
-  display: inline-block;
-  padding: 0.05rem 0.5rem;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  line-height: 1.5;
-  white-space: nowrap;
-  border: 1px solid transparent;
-}
-.source-tier-chip--cloud {
-  color: var(--accent-2, var(--accent));
-  background: color-mix(in oklab, var(--accent-2, var(--accent)) 14%, transparent);
-  border-color: color-mix(in oklab, var(--accent-2, var(--accent)) 40%, transparent);
 }
 
 // A reading no own sensor covers, though a service can.
@@ -715,7 +690,7 @@
   min-width: 0;
 }
 // "Automatic (US default)", or the user's own order.
-.data-source-chain__tag { color: var(--text-dim); font-size: var(--text-caption); }
+.data-source-chain__tag { color: var(--text-dim); font-size: var(--text-meta); }
 .data-source-chain__tag--custom { color: var(--accent); font-weight: 600; }
 .data-source-chain__reset { flex: 0 0 auto; }
 
@@ -746,7 +721,7 @@
 .data-source-chain__handle {
   cursor: grab;
   color: var(--text-faint);
-  font-size: 1rem;
+  font-size: var(--text-body);
   line-height: 1;
   user-select: none;
 
@@ -765,17 +740,17 @@
   min-width: 0;
 }
 // Measured vs model nature badge, honest at the point of ordering.
-.data-source-chain__nature { font-size: var(--text-caption); white-space: nowrap; }
+.data-source-chain__nature { font-size: var(--text-meta); white-space: nowrap; }
 .data-source-chain__nature--measured { color: var(--accent-good); }
 .data-source-chain__nature--model { color: var(--text-dim); }
-.data-source-chain__nature--nowcast { color: var(--accent-2, var(--accent)); }
+.data-source-chain__nature--nowcast { color: var(--accent); }
 // Live-now marker: reporting-now (green), standby/backstop (dim), off (faint).
 .data-source-chain__live {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   white-space: nowrap;
 
   &::before {
@@ -791,12 +766,12 @@
 .data-source-chain__live--off { color: var(--text-faint); }
 .data-source-chain__off-note {
   color: var(--text-faint);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   font-style: italic;
 }
 .data-source-chain__warn {
   color: var(--accent-warn);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   font-weight: 600;
 }
 // Up / down keyboard reorder controls (a11y: reorder is not mouse-only).
@@ -809,19 +784,13 @@
 .data-source-chain__caption {
   margin: 0;
   color: var(--text-dim);
-  font-size: var(--text-caption);
-}
-.data-source-chain__empty {
-  margin: 0;
-  color: var(--text-faint);
-  font-size: var(--text-caption);
-  font-style: italic;
+  font-size: var(--text-meta);
 }
 // Soil cross-link note: soil is governed per-zone, a different axis.
 .data-source-chain__soil-note {
   margin: var(--space-3) 0 0;
   color: var(--text-dim);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
 }
 .data-source-chain__soil-link {
   color: var(--accent);
@@ -837,7 +806,7 @@
   flex-wrap: wrap;
   margin: var(--space-2) 0 0;
   color: var(--text-dim);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   line-height: var(--leading-normal);
 }
 
@@ -847,51 +816,6 @@
   color: var(--text-bright);
   font-weight: 700;
   letter-spacing: var(--tracking-tight);
-}
-
-.settings-list__item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-2);
-  border-radius: var(--radius-sm);
-  text-decoration: none;
-  color: var(--text);
-  min-height: 56px;
-  transition: background 120ms ease, color 80ms ease;
-  position: relative;
-
-  &:hover {
-    background: color-mix(in oklab, var(--accent) 7%, transparent);
-    .settings-list__icon { transform: scale(1.05); }
-  }
-  &:focus-visible {
-    background: color-mix(in oklab, var(--accent) 10%, transparent);
-  }
-}
-.settings-list__icon {
-  font-size: 1.4rem;
-  width: 32px;
-  text-align: center;
-  flex-shrink: 0;
-  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.3, 1);
-}
-.settings-list__text {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  gap: 2px;
-  min-width: 0;
-}
-.settings-list__label {
-  color: var(--text-bright);
-  font-weight: 600;
-  font-size: var(--text-body);
-}
-.settings-list__helptext {
-  color: var(--text-dim);
-  font-size: var(--text-body-sm);
-  line-height: var(--leading-snug);
 }
 
 // ============================================================
@@ -993,23 +917,19 @@
   }
 }
 
-// The entity model taught in one band: Source -> Sensors -> Zones <- Controller,
-// in the four entity colors. Reuses the .entity-badge chips from the cards below.
+// The key to the colors of the icons in the lists: Source, Sensors, Zones, Controller.
 .entity-pipeline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
+  gap: var(--space-2);
   margin: var(--space-2) 0 var(--space-5);
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface-softer);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-}
-.entity-pipeline__rel {
-  font-size: var(--text-micro);
   color: var(--text-dim);
-  white-space: nowrap;
+  font-size: var(--text-body-sm);
+}
+.entity-pipeline__part {
+  display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-bright);
+  &::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--entity-color); }
 }
 
 // Inline feedback next to a zone card's "Test run" button.
@@ -1113,7 +1033,6 @@
       padding-block: var(--space-2);
       border-top: 1px solid var(--elev-line);
     }
-    .soil-card__remove { margin: 0; align-self: auto; font-family: inherit; }
   }
   // As wide as the name of its device, so what follows lines up.
   &__probe { flex: 0 1 20rem; min-width: 0; font-size: var(--text-body-sm); overflow-wrap: anywhere; }
@@ -1134,7 +1053,7 @@
 @include phone {
   .devices-bar {
     .ui-segmented { flex: 1 1 100%; }
-    .ui-segmented__option { flex: 1 1 auto; padding-inline: 0.2rem; font-size: var(--text-caption); white-space: normal; }
+    .ui-segmented__option { flex: 1 1 auto; padding-inline: 0.2rem; font-size: var(--text-meta); white-space: normal; }
     > .btn { width: 100%; }
   }
   .device-row { grid-template-columns: minmax(0, 1fr) auto; }
@@ -1168,10 +1087,6 @@
   > svg { grid-area: 1 / 2 / span 2; color: var(--text-dim); }
 }
 
-.settings-empty {
-  color: var(--text-dim);
-  padding: var(--space-4) 0;
-}
 // In-app restart wait state: full-screen scrim while the process cycles;
 // the page hard-reloads itself when the server answers again.
 .restart-overlay {
@@ -1234,7 +1149,6 @@
   width: 36px;
   height: 36px;
   border-radius: var(--radius-sm);
-  font-size: 1.2rem;
   background: color-mix(in oklab, var(--text-bright) 4%, transparent);
   color: var(--accent);
 }
@@ -1253,7 +1167,7 @@
 .settings-card__title {
   color: var(--text-bright);
   font-weight: 600;
-  font-size: 1.05rem;
+  font-size: var(--text-h3);
   letter-spacing: var(--tracking-tight);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1301,37 +1215,7 @@
   visibility: visible;
 }
 
-.settings-card__kvs {
-  margin: 0;
-  padding: 0 0 var(--space-4);
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
-  gap: var(--space-3) var(--space-5);
-}
-
-.settings-kv {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.settings-kv__label {
-  font-size: var(--text-micro);
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--text-faint);
-  margin: 0;
-}
-
-.settings-kv__value {
-  font-family: var(--font-mono);
-  font-size: var(--text-body-sm);
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  margin: 0;
-  word-break: break-word;
-}
+.settings-card__facts { padding-bottom: var(--space-4); }
 
 .settings-card__actions {
   display: flex;
@@ -1395,13 +1279,16 @@
 .theme-card {
   @include surface($background: (var(--bg-panel)), $border: (2px solid var(--border)), $radius: (var(--radius)), $shadow: null);
 
+  // A button centers what is in it; the cards of a row start at one line.
+  display: flex;
+  flex-direction: column;
   padding: 1rem;
   text-align: left;
   cursor: pointer;
   transition: border-color 0.15s ease, transform 0.1s ease;
 }
 .theme-card:hover { border-color: var(--text-dim); }
-.theme-card--active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.theme-card--active { border-color: var(--accent); box-shadow: var(--press-ring); }
 .theme-card__swatch {
   position: relative;
   width: 100%;
@@ -1421,12 +1308,12 @@
   border-radius: 999px;
 }
 .theme-card__swatch-text {
-  font-size: 1.6rem;
+  font-size: var(--text-h2);
   font-weight: 600;
   font-family: var(--font-sans);
 }
 .theme-card__label { color: var(--text); font-weight: 600; margin-bottom: 0.15rem; }
-.theme-card__helptext { color: var(--text-dim); font-size: 0.85rem; line-height: 1.45; }
+.theme-card__helptext { color: var(--text-dim); font-size: var(--text-body-sm); line-height: 1.45; }
 
 // ---- Setup wizard ----
 .setup-shell {
@@ -1435,7 +1322,7 @@
   padding: 1.5rem 1rem 5rem;
 }
 .setup-shell__header { margin-bottom: 1.5rem; }
-.setup-shell__title { margin: 0 0 0.4rem; color: var(--text); font-size: 1.8rem; }
+.setup-shell__title { margin: 0 0 0.4rem; color: var(--text); }
 .setup-shell__subtitle { color: var(--text-dim); line-height: 1.55; max-width: 60ch; }
 .setup-demo-intro { display: none; }
 [data-demo="true"] .setup-demo-intro { display: block; }
@@ -1482,7 +1369,7 @@
 
 .species-card__name {
   margin: 0 0 0.25rem;
-  font-size: 0.95rem;
+  font-size: var(--text-body);
   color: var(--text);
   font-family: var(--font-display);
 }
@@ -1490,19 +1377,18 @@
 .species-card__meta {
   margin: 0 0 0.45rem;
   color: var(--text-dim);
-  font-size: 0.72rem;
-  letter-spacing: 0.03em;
+  font-size: var(--text-meta);
 }
 
 .species-card__desc {
   margin: 0;
   color: var(--text-dim);
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   line-height: 1.45;
 }
 
 .setup-step { padding: 0.5rem 0 1rem; }
-.setup-step__title { margin: 0 0 0.6rem; color: var(--text); font-size: 1.3rem; }
+.setup-step__title { margin: 0 0 0.6rem; color: var(--text); font-size: var(--text-h2); }
 // When a sub-line follows the title, the sub owns the spacing below the pair, so
 // the title drops its own bottom margin (no double gap).
 .setup-step__title:has(+ .setup-step__sub) { margin-bottom: 0; }
@@ -1521,9 +1407,9 @@
   background: color-mix(in oklab, var(--verdict-run) 10%, transparent);
   color: var(--text);
 }
-.setup-zone-list code {
+.setup-zone-list__kind {
+  margin-left: 0.6rem;
   color: var(--text-dim);
-  font-size: 0.85em;
 }
 .setup-step__body {
   color: var(--text-dim);
@@ -1549,7 +1435,7 @@
   }
   &__title {
     margin: 0 0 0.3rem;
-    font-size: var(--text-section, 1.05rem);
+    font-size: var(--text-h3);
     font-weight: 700;
     color: var(--text);
   }
@@ -1561,7 +1447,7 @@
   }
 }
 // Per-source capability summary shown under the kind picker (and on each
-// added source). The badge states what the source provides; the note frames
+// added source): what the source provides; the note frames
 // the mixed-device -> zones flow. Capability text comes from kind_caps().
 .source-caps {
   display: flex;
@@ -1569,23 +1455,6 @@
   align-items: baseline;
   gap: 0.4rem 0.55rem;
   margin: 0.5rem 0 0;
-}
-.source-caps__badge {
-  display: inline-block;
-  padding: 0.12rem 0.5rem;
-  border-radius: var(--radius-pill, 999px);
-  background: color-mix(in oklab, var(--accent) 14%, transparent);
-  border: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
-  color: var(--text);
-  font-size: var(--text-meta);
-  font-weight: 600;
-  white-space: nowrap;
-}
-// The kind picker's vendor/protocol name shown beside the caps badge.
-.source-caps__name {
-  color: var(--text-dim);
-  font-size: var(--text-meta);
-  font-weight: 500;
 }
 
 // ---- Grouped source-kind picker ----
@@ -1635,7 +1504,6 @@
   @include surface($background: (var(--input-bg)), $border: (1px solid var(--input-border)), $radius: (var(--radius-sm)), $shadow: null);
 
   color: var(--text-dim);
-  font-family: inherit;
   font-size: var(--text-body-sm);
   font-weight: 500;
   text-align: left;
@@ -1657,15 +1525,8 @@
   border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
 }
 .source-kind-tile__label { line-height: 1.25; }
-.source-kind-tile__tag {
-  font-size: var(--text-micro);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--accent-cool);
-}
 // On the chosen tile's tint the accent falls just short of AA in Light (4.45:1).
-.source-kind-tile--active .source-kind-tile__tag { color: var(--text-bright); }
+.source-kind-tile--active .recommended { color: var(--text-bright); }
 
 // ---- "What this does" panel under the picker ----
 .source-pick {
@@ -1695,13 +1556,6 @@
   line-height: 1.5;
   max-width: 64ch;
 }
-.source-pick__zero-config-tag {
-  font-size: var(--text-micro);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--accent-good);
-}
 
 // ---- "Where to get this ->" credential link under a field ----
 .source-field-doc {
@@ -1717,7 +1571,7 @@
 .setup-step__hint {
   margin-top: 0.6rem;
   color: var(--accent-warm);
-  font-size: 0.9rem;
+  font-size: var(--text-body-sm);
   opacity: 0;
   transition: opacity 0.15s ease;
 }

@@ -10,6 +10,7 @@
 //   PUT /device/stop_water               body {id}             stop the DEVICE
 //   GET /device/{deviceId}                                     device + zones
 //   GET /device/{deviceId}/current_schedule                    live running state
+//   GET /device/{deviceId}/event?startTime=..&endTime=..       what it did
 //   GET /person/info -> GET /person/{id}                       device discovery
 //
 // Caveats:
@@ -24,11 +25,8 @@
 //     (device + current_schedule).
 //   - A single zone start is capped at 3 hours (10800s); longer requests
 //     are clamped with a warning.
-//   - Run history via GET /device/{id}/event is NOT wired: the endpoint is
-//     semi-deprecated and its shape is unverified against live hardware, so
-//     `history_query` is false and `run_history` returns empty. Webhook
-//     ingest (ZONE_STATUS events) is the documented future path for exact
-//     run edges.
+//   - Run history comes from the event list, whose events name a zone only
+//     in a sentence and carry no length. See "Run history" below.
 //   - Auth failures (401/403) map to ControllerError::AuthFailed; 429 maps
 //     to RateLimited with no retry (the status throttle prevents a storm).
 //   - Every parse here is fixture-driven and defensive: the shapes were
@@ -171,6 +169,233 @@ pub struct RachioDeviceSummary {
     pub device_count: usize,
 }
 
+// ---- Run history ----
+//
+// Rachio documents the event list with two sample events and no field list:
+// https://rachio.readme.io/reference/publicdeviceideventstarttimestarttimeendtimeendtim
+// (read 26 December 2026; startTime and endTime are both required, in
+// milliseconds, and no longest range is given). An event has a type, a time and
+// a sentence for people; there is no zone id and no run length in it. People who
+// read the list report a `subType` too, with the names Rachio documents for its
+// webhooks (https://rachio.readme.io/reference/sample-webhook-json), and zone
+// names cut to 19 characters in some sentences
+// (https://community.rachio.com/t/event-decoding-frustration/41889).
+//
+// So a run is a start and the end that follows it for the same zone, and its
+// length is the time between the two: that is right for a run stopped early,
+// where a planned length would not be. When the sentence of the end gives a
+// shorter length, that one is taken, because water that was not given must not
+// count as given. What cannot be read that way is counted and left out.
+
+/// How far back one request asks. Rachio gives no longest range; LocalSky
+/// never looks back further than this.
+const HISTORY_MAX_S: i64 = 7 * 86_400;
+
+/// The longest a zone runs in one go (the documented range of `/zone/start`,
+/// see `run_zone`), with a minute for events that are written late. A start
+/// and an end further apart are not one run: an event between them is missing.
+const LONGEST_RUN_S: i64 = 10_800 + 60;
+
+/// How much longer than its sentence says a run can be: a minute, because the
+/// sentence has whole minutes ("1 minutes" for 90 seconds), and a minute for
+/// events that are written late, as above.
+const LENGTH_SLACK_S: i64 = 120;
+
+/// Where some sentences cut a zone's name, in characters.
+const SUMMARY_NAME_CHARS: usize = 19;
+
+/// What one ZONE_STATUS event says about its zone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ZoneEdge {
+    Started,
+    /// Ran to its end. With a length where the sentence gives one, for a list
+    /// that does not hold the start, or holds another run's.
+    Completed(Option<i64>),
+    Stopped,
+    /// Water off, but the run is not over: a soak between two cycles, a pause.
+    Interrupted,
+}
+
+/// The id and name of every zone of the device, disabled ones too: a name that
+/// two zones share names neither.
+fn zone_names(device: &Value) -> Vec<(String, String)> {
+    let zones = device.get("zones").and_then(|z| z.as_array());
+    zones
+        .into_iter()
+        .flatten()
+        .filter_map(|z| {
+            let id = z.get("id")?.as_str()?.to_string();
+            let name = match z.get("name").and_then(|n| n.as_str()) {
+                Some(n) => n.trim().to_string(),
+                None => format!("Zone {}", z.get("zoneNumber")?.as_u64()?),
+            };
+            (!name.is_empty()).then_some((id, name))
+        })
+        .collect()
+}
+
+/// The zone a sentence begins with, and what the sentence says after its name.
+/// None when no zone fits, or more than one.
+fn zone_in_summary<'a>(
+    summary: &'a str,
+    names: &'a [(String, String)],
+) -> Option<(&'a str, &'a str)> {
+    // The word after the name has to be a verb, so that "Front" is not found
+    // in "Front Bed completed watering".
+    const VERBS: [&str; 10] = [
+        "began",
+        "started",
+        "completed",
+        "stopped",
+        "finished",
+        "was",
+        "is",
+        "cycling",
+        "paused",
+        "resumed",
+    ];
+    let after = |name: &str| {
+        let rest = summary.strip_prefix(name)?.strip_prefix(' ')?;
+        let verb = rest.split_whitespace().next()?;
+        VERBS.contains(&verb).then_some(rest)
+    };
+    let mut found = None;
+    for (id, name) in names {
+        let cut: String = name.chars().take(SUMMARY_NAME_CHARS).collect();
+        let Some(rest) = after(name).or_else(|| after(cut.trim_end())) else {
+            continue;
+        };
+        if found.is_some() {
+            return None;
+        }
+        found = Some((id.as_str(), rest));
+    }
+    found
+}
+
+/// "completed with a duration of 6 minutes" and "completed watering at 07:20 PM
+/// (MDT) for 1 minutes." in seconds.
+fn duration_in_words(text: &str) -> Option<i64> {
+    let (_, tail) = text
+        .rsplit_once(" duration of ")
+        .or_else(|| text.rsplit_once(" for "))?;
+    let mut words = tail.split_whitespace();
+    let mut total = 0;
+    while let Some(word) = words.next() {
+        let Ok(n) = word.parse::<u16>() else {
+            continue;
+        };
+        let unit = words.next()?;
+        total += i64::from(n)
+            * match unit {
+                u if u.starts_with("hour") => 3600,
+                u if u.starts_with("min") => 60,
+                u if u.starts_with("sec") => 1,
+                _ => return None,
+            };
+    }
+    (total > 0).then_some(total)
+}
+
+/// One ZONE_STATUS event: when, which zone, what. None when it does not say.
+fn read_zone_event<'a>(
+    event: &'a Value,
+    names: &'a [(String, String)],
+) -> Option<(i64, &'a str, ZoneEdge)> {
+    let at_ms = event.get("eventDate")?;
+    let at_ms = at_ms
+        .as_i64()
+        .or_else(|| at_ms.as_f64().map(|f| f as i64))?;
+    let (zone, said) = zone_in_summary(event.get("summary")?.as_str()?, names)?;
+    let edge = match event.get("subType").and_then(|s| s.as_str()) {
+        Some("ZONE_STARTED") => ZoneEdge::Started,
+        Some("ZONE_COMPLETED") => ZoneEdge::Completed(duration_in_words(said)),
+        Some("ZONE_STOPPED") => ZoneEdge::Stopped,
+        Some(_) => ZoneEdge::Interrupted,
+        // The documented sample has no subType: the verb says it.
+        None => match said.split_whitespace().next()? {
+            "began" | "started" => ZoneEdge::Started,
+            "completed" | "finished" => ZoneEdge::Completed(duration_in_words(said)),
+            "stopped" => ZoneEdge::Stopped,
+            _ => return None,
+        },
+    };
+    Some((at_ms.div_euclid(1000), zone, edge))
+}
+
+/// The finished runs in an event list as (zone id, start, end), and how many
+/// zone events could not be made into one. A zone that started and has not
+/// ended is still running and is neither.
+fn runs_from_events(
+    events: &[Value],
+    names: &[(String, String)],
+) -> (Vec<(String, i64, i64)>, usize) {
+    let mut unread = 0;
+    let mut edges = Vec::new();
+    for event in events {
+        match event.get("type").and_then(|t| t.as_str()) {
+            Some("ZONE_STATUS") => {}
+            Some(_) => continue,
+            None => {
+                unread += 1;
+                continue;
+            }
+        }
+        match read_zone_event(event, names) {
+            Some(edge) => edges.push(edge),
+            None => unread += 1,
+        }
+    }
+    edges.sort_by_key(|(at, _, _)| *at);
+
+    let mut runs = Vec::new();
+    // Per zone: when it started, and whether its run was interrupted since.
+    let mut open: HashMap<&str, (Option<i64>, bool)> = HashMap::new();
+    for (at, zone, edge) in edges {
+        let (started, interrupted) = open.entry(zone).or_default();
+        let from = match edge {
+            ZoneEdge::Started => {
+                // The end of the run before this one is missing.
+                unread += usize::from(started.replace(at).is_some());
+                *interrupted = false;
+                continue;
+            }
+            ZoneEdge::Interrupted => {
+                *interrupted = true;
+                match started.take() {
+                    Some(from) => Some(from),
+                    None => continue,
+                }
+            }
+            ZoneEdge::Stopped => {
+                *interrupted = false;
+                started.take()
+            }
+            ZoneEdge::Completed(length) => {
+                // The length in words of an interrupted run can hold its pauses.
+                let length = length.filter(|_| !*interrupted);
+                *interrupted = false;
+                match (started.take(), length) {
+                    // The list does not show a soak in between, or this start
+                    // is another run's, whose end is missing. The start is
+                    // left out; the water that is certain is the sentence's.
+                    (Some(from), Some(length)) if at - from > length + LENGTH_SLACK_S => {
+                        unread += 1;
+                        Some(at - length)
+                    }
+                    (Some(from), _) => Some(from),
+                    (None, length) => length.map(|s| at - s),
+                }
+            }
+        };
+        match from.filter(|from| (1..=LONGEST_RUN_S).contains(&(at - from))) {
+            Some(from) => runs.push((zone.to_string(), from, at)),
+            None => unread += 1,
+        }
+    }
+    (runs, unread)
+}
+
 pub struct Rachio {
     id: String,
     config: RachioConfig,
@@ -200,6 +425,9 @@ pub struct Rachio {
     /// the carry-forward alive across an outage for as long as a
     /// dispatched run could legitimately still be watering.
     last_dispatch_deadline: Arc<Mutex<Option<i64>>>,
+    /// The device's zones by id and name, from the last status read: the event
+    /// list names its zones, and reading the device again would cost a request.
+    zone_names: Mutex<Vec<(String, String)>>,
 }
 
 /// Whether carried-forward running flags have outlived their credibility:
@@ -223,7 +451,7 @@ impl Rachio {
     /// defaults rather than erroring); the `Result` stays because the
     /// wizard and runtime builders match on it.
     pub fn new(id: impl Into<String>, config: RachioConfig) -> Result<Self, ControllerError> {
-        let client = crate::net::client(REQUEST_TIMEOUT);
+        let client = crate::net::command_client(REQUEST_TIMEOUT);
         let zones = ZoneMap::new(
             config
                 .zone_uuid_map
@@ -241,6 +469,7 @@ impl Rachio {
             rate_limit_remaining: std::sync::Mutex::new(None),
             unknown_since: Arc::new(Mutex::new(None)),
             last_dispatch_deadline: Arc::new(Mutex::new(None)),
+            zone_names: Mutex::new(Vec::new()),
         })
     }
 
@@ -558,9 +787,7 @@ impl IrrigationController for Rachio {
             master_valve: true,
             // Rachio waters one zone at a time.
             multi_zone_parallel: false,
-            // run_history is not wired (see header); saying true while
-            // returning empty violated the conformance contract.
-            history_query: false,
+            history_query: true,
             remote_program_upload: false,
             water_level: false,
             // The public API's only stop is device-wide stop_water.
@@ -705,6 +932,7 @@ impl IrrigationController for Rachio {
                 return Err(e);
             }
         };
+        *self.zone_names.lock().await = zone_names(&device);
 
         // Live running state comes from current_schedule, not the device
         // payload (which carries no live running marker). A failure or an
@@ -782,13 +1010,58 @@ impl IrrigationController for Rachio {
         Ok(status)
     }
 
-    async fn run_history(&self, _since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
-        // Not wired: the /event endpoint is semi-deprecated and its shape is
-        // unverified against live hardware, and no ingest path consumed the
-        // records it would produce. history_query is false; webhook-based
-        // event backfill is the documented deferral. LocalSky's own run-edge
-        // observer records Rachio runs from live status instead.
-        Ok(Vec::new())
+    /// The finished runs since `since_epoch`, never further back than
+    /// `HISTORY_MAX_S`, in one request. See "Run history" above.
+    async fn run_history(&self, since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
+        let now = chrono::Utc::now().timestamp();
+        let from = since_epoch.max(now - HISTORY_MAX_S);
+        let path = format!(
+            "/device/{}/event?startTime={}&endTime={}",
+            self.config.device_id,
+            from * 1000,
+            now * 1000
+        );
+        let events = match self.get_json_opt(&path).await? {
+            Some(Value::Array(events)) if !events.is_empty() => events,
+            Some(Value::Array(_)) | None => return Ok(Vec::new()),
+            Some(_) => {
+                return Err(ControllerError::remote(crate::failure::Failure::new(
+                    crate::failure::FailureCode::JsonShape,
+                    "Rachio read event list",
+                )))
+            }
+        };
+        let mut names = self.zone_names.lock().await.clone();
+        if names.is_empty() {
+            let device = self
+                .get_json(&format!("/device/{}", self.config.device_id))
+                .await?;
+            names = zone_names(&device);
+        }
+        let (runs, unread) = runs_from_events(&events, &names);
+        let found = runs.len();
+        let records: Vec<RunRecord> = runs
+            .into_iter()
+            .filter_map(|(uuid, start, end)| {
+                Some(RunRecord {
+                    zone_slug: self.zones.slug_for(&uuid)?.to_string(),
+                    start_epoch: start,
+                    end_epoch: Some(end),
+                    duration_s: u32::try_from(end - start).ok(),
+                    source: "Rachio".to_string(),
+                })
+            })
+            .collect();
+        if unread > 0 || records.len() < found {
+            warn!(
+                controller = %self.id,
+                events = events.len(),
+                unread,
+                runs_of_other_zones = found - records.len(),
+                "Rachio's event list holds zone events LocalSky cannot use; the other runs are read"
+            );
+        }
+        Ok(records)
     }
 
     async fn discover_zones(
@@ -1098,11 +1371,11 @@ mod tests {
     fn caps_are_honest() {
         let r = Rachio::new("rachio", cfg()).unwrap();
         let caps = r.supports();
-        // No live flow, no polled rain sensor, no wired history: the caps
-        // must not advertise what status()/run_history cannot deliver.
+        // No live flow and no polled rain sensor: the caps must not
+        // advertise what status() cannot deliver.
         assert!(!caps.flow_meter);
         assert!(!caps.rain_sensor);
-        assert!(!caps.history_query);
+        assert!(caps.history_query);
         // The only stop is device-wide stop_water.
         assert!(!caps.per_zone_stop);
         // Rachio runs zones sequentially, not in parallel.
@@ -1134,11 +1407,230 @@ mod tests {
         assert_eq!(r.poll_interval(), Duration::from_secs(300));
     }
 
-    #[tokio::test]
-    async fn history_query_off_and_run_history_empty() {
-        let r = Rachio::new("rachio", cfg()).unwrap();
-        assert!(!r.supports().history_query);
-        assert!(r.run_history(0).await.unwrap().is_empty());
+    // ---- run history ----
+
+    /// The sample answer of the event list, as its page prints it:
+    /// https://rachio.readme.io/reference/publicdeviceideventstarttimestarttimeendtimeendtim
+    /// (read 26 December 2026).
+    const EVENT_LIST_SAMPLE: &str = r#"
+ [
+ {
+   "id": "79af85a5-f040-4f59-9f7e-a6f06a7bb251",
+   "deviceId": "2a5e7d3c-c140-4e2e-91a1-a212a518adc5",
+   "category": "SCHEDULE",
+   "type": "SCHEDULE_STATUS",
+   "eventDate": 1415677805635,
+   "iconUrl": "https://s3-us-west-2.amazonaws.com/rachio-api-icons/generic-schedule-event.png",
+   "summary": "Every 3 Days at 5:00 AM with a duration of 6 minutes completed"
+ },
+ {
+   "id": "0082c2d6-cb2d-4509-9c18-52fa6f6225d8",
+   "deviceId": "2a5e7d3c-c140-4e2e-91a1-a212a518adc5",
+   "category": "SCHEDULE",
+   "type": "ZONE_STATUS",
+   "eventDate": 1415677800664,
+   "iconUrl": "https://s3-us-west-2.amazonaws.com/rachio-api-icons/watering-stopped.png",
+   "summary": "Zone 1 ya completed with a duration of 6 minutes"
+ }
+ ]
+"#;
+
+    fn names(zones: &[(&str, &str)]) -> Vec<(String, String)> {
+        zones
+            .iter()
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .collect()
+    }
+
+    /// An event of the list with the `subType` its readers report. The
+    /// sentences for a start and a full run are those of Rachio's samples
+    /// (https://rachio.readme.io/reference/sample-webhook-json); Rachio
+    /// documents none for a stop, so that wording is an assumption.
+    fn zone_event(at: i64, sub_type: &str, summary: &str) -> Value {
+        json!({
+            "id": format!("event-{at}-{sub_type}"),
+            "deviceId": DEVICE,
+            "category": "DEVICE",
+            "type": "ZONE_STATUS",
+            "subType": sub_type,
+            "eventDate": at * 1000 + 471,
+            "hidden": false,
+            "summary": summary,
+        })
+    }
+
+    #[test]
+    fn the_documented_event_list_gives_its_run() {
+        let events: Vec<Value> = serde_json::from_str(EVENT_LIST_SAMPLE).unwrap();
+        let (runs, unread) = runs_from_events(&events, &names(&[("z1", "Zone 1 ya")]));
+        let end = 1_415_677_800;
+        assert_eq!(runs, vec![("z1".to_string(), end - 360, end)]);
+        assert_eq!(unread, 0, "the schedule's own event is no zone event");
+    }
+
+    #[test]
+    fn a_run_stopped_early_has_the_length_it_had() {
+        let events = [
+            // Newest first: the order of the list is not documented.
+            zone_event(
+                1_240,
+                "ZONE_STOPPED",
+                "Front stopped watering at 05:04 AM (EDT).",
+            ),
+            zone_event(
+                1_000,
+                "ZONE_STARTED",
+                "Front began watering at 05:00 AM (EDT).",
+            ),
+            // The words round to minutes; the times of the events do not.
+            zone_event(
+                2_000,
+                "ZONE_STARTED",
+                "Back began watering at 05:17 AM (EDT).",
+            ),
+            zone_event(
+                2_090,
+                "ZONE_COMPLETED",
+                "Back completed watering at 05:18 AM (EDT) for 1 minutes.",
+            ),
+        ];
+        let (runs, unread) = runs_from_events(&events, &names(&[("f", "Front"), ("b", "Back")]));
+        assert_eq!(
+            runs,
+            vec![("f".into(), 1_000, 1_240), ("b".into(), 2_000, 2_090)]
+        );
+        assert_eq!(unread, 0);
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_read_is_left_out_and_the_rest_arrive() {
+        let zones = names(&[
+            ("f", "Front"),
+            ("bed", "Front Bed"),
+            ("s1", "Side"),
+            ("s2", "Side"),
+        ]);
+        let mut no_time = zone_event(5_000, "ZONE_STARTED", "Front began watering.");
+        no_time.as_object_mut().unwrap().remove("eventDate");
+        let events = [
+            json!("not an event"),
+            no_time,
+            // A zone nobody knows, and a name that two zones have.
+            zone_event(100, "ZONE_STARTED", "Old name began watering."),
+            zone_event(200, "ZONE_STARTED", "Side began watering."),
+            // A stop without its start: no length, so no run.
+            zone_event(300, "ZONE_STOPPED", "Front stopped watering."),
+            // Start and end too far apart to be one run.
+            zone_event(400, "ZONE_STARTED", "Front began watering."),
+            zone_event(50_000, "ZONE_COMPLETED", "Front completed watering."),
+            zone_event(60_000, "ZONE_STARTED", "Front Bed began watering."),
+            zone_event(60_300, "ZONE_COMPLETED", "Front Bed completed watering."),
+            // Still running.
+            zone_event(61_000, "ZONE_STARTED", "Front began watering."),
+        ];
+        let (runs, unread) = runs_from_events(&events, &zones);
+        assert_eq!(runs, vec![("bed".to_string(), 60_000, 60_300)]);
+        assert_eq!(unread, 6);
+    }
+
+    #[test]
+    fn soaking_between_two_cycles_is_not_watering() {
+        let zones = names(&[("f", "Front")]);
+        let start = |at| zone_event(at, "ZONE_STARTED", "Front began watering.");
+        let soak = |at| zone_event(at, "ZONE_CYCLING", "Front is cycling.");
+        let done = |at| {
+            zone_event(
+                at,
+                "ZONE_COMPLETED",
+                "Front completed watering at 05:40 AM (EDT) for 40 minutes.",
+            )
+        };
+        let (runs, unread) = runs_from_events(
+            &[start(1_000), soak(1_600), start(2_800), done(3_400)],
+            &zones,
+        );
+        assert_eq!(
+            runs,
+            vec![("f".into(), 1_000, 1_600), ("f".into(), 2_800, 3_400)]
+        );
+        assert_eq!(unread, 0);
+        // No event says when the second cycle began: only the first counts.
+        let (runs, unread) = runs_from_events(&[start(1_000), soak(1_600), done(3_400)], &zones);
+        assert_eq!(runs, vec![("f".into(), 1_000, 1_600)]);
+        assert_eq!(unread, 1);
+    }
+
+    /// A list with a start and a "completed ... for so many minutes": the start
+    /// and end of the one run in it, and how many events are left out.
+    fn read_start_and_end(start: i64, end: i64, minutes: i64) -> (i64, i64, usize) {
+        let done = format!("Front completed watering at 05:40 AM (EDT) for {minutes} minutes.");
+        let events = [
+            zone_event(start, "ZONE_STARTED", "Front began watering."),
+            zone_event(end, "ZONE_COMPLETED", &done),
+        ];
+        let (runs, unread) = runs_from_events(&events, &names(&[("f", "Front")]));
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        (runs[0].1, runs[0].2, unread)
+    }
+
+    #[test]
+    fn a_soak_the_list_does_not_show_is_not_watering() {
+        // 40 minutes with 20 minutes of water.
+        assert_eq!(read_start_and_end(1_000, 3_400, 20), (2_200, 3_400, 1));
+        // The last of two cycles, with the length of both.
+        assert_eq!(read_start_and_end(2_800, 3_400, 20), (2_800, 3_400, 0));
+        // No soak: whole minutes in the sentence, the exact times in the list.
+        assert_eq!(read_start_and_end(1_000, 1_419, 6), (1_000, 1_419, 0));
+        assert_eq!(read_start_and_end(1_000, 1_480, 6), (1_000, 1_480, 0));
+        assert_eq!(read_start_and_end(1_000, 1_481, 6), (1_121, 1_481, 1));
+    }
+
+    #[test]
+    fn a_start_without_its_end_is_not_closed_by_another_run() {
+        // The end belongs to a run of 5 minutes, hours after that start.
+        assert_eq!(read_start_and_end(1_000, 9_900, 5), (9_600, 9_900, 1));
+        assert_eq!(read_start_and_end(1_000, 50_000, 5), (49_700, 50_000, 1));
+    }
+
+    #[test]
+    fn a_zone_name_is_found_where_a_sentence_cuts_it() {
+        let gate = [zone_event(
+            100,
+            "ZONE_STOPPED",
+            "Lawn by the garden stopped watering.",
+        )];
+        let long = names(&[("g", "Lawn by the garden gate")]);
+        assert_eq!(
+            zone_in_summary(gate[0]["summary"].as_str().unwrap(), &long),
+            Some(("g", "stopped watering."))
+        );
+        // Two names with the same first 19 characters: it could be either.
+        let two = names(&[
+            ("g", "Lawn by the garden gate"),
+            ("w", "Lawn by the garden wall"),
+        ]);
+        assert_eq!(
+            zone_in_summary(gate[0]["summary"].as_str().unwrap(), &two),
+            None
+        );
+    }
+
+    #[test]
+    fn a_length_in_words_is_read_or_left() {
+        for (text, seconds) in [
+            ("completed with a duration of 6 minutes", Some(360)),
+            (
+                "completed watering at 07:20 PM (MDT) for 1 minutes.",
+                Some(60),
+            ),
+            ("completed watering for 1 hour and 5 minutes.", Some(3_900)),
+            ("completed watering for 2 minutes 30 seconds", Some(150)),
+            ("completed watering at 07:20 PM (MDT)", None),
+            ("completed watering for 6", None),
+            ("completed watering for 6 gallons", None),
+        ] {
+            assert_eq!(duration_in_words(text), seconds, "{text}");
+        }
     }
 
     // ---- wire tests (wiremock; native-only dev-dependency) ----
@@ -1151,6 +1643,89 @@ mod tests {
             .expect(expect)
             .mount(server)
             .await;
+    }
+
+    async fn mock_events(server: &MockServer, answer: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path(format!("/device/{DEVICE}/event")))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .respond_with(answer)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn run_history_asks_once_and_never_further_back_than_seven_days() {
+        let server = MockServer::start().await;
+        // Once for both reads: the names are kept after the first.
+        mock_device(&server, 1).await;
+        let at = chrono::Utc::now().timestamp() - 3_600;
+        let mut events: Vec<Value> = serde_json::from_str(EVENT_LIST_SAMPLE).unwrap();
+        events.extend([
+            zone_event(
+                at,
+                "ZONE_STARTED",
+                "Front began watering at 05:00 AM (EDT).",
+            ),
+            zone_event(
+                at + 240,
+                "ZONE_STOPPED",
+                "Front stopped watering at 05:04 AM (EDT).",
+            ),
+            // A zone of the device that LocalSky does not have.
+            zone_event(at + 300, "ZONE_STARTED", "Disabled Bed began watering."),
+            zone_event(
+                at + 600,
+                "ZONE_COMPLETED",
+                "Disabled Bed completed watering.",
+            ),
+        ]);
+        mock_events(&server, ResponseTemplate::new(200).set_body_json(events)).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/device/{DEVICE}/current_schedule")))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let r = Rachio::new("rachio", cfg_at(&server.uri())).unwrap();
+        assert!(r.supports().history_query);
+        r.status().await.unwrap();
+        let before = chrono::Utc::now().timestamp();
+        let runs = r.run_history(0).await.unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].zone_slug, "front");
+        assert_eq!(runs[0].start_epoch, at);
+        assert_eq!(runs[0].end_epoch, Some(at + 240));
+        assert_eq!(runs[0].duration_s, Some(240));
+
+        let asked = server.received_requests().await.unwrap();
+        let query: HashMap<String, String> = asked
+            .iter()
+            .find(|r| r.url.path().ends_with("/event"))
+            .unwrap()
+            .url
+            .query_pairs()
+            .into_owned()
+            .collect();
+        let ms = |key: &str| query[key].parse::<i64>().unwrap();
+        assert_eq!(ms("endTime") - ms("startTime"), 7 * 86_400 * 1000);
+        assert!((before * 1000..=before * 1000 + 60_000).contains(&ms("endTime")));
+    }
+
+    #[tokio::test]
+    async fn run_history_reports_a_refusal_instead_of_an_empty_list() {
+        for answer in [
+            ResponseTemplate::new(429),
+            // Rachio's error body, as its forum shows it.
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "error": "endTime can not be null.", "code": "301" })),
+        ] {
+            let server = MockServer::start().await;
+            mock_events(&server, answer).await;
+            let r = Rachio::new("rachio", cfg_at(&server.uri())).unwrap();
+            assert!(r.run_history(0).await.is_err());
+        }
     }
 
     #[tokio::test]
@@ -1170,6 +1745,12 @@ mod tests {
         let h = r.run_zone("front", 14_400).await.unwrap();
         assert_eq!(h.planned_duration_s, 10_800);
         assert_eq!(h.provider_ref.as_deref(), Some(UUID_FRONT));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_says_whether_it_was_sent() {
+        let at = |base: String| async move { Rachio::new("rachio", cfg_at(&base)).unwrap() };
+        crate::controllers::conformance::assert_a_run_says_whether_it_was_sent(at, "front").await;
     }
 
     #[tokio::test]

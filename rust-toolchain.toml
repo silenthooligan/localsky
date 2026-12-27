@@ -1,0 +1,8 @@
+# The one place that names the compiler. Every workflow and the Dockerfile read
+# it. The version is the one in the builder image the Dockerfile starts from:
+# move both together, or the release tool tests fail.
+[toolchain]
+channel = "1.97.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

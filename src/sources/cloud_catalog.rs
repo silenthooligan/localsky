@@ -56,6 +56,7 @@ use crate::config::schema::{
 /// Serializes snake_case (`observation` / `radar_qpe` / `nowcast` / `forecast`)
 /// so the UI matches on a stable string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CloudDataNature {
     Observation,
@@ -73,6 +74,7 @@ pub enum CloudDataNature {
 ///
 /// Serializes snake_case (`no_key` / `free_key` / `paid`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum KeyTier {
     NoKey,
@@ -84,6 +86,7 @@ pub enum KeyTier {
 /// audit. Every string is the EXACT plain-English audit copy (no jargon, no em
 /// dashes); the UI renders these verbatim. Static: no runtime state, no config.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct CloudSourceMeta {
     /// Stable kind tag (matches `kind_labels::source_kind_label`), the key the
     /// UI joins this metadata to a configured source / picker option on.

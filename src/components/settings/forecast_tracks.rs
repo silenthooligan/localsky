@@ -78,15 +78,23 @@ pub fn ForecastTracks() -> impl IntoView {
         error.set(String::new());
         #[cfg(feature = "hydrate")]
         leptos::task::spawn_local(async move {
-            let result = async {
-                let mut config = crate::components::config_client::get_config().await?;
+            use crate::components::config_client::{change, rebased};
+            let shown = serde_json::json!(tracks.get_untracked());
+            let mine = serde_json::json!(next);
+            let result = change(|config| {
+                let now = config["forecast_tracks"].take();
+                let now = if now.is_null() {
+                    serde_json::json!([])
+                } else {
+                    now
+                };
                 config["forecast_tracks"] =
-                    serde_json::to_value(&next).map_err(|e| e.to_string())?;
-                crate::components::config_client::put_config(&config).await
-            }
+                    rebased(&shown, &mine, &now, false).ok_or(crate::voice::CHANGED_ELSEWHERE)?;
+                Ok(())
+            })
             .await;
             match result {
-                Ok(outcome) => {
+                Ok((_, outcome)) => {
                     tracks.set(next);
                     name.set(String::new());
                     reload.update(|value| *value = value.wrapping_add(1));
@@ -94,7 +102,13 @@ pub fn ForecastTracks() -> impl IntoView {
                         toast.success(outcome.confirmation("Forecast models saved."));
                     }
                 }
-                Err(message) => error.set(message),
+                Err(message) => {
+                    if message == crate::voice::CHANGED_ELSEWHERE {
+                        // The list shows the current ones.
+                        reload.update(|value| *value = value.wrapping_add(1));
+                    }
+                    error.set(message);
+                }
             }
             saving.set(false);
         });

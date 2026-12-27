@@ -358,6 +358,9 @@
       },
       "last_refresh_epoch": 1789089400,
       "ha_reachable": true,
+      "answering_controllers": [
+        "demo_controller"
+      ],
       "restart_required": false,
       "restart_reasons": [],
       "timezone": "America/New_York",
@@ -834,7 +837,7 @@
           "session_capped": false,
           "last_run_epoch": 1789003000,
           "today_seconds": 0,
-          "today_reason": "spaced 1 day(s) after the last session; sessions run 3 day(s) apart at 2 per week",
+          "today_reason": "spaced 1 day after the last session; sessions run 3 days apart at 2 per week",
           "observed_rain_mm": 0.0,
           "observed_rain_source": "gauge",
           "observed_rain_credited_mm": 0.0,
@@ -3175,7 +3178,7 @@
           "dismissed_fields": [],
           "display_name": "Back Yard",
           "lines": [
-            "Watered 5 time(s) in the last 14 days.",
+            "Watered 5 times in the last 14 days.",
             "Need at least 2 dry stretches (48h or more with no watering or rain, 8+ probe readings each) to judge drying; found 1.",
             "Observed rain: 0.00 in over the last 7 days (gauge).",
             "No completed watering in the last 7 days.",
@@ -3188,9 +3191,9 @@
             "current_value": null,
             "evidence": [
               "The model wants 94 min per session; the 60 min cap trims every one of them.",
-              "Watered on 5 day(s) in this window, each session at the cap.",
+              "Watered on 5 days in this window, each session at the cap.",
               "The longer morning still finishes before sunrise inside the dispatch window.",
-              "Water balance: target 1.75 in; rain 0.00 in; applied 0.00 in; forecast credit -0.00 in; remainder 1.75 in across 2 remaining session(s)."
+              "Water balance: target 1.75 in; rain 0.00 in; applied 0.00 in; forecast credit -0.00 in; remainder 1.75 in across 2 remaining sessions."
             ],
             "field": "max_run_minutes",
             "headline": "Raise this zone's run limit to 95 minutes so each session delivers its full water.",
@@ -3205,11 +3208,11 @@
           "dismissed_fields": [],
           "display_name": "Back Yard Shrubs",
           "lines": [
-            "Watered 8 time(s) in the last 14 days.",
+            "Watered 8 times in the last 14 days.",
             "Need at least 2 dry stretches (48h or more with no watering or rain, 8+ probe readings each) to judge drying; found 0.",
             "Need at least 3 watering events with a clean probe rise (no rain that day, readings before and after) to back out the sprinkler rate; found 0.",
             "Observed rain: 0.00 in over the last 7 days (gauge).",
-            "Irrigation applied: 0.61 in over the last 7 days; 1 of 1 session(s) remain.",
+            "Irrigation applied: 0.61 in over the last 7 days; 1 of 1 sessions remain.",
             "Forecast credit: -0.00 in until the next session (no bias correction: need 5 rain days this month, have 0).",
             "Neither the soil model nor the weekly plan calls for watering today."
           ],
@@ -3222,10 +3225,10 @@
           "dismissed_fields": [],
           "display_name": "Front Yard",
           "lines": [
-            "Watered 8 time(s) in the last 14 days.",
+            "Watered 8 times in the last 14 days.",
             "Need at least 2 dry stretches (48h or more with no watering or rain, 8+ probe readings each) to judge drying; found 0.",
             "Observed rain: 0.00 in over the last 7 days (gauge).",
-            "Irrigation applied: 0.84 in over the last 7 days; 1 of 2 session(s) remain.",
+            "Irrigation applied: 0.84 in over the last 7 days; 1 of 2 sessions remain.",
             "Forecast credit: -0.00 in until the next session (no bias correction: need 5 rain days this month, have 0).",
             "The soil model would water 60 min this morning; the weekly plan holds today. Switch models under Settings, then Engine, or pin this zone in the zone editor."
           ],
@@ -3242,7 +3245,7 @@
               "Median rate backed out of 6 clean watering events: 6.5 mm/hr vs the configured 38.0 mm/hr (83% apart).",
               "Each event's rate comes from the probe's rise between the last reading before the run and the first settled reading after it.",
               "Assumes the probe's 0 to 100% span matches the configured water bucket; a probe scale error of 1.3x or more alone reproduces this signal.",
-              "Water balance: target 1.00 in; rain 0.00 in; applied 0.84 in; forecast credit -0.00 in; remainder 0.16 in across 1 remaining session(s)."
+              "Water balance: target 1.00 in; rain 0.00 in; applied 0.84 in; forecast credit -0.00 in; remainder 0.16 in across 1 remaining session."
             ],
             "field": "precip_rate_mm_hr",
             "headline": "Set this zone's sprinkler rate to the measured 6.5 mm/hr; runs are planned as if it were 38.0 mm/hr.",
@@ -3257,11 +3260,11 @@
           "dismissed_fields": [],
           "display_name": "Side Yard",
           "lines": [
-            "Watered 8 time(s) in the last 14 days.",
+            "Watered 8 times in the last 14 days.",
             "Need at least 2 dry stretches (48h or more with no watering or rain, 8+ probe readings each) to judge drying; found 0.",
             "Need at least 3 watering events with a clean probe rise (no rain that day, readings before and after) to back out the sprinkler rate; found 0.",
             "Observed rain: 0.00 in over the last 7 days (gauge).",
-            "Irrigation applied: 0.84 in over the last 7 days; 1 of 2 session(s) remain.",
+            "Irrigation applied: 0.84 in over the last 7 days; 1 of 2 sessions remain.",
             "Forecast credit: -0.00 in until the next session (no bias correction: need 5 rain days this month, have 0)."
           ],
           "recommendation": {
@@ -3270,10 +3273,10 @@
             "current_value": 1.3,
             "evidence": [
               "The weekly target acts as a delivery ceiling under the soil model, and it clamped this zone's refill.",
-              "Watered on 8 day(s) in this window.",
+              "Watered on 8 days in this window.",
               "Depletion sits at 19.3 of 26.0 mm root-zone capacity while the ceiling binds.",
               "The soil model's demand estimate is 1.5 in per week gross.",
-              "Water balance: target 1.30 in; rain 0.00 in; applied 0.84 in; forecast credit -0.00 in; remainder 0.46 in across 1 remaining session(s)."
+              "Water balance: target 1.30 in; rain 0.00 in; applied 0.84 in; forecast credit -0.00 in; remainder 0.46 in across 1 remaining session."
             ],
             "field": "weekly_budget_in",
             "headline": "Raise this zone's weekly target to 1.5 in (or clear it) so the soil model can refill the deficit; the target is capping delivery.",

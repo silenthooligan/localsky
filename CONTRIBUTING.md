@@ -17,7 +17,7 @@ For local UI development, install Rust, the `wasm32-unknown-unknown` target, and
 ```bash
 git clone https://github.com/silenthooligan/localsky.git
 cd localsky
-LOCALSKY_DEMO=1 cargo leptos watch
+LOCALSKY_DEMO=1 cargo leptos watch --split
 ```
 
 Use demo mode and isolated test data while developing. Keep a development instance disconnected from real irrigation controllers.
@@ -26,16 +26,18 @@ Use demo mode and isolated test data while developing. Keep a development instan
 
 | Area | Directory |
 |---|---|
-| Watering math, rules, and catalogs | `src/engine/` |
-| Shared weather data and selection | `src/weather/` |
+| Watering math, rules, and catalogs | `crates/localsky-model/src/engine/` |
+| Shared weather data and selection | `crates/localsky-model/src/weather/`, `src/live_weather/` |
 | Weather adapters | `src/sources/` |
 | Controller adapters | `src/controllers/` |
 | Device contracts | `src/ports/` |
-| Configuration | `src/config/` |
+| Configuration | `crates/localsky-model/src/config/`, `src/config/`, `src/config_files/` |
 | Database and migrations | `src/persistence/` |
 | API | `src/api/` |
 | Web app | `src/components/` |
 | Product guide | `docs/src/` |
+
+The program is two crates. `crates/localsky-model` holds what the page and the server both compute with: plain data and pure functions, without files, sockets, or a web framework. The rest is `src/`, and it names those modules by the same short path, `crate::engine`.
 
 ## Validate a change
 
@@ -43,9 +45,11 @@ Use checks appropriate to the changed behavior:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --no-default-features --features ssr --all-targets -- -D warnings
-cargo test --locked --no-default-features --features ssr --tests
+cargo clippy --workspace --no-default-features --features ssr --all-targets -- -D warnings
+cargo test --workspace --locked --no-default-features --features ssr --tests
 ```
+
+While you work on the watering math, `cargo test -p localsky-model --features ssr` compiles that crate alone.
 
 UI changes also need the hydration build and browser checks. CI exercises supported native architectures and builds the production image.
 
@@ -55,6 +59,8 @@ For documentation, regenerate the connector exports:
 python3 .github/scripts/build-doc-assets.py
 python3 -m unittest discover -s .github/scripts -p 'test_doc_*.py' -v
 ```
+
+A change of the API also changes `docs/src/openapi-full.json`, from which the pages under All routes are built. Describe a new route in `src/api/describe/routes.rs`. The test that finds the file out of date says how to refresh it.
 
 The Documentation workflow builds the guide and checks links, accessibility, mobile layout, and API examples.
 

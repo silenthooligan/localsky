@@ -72,12 +72,16 @@ async fn get_vapid_key() -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
-struct SubscribeBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PushDevice"))]
+pub(crate) struct SubscribeBody {
     endpoint: String,
     keys: SubscribeKeys,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PushKeys"))]
 struct SubscribeKeys {
     p256dh: String,
     auth: String,
@@ -117,7 +121,9 @@ async fn status(State(state): State<PushState>) -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
-struct PreferencesBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PushDeviceChoices"))]
+pub(crate) struct PreferencesBody {
     endpoint: String,
     keys: SubscribeKeys,
     preferences: crate::notification_preferences::PushPreferences,
@@ -208,16 +214,15 @@ async fn send_test(
     let refused = |status, error: &str, detail: &str| {
         (status, Json(json!({ "error": error, "detail": detail })))
     };
-    let conn = match state.push.history_conn {
-        Some(conn) if dispatcher::vapid_public_key().is_some() => conn,
-        _ => {
-            return refused(
+    let conn =
+        match state.push.history_conn {
+            Some(conn) if dispatcher::vapid_public_key().is_some() => conn,
+            _ => return refused(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "web_push_unavailable",
-                "Web Push is not ready on this LocalSky. Enable it in Setup, then test again.",
-            )
-        }
-    };
+                "This LocalSky has no key for push alerts that it can use. Its log names the file.",
+            ),
+        };
     if !dispatcher::sinks_config().web_push_enabled {
         return refused(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -348,7 +353,9 @@ fn explain(endpoint: &str, failure: &Failure) -> String {
 }
 
 #[derive(Deserialize)]
-struct UnsubscribeBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PushAddress"))]
+pub(crate) struct UnsubscribeBody {
     endpoint: String,
 }
 

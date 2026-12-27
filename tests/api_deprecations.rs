@@ -1,7 +1,7 @@
 // The v1 deprecation record, enforced.
 //
 // Every field api-versions.md lists as deprecated carries a DEPRECATED note on
-// its struct field, and the number of places in src/ that read each one
+// its struct field, and the number of places in the source that read each one
 // is pinned: a new reader of a deprecated field fails this test, which
 // is the plan's rule for this release ("no new consumer of a deprecated
 // field is added by any commit"). Removing a reader lowers the pin.
@@ -9,7 +9,7 @@
 use std::path::Path;
 
 const DEPRECATED: &[(&str, usize)] = &[
-    // (field, readers in src/ outside the declaring file, as of 0.9.0)
+    // (field, readers outside the declaring file, as of 0.9.0)
     ("hex", 0),
     ("iu_enabled", 2),
     ("iu_suspended", 1),
@@ -24,21 +24,9 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap().flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") {
-            out.push(p);
-        }
-    }
-}
-
 /// Lines that read `.field` (a member access), comments stripped.
 fn readers(field: &str) -> Vec<String> {
-    let mut files = Vec::new();
-    rust_files(&root().join("src"), &mut files);
+    let files = localsky::engine::clock::program_sources("");
     let needle = format!(".{field}");
     let mut hits = Vec::new();
     for f in files {
@@ -73,7 +61,8 @@ fn readers(field: &str) -> Vec<String> {
 
 #[test]
 fn every_deprecated_field_is_marked_in_the_source() {
-    let snap = std::fs::read_to_string(root().join("src/model/snapshot.rs")).unwrap();
+    let snap = std::fs::read_to_string(root().join("crates/localsky-model/src/model/snapshot.rs"))
+        .unwrap();
     for (field, _) in DEPRECATED {
         let decl = format!("pub {field}:");
         let i = snap

@@ -818,25 +818,6 @@ mod tests {
         assert_eq!(r.offset, 0.0);
     }
 
-    // References crate::sources, which is cfg(feature = "ssr"). Gated so bare
-    // `cargo test` (no features) compiles; the pure round-trip tests stay ungated.
-    #[cfg(feature = "ssr")]
-    #[test]
-    fn every_subscription_field_option_is_a_real_weather_field() {
-        // The Reading dropdown must only offer values the MQTT adapter can
-        // resolve; otherwise the subscription is silently dropped at ingest.
-        use crate::sources::mqtt_subscribe::parse_weather_field;
-        for (val, _label) in subscription_field_options().filter(|(v, _)| *v != SOIL_CHOICE) {
-            assert!(
-                parse_weather_field(val).is_some(),
-                "subscription field option {val} is not a parseable WeatherField"
-            );
-        }
-        // Soil is first and stores the field the adapter reads for a zone.
-        assert_eq!(subscription_field_options().next().unwrap().0, SOIL_CHOICE);
-        assert!(parse_weather_field(DEFAULT_SOIL_FIELD).is_some());
-    }
-
     /// An MQTT weather station can map every reading the webhook and REST
     /// forms offer, and each stored value selects exactly one option.
     #[test]

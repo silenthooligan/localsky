@@ -2,12 +2,10 @@
 // `verdict_history` (M0005): adds date_local + inputs_json columns so
 // any historical decision can be replayed through the current engine.
 
-use std::sync::Arc;
-
-use rusqlite::{params, Connection};
+use super::Database;
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::Mutex;
 
 #[derive(Debug, Error)]
 pub enum VerdictHistoryError {
@@ -29,6 +27,22 @@ pub struct VerdictRow {
     /// changed, as stored. Empty on rows written before it existed, and
     /// on the queries that do not ask for it.
     pub trace_json: String,
+}
+
+/// A stored verdict transition as the decisions wire shape. A row whose
+/// trace does not parse (a shape from an older build) carries no trace
+/// rather than failing the window.
+impl From<VerdictRow> for crate::history::types::DecisionRecord {
+    fn from(r: VerdictRow) -> Self {
+        Self {
+            epoch: r.epoch,
+            verdict: r.verdict,
+            reason: r.reason,
+            trace: (!r.trace_json.is_empty())
+                .then(|| serde_json::from_str(&r.trace_json).ok())
+                .flatten(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,11 +137,14 @@ pub fn classify_reason_code(verdict: &str, reason: &str) -> String {
             String::new()
         };
     }
-    // Order: the more specific "Already wet (... in the last N day(s))" before the
+    // Order: the more specific "Already wet (... in the last N days)" before the
     // plain "Already wet (... today)" so observed_rain isn't shadowed.
     let code = if r.starts_with("Manual override") {
         "override"
-    } else if r.starts_with("Paused (vacation until") {
+    } else if r.starts_with("Paused (vacation until")
+        || (r.starts_with("Paused until ") && r != "Paused until you resume")
+    {
+        // The first form is what 1.2.4 and earlier wrote.
         "pause_until"
     } else if r.starts_with("Paused") {
         "paused"
@@ -146,7 +163,7 @@ pub fn classify_reason_code(verdict: &str, reason: &str) -> String {
     } else if r.starts_with("Windy day forecast") {
         "wind_forecast"
     } else if r.contains("rain in the last") {
-        // "Already wet ({:.2}\" rain in the last {} day(s))"
+        // "Already wet ({:.2}\" rain in the last {} days)"
         "observed_rain"
     } else if r.starts_with("Already wet") {
         "already_wet"
@@ -173,12 +190,12 @@ pub fn classify_reason_code(verdict: &str, reason: &str) -> String {
 
 #[derive(Clone)]
 pub struct VerdictHistoryStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: Database,
 }
 
 impl VerdictHistoryStore {
-    pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+    pub fn new(conn: impl Into<Database>) -> Self {
+        Self { conn: conn.into() }
     }
 
     pub async fn insert(&self, v: NewVerdict) -> Result<(), VerdictHistoryError> {
@@ -270,7 +287,7 @@ impl VerdictHistoryStore {
         from_epoch: i64,
         to_epoch: i64,
     ) -> Result<Vec<VerdictRow>, VerdictHistoryError> {
-        let c = self.conn.clone();
+        let c = self.conn.reader();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<VerdictRow>> {
             let conn = c.blocking_lock();
             let mut stmt = conn.prepare(
@@ -350,7 +367,7 @@ impl VerdictHistoryStore {
         // Capture the query's clock once so a midnight rollover cannot grade
         // different rows against different days.
         let as_of_date = crate::timeutil::local_date(as_of_epoch);
-        let c = self.conn.clone();
+        let c = self.conn.reader();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<crate::model::AccuracyResult> {
             use std::collections::{BTreeMap, HashMap};
             let conn = c.blocking_lock();
@@ -516,7 +533,7 @@ impl VerdictHistoryStore {
         &self,
         date_local: String,
     ) -> Result<Vec<VerdictRow>, VerdictHistoryError> {
-        let c = self.conn.clone();
+        let c = self.conn.reader();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<VerdictRow>> {
             let conn = c.blocking_lock();
             let mut stmt = conn.prepare(
@@ -559,6 +576,9 @@ impl VerdictHistoryStore {
 mod tests {
     use super::*;
     use crate::persistence::runner;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     /// The trace the Rule Lab replays survives the round trip: written by
     /// the transition insert, read back by the window, parsed into the
@@ -702,6 +722,18 @@ mod tests {
         );
         assert_eq!(
             classify_reason_code("skip", "Paused (vacation until Mon Jan 1, 9 AM)"),
+            "pause_until"
+        );
+        // What the engine writes today, by its own words.
+        assert_eq!(
+            classify_reason_code("skip", crate::engine::skip_rules::PAUSED_REASON),
+            "paused"
+        );
+        assert_eq!(
+            classify_reason_code(
+                "skip",
+                &crate::engine::skip_rules::paused_until_reason("Mon Jan 1, 09:00")
+            ),
             "pause_until"
         );
         assert_eq!(

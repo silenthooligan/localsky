@@ -78,3 +78,32 @@ jobs:
       - name: Record successful rehearsal
         if: inputs.verify_only
         run: echo 'Source checks, both native images, startup and scans passed. No images or release were published.' >> "$GITHUB_STEP_SUMMARY"
+
+  # GitHub signs that this workflow built the published image, for `gh attestation
+  # verify` (the guide's install page). After the release and needed by nothing: a
+  # failure is red here and changes nothing that is out. Rerun it with "Re-run
+  # failed jobs". A tag that was already published built nothing, so there is
+  # nothing to sign and the job is skipped.
+  attest:
+    name: Sign where the image came from
+    needs: [images, publish]
+    if: '!inputs.verify_only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-images
+      - name: Digest of the image this run published
+        id: image
+        run: |
+          digest=$(jq -er .digest release-images.json) ||
+            { echo '::error::This run published no image of its own, so it cannot sign for one.'; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.image.outputs.digest }}

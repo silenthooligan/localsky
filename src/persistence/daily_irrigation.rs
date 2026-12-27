@@ -1,18 +1,17 @@
 //! Durable morning plans. These are decisions, never invented valve runs.
-use std::sync::Arc;
 
-use rusqlite::{params, Connection};
-use tokio::sync::Mutex;
+use super::Database;
+use rusqlite::params;
 
 use crate::history::types::{DailyDecision, DailyZoneDecision};
 use crate::model::IrrigationSnapshot;
 
 #[derive(Clone)]
-pub struct DailyIrrigationStore(Arc<Mutex<Connection>>);
+pub struct DailyIrrigationStore(Database);
 
 impl DailyIrrigationStore {
-    pub fn new(connection: Arc<Mutex<Connection>>) -> Self {
-        Self(connection)
+    pub fn new(connection: impl Into<Database>) -> Self {
+        Self(connection.into())
     }
 
     /// The scheduled decision survives forecast changes and process restarts.
@@ -60,16 +59,20 @@ impl DailyIrrigationStore {
         from: i64,
         to: i64,
     ) -> Result<Vec<DailyDecision>, Box<crate::failure::Failure>> {
-        let connection = self.0.clone();
+        let connection = self.0.reader();
         tokio::task::spawn_blocking(move || {
             let connection = connection.blocking_lock();
             let mut query = connection.prepare(
-                "SELECT decision_json FROM daily_irrigation WHERE epoch >= ?1 AND epoch < ?2 ORDER BY epoch DESC"
+                "SELECT d.decision_json, p.note FROM daily_irrigation d
+                 LEFT JOIN morning_plans p ON p.date_local = d.date_local
+                 WHERE d.epoch >= ?1 AND d.epoch < ?2 ORDER BY d.epoch DESC"
             ).map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
-            let rows = query.query_map(params![from, to], |row| row.get::<_, String>(0))
+            let rows = query.query_map(params![from, to], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
                 .map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
             let mut result: Vec<DailyDecision> = rows.map(|row| {
-                serde_json::from_str(&row.map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?).map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))
+                let (json, note) = row.map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
+                let day: DailyDecision = serde_json::from_str(&json).map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
+                Ok(DailyDecision { note, ..day })
             }).collect::<Result<_, Box<crate::failure::Failure>>>()?;
             let recorded: std::collections::HashSet<_> = result.iter().map(|d| d.date_local.clone()).collect();
             let mut legacy = std::collections::BTreeMap::<String, DailyDecision>::new();
@@ -84,7 +87,7 @@ impl DailyIrrigationStore {
                 let (date, epoch, zone, outcome, code) = row.map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
                 if recorded.contains(&date) { continue; }
                 let day = legacy.entry(date.clone()).or_insert_with(|| DailyDecision {
-                    date_local: date, epoch, kind: "scheduled_legacy".into(), zones: Vec::new(),
+                    date_local: date, epoch, kind: "scheduled_legacy".into(), ..Default::default()
                 });
                 let reason = match outcome.as_str() {
                     "not_due" => "The soil model did not request watering at the scheduled morning decision".into(),
@@ -135,6 +138,7 @@ pub fn from_snapshot(
                 reason_code, reason, water_need,
             }
         }).collect(),
+        note: None,
     }
 }
 
@@ -157,7 +161,7 @@ pub fn with_legacy_decisions(
                 date_local: row.date_local,
                 epoch: row.epoch,
                 kind: "recorded_decision".into(),
-                zones: Vec::new(),
+                ..Default::default()
             });
         day.epoch = day.epoch.min(row.epoch);
         if !day.zones.iter().any(|z| z.reason == row.reason) {
@@ -176,6 +180,9 @@ pub fn with_legacy_decisions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     #[tokio::test]
     async fn late_restart_cannot_hide_a_recorded_legacy_morning() {
@@ -240,6 +247,7 @@ mod tests {
                 reason: "Recent rain filled the root zone".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         store.record(first.clone()).await.unwrap();
         drop(store);

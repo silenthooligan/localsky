@@ -22,6 +22,7 @@ use crate::components::{
 };
 use crate::forecast::snapshot::ForecastSnapshot;
 use crate::model::IrrigationSnapshot;
+use crate::other_pages;
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
@@ -160,7 +161,7 @@ pub fn App() -> impl IntoView {
     });
     provide_context(
         crate::components::settings::data_sources::RuntimeRestartPending(Signal::derive(
-            move || irrigation.get().restart_required,
+            move || !irrigation.get().restart_reasons.is_empty(),
         )),
     );
     #[allow(unused_variables)]
@@ -185,6 +186,7 @@ pub fn App() -> impl IntoView {
     // the live stack. Empty on SSR + hydrate's first frame (toasts only
     // ever arrive from client event handlers), so no hydration mismatch.
     provide_context(crate::components::ui::ToastHub::new());
+    provide_context(other_pages::Tapped::default());
     provide_context(crate::components::config_rows::CameBack::new());
 
     // Nerd mode: starts at false on both SSR and hydrate's first frame,
@@ -394,6 +396,7 @@ pub fn App() -> impl IntoView {
                     has_irrigation: irrigation,
                     dry_run,
                     demo,
+                    ..crate::install_facts::InstallFacts::current()
                 }
                 .write_to(&html);
             }
@@ -451,7 +454,8 @@ pub fn App() -> impl IntoView {
         // The leptos CSS link now lives in the shell <head> as a
         // <HashedStylesheet> (hash-files); a hardcoded /pkg/localsky.css here
         // would 404 against the content-hashed filename on disk.
-        <Title text="LocalSky"/>
+        // Every page says its own name; the app's stands behind it.
+        <Title formatter=crate::components::ui::tab_title text=""/>
 
         <Router base=router_base>
             <div class="app-shell">
@@ -461,6 +465,7 @@ pub fn App() -> impl IntoView {
                 // instead, panicking with failed_to_cast_element at
                 // hydration.rs:163).
                 <a href="#main-content" class="skip-link">"Skip to main content"</a>
+                <other_pages::PageWait/>
                 <RouteFocus/>
                 <Sidebar/>
                 // tabindex="-1" makes the landmark programmatically
@@ -480,22 +485,20 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=|| view! { <NotFound/> }>
                     <Route path=path!("/")
                         view=move || view! {
-                            <Title text="LocalSky · Weather"/>
+                            <Title text="Weather"/>
                             <WeatherHome snap=tempest forecast=forecast irrigation=irrigation/>
                         }/>
                     <Route path=path!("/irrigation/decisions")
                         view=move || view! {
-                            <Title text="LocalSky · Watering decisions"/>
                             <crate::components::irrigation::WateringDecisionsPage snap=irrigation/>
                         }/>
                     <Route path=path!("/irrigation")
                         view=move || view! {
-                            <Title text="LocalSky · Irrigation · Today"/>
+                            <Title text="Irrigation"/>
                             <IrrigationPage snap=irrigation/>
                         }/>
                     <Route path=path!("/week")
                         view=move || view! {
-                            <Title text="LocalSky · Watering Week"/>
                             <crate::components::watering_week::WateringWeekPage snap=irrigation/>
                         }/>
                     // ── v2 top-level destinations ──────────────────────
@@ -503,70 +506,34 @@ pub fn App() -> impl IntoView {
                     // Lab / History) are promoted to peers of Weather and
                     // Irrigation. Stubs today; each real screen lands here.
                     <Route path=path!("/zones")
-                        view=move || view! {
-                            <Title text="LocalSky · Zones"/>
-                            <crate::components::zones::ZonesPage snap=irrigation/>
-                        }/>
+                        view=move || view! { <crate::components::zones::ZonesPage snap=irrigation/> }/>
                     <Route path=path!("/zones/:slug")
                         view=move || view! {
-                            <Title text="LocalSky · Zone"/>
+                            <Title text="Zone"/>
                             <crate::components::zones::ZoneDetailPage snap=irrigation/>
                         }/>
                     <Route path=path!("/simulator")
-                        view=move || view! {
-                            <Title text="LocalSky · Simulator"/>
-                            <crate::components::simulator::SimulatorPage snap=irrigation/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SIMULATOR }>()}/>
                     <Route path=path!("/rules")
-                        view=move || view! {
-                            <Title text="LocalSky · Rule Lab"/>
-                            <crate::components::rules::RuleLabPage snap=irrigation/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::RULES }>()}/>
                     <Route path=path!("/history")
-                        view=|| view! {
-                            <Title text="LocalSky · History"/>
-                            <crate::components::historyview::HistoryPage/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::HISTORY }>()}/>
                     <Route path=path!("/sensors")
-                        view=move || view! {
-                            <Title text="LocalSky · Sensors"/>
-                            <crate::components::sensors::SensorsPage snap=irrigation weather=tempest/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SENSORS }>()}/>
                     <Route path=path!("/settings")
-                        view=|| view! {
-                            <Title text="LocalSky · Settings"/>
-                            <crate::components::settings::SettingsHome/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS }>()}/>
                     <Route path=path!("/settings/theme")
-                        view=|| view! {
-                            <Title text="LocalSky · Theme"/>
-                            <crate::components::settings::SettingsTheme/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_THEME }>()}/>
                     <Route path=path!("/settings/units")
-                        view=|| view! {
-                            <Title text="LocalSky · Units"/>
-                            <crate::components::settings::SettingsUnits/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_UNITS }>()}/>
                     <Route path=path!("/settings/location")
-                        view=|| view! {
-                            <Title text="LocalSky · Location"/>
-                            <crate::components::settings::SettingsLocation/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_LOCATION }>()}/>
                     <Route path=path!("/settings/llm")
-                        view=|| view! {
-                            <Title text="LocalSky · LLM"/>
-                            <crate::components::settings::SettingsLlm/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_LLM }>()}/>
                     <Route path=path!("/settings/account")
-                        view=move || view! {
-                            <Title text="LocalSky · Settings · Account"/>
-                            <crate::components::settings::SettingsAccount/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_ACCOUNT }>()}/>
                     <Route path=path!("/settings/notifications")
-                        view=|| view! {
-                            <Title text="LocalSky · Notifications"/>
-                            <crate::components::settings::SettingsNotifications/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_NOTIFICATIONS }>()}/>
                     // Deprecated source/controller editors: the unified Devices
                     // hub (/settings/devices) replaced both (design #4, redundant
                     // surfaces). Keep the URLs alive but repoint them at the hub so
@@ -598,81 +565,45 @@ pub fn App() -> impl IntoView {
                                 path=devices_redirect("/settings?section=devices")/>
                         }/>
                     <Route path=path!("/settings/help")
-                        view=move || view! {
-                            <Title text="LocalSky · Settings · Help"/>
-                            <crate::components::settings::help::SettingsHelp/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_HELP }>()}/>
                     <Route path=path!("/settings/home-assistant")
-                        view=move || view! {
-                            <Title text="LocalSky · Settings · Home Assistant"/>
-                            <crate::components::settings::SettingsHomeAssistant/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_HOME_ASSISTANT }>()}/>
                     <Route path=path!("/settings/devices")
-                        view=|| view! {
-                            <Title text="LocalSky · Devices"/>
-                            <crate::components::settings::SettingsDevices/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_DEVICES }>()}/>
                     <Route path=path!("/settings/sensors")
-                        view=|| view! {
-                            <Title text="LocalSky · Sensors"/>
-                            <crate::components::settings::SettingsSensors/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_SENSORS }>()}/>
                     <Route path=path!("/settings/zones")
-                        view=|| view! {
-                            <Title text="LocalSky · Zones"/>
-                            <crate::components::settings::SettingsZones/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_ZONES }>()}/>
                     <Route path=path!("/settings/skip-rules")
-                        view=|| view! {
-                            <Title text="LocalSky · Skip rules"/>
-                            <crate::components::settings::SettingsSkipRules/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_SKIP_RULES }>()}/>
                     <Route path=path!("/settings/engine")
-                        view=|| view! {
-                            <Title text="LocalSky · Engine"/>
-                            <crate::components::settings::SettingsEngine/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_ENGINE }>()}/>
                     <Route path=path!("/settings/restrictions")
-                        view=|| view! {
-                            <Title text="LocalSky · Watering restrictions"/>
-                            <crate::components::settings::SettingsRestrictions/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_RESTRICTIONS }>()}/>
                     <Route path=path!("/settings/schedules")
-                        view=|| view! {
-                            <Title text="LocalSky · Manual schedules"/>
-                            <crate::components::settings::SettingsSchedules/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_SCHEDULES }>()}/>
                     <Route path=path!("/settings/radar")
-                        view=|| view! {
-                            <Title text="LocalSky · Radar"/>
-                            <crate::components::settings::SettingsRadar/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_RADAR }>()}/>
                     <Route path=path!("/settings/history")
-                        view=move || view! { <crate::components::settings::SettingsHistory/> }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_HISTORY }>()}/>
                     <Route path=path!("/settings/advanced")
-                        view=|| view! {
-                            <Title text="LocalSky · Advanced"/>
-                            <crate::components::settings::SettingsAdvanced/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETTINGS_ADVANCED }>()}/>
                     <Route path=path!("/setup")
                         view=|| view! {
                             <leptos_router::components::Redirect path=setup_redirect()/>
                         }/>
                     <Route path=path!("/setup/:step")
-                        view=|| view! {
-                            <Title text="LocalSky · Setup"/>
-                            <crate::components::setup::SetupShell/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::SETUP }>()}/>
                     <Route path=path!("/login")
                         view=move || view! {
-                            <Title text="LocalSky · Sign in"/>
+                            <Title text="Sign in"/>
                             <crate::components::login::LoginPage/>
                         }/>
                     <Route path=path!("/about")
-                        view=|| view! {
-                            <Title text="LocalSky · About"/>
-                            <crate::components::about::AboutPage/>
-                        }/>
+                        view={other_pages::page::<{ other_pages::ABOUT }>()}/>
+                    // In no menu; the demo and a development build have it.
+                    <Route path=path!("/parts")
+                        view={other_pages::page::<{ other_pages::PARTS }>()}/>
                 </Routes>
                 // Bottom-tab nav. Always rendered; SCSS hides it at desktop
                 // widths. Lives outside <Routes> so it persists across route
@@ -766,6 +697,9 @@ fn WeatherHome(
             .into_any();
         }
         view! {
+        // The menu marks the page for those who see it; this is for those who
+        // hear it.
+        <h1 class="sr-only">"Weather"</h1>
         {view! { <crate::components::welcome_card::WelcomeCard/> }.into_any()}
         // Front-door watering verdict (design #4): a compact, persistent strip
         // above the weather grid for irrigation deployments, so the product's
@@ -1011,9 +945,30 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     }
 }
 
+/// For an address without a page, and for one that names something this
+/// installation does not have. Drawn by the server, it answers 404.
 #[component]
-fn NotFound() -> impl IntoView {
-    view! { <div class="not-found">"404, no such page"</div> }
+pub(crate) fn NotFound(
+    /// What is missing, where the address says it.
+    #[prop(
+        default = "Nothing is at this address. The link may be from an older version of LocalSky."
+    )]
+    says: &'static str,
+    /// The page to go on to, and the button's words.
+    #[prop(default = ("/", "Go to Weather"))]
+    way: (&'static str, &'static str),
+) -> impl IntoView {
+    #[cfg(feature = "ssr")]
+    if let Some(answer) = use_context::<leptos_axum::ResponseOptions>() {
+        answer.set_status(axum::http::StatusCode::NOT_FOUND);
+    }
+    view! {
+        <section class="not-found">
+            <crate::components::ui::PageHead title="Page not found"/>
+            <p>{says}</p>
+            <crate::components::ui::Button href=way.0>{way.1}</crate::components::ui::Button>
+        </section>
+    }
 }
 
 /// Server-side HTML shell that wraps the app render in a full <html>
@@ -1135,6 +1090,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
         <html
             lang="en"
             data-style=crate::components::settings::theme::page_style()
+            data-not-set-up=(!facts.configured).then_some("true")
             data-no-irrigation=(!facts.has_irrigation).then_some("true")
             data-dry-run=facts.dry_run.then_some("true")
             data-demo=facts.demo.then_some("true")
@@ -1145,8 +1101,16 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name="localsky-base" content=base.clone()/>
                 {crate::components::radar::head_notes()}
                 <script>{shim}</script>
+                <script>{other_pages::ASK_AGAIN}</script>
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() root=base.clone()/>
+                {other_pages::name_file_under(&base)}
+                // Named here as well as in the stylesheet, so the browser asks for
+                // them at once and not only when it has read that.
+                {["dm-sans-regular", "dm-sans-bold", "instrument-serif-regular"].map(|font| view! {
+                    <link rel="preload" r#as="font" type="font/woff2" crossorigin="anonymous"
+                        href=crate::base::url(&format!("/fonts/{font}.woff2"))/>
+                })}
                 // Content-hashed leptos CSS link (hash-files). Emits
                 // /pkg/localsky.<hash>.css carrying the ingress prefix (root),
                 // so a new build busts the CSS cache too. Replaces the old

@@ -19,17 +19,21 @@ Run it on your own server, NAS, Raspberry Pi, or Home Assistant OS. Use your exi
 
 **New in 1.2**
 
+- A sprinkler controller, a zone, or a weather source works as soon as you save it. No restart.
+- A backup every night, without anything to set up. It keeps the newest three, and you can download the last one.
+- After a restart in the middle of the morning, watering goes on with what each zone was still owed.
+- An [ESPHome device](https://localsky.io/docs/controllers) can be your sprinkler controller directly, with its encryption key and without MQTT.
 - Setup takes a few minutes, with a short way for weather only, and ends on a running dashboard. **Scan my network** finds your devices from inside Docker too.
 - LocalSky says when a sprinkler controller or every weather source has gone silent, since when, and what that means for watering.
-- On a wide screen, what belongs together stands together, on every page.
-- Pages open with their readings in them, also on a slow phone. The app is about half the download.
-- A calmer interface. Every settings page has the same frame, nothing hides in closed sections, and a deleted rule comes back with **Undo**.
+- Pages open with their readings in them and answer the first tap sooner, also on a slow phone.
+- A calmer interface. Every settings page has the same frame, nothing hides in closed sections, and a rule, source or zone you remove comes back with **Undo**.
 - **Send test notification** for this device, ntfy and Slack, with the result right below the button.
 - Encrypted MQTT, and [your own certificate authority](https://localsky.io/docs/notifications) for every encrypted connection LocalSky opens.
 - Rain gauges that [reset at a set time](https://localsky.io/docs/sources), such as 09:00, count each calendar day right.
 - The radar is drawn over the map again, and its loop keeps playing while you move around. Your server keeps the radar's pictures, so several devices no longer use up the source's request limit. In Australia, the Bureau of Meteorology's own radar is a source of its own.
 - A reading no source reports is unknown, on the pages and in Home Assistant. It is never shown as 0.
 - A saved password, token or key goes only to the server it was saved for.
+- The [guide](https://localsky.io/docs/) starts with pictures of the app and leads from the install to a first watered zone.
 
 [Release notes](https://github.com/silenthooligan/localsky/releases/latest)
 
@@ -69,7 +73,7 @@ You can use LocalSky for weather alone. Add a controller when you want irrigatio
 
 ## Choose your connections
 
-- **Local controllers:** OpenSprinkler, supported HTTP controllers, MQTT valves, and Home Assistant service calls.
+- **Local controllers:** OpenSprinkler, ESPHome devices, supported HTTP controllers, MQTT valves, and Home Assistant service calls.
 - **Cloud controllers:** supported Rachio, Hydrawise, B-hyve, and Rain Bird adapters.
 - **Weather and soil:** local stations and probes, HA passthrough, MQTT, HTTP ingest, and forecast providers.
 - **Notifications:** Web Push to each phone or browser with its own choices and quiet hours, ntfy, and Slack.
@@ -98,7 +102,7 @@ Review zone bindings, application rates, and run limits before enabling automati
 
 The [developer guide](https://localsky.io/docs/developers) covers authentication, live data, forecast windows, and error handling. Download an OpenAPI definition, start with a working client, or give an AI tool a documented set of read operations.
 
-The optional built-in AI advisor explains the engine's decisions. The irrigation engine makes those decisions.
+Optional AI explanations describe a watering decision in a sentence. LocalSky's own rules and soil model make the decision.
 
 ## Help and contribute
 

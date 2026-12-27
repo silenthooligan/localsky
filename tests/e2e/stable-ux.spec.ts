@@ -1,5 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { startEmpty } from './fixtures/live';
+import { drawn, taken } from './fixtures/settled';
 
 test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } });
 
@@ -30,7 +32,7 @@ test.describe('mobile More navigation', () => {
       await more.tap();
       await menu.getByRole('link', { name: 'About', exact: true }).tap();
       await expect(page).toHaveURL(/\/about$/);
-      await expect(page.locator('.about-hero')).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: 'About', exact: true })).toBeVisible();
       await expect(page.locator('#main-content')).toBeFocused();
       // Normal motion used to leave the shorter About page at its bottom;
       // reduced motion also let focus scroll past the top brand bar.
@@ -274,9 +276,9 @@ const offers = (page: Page) => ({
 async function settled(page: Page, path: string) {
   const known = page.waitForResponse(/\/api\/(v1\/)?info$/);
   await ready(page, path);
-  await known;
+  await taken(page, known);
   await installable(page);
-  await page.waitForTimeout(300);
+  await drawn(page);
 }
 /** How far below the readings of Weather an offer starts. */
 const belowReadings = (page: Page, offer: string) => page.evaluate(offer =>
@@ -348,6 +350,7 @@ function configFixture() {
 
 test('rule loading failures retry; failed/slow saves preserve state and prevent duplicate submissions', async ({ page }) => {
   await appearance(page, 'field');
+  await startEmpty(page);
   let config = configFixture(), failLoad = true, failSave = true;
   let release: (() => void) | undefined;
   const writes: any[] = [];
@@ -393,6 +396,7 @@ test('rule loading failures retry; failed/slow saves preserve state and prevent 
 test('custom editor keeps template operands, unknown evidence, failed edits and concurrent changes', async ({ page }) => {
   test.setTimeout(60_000);
   await appearance(page, 'slate');
+  await startEmpty(page);
   let config = configFixture(), failSave = true;
   const writes: any[] = [];
   await page.route(/\/api\/(v1\/)?config$/, async route => {
@@ -467,6 +471,7 @@ async function decisions(page: Page) {
 
 test('decision path preserves unknown evidence, historical wording and the actual deciding rule', async ({ page }) => {
   await appearance(page, 'field');
+  await startEmpty(page);
   await page.setViewportSize({ width: 320, height: 900 });
   let selected: any = {
     verdict: 'skip', reason: 'Rain forecast unavailable; watering held', degraded: true,
@@ -510,15 +515,21 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
     await decisions(page);
     await page.route(/\/api\/(v1\/)?config$/, route => route.fulfill({ json: configFixture() }));
     for (const path of ['/history', '/rules?tab=decisions', '/rules', '/settings/theme']) {
+      // Rule Lab comes with the server's rules; these are the test's own.
+      if (path.startsWith('/rules')) await startEmpty(page);
       await ready(page, path);
       if (path === '/history') {
-        const daily = page.getByRole('button', { name: 'Daily log', exact: true });
-        const runs = page.getByRole('button', { name: 'Run log', exact: true });
-        expect(await daily.evaluate(e => getComputedStyle(e).borderTopColor)).not.toBe(await runs.evaluate(e => getComputedStyle(e).borderTopColor));
-        await daily.click(); await expect(daily).toContainText('Viewing daily log');
-        await runs.focus(); await page.keyboard.press('Enter');
-        await expect(runs).toContainText('Viewing run log');
-        await page.goBack(); await expect(daily).toHaveAttribute('aria-pressed', 'true');
+        const daily = page.getByRole('radio', { name: 'Daily log', exact: true });
+        const runs = page.getByRole('radio', { name: 'Run log', exact: true });
+        const title = page.locator('.hist-panel__title').first();
+        expect(await daily.evaluate(e => getComputedStyle(e).color)).not.toBe(await runs.evaluate(e => getComputedStyle(e).color));
+        await daily.click(); await expect(title).toHaveText('Daily log');
+        // One stop for Tab, and the arrow keys choose.
+        await expect(daily).toBeFocused(); await page.keyboard.press('ArrowRight');
+        await expect(runs).toBeFocused(); await expect(runs).toHaveAttribute('aria-checked', 'true');
+        await expect(title).toHaveText('Run log');
+        await page.goBack(); await expect(daily).toHaveAttribute('aria-checked', 'true');
+        await expect(title).toHaveText('Daily log');
       }
       if (path.includes('tab=decisions')) {
         await page.locator('.rulelab-history__item').nth(1).click();
@@ -554,6 +565,7 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
 
 test('recorded-decision failures are distinct from empty history and can retry', async ({ page }) => {
   await appearance(page, 'field');
+  await startEmpty(page);
   let failed = true;
   await page.route(/\/api\/(v1\/)?irrigation\/decisions\?days=30$/, route => route.fulfill(failed
     ? { status: 503, json: { error: 'Unavailable' } }
@@ -606,6 +618,7 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
     await expect(page.getByRole('spinbutton', { name: 'Humidity', exact: true })).toBeVisible();
     await readable(page);
     await page.route(/\/api\/(v1\/)?config$/, route => route.fulfill({ json: { conditions: { rules: [] } } }));
+    await startEmpty(page);
     await ready(page, '/rules');
     await expect(page.getByText('No custom rules yet. Add a rule or start with an example below.')).toBeVisible();
     await readable(page);
@@ -632,10 +645,13 @@ test('simulator rejects stale responses and provides retry after failure', async
   await expect.poll(() => Boolean(releaseOld)).toBe(true);
   await expect(page.locator('.sim-result')).toHaveAttribute('aria-busy', 'true');
   await expect(page.locator('.sim-verdict')).toHaveCount(0);
+  // While it waits, the page says what to do next.
+  await expect(page.locator('.sim-result').getByText('Adjust the inputs to compare with current conditions.', { exact: true })).toBeVisible();
   await wind.fill('13');
   await expect(page.locator('.sim-verdict__reason')).toHaveText('Scenario 13');
+  const late = page.waitForResponse(r => /\/simulate$/.test(r.url()) && r.request().postDataJSON().wind_now_mph === 12);
   releaseOld!(); await finished;
-  await page.waitForTimeout(150); // Allow the deliberately late response to reach WASM.
+  await taken(page, late);
   await expect(page.locator('.sim-verdict__reason')).toHaveText('Scenario 13');
   fail = true; await wind.fill('14');
   await expect(page.locator('.sim-result').getByRole('alert')).toContainText('Simulation unavailable');

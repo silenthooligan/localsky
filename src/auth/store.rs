@@ -23,6 +23,8 @@ pub struct UserRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ApiToken"))]
 pub struct ApiTokenRow {
     pub id: i64,
     pub name: String,

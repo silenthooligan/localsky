@@ -213,7 +213,7 @@ pub(crate) fn resolve_current_conditions(
 ) -> (f64, f64, f64, LiveReadings) {
     let valid = |index: usize| {
         readings[index].as_ref().filter(|sample| {
-            !crate::weather::arbitration::owner_is_stale(
+            !crate::weather::ownership::owner_is_stale(
                 sample.max_age_s,
                 sample.observed_epoch,
                 now_epoch,

@@ -1,13 +1,6 @@
-// Tempest UDP packet handling, types, parser, listener, shared state.
-
-pub mod packets;
-pub mod state;
-// Plain data, so it can travel to the browser. The listener itself is
-// ssr-only because it binds a socket.
-pub mod status;
+// Tempest UDP packet handling. The types, the parser and the reading they add
+// up to are the shared crate's; the listener binds a socket.
+pub use localsky_model::tempest::*;
 
 #[cfg(feature = "ssr")]
 pub mod listener;
-
-pub use packets::*;
-pub use state::*;

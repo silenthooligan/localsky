@@ -510,7 +510,7 @@ mod tests {
             .fields
             .contains(&WeatherField::RainTodayIn));
         let now = 1_700_000_100;
-        let store = crate::weather::LiveWeatherStore::new();
+        let store = crate::live_weather::LiveWeatherStore::new();
         for (report, period, amount, expected) in [
             (now, now, "2.54", 0.1),
             (now + 30, now, "2.54", 0.1),

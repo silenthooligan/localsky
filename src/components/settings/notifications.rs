@@ -7,10 +7,14 @@ use leptos::prelude::*;
 use super::notification_test::{
     is_web_address, same_address, token_to_send, NotificationTest, SAVED_SECRET,
 };
-use super::page::SettingsPage;
+#[cfg(feature = "hydrate")]
+use super::page::{save_form, Whole};
+use super::page::{Refused, SettingsPage};
 use super::pwa_notifications::DeviceForm;
 use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsResult};
-use crate::components::ui::{Button, ByHand, FormField, Panel, SaveBar, SecretInput, Toggle};
+use crate::components::ui::{
+    Button, ByHand, FormField, Panel, SaveBar, SecretInput, SkeletonRows, Toggle,
+};
 use crate::notification_preferences::PushPreferences;
 
 /// A channel's state in one word, read from the form as it stands.
@@ -123,6 +127,7 @@ pub fn SettingsNotifications() -> impl IntoView {
     let daily_outlook_time = RwSignal::new("09:00".to_string());
 
     let device = DeviceForm::empty();
+    let device_known = RwSignal::new(false);
     let saving = RwSignal::new(false);
     // Why the shared channels could not be read; nothing else shows there.
     let result_msg = RwSignal::new(String::new());
@@ -155,6 +160,9 @@ pub fn SettingsNotifications() -> impl IntoView {
 
     // The form as it was loaded or last saved; None until it has loaded.
     let saved = RwSignal::new(None::<NotificationsDraft>);
+    // The same as it was read from the settings: what the next save compares
+    // the settings with.
+    let seen = RwSignal::new(None::<NotificationsDraft>);
     let channels_unsaved = Memo::new(move |_| saved.get().is_some_and(|saved| saved != draft()));
     let unsaved = Memo::new(move |_| channels_unsaved.get() || device.unsaved());
 
@@ -166,14 +174,22 @@ pub fn SettingsNotifications() -> impl IntoView {
     });
     // The last save's failure, with the form it was about. It goes with the
     // next change: the sentence no longer describes what is on the page.
-    let failed = RwSignal::new(None::<((NotificationsDraft, PushPreferences), String)>);
+    let failed = RwSignal::new(
+        None::<(
+            (NotificationsDraft, PushPreferences),
+            Refused<NotificationsDraft>,
+        )>,
+    );
     Effect::new(move |_| {
         let now = form.get();
         if failed.with(|f| f.as_ref().is_some_and(|(then, _)| *then != now)) {
             failed.set(None);
         }
     });
-    let problem = Signal::derive(move || failed.get().map(|(_, why)| why).unwrap_or_default());
+    let problem = Signal::derive(move || failed.get().map(|(_, no)| no.why).unwrap_or_default());
+    let behind = Signal::derive(move || {
+        failed.with(|f| f.as_ref().is_some_and(|(_, no)| no.current.is_some()))
+    });
     let fill = move |d: NotificationsDraft| {
         mqtt_host.set(d.mqtt_host);
         mqtt_port.set(d.mqtt_port);
@@ -193,7 +209,17 @@ pub fn SettingsNotifications() -> impl IntoView {
         daily_outlook_enabled.set(d.daily_outlook_enabled);
         daily_outlook_time.set(d.daily_outlook_time);
     };
+    // After a refusal: the page goes on from the channels as they are now. The
+    // answer is the same with what was typed here on top.
+    let catch_up = move || {
+        let current = failed.get_untracked()?.1.current?;
+        fill(current.stored.clone());
+        saved.set(Some(untrack(draft)));
+        seen.set(Some(current.stored));
+        Some(current.with_mine)
+    };
     let on_discard = Callback::new(move |()| {
+        catch_up();
         failed.set(None);
         device.discard();
         let Some(d) = saved.get_untracked() else {
@@ -211,16 +237,18 @@ pub fn SettingsNotifications() -> impl IntoView {
     {
         Effect::new(move |_| {
             wasm_bindgen_futures::spawn_local(async move {
-                let answer = fetch_notifications().await;
+                let answer = crate::components::config_client::get_config().await;
                 // The page may be gone by now, and reading a field of a page
                 // that is gone stops the whole app.
                 if saved.is_disposed() {
                     return;
                 }
                 match answer {
-                    Ok(d) => {
-                        fill(d);
+                    Ok(cfg) => {
+                        let d = notifications_of(&cfg);
+                        fill(d.clone());
                         saved.set(Some(untrack(draft)));
+                        seen.set(Some(d));
                         channels_loaded.set(true);
                     }
                     Err(e) => {
@@ -236,6 +264,25 @@ pub fn SettingsNotifications() -> impl IntoView {
     let toasts = crate::components::ui::use_toast();
     let on_save = Callback::new(move |()| {
         if saving.get_untracked() {
+            return;
+        }
+        let removing = ntfy_token_removing.get_untracked();
+        if let Some(mine) = catch_up() {
+            // The stored address and token are the ones loaded just now; what
+            // was typed about them counts as typed. A token goes when its
+            // address was changed here, or when "Remove token" was pressed.
+            let (url, token) = (
+                ntfy_saved_url.get_untracked(),
+                ntfy_token_saved.get_untracked(),
+            );
+            let typed = mine.ntfy_token.clone().filter(|t| t != SAVED_SECRET);
+            let removing = removing && token.is_some();
+            fill(mine);
+            ntfy_saved_url.set(url);
+            ntfy_token_saved.set(token);
+            ntfy_token.set(typed.unwrap_or_default());
+            ntfy_token_removing.set(removing && !ntfy_moved.get_untracked());
+            failed.set(None);
             return;
         }
         failed.set(None);
@@ -256,6 +303,9 @@ pub fn SettingsNotifications() -> impl IntoView {
             });
             let dropped = ntfy_moved.get_untracked() && ntfy_token_saved.get_untracked().is_some();
             let saved_url = channels.as_ref().map(|d| d.ntfy_base_url.clone());
+            let before = seen.get_untracked();
+            // The fields wait for the answer, so what was typed is what is sent.
+            let typed = move || (!saved.is_disposed()).then(|| untrack(draft));
             wasm_bindgen_futures::spawn_local(async move {
                 // Each part that changed is saved, whatever becomes of the other.
                 let (device_saved, channels_saved) = futures::future::join(
@@ -267,10 +317,16 @@ pub fn SettingsNotifications() -> impl IntoView {
                     },
                     async {
                         match channels {
-                            Some(_) if bad_address => {
-                                Some(Err("Correct the address marked above.".to_string()))
+                            Some(_) if bad_address => Some(Err(Refused::from(
+                                "Correct the address marked above.".to_string(),
+                            ))),
+                            Some(d) => {
+                                let before = before.unwrap_or_else(|| d.clone());
+                                let (read, write) = (notifications_of, write_notifications);
+                                let whole = Some(every_channel as Whole<NotificationsDraft>);
+                                let saved = save_form(&before, &d, read, write, whole, typed);
+                                Some(saved.await)
                             }
-                            Some(d) => Some(save_notifications(d).await),
                             None => None,
                         }
                     },
@@ -281,17 +337,37 @@ pub fn SettingsNotifications() -> impl IntoView {
                     return;
                 }
                 let device_saved = device_saved.map(|answer| answer.map(|p| device.stored(p)));
-                if let Some(Ok(())) = channels_saved {
-                    ntfy_token_dropped.set(dropped && !token_kept);
-                    ntfy_saved_url.set(saved_url.unwrap_or_default());
-                    ntfy_token.set(String::new());
-                    ntfy_token_saved.set(token_kept.then(|| SAVED_SECRET.to_string()));
-                    ntfy_token_removing.set(false);
-                    saved.set(Some(untrack(draft)));
-                    server_revision.update(|n| *n += 1);
-                }
+                let mut current = None;
+                let channels_saved = match channels_saved {
+                    Some(Ok(stored)) => {
+                        ntfy_token_dropped.set(dropped && !token_kept);
+                        ntfy_saved_url.set(saved_url.unwrap_or_default());
+                        ntfy_token.set(String::new());
+                        ntfy_token_saved.set(token_kept.then(|| SAVED_SECRET.to_string()));
+                        ntfy_token_removing.set(false);
+                        // Another channel was changed somewhere else.
+                        if let Some(form) = stored.show {
+                            fill(form);
+                        }
+                        saved.set(Some(untrack(draft)));
+                        seen.set(Some(stored.form));
+                        server_revision.update(|n| *n += 1);
+                        Some(Ok(()))
+                    }
+                    Some(Err(refused)) => {
+                        current = refused.current;
+                        Some(Err(if current.is_some() {
+                            "They were changed somewhere else. What you typed is still here.".into()
+                        } else {
+                            refused.why
+                        }))
+                    }
+                    None => None,
+                };
                 match not_saved(device_saved, channels_saved) {
-                    Some(why) => failed.set(Some((form.get_untracked(), why))),
+                    Some(why) => {
+                        failed.set(Some((form.get_untracked(), Refused { why, current })));
+                    }
                     None => toasts.success(crate::voice::SAVED_LIVE),
                 }
                 saving.set(false);
@@ -371,7 +447,12 @@ pub fn SettingsNotifications() -> impl IntoView {
             help="notifications"
             intro="Choose what reaches this device and when."
         >
+            // What this device may do is asked of the browser, and the answer
+            // changes how much stands above the shared channels.
+            <Show when=move || !device_known.get()><SkeletonRows count=5/></Show>
+            <div class="notify-page" class:is-waiting=move || !device_known.get()>
             <super::pwa_notifications::PwaNotifications
+                known=device_known
                 server_revision=server_revision
                 form=device
                 unsaved=unsaved
@@ -639,14 +720,16 @@ pub fn SettingsNotifications() -> impl IntoView {
                 <p class="settings-page__subtitle">"Each connected device chooses its own outlook under This device."</p>
             </Panel>
             </fieldset>
+            </div>
             // A load that failed shows here; what stopped a save, in the bar.
             <SettingsResult result_msg=result_msg result_ok=result_ok/>
-            <SaveBar visible=unsaved saving=saving edits=edits problem=problem on_save=on_save on_discard=on_discard/>
+            <SaveBar visible=unsaved saving=saving edits=edits problem=problem behind=behind on_save=on_save on_discard=on_discard/>
         </SettingsPage>
     }
 }
 
 #[derive(Clone, Default, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct NotificationsDraft {
     mqtt_host: String,
@@ -666,10 +749,9 @@ struct NotificationsDraft {
     daily_outlook_time: String,
 }
 
-#[cfg(feature = "hydrate")]
-async fn fetch_notifications() -> Result<NotificationsDraft, String> {
-    let val = crate::components::config_client::get_config().await?;
-    let n = val
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn notifications_of(cfg: &serde_json::Value) -> NotificationsDraft {
+    let n = cfg
         .get("notifications")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
@@ -678,7 +760,7 @@ async fn fetch_notifications() -> Result<NotificationsDraft, String> {
     let ntfy = n.get("ntfy").cloned().unwrap_or(serde_json::Value::Null);
     let slack = n.get("slack").cloned().unwrap_or(serde_json::Value::Null);
 
-    Ok(NotificationsDraft {
+    NotificationsDraft {
         mqtt_host: get_str(&mqtt, "host").to_string(),
         mqtt_port: mqtt.get("port").and_then(|v| v.as_u64()).unwrap_or(1883) as u16,
         mqtt_tls: mqtt.get("tls").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -712,87 +794,166 @@ async fn fetch_notifications() -> Result<NotificationsDraft, String> {
             .and_then(|v| v.as_str())
             .unwrap_or("09:00")
             .to_string(),
-    })
+    }
 }
 
-#[cfg(feature = "hydrate")]
 fn get_str<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
     v.get(key).and_then(|v| v.as_str()).unwrap_or("")
 }
 
-#[cfg(feature = "hydrate")]
-async fn save_notifications(d: NotificationsDraft) -> Result<(), String> {
+/// Every field of the form in its place in a config document, a channel
+/// without an address too.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn every_channel(cfg: &mut serde_json::Value, d: &NotificationsDraft) {
+    let or_none = |text: &String| Some(text.clone()).filter(|t| !t.is_empty());
+    let n = |of: &str| cfg.pointer(&format!("/notifications/{of}")).cloned();
+    let notifications = serde_json::json!({
+        "daily_outlook": { "enabled": d.daily_outlook_enabled, "time": d.daily_outlook_time },
+        "web_push_enabled": d.web_push_enabled,
+        "mqtt": {
+            "host": d.mqtt_host,
+            "port": d.mqtt_port,
+            "tls": d.mqtt_tls,
+            "username": or_none(&d.mqtt_username),
+            "password": or_none(&d.mqtt_password),
+            "discovery_prefix": d.mqtt_discovery_prefix,
+            "publish_enabled": d.mqtt_publish_enabled,
+            "subscribe_enabled": n("mqtt/subscribe_enabled").unwrap_or(false.into()),
+        },
+        "ntfy": {
+            "base_url": d.ntfy_base_url,
+            "topic": d.ntfy_topic,
+            "auth_token": d.ntfy_token,
+        },
+        "slack": { "webhook_url": d.slack_webhook },
+        // web_push retained from existing config if present; otherwise null.
+        // VAPID keypair config is operator-side env/file, not editable here.
+        "web_push": n("web_push"),
+    });
+    cfg["notifications"] = notifications;
+}
+
+/// Put the channels back into a config document. One without its address is
+/// not set up, and the settings have nothing of it.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn write_notifications(cfg: &mut serde_json::Value, d: NotificationsDraft) -> Result<(), String> {
     let outlook = crate::config::schema::DailyOutlook {
         enabled: d.daily_outlook_enabled,
         time: d.daily_outlook_time.clone(),
     };
+    // Checked before anything is changed.
     if outlook.minute_of_day().is_none() {
         return Err("Choose a valid summary time.".into());
     }
-    let mut cfg = crate::components::config_client::get_config().await?;
-    // The placeholder stands for whatever token the server holds now. If the
-    // address was changed in another window since this page loaded, that token
-    // belongs to the other address.
-    let stored_url = cfg
-        .pointer("/notifications/ntfy/base_url")
-        .and_then(|url| url.as_str())
-        .unwrap_or_default();
-    if d.ntfy_token.as_deref() == Some(SAVED_SECRET) && !same_address(stored_url, &d.ntfy_base_url)
-    {
-        return Err("The ntfy settings were changed in another window. Reload this page, then make your change again.".into());
+
+    every_channel(cfg, &d);
+    for (channel, not_set_up) in [
+        ("mqtt", d.mqtt_host.is_empty()),
+        (
+            "ntfy",
+            d.ntfy_base_url.is_empty() || d.ntfy_topic.is_empty(),
+        ),
+        ("slack", d.slack_webhook.is_empty()),
+    ] {
+        if not_set_up {
+            cfg["notifications"][channel] = serde_json::Value::Null;
+        }
     }
-
-    let mqtt = if d.mqtt_host.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::json!({
-            "host": d.mqtt_host,
-            "port": d.mqtt_port,
-            "tls": d.mqtt_tls,
-            "username": if d.mqtt_username.is_empty() { serde_json::Value::Null } else { serde_json::json!(d.mqtt_username) },
-            "password": if d.mqtt_password.is_empty() { serde_json::Value::Null } else { serde_json::json!(d.mqtt_password) },
-            "discovery_prefix": d.mqtt_discovery_prefix,
-            "publish_enabled": d.mqtt_publish_enabled,
-            "subscribe_enabled": cfg.pointer("/notifications/mqtt/subscribe_enabled").cloned().unwrap_or(serde_json::json!(false)),
-        })
-    };
-
-    let ntfy = if d.ntfy_base_url.is_empty() || d.ntfy_topic.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::json!({
-            "base_url": d.ntfy_base_url,
-            "topic": d.ntfy_topic,
-            "auth_token": d.ntfy_token,
-        })
-    };
-
-    let slack = if d.slack_webhook.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::json!({ "webhook_url": d.slack_webhook })
-    };
-
-    let notifications = serde_json::json!({
-        "daily_outlook": outlook,
-        "web_push_enabled": d.web_push_enabled,
-        "mqtt": mqtt,
-        "ntfy": ntfy,
-        "slack": slack,
-        // web_push retained from existing config if present; otherwise null.
-        // VAPID keypair config is operator-side env/file, not editable here.
-        "web_push": cfg.get("notifications").and_then(|n| n.get("web_push")).cloned().unwrap_or(serde_json::Value::Null),
-    });
-    cfg["notifications"] = notifications;
-
-    crate::components::config_client::put_config(&cfg)
-        .await
-        .map(|_| ())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::not_saved;
+    use super::*;
+    use crate::components::settings::page::on_top;
+
+    fn stored(d: &NotificationsDraft) -> serde_json::Value {
+        let mut cfg = serde_json::json!({});
+        write_notifications(&mut cfg, d.clone()).unwrap();
+        cfg
+    }
+
+    /// The form after somebody else saved `now`, with what was typed on top.
+    fn shown(
+        now: &NotificationsDraft,
+        seen: &NotificationsDraft,
+        typed: &NotificationsDraft,
+    ) -> NotificationsDraft {
+        on_top(
+            &stored(now),
+            (seen, typed),
+            &notifications_of,
+            &write_notifications,
+            Some(every_channel),
+        )
+    }
+
+    fn form() -> NotificationsDraft {
+        NotificationsDraft {
+            mqtt_host: "broker.example".into(),
+            mqtt_port: 1883,
+            mqtt_username: "yard".into(),
+            mqtt_password: SAVED_SECRET.into(),
+            mqtt_discovery_prefix: "homeassistant".into(),
+            ntfy_base_url: "https://old.example".into(),
+            ntfy_topic: "yard".into(),
+            ntfy_token: Some(SAVED_SECRET.into()),
+            daily_outlook_time: "09:00".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_form_holds_the_current_channels_with_only_what_was_typed() {
+        let seen = form();
+        assert_eq!(notifications_of(&stored(&seen)), seen);
+
+        // Another ntfy server and another broker, with a topic and a prefix
+        // typed here.
+        let now = NotificationsDraft {
+            mqtt_host: "other.example".into(),
+            mqtt_port: 8883,
+            mqtt_tls: true,
+            ntfy_base_url: "https://new.example".into(),
+            ..form()
+        };
+        let mut typed = form();
+        typed.ntfy_topic = "garden".into();
+        typed.mqtt_discovery_prefix = "ha".into();
+        let want = NotificationsDraft {
+            ntfy_topic: "garden".into(),
+            mqtt_discovery_prefix: "ha".into(),
+            ..now.clone()
+        };
+        assert_eq!(shown(&now, &seen, &typed), want);
+    }
+
+    /// A channel that somebody else turned off stays off, and an address
+    /// without its topic is still in its field.
+    #[test]
+    fn a_channel_that_is_not_complete_keeps_what_was_typed() {
+        let seen = form();
+        let mut now = form();
+        now.mqtt_host.clear();
+        let mut typed = form();
+        typed.mqtt_discovery_prefix = "ha".into();
+        let there = shown(&now, &seen, &typed);
+        assert_eq!(there.mqtt_host, "");
+        assert_eq!(there.mqtt_discovery_prefix, "ha");
+        assert!(stored(&there)["notifications"]["mqtt"].is_null());
+
+        let mut seen = form();
+        (seen.ntfy_base_url, seen.ntfy_topic, seen.ntfy_token) = Default::default();
+        let now = NotificationsDraft {
+            slack_webhook: SAVED_SECRET.into(),
+            ..seen.clone()
+        };
+        let mut typed = seen.clone();
+        typed.ntfy_base_url = "https://ntfy.example".into();
+        let there = shown(&now, &seen, &typed);
+        assert_eq!(there.ntfy_base_url, "https://ntfy.example");
+        assert_eq!(there.slack_webhook, SAVED_SECRET);
+    }
 
     #[test]
     fn the_bar_names_the_part_that_failed_and_why() {

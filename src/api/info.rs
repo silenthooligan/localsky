@@ -401,62 +401,79 @@ use super::health::Started;
 /// configuration has a weather station, reporting or not. The irrigation
 /// snapshot has `silent_controllers`, `id` and `since_epoch` of each controller
 /// that did not answer the last refresh. `/irrigation/history` takes `before`.
-pub const API_VERSION: &str = "2.9.0";
+/// 2.10.0 (additive): POST /config/put_back puts one removed source, zone or
+/// soil probe back from the kept configurations. POST /sensors/soil/remove
+/// answers at once, `gateway` "later" when the gateway's turn is still to come.
+/// GET /openapi.json is the description of all of it.
+/// `/wizard/discover` lists `esphome` devices, and the controller kind
+/// `esphome_native` works: its config has `encryption_key` in place of the
+/// `password` that no adapter ever read.
+/// Privileged /health has `tasks`, the background tasks. A zone of the
+/// irrigation snapshot has `valve_unread` when its controller does not say what
+/// its valve does. GET /backup/status says
+/// what the backups LocalSky makes by itself are doing, and GET /backup/last
+/// hands out the last one.
+/// The snapshot has `answering_controllers`, the ids of the controllers that
+/// answer, and /devices says so in a controller's `online` and
+/// `last_seen_epoch`. It has `changes_waiting`, the saved changes that LocalSky
+/// puts to use by itself.
+pub const API_VERSION: &str = "2.10.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Info {
     /// Always "localsky".
     pub service: &'static str,
-    /// Crate version from Cargo.toml. Surfaces the running build to
+    /// The version of LocalSky that runs. Surfaces the running build to
     /// integrators (HACS, MQTT, etc.) so they can compare against the
     /// minimum-required version they were built for.
     pub service_version: &'static str,
     /// Source revision compiled into this binary; "dev" for unlabelled builds.
     #[serde(default)]
     pub build_revision: &'static str,
-    /// SemVer of the /api/v1 contract.
+    /// The version of this API, as major.minor.patch.
     pub api_version: &'static str,
-    /// Where /api/v1 is mounted. Always "/api/v1". Lets a client confirm
+    /// Always "/api/v1". Lets a client confirm
     /// it followed the right prefix when discovering the service through
     /// mDNS or a manual host:port entry.
     pub api_prefix: &'static str,
     /// Apache-2.0. Surfaced so the client UI can attribute properly.
     pub license: &'static str,
-    /// Where to file bugs / read docs.
+    /// The address of the source code.
     pub repository: &'static str,
-    /// True when LOCALSKY_SMART_DRY_RUN=1. In this mode the smart-morning
-    /// scheduler logs every dispatch it WOULD have made but never calls
+    /// LocalSky only logs the watering it would have started
+    /// (`LOCALSKY_SMART_DRY_RUN=1`). In this mode the smart-morning scheduler logs every dispatch it WOULD have made but never calls
     /// the controller; zones stay closed. The dashboard surfaces a banner
     /// so the operator notices that "nothing happens at 6 AM" is
     /// intentional, not a regression.
     pub dry_run: bool,
-    /// True when LOCALSKY_DEMO=1. Synthetic weather feed, no live
+    /// A demo with made-up weather (`LOCALSKY_DEMO=1`). No live
     /// pollers, controllers in record-only mode. Surfaced for the same
     /// reason as dry_run so deployed-demo instances are visually
     /// distinct.
     pub demo: bool,
-    /// True when this instance requires authentication. Integration
+    /// Sign-in is required. Integration
     /// clients (HACS) read this on probe and prompt for an API token.
     pub auth_required: bool,
-    /// Stable per-install id (also broadcast in the mDNS TXT record).
+    /// The id of this installation, which stays when its address changes.
+    /// Also broadcast in the mDNS TXT record.
     /// Lets clients dedupe across IP/host changes. None before first
     /// boot completes init.
     pub uuid: Option<String>,
-    /// True when any irrigation hardware is configured (at least one
-    /// controller OR at least one zone in localsky.toml). The Wave-2 UI
+    /// At least one controller or zone is configured. The app
     /// reads this at app root to HIDE the irrigation nav items on a
     /// weather-only install, so a no-hardware user is not staring at empty
     /// Zones/Irrigation/History doors. False on a fresh/weather-only config.
     /// `#[serde(default)]` so an older payload (pre-1.13.0) still decodes.
     #[serde(default)]
     pub has_irrigation: bool,
-    /// The configured `features.nerd_mode_default`. The Wave-2 UI seeds the
+    /// The configured `features.nerd_mode_default`. The app seeds the
     /// initial Simple vs Nerd presentation from this instead of hard-coding
     /// every new user into Nerd mode. Defaults to false (Simple).
     /// `#[serde(default)]` so an older payload (pre-1.13.0) still decodes.
     #[serde(default)]
     pub nerd_mode_default: bool,
-    /// A real place is configured (config present and not at 0,0). The
+    /// A place is configured, and not 0, 0. The
     /// home page renders its setup empty state and the forecast panels
     /// stop waiting on a provider while this is false. `#[serde(default)]`
     /// so an older payload still decodes (as false).
@@ -482,7 +499,10 @@ pub fn router(started: Started) -> Router {
 async fn config() -> Option<crate::config::Config> {
     use crate::ports::config_store::ConfigStore;
     let path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "/data/localsky.toml".to_string());
-    crate::config::FileConfigStore::new(&path).load().await.ok()
+    crate::config_files::FileConfigStore::new(&path)
+        .load()
+        .await
+        .ok()
 }
 
 async fn info(

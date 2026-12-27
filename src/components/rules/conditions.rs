@@ -12,7 +12,7 @@
 use leptos::prelude::*;
 
 use crate::components::config_rows::{row_name, use_came_back, CameBack, DeletedRow};
-use crate::components::ui::{row_style, Button, Switch, ToastHub};
+use crate::components::ui::{row_style, Button, Switch, ToastHub, Toggle};
 use crate::model::IrrigationSnapshot;
 
 /// (value, label, unit) for every metric a comparison can read. `value`
@@ -98,6 +98,28 @@ fn rule_list(config: &serde_json::Value) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
+/// A rule as it is stored now, with what was changed in its form on top:
+/// `opened` is what the form held at first. A condition, an action and a scope
+/// are one choice each.
+fn with_typed(
+    now: &serde_json::Value,
+    opened: &serde_json::Value,
+    typed: serde_json::Value,
+) -> serde_json::Value {
+    let mut rule = now.clone();
+    if let serde_json::Value::Object(typed) = typed {
+        for (field, value) in typed {
+            if opened.get(&field) != Some(&value) {
+                rule[field] = value;
+            }
+        }
+    }
+    rule
+}
+
+#[cfg(feature = "hydrate")]
+const RULES_CHANGED: &str = "Rules changed elsewhere.";
+
 #[cfg(feature = "hydrate")]
 async fn persist_rules(
     before: Vec<serde_json::Value>,
@@ -109,12 +131,14 @@ async fn persist_rules(
     ),
     String,
 > {
-    let mut fresh = crate::components::config_client::get_config().await?;
-    if rule_list(&fresh) != before {
-        return Err("Rules changed elsewhere. Reload them before saving.".into());
-    }
-    fresh["conditions"]["rules"] = serde_json::json!(next);
-    let result = crate::components::config_client::put_config(&fresh).await?;
+    let (_, result) = crate::components::config_client::change(|fresh| {
+        if rule_list(fresh) != before {
+            return Err(RULES_CHANGED.into());
+        }
+        fresh["conditions"]["rules"] = serde_json::json!(next);
+        Ok(())
+    })
+    .await?;
     // Keep the server's normalized representation for the next conflict check
     // (including numeric/default-field normalization), not the submitted JSON.
     let saved = crate::components::config_client::get_config()
@@ -299,6 +323,11 @@ impl RuleList {
                         if let Ok(current) = crate::components::config_client::get_config().await {
                             self.config.set(current);
                         }
+                        let e = if e == RULES_CHANGED {
+                            format!("{e} The list shows the current ones.")
+                        } else {
+                            e
+                        };
                         self.error
                             .set(Some(format!("Could not confirm the rule change. {e}")));
                     }
@@ -320,8 +349,8 @@ impl RuleList {
 
 #[component]
 pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
-    let config = RwSignal::new(serde_json::Value::Null);
-    let loading = RwSignal::new(true);
+    let config = RwSignal::new(super::RuleRows::config());
+    let loading = RwSignal::new(config.with_untracked(serde_json::Value::is_null));
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let retry = RwSignal::new(0_u32);
@@ -334,6 +363,10 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
         use crate::components::ui::{with_move, Move};
         retry.get();
         let count = came_back.count();
+        // The page came with them.
+        if before.is_none() && !loading.get_untracked() {
+            return count;
+        }
         let quiet = before.is_some_and(|seen| seen != count);
         loading.set(!quiet);
         error.set(None);
@@ -370,7 +403,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
             .unwrap_or_default();
         if rules.is_empty() {
             return view! {
-                <li class="sensors-section__hint">"No custom rules yet. Add a rule or start with an example below."</li>
+                <li class="empty-note">"No custom rules yet. Add a rule or start with an example below."</li>
             }.into_any();
         }
         let total = rules.len();
@@ -436,8 +469,8 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
             <Show when=move || busy.get()><p role="status">"Saving rule…"</p></Show>
             <Show when=move || error.get().is_some()>
                 <div class="rulelab-load-error" role="alert"><p>{move || error.get().unwrap_or_default()}</p>
-                    <button type="button" class="btn btn--ghost" disabled=move || busy.get() || editing.get().is_some() || loading.get()
-                        on:click=move |_| retry.update(|n| *n += 1)>"Reload custom rules"</button>
+                    <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some() || loading.get())
+                        on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Reload custom rules"</Button>
                 </div>
             </Show>
             <Show when=move || !loading.get() && !config.get().is_null()><ul class="cond-list">{rules_view}</ul></Show>
@@ -501,7 +534,7 @@ fn ConditionRuleEditor(
     on_done: Callback<()>,
 ) -> impl IntoView {
     // Compare against the list the editor actually opened, not a later render.
-    let original_rules = StoredValue::new(rule_list(&config.get_untracked()));
+    let original_rules = RwSignal::new(rule_list(&config.get_untracked()));
     // Seed from existing or sensible defaults.
     let seed_id = existing
         .as_ref()
@@ -509,6 +542,7 @@ fn ConditionRuleEditor(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let opened = StoredValue::new((idx != usize::MAX).then(|| seed_id.clone()));
     let seed_name = existing
         .as_ref()
         .and_then(|r| r.get("name"))
@@ -586,6 +620,51 @@ fn ConditionRuleEditor(
     let error = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
 
+    // The rule as the form holds it.
+    let in_form = move |rid: String| {
+        let compares: Vec<serde_json::Value> = rows
+            .get_untracked()
+            .iter()
+            .map(|r| {
+                serde_json::json!({"compare": {"metric": r.metric, "op": r.op, "value": r.value}})
+            })
+            .collect();
+        let condition = if mode.get_untracked() == "any" {
+            serde_json::json!({ "any": compares })
+        } else {
+            serde_json::json!({ "all": compares })
+        };
+        let action_json = match action.get_untracked().as_str() {
+            "extend" => serde_json::json!("extend"),
+            "adjust" => {
+                serde_json::json!({ "adjust_multiplier": { "factor": factor.get_untracked() } })
+            }
+            _ => serde_json::json!("skip"),
+        };
+        let scope_json = if scope_mode.get_untracked() == "zones" {
+            let zs: Vec<String> = scope_zones
+                .get_untracked()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            serde_json::json!({ "zones": zs })
+        } else {
+            serde_json::json!("all_zones")
+        };
+        serde_json::json!({
+            "id": rid,
+            "name": name.get_untracked(),
+            "enabled": enabled.get_untracked(),
+            "scope": scope_json,
+            "condition": condition,
+            "action": action_json,
+        })
+    };
+    let at_first = StoredValue::new(in_form(id.get_untracked()));
+    // Somebody else changed the rules while this one was open.
+    let behind = RwSignal::new(false);
+
     let on_save = move |_| {
         if saving.get_untracked() {
             return;
@@ -604,62 +683,28 @@ fn ConditionRuleEditor(
                 return;
             }
         }
-        let compares: Vec<serde_json::Value> = rows
-            .get()
-            .iter()
-            .map(|r| {
-                serde_json::json!({"compare": {"metric": r.metric, "op": r.op, "value": r.value}})
-            })
-            .collect();
-        let condition = if mode.get() == "any" {
-            serde_json::json!({ "any": compares })
-        } else {
-            serde_json::json!({ "all": compares })
-        };
-        let action_json = match action.get().as_str() {
-            "extend" => serde_json::json!("extend"),
-            "adjust" => {
-                serde_json::json!({ "adjust_multiplier": { "factor": factor.get() } })
-            }
-            _ => serde_json::json!("skip"),
-        };
-        let scope_json = if scope_mode.get() == "zones" {
-            let zs: Vec<String> = scope_zones
-                .get()
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            serde_json::json!({ "zones": zs })
-        } else {
-            serde_json::json!("all_zones")
-        };
-        let entry = serde_json::json!({
-            "id": rid,
-            "name": name.get(),
-            "enabled": enabled.get(),
-            "scope": scope_json,
-            "condition": condition,
-            "action": action_json,
+        let entry = in_form(rid);
+        let before = original_rules.get_untracked();
+        // By its id: a changed list can have the rule in another place.
+        let at = opened.get_value().and_then(|id| {
+            let has_it = |r: &serde_json::Value| r.get("id").and_then(|v| v.as_str()) == Some(&*id);
+            before.iter().position(has_it)
         });
-        let before = original_rules.get_value();
         if before
             .iter()
             .enumerate()
-            .any(|(i, r)| i != idx && r.get("id") == entry.get("id"))
+            .any(|(i, r)| Some(i) != at && r.get("id") == entry.get("id"))
         {
             error.set("A rule with this name already exists. Choose another name.".into());
             return;
         }
         let mut next = before.clone();
-        if idx != usize::MAX && idx >= next.len() {
-            error.set("This rule changed. Close the editor and reload rules.".into());
-            return;
-        }
-        if idx == usize::MAX {
-            next.push(entry);
-        } else {
-            next[idx] = entry;
+        match at {
+            Some(at) if behind.get_untracked() => {
+                next[at] = at_first.with_value(|first| with_typed(&before[at], first, entry));
+            }
+            Some(at) => next[at] = entry,
+            None => next.push(entry),
         }
         #[cfg(feature = "hydrate")]
         {
@@ -672,7 +717,15 @@ fn ConditionRuleEditor(
                         toast.success(outcome.save_confirmation());
                         on_done.run(());
                     }
-                    Err(e) => {
+                    Err(mut e) => {
+                        if e == RULES_CHANGED {
+                            // Another Save puts this rule into the current ones.
+                            if let Ok(now) = crate::components::config_client::get_config().await {
+                                original_rules.set(rule_list(&now));
+                                behind.set(true);
+                                e.push_str(" What you typed is still here. Save again to use it.");
+                            }
+                        }
                         error.set(format!("Rule was not confirmed saved. {e}"));
                         saving.set(false);
                     }
@@ -744,10 +797,7 @@ fn ConditionRuleEditor(
                 <input type="text" class="ui-input" placeholder="e.g. Skip soggy front yard"
                     prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/>
             </label>
-            <label class="cond-editor__check">
-                <input type="checkbox" prop:checked=move || enabled.get() on:input=move |ev| enabled.set(event_target_checked(&ev))/>
-                "Enabled"
-            </label>
+            <Toggle checked=enabled id="rule-enabled" label="Enabled"/>
 
             <div class="cond-editor__match">
                 <span>"Match"</span>
@@ -846,8 +896,30 @@ fn ConditionRuleEditor(
 
 #[cfg(test)]
 mod template_tests {
-    use super::{simple_conditions, RULE_TEMPLATES};
+    use super::{simple_conditions, with_typed, RULE_TEMPLATES};
     use crate::engine::conditions::ConditionRule;
+
+    /// A rule turned off and scoped by somebody else, with its condition
+    /// changed here: saving it must not turn it on again.
+    #[test]
+    fn a_condition_typed_over_a_changed_rule_leaves_the_rest_as_it_is() {
+        let rule = |enabled: bool, scope: serde_json::Value, condition: serde_json::Value| {
+            serde_json::json!({ "id": "r", "name": "Wind", "enabled": enabled,
+                "scope": scope, "condition": condition, "action": "skip" })
+        };
+        let (any, all) = (
+            serde_json::json!({ "any": [1] }),
+            serde_json::json!({ "all": [2] }),
+        );
+        let (everywhere, lawn) = (
+            serde_json::json!("all_zones"),
+            serde_json::json!({ "zones": ["lawn"] }),
+        );
+        let opened = rule(true, everywhere.clone(), all.clone());
+        let typed = rule(true, everywhere, any.clone());
+        let now = rule(false, lawn.clone(), all);
+        assert_eq!(with_typed(&now, &opened, typed), rule(false, lawn, any));
+    }
 
     #[test]
     fn every_template_deserializes_into_a_real_rule() {

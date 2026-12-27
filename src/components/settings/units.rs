@@ -101,10 +101,11 @@ pub fn SettingsUnits() -> impl IntoView {
         Effect::new(move |_| {
             let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_household().await {
-                    Ok(h) => {
-                        household.set(h);
-                        form.loaded();
+                match crate::components::config_client::get_config().await {
+                    Ok(cfg) => {
+                        let h = household_of(&cfg);
+                        household.set(h.clone());
+                        form.loaded(h);
                         household_loaded.set(true);
                         load_error.set(None);
                     }
@@ -243,7 +244,12 @@ pub fn SettingsUnits() -> impl IntoView {
     // Save the household default to /api/config.
     let on_save_household = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
-        form.save(patch_household);
+        form.save(
+            move |units| household.set(units),
+            household_of,
+            write_household,
+            |_| crate::voice::SAVED_LIVE,
+        );
     });
 
     let show_device = move || scope.get() == "device";
@@ -431,36 +437,29 @@ fn flash_device_saved(device_saved: RwSignal<bool>) {
     });
 }
 
-/// GET the household units default off the shared config document ->
-/// "imperial" | "metric". The GET goes through the shared client; only the
-/// deployment.units read lives here.
+/// The household units default in the shared config document: "imperial" |
+/// "metric".
 #[cfg(feature = "hydrate")]
-async fn fetch_household() -> Result<String, String> {
-    let val = crate::components::config_client::get_config().await?;
-    Ok(val
-        .get("deployment")
+fn household_of(cfg: &serde_json::Value) -> String {
+    cfg.get("deployment")
         .and_then(|d| d.get("units"))
         .and_then(|v| v.as_str())
         .unwrap_or("imperial")
-        .to_string())
+        .to_string()
 }
 
-/// Read-modify-write the household units default through the shared config
-/// client, mirroring settings/location.rs::patch_location (GET current,
-/// splice, PUT). A failed re-read is an error, never a PUT of whatever body
-/// came back. Units hot-reload (they travel on the snapshot), so the PUT's
-/// restart reasons are not surfaced.
+/// Put the household units default back into the config document. Units
+/// hot-reload (they travel on the snapshot), so a save's restart reasons are
+/// not surfaced.
 #[cfg(feature = "hydrate")]
-async fn patch_household(units: String) -> Result<&'static str, String> {
-    use crate::components::config_client::{get_config, put_config};
-    let mut cfg = get_config().await?;
+fn write_household(cfg: &mut serde_json::Value, units: String) -> Result<(), String> {
     if let Some(dep) = cfg.get_mut("deployment") {
         if let Some(obj) = dep.as_object_mut() {
             // Serde rename_all = "snake_case": "imperial" | "metric".
             obj.insert("units".into(), serde_json::json!(units));
         }
     }
-    put_config(&cfg).await.map(|_| crate::voice::SAVED_LIVE)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -470,7 +469,7 @@ mod tests {
     /// The household PUT round-trips deployment.units: splicing "metric" into a
     /// config value and deserializing it back yields Units::Metric (and the
     /// default "imperial" yields Imperial). This locks the wire string the
-    /// patch_household splice writes against the serde contract.
+    /// write_household splice writes against the serde contract.
     #[test]
     fn household_units_round_trips() {
         for (wire, want) in [("imperial", Units::Imperial), ("metric", Units::Metric)] {

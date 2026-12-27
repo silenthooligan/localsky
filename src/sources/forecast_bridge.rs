@@ -18,11 +18,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex};
 use tracing::{debug, info};
 
-use crate::forecast::store::ForecastStore;
+use crate::forecast_feed::store::ForecastStore;
 use crate::ports::weather_source::SourceEvent;
+use crate::tasks::Tasks;
 
 /// How long the current forecast owner is trusted before a lower-priority
 /// source may take over. Forecast refreshes run ~30 min, so 90 min tolerates a
@@ -50,25 +51,24 @@ const EXTENDED_DONOR_STALE_SECS: i64 = 2 * 60 * 60;
 /// still fails over by the same staleness rule, so a re-rank takes effect at
 /// the next refresh of the newly-winning source (within one forecast cycle).
 pub fn spawn(
-    mut rx: broadcast::Receiver<SourceEvent>,
+    tasks: &Tasks,
+    rx: broadcast::Receiver<SourceEvent>,
     store: Arc<ForecastStore>,
     priority: Arc<ArcSwap<HashMap<String, i32>>>,
 ) {
-    tokio::spawn(async move {
+    // One receiver for every start of the task: on an install without
+    // Open-Meteo this bridge is the ONLY ForecastStore writer. The `owner`
+    // state comes again from the next forecasts after a restart.
+    let own = (Arc::new(Mutex::new(rx)), store, priority);
+    tasks.supervise_events("forecast_bridge", own, |beat, own| async move {
+        let (rx, store, priority) = own;
+        let mut rx = rx.lock().await;
         info!(
             sources = priority.load().len(),
             "forecast bridge started (forecast sources -> ForecastStore)"
         );
-        // Supervisor: on a non-Open-Meteo forecast install this
-        // bridge is the ONLY ForecastStore writer, so a panic must not kill it
-        // for the process lifetime. The `owner` arbitration state re-derives
-        // from the next emits after a restart; a resubscribe() drops events
-        // during the gap (same semantics as Lagged).
-        loop {
-            use futures::FutureExt;
-            let outcome = std::panic::AssertUnwindSafe(async {
-                // (owner_id, owner_priority, owner_last_epoch)
-                let mut owner: Option<(String, i32, i64)> = None;
+                // (owner_id, owner_last_epoch)
+                let mut owner: Option<(String, i64)> = None;
                 // Freshest snapshot that carries the EXTENDED model series
                 // (ET0 curve / VPD / model soil; today only Open-Meteo sends
                 // them). Kept aside so the advisory series can be grafted
@@ -79,7 +79,7 @@ pub fn spawn(
                 let mut extended_donor: Option<(crate::forecast::snapshot::ForecastSnapshot, i64)> =
                     None;
                 loop {
-                    match rx.recv().await {
+                    match beat.while_waiting(rx.recv()).await {
                 Ok(SourceEvent::Forecast {
                     source_id,
                     snapshot,
@@ -95,19 +95,19 @@ pub fn spawn(
                     let take = match &owner {
                         None => true,
                         // The owner refreshing itself always wins.
-                        Some((oid, _, _)) if *oid == source_id => true,
+                        Some((oid, _)) if *oid == source_id => true,
                         // A strictly-higher source wins; a stale owner is
                         // yielded. Strict `>` so two equal-priority sources
                         // (e.g. OpenWeather=PirateWeather=50) don't flip-flop
                         // ownership on every refresh. The owner's priority is
-                        // re-read from the LIVE map (not the value captured when
-                        // it took ownership) so a hot-reloaded re-rank that
+                        // read from the LIVE map so a hot-reloaded re-rank that
                         // demotes the incumbent lets a now-higher source take
                         // over on its next emit instead of waiting for a stale
                         // window.
-                        Some((oid, oprio, oepoch)) => {
-                            let oprio_live = priority.get(oid).copied().unwrap_or(*oprio);
-                            prio > oprio_live
+                        // One that is not in the map is not asked any more:
+                        // the next forecast takes its place.
+                        Some((oid, oepoch)) => {
+                            priority.get(oid).is_none_or(|owner| prio > *owner)
                                 || at_epoch.saturating_sub(*oepoch) > FORECAST_OWNER_STALE_SECS
                         }
                     };
@@ -141,7 +141,7 @@ pub fn spawn(
                             }
                         }
                         store.store(snapshot);
-                        owner = Some((source_id.clone(), prio, at_epoch));
+                        owner = Some((source_id.clone(), at_epoch));
                         debug!(source_id = %source_id, prio, "forecast bridge stored forecast");
                     } else {
                         // Not taking ownership, but if THIS emit is the extended
@@ -181,18 +181,6 @@ pub fn spawn(
                 }
                     }
                 }
-            })
-            .catch_unwind()
-            .await;
-            match outcome {
-                Ok(()) => break,
-                Err(_) => {
-                    tracing::error!("forecast bridge PANICKED; resubscribing and restarting");
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    rx = rx.resubscribe();
-                }
-            }
-        }
     });
 }
 

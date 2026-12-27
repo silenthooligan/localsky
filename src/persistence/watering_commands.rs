@@ -1,6 +1,7 @@
 //! Durable command provenance. These rows never supply watering credit:
 //! readback/history still owns the evidence that a valve was actually open.
 
+use super::pool::Durable;
 use super::runs::{NewRun, RunsError};
 use rusqlite::{params, Connection};
 use std::sync::Arc;
@@ -34,6 +35,7 @@ impl WateringCommands {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             conn.execute(
                 "INSERT INTO watering_commands
                 (session_id, zone_slug, controller_id, start_epoch, end_epoch,
@@ -71,6 +73,7 @@ impl WateringCommands {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = c.blocking_lock();
+            let _durable = Durable::on(&conn);
             if let Some((start, duration)) = confirmed {
                 conn.execute(
                     "UPDATE watering_commands SET state='confirmed', start_epoch=?2,

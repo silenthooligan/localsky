@@ -1,7 +1,8 @@
 // NetworkScan. The wizard's "find my hardware" panel, embedded in the
 // Sources step (Tempest + Ecowitt) and the Controllers step
-// (OpenSprinkler). One button fires GET /api/wizard/discover (passive
-// Tempest + Ecowitt UDP broadcast + OpenSprinkler /24 sweep); each find
+// (OpenSprinkler + ESPHome). One button fires GET /api/wizard/discover
+// (passive Tempest + Ecowitt UDP broadcast + OpenSprinkler /24 sweep +
+// ESPHome's own announcements); each find
 // renders with a one-click Add that writes a prefilled entry into the
 // shared wizard draft and persists it.
 
@@ -75,6 +76,56 @@ fn add_controller(draft: RwSignal<serde_json::Value>, entry: serde_json::Value) 
     }
 }
 
+/// The controller entry for a device the scan found. Its address, not its
+/// `.local` name: many servers cannot look those up.
+fn esphome_entry(node: &serde_json::Value, first: bool) -> serde_json::Value {
+    let name = node.get("node").and_then(|n| n.as_str()).unwrap_or("");
+    serde_json::json!({
+        "id": format!("esphome_{}", name.replace('-', "_")),
+        "default": first,
+        "enabled": true,
+        "kind": "esphome_native",
+        "config": {
+            "host": node.get("ip").cloned().unwrap_or_default(),
+            "port": node.get("port").cloned().unwrap_or(6053.into()),
+            "encryption_key": "",
+            "zone_entity_map": {},
+        },
+    })
+}
+
+fn esphome_row(draft: RwSignal<serde_json::Value>, node: &serde_json::Value) -> AnyView {
+    let text = |key: &str| node.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let label = format!("{} at {}", text("name"), text("ip"));
+    let encrypted = node.get("encrypted").and_then(|e| e.as_bool()) == Some(true);
+    let next = if encrypted {
+        "ESPHome device \u{00b7} add it, enter its encryption key, then scan its zones"
+    } else {
+        "ESPHome device \u{00b7} add it, then scan its zones"
+    };
+    let node = node.clone();
+    view! {
+        <div class="scan-row">
+            <span class="scan-row__icon"><Icon name="droplet" size=18/></span>
+            <span class="scan-row__text">
+                <strong>{label}</strong>
+                <span>{next}</span>
+            </span>
+            <Button variant="secondary"
+                on_click=Callback::new(move |_| {
+                    let first = draft.with_untracked(|d| {
+                        d.pointer("/config/controllers")
+                            .and_then(|c| c.as_array())
+                            .is_none_or(|c| c.is_empty())
+                    });
+                    add_controller(draft, esphome_entry(&node, first));
+                })
+            >"Add"</Button>
+        </div>
+    }
+    .into_any()
+}
+
 /// What a scan without a find tells the person: where it looked, and what to
 /// do now. `searched` is empty when LocalSky, on Docker's own network, could
 /// not tell which network is the home's.
@@ -87,7 +138,7 @@ fn nothing_found(mode: &str, scan: &serde_json::Value) -> String {
     let device = if mode == "sources" {
         "weather gateway"
     } else {
-        "OpenSprinkler"
+        "OpenSprinkler or ESPHome device"
     };
     if nets.is_empty() {
         return format!(
@@ -105,7 +156,8 @@ fn nothing_found(mode: &str, scan: &serde_json::Value) -> String {
     format!("No {device} answered on {}. {below}", nets.join(" or "))
 }
 
-/// mode: "sources" (Tempest + Ecowitt) | "controllers" (OpenSprinkler).
+/// mode: "sources" (Tempest + Ecowitt) | "controllers" (OpenSprinkler +
+/// ESPHome).
 #[component]
 pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> impl IntoView {
     let scanning = RwSignal::new(false);
@@ -211,7 +263,7 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                             <span class="scan-row__text">
                                 <strong>{label}</strong>
                                 {has_soil.then(|| view! {
-                                    <span class="source-caps__badge">"Weather + soil"</span>
+                                    <span class="plain-kind">"Weather + soil"</span>
                                 })}
                                 <span>{subtitle}</span>
                                 {has_soil.then(|| view! {
@@ -274,6 +326,9 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                     }.into_any());
                 }
             }
+            if let Some(nodes) = v.get("esphome").and_then(|n| n.as_array()) {
+                rows.extend(nodes.iter().map(|node| esphome_row(draft, node)));
+            }
         }
 
         if rows.is_empty() && scanned.get() {
@@ -320,8 +375,22 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
 
 #[cfg(test)]
 mod tests {
-    use super::nothing_found;
+    use super::{esphome_entry, nothing_found};
     use serde_json::json;
+
+    #[test]
+    fn a_found_esphome_device_becomes_a_controller_entry() {
+        let node = json!({ "node": "garden-valves", "name": "Garden valves",
+            "ip": "192.0.2.60", "port": 6053, "encrypted": true });
+        let entry = esphome_entry(&node, true);
+        assert_eq!(entry["id"], "esphome_garden_valves");
+        assert_eq!(entry["default"], true);
+        let typed: crate::config::schema::ControllerEntry =
+            serde_json::from_value(entry).expect("the server reads it");
+        assert_eq!(typed.controller.kind_str(), "esphome_native");
+        // A second one does not take the default away.
+        assert_eq!(esphome_entry(&node, false)["default"], false);
+    }
 
     #[test]
     fn an_empty_scan_says_where_it_looked() {

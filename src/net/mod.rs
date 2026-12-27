@@ -21,6 +21,17 @@ pub fn client(timeout: std::time::Duration) -> reqwest::Client {
     client_with(timeout, &crate::sources::derived_user_agent())
 }
 
+/// `client` for a cloud that is sent valve commands. Opening the connection has
+/// a time limit of its own, so a command that never went out is told apart from
+/// one that got no answer.
+pub fn command_client(timeout: std::time::Duration) -> reqwest::Client {
+    client_opts(
+        timeout,
+        Some(safe_fetch::CONNECT_TIMEOUT),
+        &crate::sources::derived_user_agent(),
+    )
+}
+
 /// `client` with an explicit User-Agent.
 pub fn client_with(timeout: std::time::Duration, user_agent: &str) -> reqwest::Client {
     client_opts(timeout, None, user_agent)
@@ -89,7 +100,7 @@ pub(crate) fn client_trusting(
     if let Some(c) = connect_timeout {
         b = b.connect_timeout(c);
     }
-    built(b)
+    built(b, timeout)
 }
 
 /// `client_trusting` for a message that counts as delivered only when the
@@ -106,17 +117,23 @@ pub(crate) fn client_without_redirects(
             .timeout(timeout)
             .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::none()),
+        timeout,
     )
 }
 
-fn built(builder: reqwest::ClientBuilder) -> reqwest::Client {
+fn built(builder: reqwest::ClientBuilder, timeout: std::time::Duration) -> reqwest::Client {
     builder
         .build()
         // reqwest only fails to build on a TLS backend that cannot load its
-        // roots; a fresh default client is the fallback every caller had.
+        // roots. The client that takes its place has none of the caller's
+        // settings but the time limit, and follows no redirect.
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "http client build failed; using defaults");
-            reqwest::Client::new()
+            reqwest::Client::builder()
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("a client without settings of its own")
         })
 }
 
@@ -272,6 +289,7 @@ fn pinned_client(
 ) -> Result<reqwest::Client, safe_fetch::SafeFetchError> {
     builder()
         .timeout(timeout)
+        .connect_timeout(safe_fetch::CONNECT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(host, vetted)
         .build()
@@ -312,16 +330,7 @@ pub(crate) mod tls_server;
 
 #[cfg(test)]
 mod tests {
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
+    use crate::engine::clock::{program_root, program_sources};
 
     fn production(path: &std::path::Path) -> String {
         let src = std::fs::read_to_string(path).unwrap();
@@ -338,17 +347,14 @@ mod tests {
     /// certificate authorities.
     #[test]
     fn no_client_builder_outside_net() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
         let mut offenders = Vec::new();
-        for f in files {
+        for f in program_sources("") {
             let rel = f
-                .strip_prefix(&root)
+                .strip_prefix(program_root())
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            if rel.starts_with("net/") {
+            if rel.starts_with("src/net/") {
                 continue;
             }
             let code = production(&f);
@@ -374,16 +380,44 @@ mod tests {
         );
     }
 
+    /// A client that cannot be built as asked is replaced by one that is as
+    /// careful: it follows no redirect, and it gives up after the same time.
+    #[tokio::test]
+    async fn the_client_of_last_resort_follows_no_redirect_and_has_a_time_limit() {
+        let limit = std::time::Duration::from_secs(30);
+        // No header can hold a line break, so this builder always fails.
+        let refused = || reqwest::Client::builder().user_agent("LocalSky\n");
+        assert!(refused().build().is_err());
+        let client = super::built(refused(), limit);
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/moved"))
+            .respond_with(wiremock::ResponseTemplate::new(302).insert_header("Location", "/new"))
+            .mount(&server)
+            .await;
+        let moved = client.get(format!("{}/moved", server.uri())).send().await;
+        assert_eq!(moved.unwrap().status().as_u16(), 302);
+
+        // Connections to it are made and never answered. The clock is paused
+        // here, so it runs ahead to whatever ends the wait.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", silent.local_addr().unwrap());
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let ended = tokio::time::timeout(limit * 2, client.get(address).send())
+            .await
+            .expect("the client gives up by itself");
+        assert!(ended.unwrap_err().is_timeout());
+        assert!(started.elapsed() >= limit);
+    }
+
     /// A polling adapter runs on `sources::poll::run_polling`, or at least
     /// reports its edges through `ReachabilityLatch`, so both reachability
     /// transitions reach the bus.
     #[test]
     fn every_polling_adapter_reports_both_reachability_edges() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sources");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
         let mut offenders = Vec::new();
-        for f in files {
+        for f in program_sources("sources") {
             let name = f.file_name().unwrap().to_string_lossy().to_string();
             if name == "poll.rs" || name == "mod.rs" {
                 continue;

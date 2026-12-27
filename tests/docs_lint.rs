@@ -49,12 +49,13 @@ fn migration_count() -> usize {
 /// substitute the tokens must count the same things this crate does.
 #[test]
 fn the_substitution_recipes_agree_with_the_code() {
-    let catalog = std::fs::read_to_string(root().join("src/gates_catalog.rs")).unwrap();
+    let catalog =
+        std::fs::read_to_string(root().join("crates/localsky-model/src/gates_catalog.rs")).unwrap();
     let grep_c = catalog.lines().filter(|l| *l == "        (").count();
     assert_eq!(
         grep_c,
         skip_rule_count(),
-        "grep -c '^        ($' src/gates_catalog.rs"
+        "grep -c '^        ($' crates/localsky-model/src/gates_catalog.rs"
     );
     assert!(migration_count() >= 19);
     let info = std::fs::read_to_string(root().join("src/api/info.rs")).unwrap();

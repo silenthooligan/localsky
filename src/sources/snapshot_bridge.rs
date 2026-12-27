@@ -19,35 +19,35 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::broadcast;
+use arc_swap::ArcSwap;
+use tokio::sync::{broadcast, Mutex};
 use tracing::{debug, info};
 
+use crate::live_weather::TempestStore;
 use crate::ports::weather_source::SourceEvent;
-use crate::tempest::state::TempestStore;
+use crate::tasks::Tasks;
 
 /// Spawn the bus -> snapshot bridge. Runs for the process lifetime.
 pub fn spawn(
-    mut rx: broadcast::Receiver<SourceEvent>,
+    tasks: &Tasks,
+    rx: broadcast::Receiver<SourceEvent>,
     store: Arc<TempestStore>,
-    live_current: HashMap<String, bool>,
+    // Read for each reading: a save changes which sources there are.
+    live_current: Arc<ArcSwap<HashMap<String, bool>>>,
 ) {
-    tokio::spawn(async move {
+    // One receiver for every start of the task. For an install with no LAN
+    // station this bridge IS the dashboard and engine data path, so a panic
+    // over one event costs that event and no other.
+    let own = (Arc::new(Mutex::new(rx)), store, live_current);
+    tasks.supervise_events("snapshot_bridge", own, |beat, own| async move {
+        let (rx, store, live_current) = own;
+        let mut rx = rx.lock().await;
         info!(
-            sources = live_current.len(),
+            sources = live_current.load().len(),
             "snapshot bridge started (non-Tempest sources -> live snapshot)"
         );
-        // Supervisor: for an install with no LAN station this bridge IS the
-        // dashboard + engine data path, so a panic inside one event (a merge
-        // edge in apply_source_fields) must not kill it for the process
-        // lifetime. catch_unwind logs + restarts the recv loop; the receiver
-        // is borrowed (not moved) by the inner future so it survives the
-        // unwind, and a resubscribe() drops any mid-poll state (events during
-        // the gap are lost, the same semantics as Lagged).
-        loop {
-            use futures::FutureExt;
-            let outcome = std::panic::AssertUnwindSafe(async {
                 loop {
-                    match rx.recv().await {
+                    match beat.while_waiting(rx.recv()).await {
                         Ok(SourceEvent::Observation {
                             source_id,
                             fields,
@@ -57,7 +57,7 @@ pub fn spawn(
                                 debug!(source_id = %source_id, "discarding observation with invalid future or absent timestamp");
                                 continue;
                             }
-                            let lc = live_current.get(&source_id).copied().unwrap_or(false);
+                            let lc = live_current.load().get(&source_id).copied().unwrap_or(false);
                             store.apply_received_fields(&fields, at_epoch, chrono::Utc::now().timestamp(), lc, &source_id);
                             debug!(
                                 source_id = %source_id,
@@ -97,17 +97,5 @@ pub fn spawn(
                         }
                     }
                 }
-            })
-            .catch_unwind()
-            .await;
-            match outcome {
-                Ok(()) => break,
-                Err(_) => {
-                    tracing::error!("snapshot bridge PANICKED; resubscribing and restarting");
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    rx = rx.resubscribe();
-                }
-            }
-        }
     });
 }

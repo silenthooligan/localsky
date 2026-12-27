@@ -1,10 +1,15 @@
-# Updates and rollback
+# Updating
 
-Back up, update the server, then update the Home Assistant companion if you use it. Read the [release notes](https://github.com/silenthooligan/localsky/releases) for the version you are installing.
+Save a backup, update LocalSky, then update the Home Assistant integration if you use it. Read the [release notes](https://github.com/silenthooligan/localsky/releases) for the version you are installing.
 
 ## Before updating
 
-Download a bundle from **Settings > Advanced > Backup and restore**. Keep it outside the LocalSky host. Copy zone photos and the Web Push private key separately if you need them; the bundle excludes both.
+1. Open <kbd>Settings</kbd>, **Advanced**, **Backup and restore**, and press <kbd>Download backup</kbd>.
+2. Keep the file on another computer.
+
+LocalSky also makes a backup every night, and one copy of the history right before an update changes it. Both are on the same disk as LocalSky.
+
+Zone photos and the Web Push private key are not in the backup. Copy them yourself if you need them.
 
 Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:{{LOCALSKY_VERSION}}`.
 
@@ -22,20 +27,20 @@ For a container created with `docker run`, recreate it with your original option
 
 ## Home Assistant OS
 
-Take an HA backup, update the **LocalSky app**, and inspect its log. Open LocalSky and verify the server version. Update the optional **HACS integration** afterward.
+Take an HA backup, update the **LocalSky app**, and inspect its log. Open LocalSky and verify the server version. Update the optional **companion integration** afterward, under Settings, **Updates**.
 
-The app hosts the server. The HACS integration connects HA to that server; updating one does not update the other.
+The app hosts the server. The companion integration connects HA to that server; updating one does not update the other.
 
 ## Verify the update
 
-Check **Settings > About** or `GET /api/v1/info`. Confirm:
+Open <kbd>About</kbd> in the menu. It shows the new version. Then look at:
 
-- Configured sources are reporting with plausible observation times.
-- Zones remain bound to the correct controller stations.
-- Today's recorded activity and the next watering plan are available.
-- HA entities reconnect, if used.
+- Settings, **Devices**: every device is on and has a new report.
+- Settings, **Zones**: no zone says **Unbound**.
+- <kbd>Irrigation</kbd>: today and tomorrow are there.
+- Home Assistant, if you use it: the LocalSky entities have values.
 
-A liveness check alone does not prove that sources or controllers work.
+Programs can read the version at `GET /api/v1/info`.
 
 ## Config and database migrations
 
@@ -45,7 +50,7 @@ A migration failure is a reason to preserve the files and investigate the logged
 
 ## Roll back
 
-Use the previous image **with the backup made before the upgrade**. Database migrations are not reversed by changing an image tag, and newer configuration may not load in an older server.
+Use the previous image **with the backup made before the upgrade**. Database migrations are not reversed by changing an image tag, and newer configuration may not load in an older server. Without such a backup, use [the copy LocalSky made before the update](backup-restore.md#go-back-after-an-update).
 
 Stop watering, stop the service, preserve the current data, and restore a complete compatible set. The [recovery guide](backup-restore.md) covers validation and pending-restore markers.
 
@@ -60,6 +65,6 @@ Automatic installation is not built into LocalSky. Server-side release checks ar
 check_enabled = true
 ```
 
-This checks the public version manifest about daily. The request includes the running version in its User-Agent. The browser's update toggle is a separate, per-device preference.
+This checks the public version manifest about daily. The request includes the running version in its User-Agent. The switch **Check for new releases** under Settings, **Advanced** is separate: it belongs to one browser.
 
 [Backup and restore](backup-restore.md) · [Troubleshooting](troubleshooting.md)

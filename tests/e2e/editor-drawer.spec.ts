@@ -1,5 +1,6 @@
 import { test, expect, Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { animationsOver } from "./fixtures/settled";
 
 // The editor drawer, which is phase C2's own gate: axe clean while it is
 // open, and a dirty form that is not thrown away by the keystroke that
@@ -34,7 +35,7 @@ test("the add-a-zone editor opens as a drawer with no axe violations", async ({ 
   await openAddDrawer(page);
   // The dialog animates in; let it settle so axe measures the resting
   // state rather than a frame mid-transition.
-  await page.waitForTimeout(600);
+  await animationsOver(page);
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
@@ -103,7 +104,7 @@ for (const [name, path, button] of [
     await page.getByRole("button", { name: button, exact: true }).click();
     const drawer = page.locator(".sheet--drawer");
     await expect(drawer).toHaveClass(/sheet--open/, { timeout: 15_000 });
-    await page.waitForTimeout(600);
+    await animationsOver(page);
     const results = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
       .analyze();
@@ -120,3 +121,17 @@ for (const [name, path, button] of [
     await expect(drawer).not.toHaveClass(/sheet--open/);
   });
 }
+
+// A field's label used to replace the words beside a switch, so a screen
+// reader said "The 31st" and never what the switch does.
+test("a switch in a form field is called what stands beside it", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/settings/restrictions", { waitUntil: "networkidle" });
+  await hydrated(page);
+  await page.getByRole("button", { name: "+ Add restriction", exact: true }).click();
+  const drawer = page.locator(".sheet--drawer");
+  await expect(drawer).toHaveClass(/sheet--open/, { timeout: 15_000 });
+  await expect(drawer.getByRole("switch", { name: /Nobody waters on the 31st/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).not.toHaveClass(/sheet--open/);
+});

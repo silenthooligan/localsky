@@ -58,7 +58,15 @@
 //      pause abandons the rest of the sequence promptly.
 //   8. Mark fired.
 //
-// Catch-up: on first tick after boot, consult the runs table. Any
+// The plan is saved before its first valve opens, with each segment and
+// what became of it (persistence::morning_plan). After a restart it
+// decides what the morning still owes (smart_morning/resume.rs), and one
+// day has one plan: "handled" means it is finished or closed. The first
+// tick of each date asks for it, so a clock that was wrong at the start
+// finds it once it is right. A stop closes it in the database (call_off).
+//
+// Catch-up without a plan of today (the morning was held, or had not
+// begun): on the same tick, consult the runs table. Any
 // non-stale source="smart_morning" row for today (completed run, skip,
 // manual stop, missed-window marker) means today is already handled and
 // the dedupe slot is pre-marked, so a restart inside or after the
@@ -73,6 +81,8 @@
 // what would have fired. Used to validate dispatch behavior overnight
 // before flipping IU off.
 
+mod resume;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,20 +92,27 @@ use chrono::{NaiveDate, Utc};
 use tokio::time::interval;
 use tracing::{debug, info, warn};
 
-use crate::controllers::dispatch::{Arm, Dispatcher, RunOutcome, RunRequest, Source};
+use crate::controllers::dispatch::{
+    valve_may_have_opened, Arm, Dispatcher, RunOutcome, RunRequest, Source,
+};
 use crate::controllers::reaper::effective_run_grace;
 use crate::controllers::registry::ControllerRegistry;
 use crate::engine::cycle_soak;
 use crate::engine::interleave;
 use crate::engine::sprinkler_catalog::effective_precip_rate_mm_hr;
 use crate::engine::sunrise::sunrise_on_local_day;
+use crate::persistence::morning_plan::{
+    Change, MorningPlan, MorningPlanStore, PlanState, Segment, SegmentState,
+};
 use crate::persistence::runs::{NewRun, RunsStore};
 use crate::persistence::ActiveRunsStore;
-use crate::ports::irrigation_controller::IrrigationController;
+use crate::ports::irrigation_controller::{ControllerError, IrrigationController};
 use crate::push::dispatcher::{PushDispatcher, PushEvent};
 use crate::refresher::IrrigationStore;
 use crate::refresher::{WateringPolicy, ZoneAgronomyCfg};
 use crate::scheduler::dispatch_gate;
+use crate::tasks::{Heartbeat, Tasks, STALE_AFTER};
+use resume::Owed;
 
 // The whole-cycle shutoff deadline grace (base + widened device-wide-stop
 // variants) is shared with the manual arm sites and lives beside its
@@ -166,14 +183,86 @@ const DISPATCH_FAILED_REASON_PREFIX: &str = "Controller dispatch failed:";
 ///   keep the day forever unfinished.
 const PARTIAL_HOLD_NOTE: &str = "Other zones are exempt from it and watered this morning.";
 
+/// The skip-row reason when the plan could not be written down. Without it a
+/// restart could not tell what is still owed, so nothing opens. The boot
+/// dedupe ignores these rows like a refused dispatch: nothing was watered.
+const PLAN_NOT_SAVED_REASON: &str =
+    "The morning's plan could not be saved, so no valve was opened. \
+     Check the free space and the permissions of LocalSky's data folder.";
+
+/// Why the rest of a morning was left out after a Stop.
+const STOPPED_REASON: &str = "Stopped manually; remaining sequence abandoned";
+
 /// Days of `last_fired` dedupe entries to retain.
 const LAST_FIRED_RETAIN_DAYS: i64 = 7;
+
+/// History, for a morning that waited for saved settings until it was over.
+const HELD_MORNING_REASON: &str =
+    "Saved settings were not in use yet, and the morning's hours were over before they were.";
+
+/// Told with the answer to a stop when the database did not take it.
+const STOP_NOT_SAVED: &str = "LocalSky could not save that this morning's watering is over. If it \
+     restarts today, the rest may still run. Check the free space and the permissions of \
+     LocalSky's data folder.";
+
+/// A stop ends the morning in the database too, or a later start would take it
+/// up again. The valves come first: whoever stops the yard calls this after
+/// it, before the answer. Some: what the answer says when it was not saved.
+///
+/// Every stop ends the whole morning, also the stop of one zone and a pause:
+/// a sequence under way is abandoned by each of them.
+pub async fn call_off(runs: Option<&RunsStore>) -> Option<&'static str> {
+    let closed = runs?.morning_plans().close_open(STOPPED_REASON).await;
+    let error = closed.err()?;
+    warn!(%error, "smart morning: the stop could not be saved in the plan of the morning");
+    Some(STOP_NOT_SAVED)
+}
+
+/// What time it is. The tests give the loop a clock of their own.
+#[derive(Clone)]
+struct Clock(Arc<dyn Fn() -> chrono::DateTime<Utc> + Send + Sync>);
+
+impl Clock {
+    fn system() -> Self {
+        Self(Arc::new(Utc::now))
+    }
+
+    fn now(&self) -> chrono::DateTime<Utc> {
+        (self.0)()
+    }
+
+    fn epoch(&self) -> i64 {
+        self.now().timestamp()
+    }
+}
+
+/// What the loop knows of the days since this start. It outlasts a restart of
+/// the task, or a morning that is handled could be taken for a new one.
+struct Seen {
+    last_fired: HashMap<NaiveDate, bool>,
+    /// The date whose saved plan and history were asked what is still owed. A
+    /// clock that was wrong at the start is another date once it is right.
+    settled: Option<NaiveDate>,
+    /// The stops before this start, or before the last morning it began: a
+    /// later one also ends what is left of a plan.
+    stops: u64,
+    /// The zones of a date that wait for their controller to confirm the
+    /// startup stop.
+    waiting: Option<(NaiveDate, Vec<String>)>,
+    /// The date whose walk ended for saved settings that were not in use yet.
+    held: Option<NaiveDate>,
+    /// Date for which a "stale inputs" skip row has already been
+    /// recorded, so retry ticks don't spam one row per minute.
+    stale_row_date: Option<NaiveDate>,
+}
 
 /// Spawn the smart-morning dispatcher. Returns immediately; the task
 /// runs for the lifetime of the process. Safe to call with location
 /// = (0.0, 0.0), the formula still produces a finite sunrise; in
 /// practice main.rs always passes a real lat/lon from the loaded toml.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
+    tasks: &Tasks,
     irrigation_store: Arc<IrrigationStore>,
     // Hot-swappable policy handle (the same one the refresher and the manual
     // dispatcher load): the per-tick loop reads the LIVE soak_minutes +
@@ -189,29 +278,97 @@ pub fn spawn(
     push: Option<PushDispatcher>,
     dry_run: bool,
 ) {
-    let (lat, lon) = location;
+    // Without the place: a log is what people send along with a question.
     info!(
-        lat,
-        lon,
         dry_run,
         catch_up_grace_s = CATCH_UP_GRACE_S,
         "smart morning scheduler: spawning tick"
     );
-    tokio::spawn(async move {
+    let own = Scheduler {
+        irrigation_store,
+        watering_policy,
+        controllers,
+        runs,
+        active_runs,
+        location,
+        push,
+        dry_run,
+        clock: Clock::system(),
+        began: tokio::time::Instant::now(),
+        seen: Seen::from_now(),
+    };
+    tasks.supervise("smart_morning", STALE_AFTER, own, |beat, own| {
+        own.rounds(beat)
+    });
+}
+
+impl Seen {
+    fn from_now() -> Arc<tokio::sync::Mutex<Self>> {
+        Arc::new(tokio::sync::Mutex::new(Self {
+            last_fired: HashMap::new(),
+            settled: None,
+            stops: dispatch_gate::generation(),
+            waiting: None,
+            held: None,
+            stale_row_date: None,
+        }))
+    }
+}
+
+/// The task of `spawn` and what it works with.
+#[derive(Clone)]
+struct Scheduler {
+    irrigation_store: Arc<IrrigationStore>,
+    watering_policy: Arc<arc_swap::ArcSwap<WateringPolicy>>,
+    controllers: ControllerRegistry,
+    runs: Option<RunsStore>,
+    active_runs: Option<ActiveRunsStore>,
+    location: (f64, f64),
+    push: Option<PushDispatcher>,
+    dry_run: bool,
+    clock: Clock,
+    /// Since when this process looks after the morning. Not by the clock,
+    /// which may be set right in between.
+    began: tokio::time::Instant,
+    seen: Arc<tokio::sync::Mutex<Seen>>,
+}
+
+impl Scheduler {
+    async fn rounds(self, beat: Heartbeat) {
+        let Scheduler {
+            irrigation_store,
+            watering_policy,
+            controllers,
+            runs,
+            active_runs,
+            location: (lat, lon),
+            push,
+            dry_run,
+            clock,
+            began,
+            seen,
+        } = self;
         let mut tick = interval(Duration::from_secs(60));
-        let mut last_fired: HashMap<NaiveDate, bool> = HashMap::new();
-        let mut bootstrapped = false;
-        // Date for which a "stale inputs" skip row has already been
-        // recorded, so retry ticks don't spam one row per minute.
-        let mut stale_row_date: Option<NaiveDate> = None;
+        let mut seen = seen.lock().await;
+        let Seen {
+            last_fired,
+            settled,
+            stops,
+            waiting,
+            held,
+            stale_row_date,
+        } = &mut *seen;
         loop {
             tick.tick().await;
+            beat.mark();
             // The calendar "today" for sunrise + the day-dedup keys off the
             // CONFIGURED timezone, not the container TZ. The dispatch window itself
             // is computed in UTC below (now_utc vs the sunrise-derived target), so
             // it stays DST-correct independently.
-            let now_local = crate::timeutil::now_local();
-            let today: NaiveDate = now_local.date_naive();
+            let now_utc = clock.now();
+            let Some(today) = crate::timeutil::local_date(now_utc.timestamp()) else {
+                continue;
+            };
 
             // Bounded dedupe map: drop entries older than a week.
             last_fired
@@ -229,6 +386,11 @@ pub fn spawn(
             let policy = watering_policy.load_full();
             let soak_minutes = policy.soak_minutes;
             let interleave_cycles = policy.interleave_cycles;
+            let max_duration_s: HashMap<String, u32> = policy
+                .zone_runtime
+                .iter()
+                .map(|(k, v)| (k.clone(), v.max_duration_s))
+                .collect();
             let sequence_total_s = sequence_wall_seconds(
                 &policy.zone_agronomy,
                 &snap.zones,
@@ -290,7 +452,6 @@ pub fn spawn(
                 None => (pre_dawn_start, pre_dawn_finish),
             };
 
-            let now_utc = Utc::now();
             let delta_s = (now_utc - target_start).num_seconds();
             let in_window = delta_s.abs() <= TARGET_WINDOW_S;
 
@@ -300,20 +461,80 @@ pub fn spawn(
             // missed-window marker all count; "stale inputs" and
             // dispatch-failure rows are ignored so recovery can still
             // water a morning that applied nothing).
-            if !bootstrapped {
-                let Some(already_handled_today) = bootstrap_smart_morning_today(
+            //
+            // The saved plan of today comes first: with one, it says what is
+            // still owed, and what is left of it runs now or is closed.
+            //
+            // Once for each date, not once for each start: a host without a
+            // battery clock starts in 1970, and finds the plan of today only
+            // when its clock is right.
+            if *settled != Some(today) {
+                if let Some(rs) = runs.as_ref().filter(|_| !dry_run) {
+                    use futures::FutureExt;
+                    let morning = resume::Resume {
+                        snap: &snap,
+                        controllers: &controllers,
+                        runs: rs,
+                        active_runs: active_runs.as_ref(),
+                        push: push.as_ref(),
+                        zone_controller: &policy.zone_controller,
+                        max_duration_s: &max_duration_s,
+                        today,
+                        now_utc,
+                        up_s: began.elapsed().as_secs(),
+                        stops: *stops,
+                        waiting: waiting
+                            .as_ref()
+                            .filter(|(day, _)| *day == today)
+                            .map(|(_, zones)| zones.as_slice()),
+                        after_hold: *held == Some(today),
+                        clock: &clock,
+                    };
+                    let resumed = std::panic::AssertUnwindSafe(morning.run()).catch_unwind();
+                    match beat.while_waiting(resumed).await {
+                        Ok(Owed::NoPlan) => {}
+                        Ok(Owed::NotYet) => continue,
+                        Ok(Owed::Waits(zones)) => {
+                            *waiting = Some((today, zones));
+                            continue;
+                        }
+                        Ok(Owed::Held) => {
+                            *held = Some(today);
+                            continue;
+                        }
+                        Ok(Owed::Settled) => {
+                            *settled = Some(today);
+                            last_fired.insert(today, true);
+                        }
+                        Err(_) => {
+                            tracing::error!(
+                                "smart morning: PANICKED while finishing the morning after a \
+                                 restart; not trying again (what is open closes at its deadline)"
+                            );
+                            *settled = Some(today);
+                            last_fired.insert(today, true);
+                        }
+                    }
+                }
+            }
+            if *settled != Some(today) {
+                let handled = bootstrap_smart_morning_today(
                     runs.as_ref(),
                     &snap,
                     today,
                     target_start.timestamp(),
                     now_utc.timestamp(),
                 )
-                .await
-                else {
+                .await;
+                // A start waits for its first readings. On a later day the
+                // rounds below say themselves that they are missing.
+                if handled.is_none() && settled.is_none() {
                     continue;
-                };
-                bootstrapped = true;
-                if already_handled_today {
+                }
+                if handled.is_some() {
+                    *settled = Some(today);
+                }
+                if handled == Some(true) {
                     info!("smart morning: runs table already has smart_morning rows for today; not re-dispatching");
                     last_fired.insert(today, true);
                 }
@@ -335,13 +556,14 @@ pub fn spawn(
                 if !snapshot_is_fresh(snap.last_refresh_epoch, now_utc.timestamp()) {
                     continue;
                 }
+                let still_held = snap.restart_required;
                 if !dry_run {
                     if let Some(rs) = runs.as_ref() {
                         let decision = crate::persistence::daily_irrigation::from_snapshot(
                             &snap,
                             today,
                             now_utc.timestamp(),
-                            true,
+                            !still_held,
                         );
                         if let Err(error) = rs.daily().record(decision).await {
                             warn!(error = %error, "smart morning: missed-window journal write failed");
@@ -356,7 +578,8 @@ pub fn spawn(
                 );
                 if let Some(rs) = runs.as_ref() {
                     for zone in &snap.zones {
-                        if zone.planned_run_seconds == 0 {
+                        // A hold has reduced the plan to nothing.
+                        if zone.planned_run_seconds == 0 && !still_held {
                             continue;
                         }
                         let row = NewRun {
@@ -378,7 +601,11 @@ pub fn spawn(
                         if let Err(e) = rs
                             .insert_skipped(
                                 row,
-                                "Missed dispatch window (LocalSky offline)".to_string(),
+                                if still_held {
+                                    HELD_MORNING_REASON.to_string()
+                                } else {
+                                    "Missed dispatch window (LocalSky offline)".to_string()
+                                },
                             )
                             .await
                         {
@@ -432,7 +659,7 @@ pub fn spawn(
             // fired, the refresher usually recovers within seconds of
             // boot, and the catch-up path retries until grace expires.
             if !snapshot_is_fresh(snap.last_refresh_epoch, now_utc.timestamp()) {
-                if stale_row_date != Some(today) {
+                if *stale_row_date != Some(today) {
                     warn!(
                         last_refresh_epoch = snap.last_refresh_epoch,
                         "smart morning: snapshot stale at dispatch time; holding off (will retry within grace)"
@@ -466,10 +693,19 @@ pub fn spawn(
                             }
                         }
                     }
-                    stale_row_date = Some(today);
+                    *stale_row_date = Some(today);
                 } else {
                     debug!("smart morning: snapshot still stale; retrying next tick");
                 }
+                continue;
+            }
+
+            // Saved settings that are not in use yet hold the yard. That is no
+            // answer for the day: nothing is written down, and each tick asks
+            // again until the hours of the morning are over.
+            let hold = controllers.restart_hold();
+            if !hold.lets_water(&snap, now_utc.timestamp()) {
+                debug!("smart morning: saved settings hold the yard; asking again");
                 continue;
             }
 
@@ -529,7 +765,8 @@ pub fn spawn(
             // armed active-run deadline via the reaper).
             {
                 use futures::FutureExt;
-                let outcome = std::panic::AssertUnwindSafe(dispatch_today(
+                *stops = dispatch_gate::generation();
+                let dispatch = std::panic::AssertUnwindSafe(dispatch_today(
                     &snap,
                     &controllers,
                     runs.as_ref(),
@@ -539,30 +776,43 @@ pub fn spawn(
                     soak_minutes,
                     interleave_cycles,
                     &policy.zone_controller,
-                    &policy
-                        .zone_runtime
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.max_duration_s))
-                        .collect(),
+                    &max_duration_s,
                     today,
                     now_utc,
                     dry_run,
                     late,
                     target_start.timestamp(),
+                    &clock,
                 ))
-                .catch_unwind()
-                .await;
-                if outcome.is_err() {
-                    tracing::error!(
+                .catch_unwind();
+                match beat.while_waiting(dispatch).await {
+                    // The saved plan says what is still owed. Ask it with the
+                    // next tick.
+                    Ok(Owed::NotYet) => {
+                        *settled = None;
+                        continue;
+                    }
+                    Ok(Owed::Waits(zones)) => {
+                        *settled = None;
+                        *waiting = Some((today, zones));
+                        continue;
+                    }
+                    Ok(Owed::Held) => {
+                        *settled = None;
+                        *held = Some(today);
+                        continue;
+                    }
+                    Ok(Owed::NoPlan | Owed::Settled) => {}
+                    Err(_) => tracing::error!(
                         "smart morning: dispatch PANICKED mid-sequence; marking today \
                          handled (no re-fire) and relying on the reaper deadline to \
                          close any valve left commanded on"
-                    );
+                    ),
                 }
             }
             last_fired.insert(today, true);
         }
-    });
+    }
 }
 
 /// A zone the controller currently reports open.
@@ -636,7 +886,8 @@ async fn dispatch_today(
     // shorten the morning and a zone that finished before the restart is
     // not watered twice.
     window_start_epoch: i64,
-) {
+    clock: &Clock,
+) -> Owed {
     let controller_for = |slug: &str| {
         controllers.for_zone(
             zone_controller
@@ -658,13 +909,13 @@ async fn dispatch_today(
     // for this local day, rather than letting catch-up repeat unknown water.
     if let Some(rs) = runs {
         let Some((start, end)) = crate::timeutil::local_day_bounds_utc(today) else {
-            return;
+            return Owed::Settled;
         };
         let rows = match rs.window(start.timestamp(), end.timestamp()).await {
             Ok(rows) => rows,
             Err(error) => {
                 warn!(%error, "smart morning: cannot verify restart holds; watering skipped");
-                return;
+                return Owed::Settled;
             }
         };
         due.retain(|z| {
@@ -798,7 +1049,7 @@ async fn dispatch_today(
                     reason: reason.clone(),
                 });
             }
-            return;
+            return Owed::Settled;
         }
         // Some zones water, so the day is not a skip and gets no skip push:
         // the "running today" push follows the first confirmed dispatch, as
@@ -863,7 +1114,7 @@ async fn dispatch_today(
                         .into(),
                 });
             }
-            return;
+            return Owed::Settled;
         }
     };
 
@@ -907,7 +1158,10 @@ async fn dispatch_today(
     let run_push_reason = {
         let total_min = (total_dispatch_s as f64 / 60.0).round() as u32;
         let prefix = if is_catch_up { "Catch-up run: " } else { "" };
-        let body = format!("{prefix}{zones_to_run} zone(s), {total_min} min total");
+        let body = format!(
+            "{prefix}{}, {total_min} min total",
+            crate::voice::counted(zones_to_run, "zone")
+        );
         // On a partial-hold morning the notification must not read as a
         // plain run: the yard IS holding, and only the zones the
         // restriction exempts water. The one surface this function owns,
@@ -924,7 +1178,7 @@ async fn dispatch_today(
     // upfront notification there. The real path notifies only after the
     // first segment is confirmed by the controller (no phantom-watered
     // days when dispatch fails).
-    let mut announced = if dry_run {
+    let announced = if dry_run {
         if let Some(p) = push {
             p.emit(PushEvent::DailyVerdict {
                 verdict: "run".into(),
@@ -935,7 +1189,6 @@ async fn dispatch_today(
     } else {
         false
     };
-    let mut failure_notified = false;
 
     // Manual Stop / Stop All / pause requests at or after this instant
     // abandon the remainder of the sequence.
@@ -1061,14 +1314,7 @@ async fn dispatch_today(
         // The day's ceiling, judged against everything that already ran
         // today on this zone, catch-ups and manual runs included. A
         // refusal leaves a row; a trim plans what the day has left.
-        let cap_s = max_duration_s
-            .get(crate::engine::ZoneSlug::new(&zone.slug).as_str())
-            .map(|d| crate::controllers::ceiling::daily_ceiling_s(*d))
-            .unwrap_or_else(|| {
-                crate::controllers::ceiling::daily_ceiling_s(
-                    crate::config::schema::DEFAULT_MAX_RUN_MINUTES * 60,
-                )
-            });
+        let cap_s = daily_cap_s(max_duration_s, &zone.slug);
         let admitted_s = match crate::controllers::ceiling::admit(
             runs,
             &zone.slug,
@@ -1164,18 +1410,287 @@ async fn dispatch_today(
                 "smart morning [DRY_RUN]: would dispatch segment"
             );
         }
-        return;
+        return Owed::Settled;
     }
+
+    if steps.is_empty() {
+        return Owed::Settled;
+    }
+
+    let steps: Vec<WalkStep> = steps
+        .iter()
+        .zip(0..)
+        .map(|(step, seq)| {
+            let segments = &dispatch[step.zone_idx].segments;
+            WalkStep {
+                zone_idx: step.zone_idx,
+                seq,
+                run_s: segments[step.seg_idx].run_seconds,
+                soak_s: segments[step.seg_idx].soak_seconds,
+                cycle_index: step.seg_idx as u32,
+                cycle_count: segments.len() as u32,
+                delivered_s: 0,
+            }
+        })
+        .collect();
+    let zones: Vec<WalkZone> = dispatch
+        .into_iter()
+        .map(|dz| WalkZone {
+            zone: dz.zone,
+            controller: dz.controller,
+            planned_s: dz.zone.planned_run_seconds,
+            ready_in_s: 0,
+        })
+        .collect();
+
+    // Written down before its first command: a restart reads the plan, not a
+    // guess from the run rows. A second plan for the same day is never made.
+    let mut saved = Saved {
+        day: today.to_string(),
+        store: None,
+    };
+    if let Some(rs) = runs {
+        let whole_s =
+            sequence_wall_seconds(agronomy, &snap.zones, soak_minutes, interleave_cycles, 1);
+        let plan = MorningPlan {
+            date_local: saved.day.clone(),
+            created_epoch: now_utc.timestamp(),
+            finish_epoch: window_start_epoch + whole_s as i64,
+            state: PlanState::Open,
+            note: None,
+            segments: steps.iter().map(|s| s.planned(&zones)).collect(),
+        };
+        let store = rs.morning_plans();
+        match store.create(plan).await {
+            Ok(true) => saved.store = Some(store),
+            Ok(false) => {
+                warn!("smart morning: today already has a plan; asking it what is still owed");
+                return Owed::NotYet;
+            }
+            Err(error) => {
+                warn!(%error, "smart morning: the plan could not be saved; no valve is opened");
+                for z in &zones {
+                    let row = skip_row(z, now_utc.timestamp());
+                    let reason = PLAN_NOT_SAVED_REASON.to_string();
+                    if let Err(error) = rs.insert_skipped(row, reason).await {
+                        warn!(zone = %z.zone.slug, %error, "smart morning: unsaved-plan row insert failed");
+                    }
+                }
+                if let Some(p) = push {
+                    p.emit(PushEvent::DailyVerdict {
+                        verdict: "skip".into(),
+                        reason: PLAN_NOT_SAVED_REASON.into(),
+                    });
+                }
+                return Owed::Settled;
+            }
+        }
+    }
+    walk(Walk {
+        controllers,
+        runs,
+        active_runs,
+        push,
+        today,
+        now_utc,
+        zones,
+        steps,
+        saved,
+        cycle_start_epoch,
+        run_push_reason,
+        announced,
+        over_in_s: None,
+        clock,
+    })
+    .await
+    .map_or(Owed::Held, Owed::after_walk)
+}
+
+/// The most a zone may run in a day, from the cap on one of its runs.
+fn daily_cap_s(max_duration_s: &HashMap<String, u32>, slug: &str) -> u32 {
+    max_duration_s
+        .get(crate::engine::ZoneSlug::new(slug).as_str())
+        .map(|d| crate::controllers::ceiling::daily_ceiling_s(*d))
+        .unwrap_or_else(|| {
+            crate::controllers::ceiling::daily_ceiling_s(
+                crate::config::schema::DEFAULT_MAX_RUN_MINUTES * 60,
+            )
+        })
+}
+
+/// The name the run rows of one zone's morning share.
+fn session(today: NaiveDate, slug: &str) -> String {
+    format!("smart:{today}:{slug}")
+}
+
+/// One valve opening of the walk, in the order of the plan.
+struct WalkStep {
+    zone_idx: usize,
+    /// Its place in the saved plan.
+    seq: u32,
+    run_s: u32,
+    soak_s: u32,
+    cycle_index: u32,
+    cycle_count: u32,
+    /// What this segment had before a restart cut it short.
+    delivered_s: u32,
+}
+
+impl WalkStep {
+    fn planned(&self, zones: &[WalkZone]) -> Segment {
+        let zone = &zones[self.zone_idx];
+        Segment {
+            seq: self.seq,
+            zone_slug: zone.zone.slug.clone(),
+            controller_id: zone.controller.id().to_string(),
+            cycle_index: self.cycle_index,
+            cycle_count: self.cycle_count,
+            run_s: self.run_s,
+            soak_s: self.soak_s,
+            state: SegmentState::Waiting,
+            started_epoch: None,
+            end_epoch: None,
+            delivered_s: 0,
+            reason: None,
+        }
+    }
+}
+
+struct WalkZone<'a> {
+    zone: &'a crate::model::ZoneState,
+    /// The controller this zone dispatches through.
+    controller: Arc<dyn IrrigationController>,
+    /// What the plan gives it in all, for its History rows.
+    planned_s: u32,
+    /// How long its ground still rests from a segment before a restart.
+    ready_in_s: u64,
+}
+
+/// A planned sequence and what it needs to be walked: a new morning, or the
+/// rest of one after a restart.
+struct Walk<'a> {
+    controllers: &'a ControllerRegistry,
+    runs: Option<&'a RunsStore>,
+    active_runs: Option<&'a ActiveRunsStore>,
+    push: Option<&'a PushDispatcher>,
+    today: NaiveDate,
+    now_utc: chrono::DateTime<Utc>,
+    zones: Vec<WalkZone<'a>>,
+    steps: Vec<WalkStep>,
+    saved: Saved,
+    cycle_start_epoch: u64,
+    run_push_reason: String,
+    /// The "running today" message went out already.
+    announced: bool,
+    /// After a restart: a segment that would end later than this is left out.
+    over_in_s: Option<u64>,
+    clock: &'a Clock,
+}
+
+/// The saved plan the walk belongs to. Without a database there is none.
+struct Saved {
+    day: String,
+    store: Option<MorningPlanStore>,
+}
+
+impl Saved {
+    /// False when the change could not be written down.
+    async fn record(&self, seq: u32, change: Change) -> bool {
+        let Some(store) = &self.store else {
+            return true;
+        };
+        let written = store.record(&self.day, seq, change).await;
+        if let Err(error) = &written {
+            warn!(seq, %error, "smart morning: the saved plan could not be updated");
+        }
+        written.is_ok()
+    }
+
+    async fn finish(&self) {
+        if let Some(store) = &self.store {
+            if let Err(error) = store.finish(&self.day).await {
+                warn!(%error, "smart morning: the saved plan could not be finished");
+            }
+        }
+    }
+
+    async fn close(&self, reason: &str) {
+        if let Some(store) = &self.store {
+            if let Err(error) = store.close(&self.day, reason).await {
+                warn!(%error, "smart morning: the saved plan could not be closed");
+            }
+        }
+    }
+}
+
+/// A History row of this scheduler for a zone that was not watered.
+fn skip_row(z: &WalkZone, start_epoch: i64) -> NewRun {
+    held_row(&z.zone.slug, z.controller.id(), z.planned_s, start_epoch)
+}
+
+fn held_row(slug: &str, controller_id: &str, planned_s: u32, start_epoch: i64) -> NewRun {
+    NewRun {
+        session_id: None,
+        zone_slug: slug.to_string(),
+        start_epoch,
+        source: "smart_morning".into(),
+        controller_id: controller_id.to_string(),
+        planned_duration_s: planned_s,
+        skip_reason: None,
+        et0_mm: None,
+        etc_mm: None,
+        cycle_index: None,
+        cycle_count: None,
+    }
+}
+
+/// Open the valves of a planned sequence one after another, and write down in
+/// the saved plan what becomes of each segment. The answer names the zones that
+/// got no command because their controller did not answer the startup stop.
+/// None: settings were saved meanwhile, and the rest of the plan waits for them.
+async fn walk(w: Walk<'_>) -> Option<Vec<String>> {
+    let Walk {
+        controllers,
+        runs,
+        active_runs,
+        push,
+        today,
+        now_utc,
+        zones: dispatch,
+        steps,
+        saved,
+        cycle_start_epoch,
+        run_push_reason,
+        mut announced,
+        over_in_s,
+        clock,
+    } = w;
+    let over_at = over_in_s.map(|s| tokio::time::Instant::now() + Duration::from_secs(s));
+    let mut failure_notified = false;
+    let mut unsent: Vec<String> = Vec::new();
 
     // Execution state, keyed by dispatch-list index. The planner's offsets
     // are estimates only: real timing derives from the actual dispatch
     // clock (ready_at / valve_free_at) so drift self-corrects and soak
     // minimums hold under real controller latency.
-    let mut ready_at: Vec<i64> = vec![0; dispatch.len()];
+    let start = clock.epoch();
+    let mut ready_at: Vec<i64> = dispatch
+        .iter()
+        .map(|dz| start + dz.ready_in_s as i64)
+        .collect();
     let mut confirmed: Vec<bool> = vec![false; dispatch.len()];
     let mut failed: Vec<bool> = vec![false; dispatch.len()];
     let mut armed_deadline: Vec<Option<i64>> = vec![None; dispatch.len()];
     let mut valve_free_at: i64 = 0;
+
+    // After a restart the ground of the first zone may still be resting.
+    if let Some(first) = steps.first() {
+        let dz = &dispatch[first.zone_idx];
+        if wait_unless_stopped(dz.ready_in_s, cycle_start_epoch).await {
+            abandon_cycle(&saved, controllers, dz, runs, active_runs, None, clock).await;
+            return Some(Vec::new());
+        }
+    }
 
     for (step_i, step) in steps.iter().enumerate() {
         // A failed dispatch abandons THAT zone's remaining steps only;
@@ -1184,11 +1699,17 @@ async fn dispatch_today(
             continue;
         }
         let dz = &dispatch[step.zone_idx];
-        let seg = dz.segments[step.seg_idx];
+        // What is left of a morning never runs past its hours.
+        let ends_at = tokio::time::Instant::now() + Duration::from_secs(step.run_s.into());
+        if over_at.is_some_and(|over_at| ends_at > over_at) {
+            if let Some(rs) = runs {
+                resume::close_rest(rs, &saved.day, resume::HOURS_OVER, clock.epoch()).await;
+            }
+            return Some(Vec::new());
+        }
         // Cycle position for history rows written on this step's behalf;
         // single-segment zones keep None (no cycle plan to speak of).
-        let cycle_pos =
-            (dz.segments.len() > 1).then_some((step.seg_idx as u32, dz.segments.len() as u32));
+        let cycle_pos = (step.cycle_count > 1).then_some((step.cycle_index, step.cycle_count));
 
         // Arm the persisted shutoff deadline for the WHOLE zone cycle
         // (all remaining run + soak segments), not per segment: the valve
@@ -1199,16 +1720,13 @@ async fn dispatch_today(
         // plan can underestimate) and the deadline only ever EXTENDS:
         // arm() keeps MAX(off_deadline_epoch), and the write is skipped
         // entirely when the projection has not drifted later.
-        let now = Utc::now().timestamp();
+        let now = clock.epoch();
         let mut arm_deadline: Option<i64> = None;
         if active_runs.is_some() {
             let remaining: Vec<(usize, u32, u32)> = steps[step_i..]
                 .iter()
                 .filter(|s| !failed[s.zone_idx])
-                .map(|s| {
-                    let sg = dispatch[s.zone_idx].segments[s.seg_idx];
-                    (s.zone_idx, sg.run_seconds, sg.soak_seconds)
-                })
+                .map(|s| (s.zone_idx, s.run_s, s.soak_s))
                 .collect();
             let ready_in: Vec<(usize, u64)> = ready_at
                 .iter()
@@ -1230,17 +1748,8 @@ async fn dispatch_today(
         }
 
         if dispatch_gate::stop_requested_since(cycle_start_epoch) {
-            abandon_cycle(
-                controllers,
-                dz.controller.id(),
-                runs,
-                active_runs,
-                &dz.zone.slug,
-                dz.zone.planned_run_seconds,
-                cycle_pos,
-            )
-            .await;
-            return;
+            abandon_cycle(&saved, controllers, dz, runs, active_runs, cycle_pos, clock).await;
+            return Some(Vec::new());
         }
         // The shared path: per-zone lock, clamp, the whole-cycle deadline
         // armed BEFORE the valve is commanded (a per-segment deadline would
@@ -1249,28 +1758,45 @@ async fn dispatch_today(
         // failed step disarms the deadline only while no segment of this
         // zone has ever confirmed: once one has, the deadline is the only
         // backstop for a valve whose own shutoff may be what is failing.
-        let outcome = Dispatcher::new(controllers.zone_locks(), runs, active_runs)
-            .run(RunRequest {
-                session_id: format!("smart:{today}:{}", dz.zone.slug),
-                zone: &dz.zone.slug,
-                zone_name: &dz.zone.name,
-                controller: &dz.controller,
-                seconds: seg.run_seconds,
-                source: Source::SmartMorning,
-                // The plan already sized every segment against the cap.
-                ceiling_s: None,
-                arm: Arm::BeforeDispatch {
-                    deadline: arm_deadline,
-                    disarm_on_failure: !confirmed[step.zone_idx],
-                },
-                record_row: !dz.zone.running_known,
-                cycle: cycle_pos,
-                push,
-                now_epoch: now,
-            })
-            .await;
-        // Remember the deadline only when the ledger took it, so a failed
-        // write is retried on the zone's next step instead of assumed.
+        //
+        // The plan says "running" before the command goes out: a restart in
+        // between counts the segment as watered. Without that line on the
+        // disk nothing opens.
+        let running = Change::Running {
+            from: now,
+            until: now + i64::from(step.run_s),
+        };
+        let outcome = if saved.record(step.seq, running).await {
+            Dispatcher::new(controllers.zone_locks(), runs, active_runs)
+                .run(RunRequest {
+                    session_id: session(today, &dz.zone.slug),
+                    zone: &dz.zone.slug,
+                    zone_name: &dz.zone.name,
+                    controller: &dz.controller,
+                    seconds: step.run_s,
+                    source: Source::SmartMorning,
+                    // The plan already sized every segment against the cap.
+                    ceiling_s: None,
+                    arm: Arm::BeforeDispatch {
+                        deadline: arm_deadline,
+                        disarm_on_failure: !confirmed[step.zone_idx],
+                    },
+                    record_row: !dz.zone.running_known,
+                    cycle: cycle_pos,
+                    push,
+                    now_epoch: now,
+                })
+                .await
+        } else {
+            RunOutcome::Failed {
+                error: ControllerError::Held(PLAN_NOT_SAVED_REASON.into()),
+                sent: false,
+                deadline_armed: false,
+            }
+        };
+        // Remember the deadline only when the ledger took it. A failed write
+        // opened no valve and is not retried: it failed the zone, and the
+        // zone's remaining steps are skipped.
         if let Some(d) = arm_deadline {
             let armed = match &outcome {
                 RunOutcome::Dispatched { deadline_armed, .. }
@@ -1290,7 +1816,7 @@ async fn dispatch_today(
         // 200 s up to 240 s; waiting 200 s would open the next valve while
         // this one is still running.
         let anchor: i64;
-        let mut ran_s = seg.run_seconds;
+        let mut ran_s = step.run_s;
         match outcome {
             RunOutcome::Refused(_) => unreachable!("smart morning passes no ceiling"),
             RunOutcome::Dispatched {
@@ -1298,11 +1824,11 @@ async fn dispatch_today(
             } => {
                 info!(
                     zone = %dz.zone.slug,
-                    segment = step.seg_idx,
-                    of = dz.segments.len(),
-                    run_s = seg.run_seconds,
+                    segment = step.cycle_index,
+                    of = step.cycle_count,
+                    run_s = step.run_s,
                     sent_s = seconds,
-                    soak_s = seg.soak_seconds,
+                    soak_s = step.soak_s,
                     provider_ref = ?handle.provider_ref,
                     "smart morning: dispatched segment"
                 );
@@ -1318,20 +1844,72 @@ async fn dispatch_today(
                     }
                     announced = true;
                 }
-                anchor = Utc::now().timestamp();
+                anchor = clock.epoch();
                 ran_s = seconds;
                 confirmed[step.zone_idx] = true;
-                ready_at[step.zone_idx] = anchor + ran_s as i64 + seg.soak_seconds as i64;
+                ready_at[step.zone_idx] = anchor + ran_s as i64 + step.soak_s as i64;
                 valve_free_at = anchor + ran_s as i64;
+                // The window the controller announced; its record begins there.
+                let running = Change::Running {
+                    from: handle.started_epoch,
+                    until: handle.started_epoch + i64::from(seconds),
+                };
+                saved.record(step.seq, running).await;
             }
-            RunOutcome::Failed { error: e, .. } => {
+            // Settings were saved in the middle of the morning. Nothing opened,
+            // and the run before this one is over: the plan waits as it is.
+            RunOutcome::Failed { sent: false, .. } if controllers.held_back(&dz.controller) => {
+                info!("smart morning: saved settings hold the yard; the rest of the plan waits");
+                let waiting = Change::Waiting {
+                    delivered_s: step.delivered_s,
+                    reason: None,
+                };
+                saved.record(step.seq, waiting).await;
+                // Nothing of it is open, so a change that waits for the end of
+                // this watering does not wait for the cycles that were planned.
+                let books = Dispatcher::new(controllers.zone_locks(), runs, active_runs);
+                for (dz, until) in dispatch.iter().zip(&armed_deadline) {
+                    if let Some(until) = *until {
+                        books
+                            .cycles_wait(&dz.controller, &dz.zone.slug, until, clock.epoch())
+                            .await;
+                    }
+                }
+                // Without a plan nobody could go on with it.
+                return saved.store.is_none().then(Vec::new);
+            }
+            RunOutcome::Failed { error: e, sent, .. } => {
                 // The dispatcher logged the failure; this names the segment.
                 warn!(
                     zone = %dz.zone.slug,
-                    segment = step.seg_idx,
-                    of = dz.segments.len(),
+                    segment = step.cycle_index,
+                    of = step.cycle_count,
                     "smart morning: segment not dispatched"
                 );
+                // A valve that may have opened counts as watered. A refusal
+                // opened nothing, and neither did a command that never went
+                // out: the segment waits, for a start later in this morning's
+                // hours. The next tick asks again for one that only waits for
+                // its controller to confirm the startup stop.
+                let reason = Some(e.to_string());
+                if !sent
+                    && !matches!(e, ControllerError::Held(_))
+                    && owes_stop(active_runs, dz.controller.id())
+                {
+                    unsent.push(dz.zone.slug.clone());
+                }
+                let change = if sent && valve_may_have_opened(&e) {
+                    Change::Done {
+                        delivered_s: step.delivered_s + step.run_s,
+                        reason,
+                    }
+                } else {
+                    Change::Waiting {
+                        delivered_s: step.delivered_s,
+                        reason,
+                    }
+                };
+                saved.record(step.seq, change).await;
                 if !failure_notified {
                     if let Some(p) = push {
                         p.emit(PushEvent::DailyVerdict {
@@ -1355,17 +1933,9 @@ async fn dispatch_today(
                 // never counts as applied water.
                 if let Some(rs) = runs {
                     let row = NewRun {
-                        session_id: None,
-                        zone_slug: dz.zone.slug.clone(),
-                        start_epoch: now_utc.timestamp(),
-                        source: "smart_morning".into(),
-                        controller_id: dz.controller.id().to_string(),
-                        planned_duration_s: dz.zone.planned_run_seconds,
-                        skip_reason: None,
-                        et0_mm: None,
-                        etc_mm: None,
                         cycle_index: cycle_pos.map(|(i, _)| i),
                         cycle_count: cycle_pos.map(|(_, n)| n),
+                        ..skip_row(dz, now_utc.timestamp())
                     };
                     if let Err(err) = rs
                         .insert_skipped(row, format!("{DISPATCH_FAILED_REASON_PREFIX} {e}"))
@@ -1374,7 +1944,7 @@ async fn dispatch_today(
                         warn!(zone = %dz.zone.slug, error = %err, "smart morning: dispatch-failure row insert failed");
                     }
                 }
-                anchor = Utc::now().timestamp();
+                anchor = clock.epoch();
             }
         }
 
@@ -1406,24 +1976,46 @@ async fn dispatch_today(
                 if failed[step.zone_idx] {
                     INTER_ZONE_PREAMBLE_S
                 } else {
-                    ran_s as u64 + seg.soak_seconds as u64 + INTER_ZONE_PREAMBLE_S
+                    ran_s as u64 + step.soak_s as u64 + INTER_ZONE_PREAMBLE_S
                 }
             }
         };
-        if wait_unless_stopped(wait_s, cycle_start_epoch).await {
-            abandon_cycle(
-                controllers,
-                dz.controller.id(),
-                runs,
-                active_runs,
-                &dz.zone.slug,
-                dz.zone.planned_run_seconds,
-                cycle_pos,
-            )
-            .await;
-            return;
+        // The run itself first: when it is over, the segment is done.
+        let run_wait_s = if failed[step.zone_idx] {
+            0
+        } else {
+            wait_s.min(ran_s.into())
+        };
+        let mut stopped = wait_unless_stopped(run_wait_s, cycle_start_epoch).await;
+        if !stopped && !failed[step.zone_idx] {
+            let done = Change::Done {
+                delivered_s: step.delivered_s + ran_s,
+                reason: None,
+            };
+            saved.record(step.seq, done).await;
+            stopped = wait_unless_stopped(wait_s - run_wait_s, cycle_start_epoch).await;
+        } else if !stopped {
+            stopped = wait_unless_stopped(wait_s, cycle_start_epoch).await;
+        }
+        if stopped {
+            abandon_cycle(&saved, controllers, dz, runs, active_runs, cycle_pos, clock).await;
+            return Some(Vec::new());
         }
     }
+    saved.finish().await;
+    if saved.store.is_none() {
+        // Without a plan nobody could go on with them.
+        unsent.clear();
+    }
+    Some(unsent)
+}
+
+/// Whether the controller has not confirmed the stop of this start yet.
+fn owes_stop(active_runs: Option<&ActiveRunsStore>, controller_id: &str) -> bool {
+    active_runs.is_some_and(|ledger| {
+        let owed = ledger.owed_stops();
+        owed.iter().any(|o| o.controller_id == controller_id)
+    })
 }
 
 /// True wall-clock length (seconds) of the smart-morning sequence: every due
@@ -1569,47 +2161,35 @@ async fn wait_unless_stopped(secs: u64, cycle_start_epoch: u64) -> bool {
 /// of the zone's cycle plan at the stop, when the zone had one (None for
 /// single-segment zones, matching the other scheduler rows).
 async fn abandon_cycle(
+    saved: &Saved,
     controllers: &ControllerRegistry,
-    current_controller_id: &str,
+    current: &WalkZone<'_>,
     runs: Option<&RunsStore>,
     active_runs: Option<&ActiveRunsStore>,
-    current_zone: &str,
-    planned_duration_s: u32,
     cycle_pos: Option<(u32, u32)>,
+    clock: &Clock,
 ) {
     warn!(
-        zone = current_zone,
+        zone = %current.zone.slug,
         "smart morning: manual stop requested; abandoning the rest of the sequence"
     );
+    // First, so a restart from here on does not take the morning up again.
+    saved.close(STOPPED_REASON).await;
     // Every registered controller is stopped, not only the default: a
     // sequence can span two, and the one not stopped would have kept
     // watering with its backstop cleared. The dispatcher clears deadlines
     // and truncates open rows only for the controllers that CONFIRMED;
     // an unreachable one keeps its rows for the reaper to retry.
     let _report = Dispatcher::new(controllers.zone_locks(), runs, active_runs)
-        .stop_all(controllers, Utc::now().timestamp())
+        .stop_all(controllers, clock.epoch())
         .await;
     if let Some(rs) = runs {
         let row = NewRun {
-            session_id: None,
-            zone_slug: current_zone.to_string(),
-            start_epoch: Utc::now().timestamp(),
-            source: "smart_morning".into(),
-            controller_id: current_controller_id.to_string(),
-            planned_duration_s,
-            skip_reason: None,
-            et0_mm: None,
-            etc_mm: None,
             cycle_index: cycle_pos.map(|(i, _)| i),
             cycle_count: cycle_pos.map(|(_, n)| n),
+            ..skip_row(current, clock.epoch())
         };
-        if let Err(e) = rs
-            .insert_skipped(
-                row,
-                "Stopped manually; remaining sequence abandoned".to_string(),
-            )
-            .await
-        {
+        if let Err(e) = rs.insert_skipped(row, STOPPED_REASON.to_string()).await {
             warn!(error = %e, "smart morning: manual-stop row insert failed");
         }
     }
@@ -1700,7 +2280,7 @@ fn build_cycle_plan(
 /// zone came out satisfied, `handled_smart_morning_today` marked the morning
 /// done, and the yard silently skipped the day.
 async fn watered_since(runs: &RunsStore, slug: &str, since_epoch: i64, now_epoch: i64) -> u32 {
-    use crate::history::rollup::{applied_in_window, RunSegment};
+    use crate::history::rollup::applied_in_window;
     let rows = match runs.window(since_epoch, now_epoch + 1).await {
         Ok(r) => r,
         Err(e) => {
@@ -1708,8 +2288,29 @@ async fn watered_since(runs: &RunsStore, slug: &str, since_epoch: i64, now_epoch
             return 0;
         }
     };
-    let segments: Vec<RunSegment> = rows
+    let segments = valve_windows(&rows, slug, now_epoch);
+    // The window closes at the furthest segment end, not at `now`: a run row
+    // is written when the valve is COMMANDED, carrying the end the
+    // controller's own timer will honor, so truncating at `now` would drop
+    // the tail of a run in flight and hand the caller a remainder that is
+    // already on its way to the ground. Rows starting before `since_epoch`
+    // are not in the query, so the window's start truncates nothing.
+    let window_end = segments
         .iter()
+        .map(|s| s.end_epoch)
+        .fold(now_epoch, |a, b| a.max(b));
+    applied_in_window(&segments, since_epoch, window_end)
+        .valve_open_s
+        .clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// The rows that say this zone's valve was open, each with its window.
+fn valve_windows(
+    rows: &[crate::persistence::runs::RunRow],
+    slug: &str,
+    now_epoch: i64,
+) -> Vec<crate::history::rollup::RunSegment> {
+    rows.iter()
         .filter(|r| r.zone_slug == slug)
         .filter(|r| {
             r.status == "running"
@@ -1727,26 +2328,13 @@ async fn watered_since(runs: &RunsStore, slug: &str, since_epoch: i64, now_epoch
                 (None, Some(d)) => r.start_epoch + i64::from(d),
                 (None, None) => now_epoch,
             };
-            RunSegment {
+            crate::history::rollup::RunSegment {
                 session_id: r.session_id.clone(),
                 start_epoch: r.start_epoch,
                 end_epoch,
             }
         })
-        .collect();
-    // The window closes at the furthest segment end, not at `now`: a run row
-    // is written when the valve is COMMANDED, carrying the end the
-    // controller's own timer will honor, so truncating at `now` would drop
-    // the tail of a run in flight and hand the caller a remainder that is
-    // already on its way to the ground. Rows starting before `since_epoch`
-    // are not in the query, so the window's start truncates nothing.
-    let window_end = segments
-        .iter()
-        .map(|s| s.end_epoch)
-        .fold(now_epoch, |a, b| a.max(b));
-    applied_in_window(&segments, since_epoch, window_end)
-        .valve_open_s
-        .clamp(0, i64::from(u32::MAX)) as u32
+        .collect()
 }
 
 fn restart_duration_hold(row: &crate::persistence::runs::RunRow) -> bool {
@@ -1839,6 +2427,7 @@ async fn handled_smart_morning_today(
         let reason = r.skip_reason.as_deref().unwrap_or_default();
         r.source == "smart_morning"
             && reason != STALE_INPUTS_REASON
+            && reason != PLAN_NOT_SAVED_REASON
             && !reason.starts_with(DISPATCH_FAILED_REASON_PREFIX)
             && !reason.ends_with(PARTIAL_HOLD_NOTE)
     });
@@ -1870,6 +2459,8 @@ async fn handled_smart_morning_today(
 
 #[cfg(test)]
 mod tests {
+    mod restart;
+
     use super::*;
     use crate::config::schema::Config;
     use chrono::{Local, TimeZone};
@@ -2152,6 +2743,7 @@ mod tests {
             false, // dry_run
             false, // is_catch_up
             0,     // window_start_epoch
+            &Clock::system(),
         ))
         .await;
     }
@@ -2219,6 +2811,7 @@ mod tests {
             false, // dry_run
             false, // is_catch_up
             0,     // window_start_epoch
+            &Clock::system(),
         )
         .await;
         assert_eq!(
@@ -3163,9 +3756,13 @@ mod tests {
         stop_all_calls: std::sync::atomic::AtomicUsize,
         fail_slug_from: Option<(String, usize)>,
         stop_stamp_epoch: Option<i64>,
+        /// Set, `stop_all` fails with this.
+        stop_error: std::sync::Mutex<Option<fn() -> ControllerError>>,
         /// The smallest run this controller can be told, like the cloud
         /// adapters that take whole minutes. 1 = seconds.
         quantum_s: u32,
+        /// It can be asked for its own record of runs, like a cloud controller.
+        keeps_history: bool,
         /// The paused clock's origin, so a handle's started_epoch advances
         /// with tokio's paused time rather than stamping every segment of
         /// a morning into the same wall second.
@@ -3184,7 +3781,9 @@ mod tests {
                 stop_all_calls: std::sync::atomic::AtomicUsize::new(0),
                 fail_slug_from,
                 stop_stamp_epoch,
+                stop_error: std::sync::Mutex::new(None),
                 quantum_s: 1,
+                keeps_history: false,
                 created: tokio::time::Instant::now(),
                 epoch0: Utc::now().timestamp(),
             })
@@ -3201,7 +3800,9 @@ mod tests {
                 stop_all_calls: std::sync::atomic::AtomicUsize::new(0),
                 fail_slug_from: None,
                 stop_stamp_epoch: None,
+                stop_error: std::sync::Mutex::new(None),
                 quantum_s,
+                keeps_history: false,
                 created: tokio::time::Instant::now(),
                 epoch0: Utc::now().timestamp(),
             })
@@ -3245,7 +3846,7 @@ mod tests {
                 rain_sensor: false,
                 master_valve: false,
                 multi_zone_parallel: false,
-                history_query: false,
+                history_query: self.keeps_history,
                 remote_program_upload: false,
                 water_level: false,
                 per_zone_stop: true,
@@ -3283,7 +3884,7 @@ mod tests {
         }
         async fn stop_all(&self) -> ControllerResult<()> {
             self.stop_all_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            self.stop_error.lock().unwrap().map_or(Ok(()), |e| Err(e()))
         }
         async fn status(&self) -> ControllerResult<ControllerStatus> {
             Ok(ControllerStatus {
@@ -3384,6 +3985,7 @@ mod tests {
             false, // dry_run
             false, // is_catch_up
             0,     // window_start_epoch
+            &Clock::system(),
         ))
         .await;
     }
@@ -3476,6 +4078,7 @@ mod tests {
             false,
             true,
             window_start,
+            &Clock::system(),
         ))
         .await;
     }
@@ -3627,6 +4230,7 @@ mod tests {
             false,
             true,
             epoch - 600,
+            &Clock::system(),
         ))
         .await;
         let dispatched: Vec<_> = rec

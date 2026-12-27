@@ -10,7 +10,7 @@
 use leptos::prelude::*;
 
 use super::page::SettingsPage;
-use crate::components::settings_ui::SettingsResult;
+use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
 use crate::components::ui::{
     Button, ConfirmSheet, FormField, Icon, Panel, SecretInput, SkeletonRows,
 };
@@ -30,6 +30,7 @@ pub fn SettingsAccount() -> impl IntoView {
     let status: RwSignal<Option<serde_json::Value>> = RwSignal::new(None);
     let session: RwSignal<serde_json::Value> = RwSignal::new(serde_json::Value::Null);
     let tokens: RwSignal<Vec<serde_json::Value>> = RwSignal::new(Vec::new());
+    let load_error = RwSignal::new(None::<String>);
     let reload = RwSignal::new(0u32);
 
     // Create-account form state.
@@ -50,19 +51,31 @@ pub fn SettingsAccount() -> impl IntoView {
     Effect::new(move |_| {
         let _ = reload.get();
         leptos::task::spawn_local(async move {
-            if let Some(v) = fetch_json("/api/auth/status").await {
-                status.set(Some(v));
-            }
-            if let Some(v) = fetch_json("/api/auth/session").await {
+            // Asked for together and shown together: the account last.
+            let (known, who, listed) = futures::future::join3(
+                fetch_json("/api/auth/status"),
+                fetch_json("/api/auth/session"),
+                fetch_json("/api/auth/tokens"),
+            )
+            .await;
+            if let Some(v) = who {
                 session.set(v);
             }
-            if let Some(v) = fetch_json("/api/auth/tokens").await {
+            if let Some(v) = listed {
                 tokens.set(
                     v.get("tokens")
                         .and_then(|t| t.as_array())
                         .cloned()
                         .unwrap_or_default(),
                 );
+            }
+            load_error.set(
+                known
+                    .is_none()
+                    .then(|| "The account could not be read.".to_string()),
+            );
+            if known.is_some() {
+                status.set(known);
             }
         });
     });
@@ -244,7 +257,10 @@ pub fn SettingsAccount() -> impl IntoView {
     view! {
         <SettingsPage title="Account & API tokens" intro="Who can sign in, and the keys other programs use.">
             {move || match status.get() {
-                None => view! { <SkeletonRows count=3/> }.into_any(),
+                None if load_error.get().is_some() => view! {
+                    <SettingsLoadError error=load_error retry=reload/>
+                }.into_any(),
+                None => view! { <SkeletonRows count=5/> }.into_any(),
                 Some(st) => {
                     let setup_complete = st.get("setup_complete").and_then(|b| b.as_bool()) == Some(true);
                     if !setup_complete {
@@ -301,6 +317,7 @@ pub fn SettingsAccount() -> impl IntoView {
                 }
             }}
 
+            <Show when=move || status.with(Option::is_some)>
             <Panel title="API tokens">
                 <p class="settings-note">
                     "Home Assistant and scripts send a token as " <code>"Authorization: Bearer"</code> "."
@@ -331,7 +348,7 @@ pub fn SettingsAccount() -> impl IntoView {
                         let list = tokens.get();
                         if list.is_empty() {
                             return view! {
-                                <li class="settings-note">"No tokens yet. Home Assistant needs one once there is an owner account."</li>
+                                <li class="empty-note">"No tokens yet. Home Assistant needs one once there is an owner account."</li>
                             }.into_any();
                         }
                         list.into_iter().map(|t| {
@@ -361,6 +378,7 @@ pub fn SettingsAccount() -> impl IntoView {
                     }}
                 </ul>
             </Panel>
+            </Show>
 
             <SettingsResult result_msg result_ok/>
 

@@ -1,6 +1,6 @@
 // Live precipitation radar, Leaflet map + multi-layer overlay set
 // built dynamically by /public/radar.js from the provider/feature
-// catalog (src/radar_catalog.rs). This component renders the target
+// catalog (crates/localsky-model/src/radar_catalog.rs). This component renders the target
 // div + control row and pipes everything radar.js needs in via data-*
 // attrs read at SSR: station lat/lon/zoom, the EFFECTIVE provider
 // descriptors (config ui.radar.providers resolved against the
@@ -45,7 +45,7 @@ struct PanelInputs {
 /// then asks the sources itself.
 #[cfg(feature = "ssr")]
 fn local_tiles() -> Option<String> {
-    use_context::<crate::api::radar_tiles::RadarTilesAvailable>().filter(|a| a.0)?;
+    use_context::<crate::first_frame::RadarTilesAvailable>().filter(|a| a.0)?;
     // No config yet reads as the default, on.
     let keep = use_context::<crate::first_frame::PageConfig>()
         .and_then(|page| page.0)
@@ -88,7 +88,7 @@ impl Default for MapChoice {
 #[cfg(feature = "ssr")]
 impl MapChoice {
     fn current() -> Self {
-        let can_keep = use_context::<crate::api::radar_tiles::RadarTilesAvailable>()
+        let can_keep = use_context::<crate::first_frame::RadarTilesAvailable>()
             .is_some_and(|available| available.0);
         let cfg = use_context::<crate::first_frame::PageConfig>().and_then(|page| page.0);
         cfg.map_or_else(
@@ -227,7 +227,7 @@ fn panel_inputs() -> PanelInputs {
     // One resolution shared with GET /api/v1/location, so the SSR attrs and
     // the SPA recenter fetch can never disagree about where (or whether) the
     // install is located.
-    let center = crate::api::location::resolve_map_center(
+    let center = crate::radar_catalog::center::resolve_map_center(
         cfg.as_ref()
             .map(|c| (c.deployment.location.lat, c.deployment.location.lon)),
     );

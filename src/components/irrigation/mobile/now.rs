@@ -1,12 +1,13 @@
 // Mobile "Now" tab, single-column stack of the most-glanceable cells:
 // next-run hero (which already nests AdvisorExplanation + SkipBreakdown),
-// today/tomorrow forecast, and a compact stop-all area. The persistent
+// the override and the rain delay, today/tomorrow forecast, and a compact
+// stop-all area. The persistent
 // running banner is at the top of IrrigationPage, so when something is
 // actively watering the user sees it before any of this. The tuning
 // strip puts actionable suggestions above the data; historical rain
 // decisions live in History.
 
-use crate::components::irrigation::controls::{OverrideControl, StopAllPanel};
+use crate::components::irrigation::controls::{OverrideControl, RainDelayPanel, StopAllPanel};
 use crate::components::irrigation::forecast::ForecastPanel;
 use crate::components::irrigation::hero::NextRunHero;
 use crate::components::zones::tuning::{recommendation_count, TuningStrip};
@@ -33,6 +34,7 @@ pub fn MobileNow(
             {view! {
                 <OverrideControl current=Signal::derive(move || snap.get().global_override.clone())/>
             }.into_any()}
+            {view! { <RainDelayPanel snap/> }.into_any()}
             {view! { <ForecastPanel snap/> }.into_any()}
             {view! { <StopAllPanel snap/> }.into_any()}
         </div>

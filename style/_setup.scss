@@ -15,7 +15,7 @@
   overflow-wrap: anywhere;
   .panel { min-width: 0; }
   .panel__header { align-items: flex-start; margin-bottom: 0; }
-  .panel__title { flex: 1; margin: 0; min-width: 0; font-size: 1.05rem; white-space: normal; line-height: 1.4; }
+  .panel__title { flex: 1; margin: 0; min-width: 0; white-space: normal; line-height: 1.4; }
   .panel__tools { flex-shrink: 0; }
   .panel__body { min-width: 0; }
   .setup-step > .panel + .panel { margin-top: var(--space-4); }
@@ -34,7 +34,6 @@
   p a { text-decoration: underline; text-underline-offset: 0.2em; }
   .scan-row { flex-wrap: wrap; }
   .cond-list { margin: var(--space-4) 0; }
-  .setup-empty { padding: var(--space-4); background: var(--elev-2); border-radius: var(--radius-md); }
   .setup-reentry .btn { flex: 1 1 12rem; }
 }
 
@@ -45,7 +44,7 @@
 }
 .setup-brand {
   display: inline-flex; align-items: center; gap: var(--space-3);
-  text-decoration: none; color: var(--text-bright); font-size: 1.4rem; font-weight: 700;
+  text-decoration: none; color: var(--text-bright); font-size: var(--text-h2); font-weight: 700;
   img { flex-shrink: 0; width: 40px; height: 40px; }
   small { display: block; color: var(--text-dim); font-size: var(--text-meta); font-weight: 400; margin-top: 4px; }
 }
@@ -58,7 +57,7 @@
 }
 .setup-shell__title {
   font-family: var(--font-editorial); font-weight: 400;
-  font-size: clamp(2rem, 4vw, 2.8rem); line-height: 1.15;
+  font-size: var(--text-h1); line-height: 1.15;
 }
 .setup-shell__subtitle { margin: var(--space-3) 0 var(--space-5); max-width: none; text-wrap: pretty; }
 .setup-progress {
@@ -79,7 +78,7 @@
 .setup-shell .setup-step__hint { opacity: 1; color: var(--text-dim); }
 .setup-reference { margin: var(--space-4) 0; }
 .setup-hero { text-align: left; padding: 0 0 var(--space-3); }
-.setup-hero__title { font-size: clamp(1.8rem, 4vw, 2.7rem); line-height: 1.18; text-wrap: balance; }
+.setup-hero__title { font-size: var(--text-h1); line-height: 1.18; text-wrap: balance; }
 .setup-hero__sub { margin: 0; max-width: none; text-wrap: pretty; }
 .setup-entry-options {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
@@ -127,6 +126,7 @@
   grid-template-areas: "back later next"; gap: var(--space-3);
   > p { grid-column: 1 / -1; margin: 0; line-height: 1.5; }
 }
+.setup-step.is-loading > .setup-footer { visibility: hidden; }
 .setup-footer__back { grid-area: back; }
 .setup-footer__later { grid-area: later; text-align: center; }
 .setup-footer__next { grid-area: next; text-align: right; }

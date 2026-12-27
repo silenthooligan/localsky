@@ -86,19 +86,49 @@ def validate_lock(manifest, lock):
                            f"{expected}; update both architecture assets and checksums together")
 
 
+# The builder's two mounts, and where the public build takes them from: the layer
+# in which the Dockerfile's `dependencies` stage compiled the dependencies. A
+# cache mount is empty on a fresh runner; a layer comes back from the layer
+# cache. `rw` lets cargo write there, and what it writes is thrown away after the
+# step, so the layer cache does not store the program's own build output.
+CACHE_MOUNTS = {
+    '--mount=type=cache,target=/usr/local/cargo/registry ':
+        '--mount=type=bind,from=dependencies,source=/usr/local/cargo/registry,target=/usr/local/cargo/registry,rw ',
+    '--mount=type=cache,target=/build/target,sharing=locked ':
+        '--mount=type=bind,from=dependencies,source=/build/target,target=/build/target,rw ',
+}
+
+
+def with_dependency_layer(recipe):
+    before, start, rest = recipe.partition('\nFROM src AS builder\n')
+    build, end, after = rest.partition('\n# ── Runtime ──\n')
+    if not start or not end or '\nFROM toolchain AS dependencies\n' not in before:
+        raise RuntimeError('Dockerfile stages changed; update the dependency layer of the public build')
+    for cache, layer in CACHE_MOUNTS.items():
+        if build.count(cache) != 1:
+            raise RuntimeError(f'Dockerfile builder no longer has the mount {cache.strip()}; '
+                               'update the dependency layer of the public build')
+        build = build.replace(cache, layer)
+    return before + start + build + end + after
+
+
 def docker_recipe(original, manifest):
-    # Reuse the repository's complete build recipe; add only verified build tools.
-    # Fail explicitly if its insertion points change, instead of silently falling
-    # back to cargo-leptos's unverified, single-attempt automatic downloads.
+    # Reuse the repository's complete build recipe; add only verified build tools
+    # and the dependency layer. Fail explicitly if its insertion points change,
+    # instead of silently falling back to cargo-leptos's unverified,
+    # single-attempt automatic downloads.
+    for tool, key in (('cargo-leptos', 'cargo_leptos'), ('mdbook', 'mdbook')):
+        if original.count(f'RUN cargo binstall {tool} --version "={manifest[key]}" -y\n') != 1:
+            raise RuntimeError(f'Dockerfile does not install {tool} {manifest[key]}, the version '
+                               'build-tools.json names; update both together')
     sass = next(t['version'] for t in manifest['tools'] if t['name'] == 'dart-sass')
     marker = f'ENV LEPTOS_SASS_VERSION={sass}\n'
-    install = 'RUN cargo binstall cargo-leptos --version "^0.3" -y'
-    if original.count(marker) != 1 or original.count(install) != 1:
+    if original.count(marker) != 1:
         raise RuntimeError('Dockerfile toolchain changed; update the verified tool insertion points')
     paths = ':'.join('/opt/localsky-build-tools/' + t['name'] +
                      (('/' + str(Path(t['binary']).parent).replace('\\', '/'))
                       if str(Path(t['binary']).parent) != '.' else '') for t in manifest['tools'])
-    return original.replace(install, f'RUN cargo binstall cargo-leptos --version "={manifest["cargo_leptos"]}" -y').replace(
+    return with_dependency_layer(original).replace(
         marker, marker + 'COPY .ci-tools /opt/localsky-build-tools\n' + f'ENV PATH="{paths}:${{PATH}}"\n')
 
 

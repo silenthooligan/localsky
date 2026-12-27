@@ -449,7 +449,7 @@ fn build_snapshot(resp: &ForecastResponse, lat: f64, lon: f64, now_epoch: i64) -
             // Compact has no gust field.
             wind_gust_max_mph: 0.0,
             // Compact has no UV index.
-            uv_index_max: 0.0,
+            uv_index_max: None,
             // Compact has no sunrise/sunset (that's the sunrise/2.0 API).
             sunrise_epoch: 0,
             sunset_epoch: 0,
@@ -910,7 +910,7 @@ mod tests {
         // Synthesized from the wet step: max(100, 0) = 100.
         assert_eq!(d0.precip_probability_max, Some(100));
         assert_eq!(d0.wind_gust_max_mph, 0.0);
-        assert_eq!(d0.uv_index_max, 0.0);
+        assert_eq!(d0.uv_index_max, None, "not reported is not a 0");
         assert_eq!(d0.sunrise_epoch, 0);
         assert_eq!(d0.sunset_epoch, 0);
 

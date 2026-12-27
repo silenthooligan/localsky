@@ -1,9 +1,8 @@
 //! Immutable hourly forecast issuances, independent of observed rain history.
+use super::Database;
 use crate::forecast::snapshot::ForecastSnapshot;
-use rusqlite::{params, Connection};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
 fn invalid_query(field: &'static str, reason: &'static str) -> crate::failure::Failure {
     let mut failure = crate::failure::Failure::new(
@@ -17,6 +16,8 @@ fn invalid_query(field: &'static str, reason: &'static str) -> crate::failure::F
 
 pub const RETENTION_DAYS: i64 = 400;
 pub const MAX_PAGE_SIZE: usize = 5000;
+/// Only the first 48 hours of a forecast are kept.
+pub const MAX_LEAD_H: u32 = 47;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ArchiveRow {
@@ -38,7 +39,7 @@ pub struct ArchivePage {
 
 #[derive(Clone)]
 pub struct ForecastArchiveStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: Database,
 }
 
 pub struct ArchiveQuery {
@@ -51,8 +52,8 @@ pub struct ArchiveQuery {
 }
 
 impl ForecastArchiveStore {
-    pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+    pub fn new(conn: impl Into<Database>) -> Self {
+        Self { conn: conn.into() }
     }
 
     pub async fn record(
@@ -122,10 +123,10 @@ impl ForecastArchiveStore {
             invalid_query("limit", "invalid archive page size")
         );
         anyhow::ensure!(
-            query.lead_h.is_none_or(|lead| lead < 48),
+            query.lead_h.is_none_or(|lead| lead <= MAX_LEAD_H),
             invalid_query("lead_h", "lead_h must be between 0 and 47")
         );
-        let conn = self.conn.clone();
+        let conn = self.conn.reader();
         tokio::task::spawn_blocking(move || -> rusqlite::Result<ArchivePage> {
             let conn = conn.blocking_lock();
             let mut statement = conn.prepare_cached(
@@ -191,6 +192,9 @@ impl ForecastArchiveStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
     async fn store() -> ForecastArchiveStore {
         let mut conn = Connection::open_in_memory().unwrap();
         crate::persistence::run_migrations(&mut conn).unwrap();

@@ -43,6 +43,7 @@ pub mod readings;
 mod water_plan;
 pub(crate) use pass::*;
 pub(crate) use readings::*;
+pub(crate) use water_plan::NOTHING_PLANNED;
 
 /// Everything one assembly reads.
 pub struct AssemblyInput<'a> {
@@ -61,7 +62,9 @@ pub struct AssemblyInput<'a> {
     pub scripts: &'a crate::engine::scripting::CompiledScripts,
     pub balance: Option<&'a BalanceTick>,
     pub control: Option<&'a crate::model::IrrigationControlState>,
-    /// Reasons copied from the registry's process-lifetime configuration hold.
+    /// Whether saved settings that wait for a restart hold watering, and all
+    /// that waits, from the hold of the registry.
+    pub restart_required: bool,
     pub restart_reasons: Vec<String>,
     /// The one instant this pass describes.
     pub now_epoch: i64,
@@ -325,6 +328,7 @@ pub fn assemble(input: AssemblyInput<'_>) -> IrrigationSnapshot {
         scripts,
         balance,
         control,
+        restart_required,
         restart_reasons,
         now_epoch,
         prefetched,
@@ -343,7 +347,7 @@ pub fn assemble(input: AssemblyInput<'_>) -> IrrigationSnapshot {
     let mut snap = IrrigationSnapshot {
         last_refresh_epoch: now_epoch,
         ha_reachable: true,
-        restart_required: !restart_reasons.is_empty(),
+        restart_required,
         restart_reasons,
         tempest_last_seen_epoch: tempest_in.last_packet_epoch,
         // Live local-station serial (empty on cloud-only installs), so the
@@ -552,6 +556,7 @@ pub fn assemble(input: AssemblyInput<'_>) -> IrrigationSnapshot {
                 // The native path uses the controller's observation time.
                 running_observed_epoch: None,
                 ledger_running: false,
+                valve_unread: None,
                 controller_id: None,
                 throughput_mm_hr: Some(throughput_mm_hr),
                 // No producer. Nothing summarizes per-zone valve-open
@@ -2074,7 +2079,7 @@ mod seam_tests {
                 .into_iter()
                 .zip(test_current_samples(
                     &tempest,
-                    [crate::weather::arbitration::LIVE_FRESHNESS_SECS; 3],
+                    [crate::weather::ownership::LIVE_FRESHNESS_SECS; 3],
                 ))
                 .filter_map(|(key, sample)| sample.map(|sample| (key.into(), sample)))
                 .collect(),
@@ -2088,6 +2093,7 @@ mod seam_tests {
             scripts,
             balance: None,
             control: None,
+            restart_required: false,
             restart_reasons: Vec::new(),
             now_epoch: now,
             // What the shell's prefetch resolves for a yard with no probe:
@@ -2375,6 +2381,7 @@ mod seam_tests {
         };
         let mut held = input(HashMap::new(), &policy);
         held.control = Some(&control);
+        held.restart_required = true;
         held.restart_reasons = vec!["the deployment location changed".into()];
         let snap = assemble(held);
         assert!(snap.restart_required);
@@ -2409,10 +2416,9 @@ mod seam_tests {
     /// every file under assembly/ and engine/, walked, not just this one.
     #[test]
     fn the_assembly_is_pure() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        for dir in ["src/assembly", "src/engine"] {
-            walk(&root.join(dir), &mut files);
+        for part in ["assembly", "engine"] {
+            files.extend(crate::engine::clock::program_sources(part));
         }
         assert!(files.len() > 20, "the walk found the tree");
         for f in files {
@@ -2453,10 +2459,9 @@ mod seam_tests {
     /// integration is a caller, never a vocabulary.
     #[test]
     fn the_engine_imports_no_integration() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        for dir in ["src/assembly", "src/engine"] {
-            walk(&root.join(dir), &mut files);
+        for part in ["assembly", "engine"] {
+            files.extend(crate::engine::clock::program_sources(part));
         }
         assert!(files.len() > 20, "the walk found the tree");
         for f in files {
@@ -2489,17 +2494,6 @@ mod seam_tests {
                     "{} must not contain {banned}: the shared shapes are crate::model",
                     f.display()
                 );
-            }
-        }
-    }
-
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
             }
         }
     }

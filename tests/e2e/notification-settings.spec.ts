@@ -1,5 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { taken } from './fixtures/settled';
 
 test.use({ serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' }, channel: 'chromium', launchOptions: {
   // The isolated CI fixture uses a Docker HTTP hostname. Expose browser push
@@ -613,16 +614,42 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('a page left open does not send its address the token of another one', async ({ page }) => {
+// While the page is open, another window saves a new server with its token and
+// another topic. One field was typed here, so the save is refused and the
+// current settings are loaded under what was typed.
+async function newServerMeanwhile(page: Page, field: string, typed: string) {
   const f = await channels(page, savedNtfy);
-  // Another window saves a new server and its token.
+  const theirs = { base_url: 'https://new.example', topic: 'pool', auth_token: '***redacted***' };
   await page.route(/\/api\/(v1\/)?config$/, route => route.request().method() === 'GET'
-    ? route.fulfill({ json: { notifications: { ntfy: { ...savedNtfy.ntfy, base_url: 'https://new.example' } } } })
+    ? route.fulfill({ json: { notifications: { ntfy: theirs } } })
     : route.fallback());
-  await f.ntfy.getByLabel('Topic', { exact: true }).fill('garden');
+  await f.ntfy.getByLabel(field, { exact: true }).fill(typed);
   await f.save.click();
-  await expect(f.bar.getByText(/^The shared channels were not saved: The ntfy settings were changed in another window\./)).toBeVisible();
+  await expect(f.bar.getByRole('alert')).toHaveText('The shared channels were not saved: They were changed somewhere else. What you typed is still here.');
   expect(f.saves).toEqual([]);
+  await f.bar.getByRole('button', { name: 'Load the current settings', exact: true }).click();
+  await expect(f.ntfy.getByLabel(field, { exact: true })).toHaveValue(typed);
+  return f;
+}
+const tokenGoes = 'The saved token is removed when you save, because the address changed. Enter it again for the new server.';
+
+test('a topic typed over a new server goes to the new server with its token', async ({ page }) => {
+  const f = await newServerMeanwhile(page, 'Topic', 'garden');
+  await expect(f.ntfy.getByLabel('Base URL', { exact: true })).toHaveValue('https://new.example');
+  await expect(f.ntfy.getByText('A token is saved. Type a new one to replace it.', { exact: true })).toBeVisible();
+  await expect(f.ntfy.getByText(tokenGoes, { exact: true })).toHaveCount(0);
+  await f.save.click();
+  await expect(f.bar).toHaveCount(0);
+  expect(f.saves.map(s => s.ntfy)).toEqual([{ base_url: 'https://new.example', topic: 'garden', auth_token: '***redacted***' }]);
+});
+
+test('an address typed over a new server does not get the token of that server', async ({ page }) => {
+  const f = await newServerMeanwhile(page, 'Base URL', 'https://mine.example');
+  await expect(f.ntfy.getByLabel('Topic', { exact: true })).toHaveValue('pool');
+  await expect(f.ntfy.getByText(tokenGoes, { exact: true })).toBeVisible();
+  await f.save.click();
+  await expect(f.bar).toHaveCount(0);
+  expect(f.saves.map(s => s.ntfy)).toEqual([{ base_url: 'https://mine.example', topic: 'pool', auth_token: null }]);
 });
 
 test('Slack is tested with the keyboard alone and focus stays on the button', async ({ page }) => {
@@ -845,8 +872,7 @@ test('leaving Notifications before an answer arrives leaves a working app', asyn
   const answer = async () => {
     const done = page.waitForResponse(config);
     release();
-    await done;
-    await page.waitForTimeout(500);
+    await taken(page, done);
     expect(errors).toEqual([]);
   };
   const back = async () => {
@@ -897,7 +923,9 @@ test('a login filled into the broker fields is not taken for an edit', async ({ 
   await f.ntfy.getByLabel('Topic', { exact: true }).fill('garden');
   await f.save.click();
   await expect.poll(() => f.saves.length).toBe(1);
-  expect(f.saves[0].mqtt).toMatchObject({ host: 'broker.example', username: null, password: null });
+  // Only what the person typed is sent, so an untouched login is not in it at all.
+  expect(f.saves[0].mqtt.host).toBe('broker.example');
+  expect([f.saves[0].mqtt.username ?? null, f.saves[0].mqtt.password ?? null]).toEqual([null, null]);
   expect(f.saves[0].ntfy).toEqual({ base_url: 'https://ntfy.example', topic: 'garden', auth_token: '***redacted***' });
   await expect(f.bar).toHaveCount(0);
   // Asked for, in a field the person is in, it is theirs. So is typing.

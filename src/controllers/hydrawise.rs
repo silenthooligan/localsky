@@ -50,6 +50,8 @@ const API_BASE: &str = "https://app.hydrawise.com/api/v1";
 pub struct Hydrawise {
     id: String,
     config: HydrawiseConfig,
+    /// `API_BASE`, or a test's own server.
+    api_base: String,
     client: Client,
     /// Zone slug -> Hydrawise relay_id, built from `config.zone_relay_map`
     /// at construction. Commands look up the relay for a slug; status()
@@ -82,9 +84,9 @@ struct RelayStatus {
 
 impl Hydrawise {
     /// `Result` is kept for the callers that match on it
-    /// (`runtime::build_controllers`); `net::client` itself cannot fail.
+    /// (`runtime::build_controllers`); `net::command_client` itself cannot fail.
     pub fn new(id: impl Into<String>, config: HydrawiseConfig) -> Result<Self, ControllerError> {
-        let client = crate::net::client(Duration::from_secs(15));
+        let client = crate::net::command_client(Duration::from_secs(15));
         let zones = ZoneMap::new(
             config
                 .zone_relay_map
@@ -95,6 +97,7 @@ impl Hydrawise {
         Ok(Self {
             id: id.into(),
             config,
+            api_base: API_BASE.into(),
             client,
             zones,
             last_status: Arc::new(Mutex::new(None)),
@@ -199,7 +202,8 @@ impl IrrigationController for Hydrawise {
     async fn run_zone(&self, slug: &str, duration_s: u32) -> ControllerResult<RunHandle> {
         let relay = self.zones.station_for(slug)?;
         let url = format!(
-            "{API_BASE}/setzone.php?action=run&period_id=999&relay_id={relay}&custom={duration_s}&api_key={key}",
+            "{base}/setzone.php?action=run&period_id=999&relay_id={relay}&custom={duration_s}&api_key={key}",
+            base = self.api_base,
             key = self.config.api_key,
         );
         let _ = self.get_json(url).await?;
@@ -216,7 +220,8 @@ impl IrrigationController for Hydrawise {
     async fn stop_zone(&self, slug: &str) -> ControllerResult<()> {
         let relay = self.zones.station_for(slug)?;
         let url = format!(
-            "{API_BASE}/setzone.php?action=stop&relay_id={relay}&api_key={key}",
+            "{base}/setzone.php?action=stop&relay_id={relay}&api_key={key}",
+            base = self.api_base,
             key = self.config.api_key,
         );
         let _ = self.get_json(url).await?;
@@ -226,7 +231,8 @@ impl IrrigationController for Hydrawise {
     async fn stop_all(&self) -> ControllerResult<()> {
         // period_id=999 with setallzones.php = stop manually-running.
         let url = format!(
-            "{API_BASE}/setallzones.php?period_id=999&controller_id={cid}&api_key={key}",
+            "{base}/setallzones.php?period_id=999&controller_id={cid}&api_key={key}",
+            base = self.api_base,
             cid = self.config.controller_id,
             key = self.config.api_key,
         );
@@ -236,7 +242,8 @@ impl IrrigationController for Hydrawise {
 
     async fn status(&self) -> ControllerResult<ControllerStatus> {
         let url = format!(
-            "{API_BASE}/statusschedule.php?controller_id={cid}&api_key={key}",
+            "{base}/statusschedule.php?controller_id={cid}&api_key={key}",
+            base = self.api_base,
             cid = self.config.controller_id,
             key = self.config.api_key,
         );
@@ -339,6 +346,17 @@ mod tests {
         assert_eq!(h.zones.slug_for(&5678), Some("front_lawn"));
         assert_eq!(h.zones.slug_for(&1), None);
         assert_eq!(h.mapped_zone_slugs(), vec!["back_yard", "front_lawn"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_says_whether_it_was_sent() {
+        let at = |base: String| async move {
+            let mut h = Hydrawise::new("hd", cfg()).unwrap();
+            h.api_base = base;
+            h
+        };
+        crate::controllers::conformance::assert_a_run_says_whether_it_was_sent(at, "back_yard")
+            .await;
     }
 
     #[test]

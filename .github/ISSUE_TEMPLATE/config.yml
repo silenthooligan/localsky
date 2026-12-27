@@ -9,6 +9,6 @@ contact_links:
   - name: Security disclosure
     url: https://github.com/silenthooligan/localsky/security/advisories/new
     about: Use the private security advisory flow for anything sensitive. Don't file a public issue.
-  - name: HACS integration issues
+  - name: Home Assistant integration issues
     url: https://github.com/silenthooligan/localsky-ha/issues
-    about: Bugs in the Home Assistant integration (entities, services, config flow) belong in the HACS repo.
+    about: Bugs in the Home Assistant integration (entities, services, config flow) belong in the integration's repo.

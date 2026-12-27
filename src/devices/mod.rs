@@ -29,6 +29,7 @@ use serde::Serialize;
 /// What kind of thing a device is. Drives the icon + grouping in the UI and
 /// the publish/import rules in Phase F.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     /// A LAN weather station gateway/hub LocalSky reads directly
@@ -51,6 +52,7 @@ pub enum DeviceKind {
 /// Whether LocalSky owns this device natively or is mirroring it from Home
 /// Assistant. The dedup/echo rules in Phase F key off this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceOrigin {
     /// Discovered/configured directly in LocalSky (a native source or
@@ -64,6 +66,7 @@ pub enum DeviceOrigin {
 /// What a device child is: a sensor reading (with a coarse role) or an
 /// irrigation zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DeviceChildKind {
     /// A sensor capability/reading. `role` is the coarse bucket the picker
@@ -75,6 +78,7 @@ pub enum DeviceChildKind {
 
 /// One child of a device: a sensor it provides or a zone it drives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DeviceChild {
     /// Canonical address (`source:<src>:<key>` for native sensors,
     /// `ha:<entity>` once HA import lands, or a zone slug for zones). The
@@ -110,6 +114,7 @@ impl DeviceChild {
 /// A device: a gateway / hub / controller / cloud account / bridge that
 /// groups the sensors or zones it provides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Device {
     /// Stable id, namespaced by backing: `source:<id>` or `controller:<id>`
     /// (and `ha:<unique_id>` once Phase F imports HA devices).
@@ -127,10 +132,10 @@ pub struct Device {
     pub origin: DeviceOrigin,
     /// The backing source or controller id, when this device wraps one.
     pub source_id: Option<String>,
-    /// Reachability, when known. None = not yet wired (Phase E/F enrich it
-    /// from source reachability events); the UI renders "unknown".
+    /// Whether a controller answers, as of the last refresh. None when that
+    /// is not known, and for a source: `/api/v1/health` has the state of those.
     pub online: Option<bool>,
-    /// Epoch of the last reading/contact, when known.
+    /// When a controller that is online was last asked.
     pub last_seen_epoch: Option<i64>,
     /// Set on a native device that Phase F3 reconciled with an HA-imported
     /// copy of the same physical hardware: the two are shown as one card

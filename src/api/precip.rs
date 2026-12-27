@@ -36,9 +36,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::forecast::model_catalog::DEFAULT_MODEL;
-use crate::forecast::open_meteo::configured_open_meteo_model;
+use crate::forecast_feed::open_meteo::configured_open_meteo_model;
 use crate::net;
 use crate::persistence::upstream_cache::{KeptAnswers, FETCHED_HEADER, PRECIP};
 use crate::persistence::UpstreamCacheStore;
@@ -89,7 +89,9 @@ pub fn router(state: PrecipState) -> Router {
 }
 
 #[derive(Deserialize)]
-struct PrecipQuery {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(super) struct PrecipQuery {
+    /// The corners of the map as `west,south,east,north`, in degrees.
     bbox: String,
 }
 
@@ -253,6 +255,8 @@ struct RawPrecip {
 /// and the 64 mm/15-min values in NW-row-major order (same cell order as
 /// windgrid's data array). `None` (null) is a point without a value.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "RainFrame"))]
 struct Frame {
     time: i64,
     lead_min: u32,
@@ -260,7 +264,9 @@ struct Frame {
 }
 
 #[derive(Serialize, Deserialize)]
-struct PrecipResponse {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "RainForecast"))]
+pub(super) struct PrecipResponse {
     bounds: Bounds,
     rows: usize,
     cols: usize,
@@ -270,6 +276,8 @@ struct PrecipResponse {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "MapBounds"))]
 struct Bounds {
     north: f64,
     south: f64,

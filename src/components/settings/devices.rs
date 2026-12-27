@@ -21,7 +21,11 @@ use leptos_router::NavigateOptions;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "hydrate")]
-use crate::components::config_client::{get_config, put_config};
+use crate::components::config_client::{
+    adopt, change, get_config, or_save_again, rebased, save_change,
+};
+use crate::components::config_rows::{use_came_back, Removed, RestartNote};
+use crate::components::connection::since_text;
 use crate::components::controllers_form::{
     apply_zone_binds, bind_message, BindOutcome, ControllerEditorPanel, ZoneBind,
 };
@@ -35,9 +39,12 @@ use crate::components::sources_form::rain_reset::{
 };
 use crate::components::sources_form::SourceEditorPanel;
 use crate::components::ui::{
-    Button, ConfirmSheet, EmptyState, Icon, SegmentedControl, Sheet, Toggle,
+    row_style, use_toast, with_move, Button, EmptyState, Icon, Move, SegmentedControl, Sheet,
+    SkeletonRows, Toggle,
 };
+use crate::config::put_back::Removable;
 use crate::first_frame::PageRows;
+use crate::model::IrrigationSnapshot;
 
 /// Frontend mirror of `crate::devices::Device`. `kind` and `origin` arrive as
 /// the snake_case strings the API serializes; `source_id` backlinks a native
@@ -52,8 +59,6 @@ struct Device {
     origin: String,
     #[serde(default)]
     source_id: Option<String>,
-    #[serde(default)]
-    online: Option<bool>,
     #[serde(default)]
     also_in_ha: bool,
     /// The config-entry enabled flag: `Some(true)`/`Some(false)` for a native
@@ -106,16 +111,17 @@ impl DeviceRows {
         page && view_of(search) == "devices"
     }
 
-    /// `config` comes without its secrets (`api::config::as_shown`).
-    pub fn new(devices: &[crate::devices::Device], config: serde_json::Value) -> Option<Self> {
+    /// `devices` is the answer of `/api/v1/devices`, and `config` comes without
+    /// its secrets (`api::config::as_shown`).
+    pub fn new(
+        devices: &impl Serialize,
+        services: Vec<String>,
+        config: serde_json::Value,
+    ) -> Option<Self> {
         let devices = serde_json::to_value(devices).ok()?;
         Some(Self {
             devices: serde_json::from_value(devices).ok()?,
-            services: crate::sources::cloud_catalog::cloud_kinds()
-                .iter()
-                .filter_map(crate::sources::cloud_catalog::cloud_meta)
-                .map(|meta| meta.kind.to_string())
-                .collect(),
+            services,
             config,
         })
     }
@@ -256,6 +262,46 @@ fn find_entry(config: &serde_json::Value, array: &str, id: &str) -> Option<serde
         })
 }
 
+/// Put an entry in the place of the one with this id, else at the end.
+fn put_entry(cfg: &mut serde_json::Value, array: &str, id: &str, entry: serde_json::Value) {
+    let Some(rows) = cfg.as_object_mut().and_then(|o| {
+        o.entry(array)
+            .or_insert(serde_json::json!([]))
+            .as_array_mut()
+    }) else {
+        return;
+    };
+    match rows
+        .iter_mut()
+        .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id))
+    {
+        Some(slot) => *slot = entry,
+        None => rows.push(entry),
+    }
+}
+
+/// Give an entry another id, there and wherever the settings name it. False,
+/// and nothing changed, when another entry has that id.
+fn rename_entry(cfg: &mut serde_json::Value, array: &str, old: &str, new: &str) -> bool {
+    let Some(rows) = cfg.get_mut(array).and_then(|rows| rows.as_array_mut()) else {
+        return true;
+    };
+    let at = |id: &str| {
+        let has_it = |row: &serde_json::Value| row.get("id").and_then(|v| v.as_str()) == Some(id);
+        rows.iter().position(has_it)
+    };
+    let (taken, here) = (at(new).is_some(), at(old));
+    if let Some(here) = here.filter(|_| !taken) {
+        rows[here]["id"] = new.into();
+        if array == "controllers" {
+            migrate_controller_id_refs(cfg, old, new);
+        } else {
+            migrate_source_id_refs(cfg, old, new);
+        }
+    }
+    !taken
+}
+
 /// The ids of every source EXCEPT `exclude_id`, so the editor can reject a
 /// rename that collides with a sibling before it corrupts anything.
 fn ids_except(config: &serde_json::Value, array: &str, exclude_id: &str) -> Vec<String> {
@@ -272,13 +318,18 @@ fn ids_except(config: &serde_json::Value, array: &str, exclude_id: &str) -> Vec<
         .unwrap_or_default()
 }
 
-/// What the server answers to a save, for the editor it came from. The two
+/// What the server answers to a save, for the editor it came from. The
 /// signals end with the editor.
 #[derive(Clone, Copy)]
 struct SaveAnswer {
     /// Why the entry was not stored. Shown beside the editor's Save.
     problem: RwSignal<String>,
     saving: RwSignal<bool>,
+    /// The stored entry the editor started from. `None` for a new one.
+    opened: RwSignal<Option<serde_json::Value>>,
+    /// Somebody else changed the same entry and the person knows it, so
+    /// another Save goes through.
+    over: RwSignal<bool>,
 }
 
 #[component]
@@ -319,8 +370,9 @@ pub fn SettingsDevices() -> impl IntoView {
     // proposes that time as the reset time. The button opens the editor with
     // the time filled in and the cursor on it; Save is the user's.
     let focus_reset_time = RwSignal::new(false);
-    // The health API's word and last report for each source.
-    let health: RwSignal<Vec<SourceHealth>> = RwSignal::new(Vec::new());
+    // The health API's word and last report for each source, once it has
+    // answered.
+    let health: RwSignal<Option<Vec<SourceHealth>>> = RwSignal::new(None);
     // The sheet with the three ways to add a device.
     let add_open = RwSignal::new(false);
 
@@ -392,9 +444,11 @@ pub fn SettingsDevices() -> impl IntoView {
         Effect::new(move |_| {
             devices.track();
             wasm_bindgen_futures::spawn_local(async move {
-                if let Some(sources) = fetch_health().await {
-                    let _ = health.try_set(sources);
-                }
+                // No answer, and none before: every source is unknown.
+                let sources = fetch_health().await;
+                let _ = health.try_update(|known| {
+                    *known = Some(sources.or(known.take()).unwrap_or_default());
+                });
             });
         });
         // Another address (a view, the section in the rail, Back) leaves an
@@ -479,6 +533,18 @@ pub fn SettingsDevices() -> impl IntoView {
         // The slot to overwrite: the OLD id on a rename, otherwise the current id.
         let match_id = old_id.clone().unwrap_or_else(|| id.clone());
         let before = config.get_untracked();
+        // What this save changes is told from the entry the editor opened with:
+        // the page can have read the settings again since.
+        let mut base = before.clone();
+        if let Some(opened) = form.opened.get_untracked() {
+            put_entry(&mut base, array, &match_id, opened);
+        }
+        // Under its new id, so what somebody else changed in the entry or in
+        // a zone that names it is found there and stays.
+        if let Some(old) = &old_id {
+            rename_entry(&mut base, array, old, &id);
+        }
+        let mine_wins = form.over.get_untracked();
         let mut cfg = before.clone();
         if !cfg.is_object() {
             cfg = serde_json::json!({});
@@ -494,20 +560,7 @@ pub fn SettingsDevices() -> impl IntoView {
                 }
             }
         }
-        if let Some(arr) = cfg.as_object_mut().and_then(|o| {
-            o.entry(array)
-                .or_insert(serde_json::json!([]))
-                .as_array_mut()
-        }) {
-            if let Some(slot) = arr
-                .iter_mut()
-                .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(match_id.as_str()))
-            {
-                *slot = entry;
-            } else {
-                arr.push(entry);
-            }
-        }
+        put_entry(&mut cfg, array, &match_id, entry);
         // Rename: repoint every reference to the old id at the new id so a rename
         // never orphans anything. A SOURCE rename repoints per-reading picks, the
         // forecast source pin, and zone soil bindings. A CONTROLLER rename repoints
@@ -529,7 +582,7 @@ pub fn SettingsDevices() -> impl IntoView {
         // id, so the server needs the mapping to unredact them; without it the
         // sentinel survives and the PUT 400s. The hint is stripped server-side
         // before validate/persist and never touches the local config signal.
-        let mut put_body = cfg;
+        let mut put_body = cfg.clone();
         if let Some(old) = &old_id {
             let mut renames = serde_json::Map::new();
             renames.insert(id.clone(), serde_json::Value::String(old.clone()));
@@ -538,8 +591,25 @@ pub fn SettingsDevices() -> impl IntoView {
         form.saving.set(true);
         #[cfg(feature = "hydrate")]
         wasm_bindgen_futures::spawn_local(async move {
-            let answer = put_config(&put_body).await;
-            if answer.is_err() {
+            let answer = if mine_wins || base != before {
+                use crate::voice::CHANGED_ELSEWHERE;
+                change(|now| {
+                    if let Some(old) = &old_id {
+                        if !rename_entry(now, array, old, &id) {
+                            return Err(CHANGED_ELSEWHERE.into());
+                        }
+                    }
+                    *now = rebased(&base, &put_body, now, mine_wins).ok_or(CHANGED_ELSEWHERE)?;
+                    Ok(())
+                })
+                .await
+            } else {
+                save_change(&base, &put_body).await
+            };
+            if let Err(e) = &answer {
+                if e == crate::voice::CHANGED_ELSEWHERE {
+                    form.over.try_set(true);
+                }
                 // The optimistic config.set above may hold a rename's mutated
                 // state (new id + migrated refs) that the server rejected.
                 // Take the authoritative config, or at least the one before
@@ -551,7 +621,8 @@ pub fn SettingsDevices() -> impl IntoView {
             // A signal that hands its value back is gone, and the editor with it.
             let closed = form.saving.try_set(false).is_some();
             match answer {
-                Ok(outcome) => {
+                Ok((stored, outcome)) => {
+                    adopt(config, &cfg, stored);
                     crate::components::settings_ui::toast_saved(
                         result_msg,
                         result_ok,
@@ -572,7 +643,8 @@ pub fn SettingsDevices() -> impl IntoView {
                     }
                 }
                 Err(e) => {
-                    if let Some(e) = form.problem.try_set(e) {
+                    let gone = form.problem.try_set(or_save_again(e.clone())).is_some();
+                    if gone {
                         result_ok.set(false);
                         result_msg.set(e);
                     }
@@ -580,7 +652,7 @@ pub fn SettingsDevices() -> impl IntoView {
             }
         });
         #[cfg(not(feature = "hydrate"))]
-        let _ = (put_body, before, form.problem);
+        let _ = (put_body, base, before, mine_wins, form.problem);
     });
 
     // Apply the controller editor's bulk-bind table. This writes the ZONES
@@ -591,7 +663,8 @@ pub fn SettingsDevices() -> impl IntoView {
     // `problem` is the table's own line: what stopped a bind is said there.
     let bind_zones_for = move |controller_id: String, problem: RwSignal<String>| {
         Callback::new(move |binds: Vec<ZoneBind>| {
-            let mut cfg = config.get_untracked();
+            let before = config.get_untracked();
+            let mut cfg = before.clone();
             let outcome = apply_zone_binds(&mut cfg, &controller_id, &binds);
             if !matches!(outcome, BindOutcome::Applied { bound: 1.., .. }) {
                 problem.set(bind_message(&outcome));
@@ -600,10 +673,11 @@ pub fn SettingsDevices() -> impl IntoView {
             config.set(cfg.clone());
             #[cfg(feature = "hydrate")]
             wasm_bindgen_futures::spawn_local(async move {
-                match put_config(&cfg).await {
+                match save_change(&before, &cfg).await {
                     // `saved`, not `outcome`: the enclosing closure's `outcome`
                     // is the BindOutcome from apply_zone_binds above.
-                    Ok(saved) => {
+                    Ok((stored, saved)) => {
+                        adopt(config, &cfg, stored);
                         crate::components::settings_ui::toast_saved(
                             result_msg,
                             result_ok,
@@ -626,7 +700,7 @@ pub fn SettingsDevices() -> impl IntoView {
                 }
             });
             #[cfg(not(feature = "hydrate"))]
-            let _ = cfg;
+            let _ = (before, cfg);
         })
     };
 
@@ -684,6 +758,18 @@ pub fn SettingsDevices() -> impl IntoView {
         });
     };
 
+    // Something came back through the server, from this page's notice or while
+    // another page was open.
+    let came_back = use_came_back();
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |before: Option<u32>| {
+        let count = came_back.count();
+        if before.is_some() {
+            refetch_after_mutation();
+        }
+        count
+    });
+
     // TOGGLE a native source on/off from its device card. Flips that source
     // entry's `enabled` flag in config (OPTIMISTIC: set the local signal first),
     // PUTs, and on error re-pulls config+devices+catalog so the optimistic state is
@@ -691,7 +777,8 @@ pub fn SettingsDevices() -> impl IntoView {
     // taken from the device's `source_id` backlink stripped of its "source:" prefix.
     #[allow(unused_variables)]
     let on_toggle = Callback::new(move |(device_id, on): (String, bool)| {
-        let mut cfg = config.get();
+        let before = config.get();
+        let mut cfg = before.clone();
         // The device id says which config array the entry lives in:
         // `source:<id>` or `controller:<id>`.
         let (array, entry_id, noun) = toggle_target(&device_id);
@@ -711,8 +798,9 @@ pub fn SettingsDevices() -> impl IntoView {
         result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
         wasm_bindgen_futures::spawn_local(async move {
-            match put_config(&cfg).await {
-                Ok(outcome) => {
+            match save_change(&before, &cfg).await {
+                Ok((stored, outcome)) => {
+                    adopt(config, &cfg, stored);
                     crate::components::settings_ui::toast_saved(
                         result_msg,
                         result_ok,
@@ -741,79 +829,61 @@ pub fn SettingsDevices() -> impl IntoView {
         });
     });
 
-    // REMOVE a native source from its device card. REFERENCE-SAFE: before the PUT
-    // it drops the source from config.sources AND clears every reference to that id
-    // (per-reading picks, the forecast pin, zone soil bindings) via
-    // `clear_source_id_refs`, so nothing dangles on a gone source. The confirm sheet
-    // names the FRIENDLY source (the device name), never the raw id/slug. On success
-    // it refetches devices + catalog (so the removed source stops rendering in the
-    // card list AND reappears in the panel's discovery list).
-    //
-    // Two-step, on the shared ConfirmSheet idiom: a sheet does not block and hand
-    // back a bool the way the old native confirm() did, so the handler splits. The
-    // card's Remove only STAGES the source id and opens the sheet (mounted once in
-    // the page view below); `do_remove_source` runs from its on_confirm.
-    let pending_remove_source: RwSignal<Option<String>> = RwSignal::new(None);
-    let remove_source_open = RwSignal::new(false);
-    let on_remove = Callback::new(move |source_id: String| {
-        pending_remove_source.set(Some(source_id));
-        remove_source_open.set(true);
-    });
-    // Runs from the sheet's on_confirm, after it has closed. The staged id is
-    // deliberately NOT cleared here: the sheet fades out over ~180ms and keeps
-    // painting its body (which reads this signal for the source name) the whole
-    // time, so clearing it would blank the name mid-exit. Every open overwrites
-    // it, so a stale value is inert.
-    let do_remove_source = Callback::new(move |()| {
-        let Some(source_id) = pending_remove_source.get_untracked() else {
+    // REMOVE a native source and everything that points to it. Its row goes at
+    // once, and the notice offers Undo; a refused save brings the row back.
+    let toast = use_toast();
+    let restart_note = RestartNote {
+        reasons: restart_reasons,
+        dismissed: restart_dismissed,
+    };
+    // A removal is out. The next one waits for its answer.
+    let removing = RwSignal::new(false);
+    let on_remove = Callback::new(move |id: String| {
+        if removing.get_untracked() {
             return;
-        };
-        let mut cfg = config.get();
-        // Drop the source entry.
-        if let Some(arr) = cfg.get_mut("sources").and_then(|v| v.as_array_mut()) {
-            arr.retain(|e| e.get("id").and_then(|v| v.as_str()) != Some(source_id.as_str()));
         }
-        // Clean every reference to the gone id (all three kinds) so nothing orphans.
-        clear_source_id_refs(&mut cfg, &source_id);
-        config.set(cfg.clone());
+        let rows = devices.get_untracked();
+        let before = config.get_untracked();
+        let row = format!("source:{id}");
+        let name = rows
+            .iter()
+            .find(|d| d.id == row)
+            .map_or_else(|| id.clone(), |d| d.name.clone());
+        let removed = Removed {
+            kind: Removable::Source,
+            id,
+            name,
+        };
+        config.update(|cfg| removed.take_out(cfg));
+        with_move(Move::Rows, move || {
+            devices.update(|all| all.retain(|d| d.id != row))
+        });
         result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
-        wasm_bindgen_futures::spawn_local(async move {
-            match put_config(&cfg).await {
-                Ok(outcome) => {
-                    crate::components::settings_ui::toast_saved(
-                        result_msg,
-                        result_ok,
-                        &outcome.confirmation("Source removed."),
-                    );
-                    restart_dismissed.set(false);
-                    restart_reasons.set(outcome.restart_reasons);
-                    sel.set(Sel::List);
-                    if let Ok(list) = fetch_devices().await {
-                        devices.set(list);
-                    }
-                    if let Ok(kinds) = fetch_services().await {
-                        services.set(kinds);
-                    }
-                    // Refresh the CloudWeatherServices panel: the removed source
-                    // must reappear in its discovery list (and drop from the matrix).
-                    panel_reload.update(|n| *n += 1);
-                }
-                Err(e) => {
+        {
+            removing.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(e) = removed.save(restart_note, toast, came_back).await {
+                    config.set(before);
+                    with_move(Move::Rows, move || devices.set(rows));
                     result_ok.set(false);
                     result_msg.set(e);
-                    refetch_after_mutation();
                 }
-            }
-        });
+                removing.set(false);
+                refetch_after_mutation();
+            });
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (before, removed, restart_note, toast, came_back);
     });
 
     // BIND a soil probe to a zone (or unbind: empty slug) straight from its
     // device card. One binding per probe: any zone currently holding this
     // probe id is cleared first, then the chosen zone (if any) takes it. Same
-    // read-modify-write + put_config path as every other card mutation.
+    // read-modify-write + save_change path as every other card mutation.
     let on_bind_soil = Callback::new(move |(probe_id, zone_slug): (String, String)| {
-        let mut cfg = config.get();
+        let before = config.get();
+        let mut cfg = before.clone();
         if let Some(zones) = cfg.get_mut("zones").and_then(|v| v.as_object_mut()) {
             crate::config::soil::bind_json(zones, &probe_id, &zone_slug);
         }
@@ -821,8 +891,9 @@ pub fn SettingsDevices() -> impl IntoView {
         result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
         wasm_bindgen_futures::spawn_local(async move {
-            match put_config(&cfg).await {
-                Ok(outcome) => {
+            match save_change(&before, &cfg).await {
+                Ok((stored, outcome)) => {
+                    adopt(config, &cfg, stored);
                     crate::components::settings_ui::toast_saved(
                         result_msg,
                         result_ok,
@@ -851,59 +922,33 @@ pub fn SettingsDevices() -> impl IntoView {
         let _ = zone_slug;
     });
 
-    // REMOVE a soil probe from its device card: clears any zone binding (which
-    // also silences that zone's offline warning) and, when the gateway login is
-    // configured on the source, unregisters the sensor on the gateway too. Same
-    // endpoint the soil-probe manager uses; the result toast reports each side
-    // honestly.
-    //
-    // Same two-step as the source removal above: the card's Remove stages the
-    // probe id and opens its own ConfirmSheet (a separate question, so a separate
-    // sheet); `do_remove_soil` runs from that sheet's on_confirm.
-    let pending_remove_probe: RwSignal<Option<String>> = RwSignal::new(None);
-    let remove_probe_open = RwSignal::new(false);
-    let on_remove_soil = Callback::new(move |probe_id: String| {
-        pending_remove_probe.set(Some(probe_id));
-        remove_probe_open.set(true);
-    });
-    let do_remove_soil = Callback::new(move |()| {
-        let Some(probe_id) = pending_remove_probe.get_untracked() else {
+    // REMOVE a soil probe, by its id and name, from its device card. It leaves
+    // its zone (which also ends that zone's offline warning) and the lists, and
+    // the notice offers Undo.
+    let on_remove_soil = Callback::new(move |(id, name): (String, String)| {
+        if removing.get_untracked() {
             return;
+        }
+        result_msg.set(String::new());
+        let removed = Removed {
+            kind: Removable::Probe,
+            id,
+            name,
         };
-        pending_remove_probe.set(None);
         #[cfg(feature = "hydrate")]
         {
-            result_msg.set(String::new());
+            removing.set(true);
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::components::settings::sensors::remove_soil_probe(probe_id, true).await
-                {
-                    Ok(r) => {
-                        crate::components::settings_ui::toast_saved(
-                            result_msg,
-                            result_ok,
-                            &format!(
-                                "Probe removed ({} zone binding{} cleared). {}",
-                                r.zones_unbound,
-                                if r.zones_unbound == 1 { "" } else { "s" },
-                                r.detail
-                            ),
-                        );
-                        if let Ok(list) = fetch_devices().await {
-                            devices.set(list);
-                        }
-                        if let Ok(cfg) = get_config().await {
-                            config.set(cfg);
-                        }
-                    }
-                    Err(e) => {
-                        result_ok.set(false);
-                        result_msg.set(e);
-                    }
+                if let Err(e) = removed.remove_probe(toast, came_back).await {
+                    result_ok.set(false);
+                    result_msg.set(e);
                 }
+                removing.set(false);
+                refetch_after_mutation();
             });
         }
         #[cfg(not(feature = "hydrate"))]
-        let _ = probe_id;
+        let _ = removed;
     });
 
     // Edit dispatch from a device card: resolve the device id to its config
@@ -979,24 +1024,22 @@ pub fn SettingsDevices() -> impl IntoView {
         let all = devices.get();
         if all.is_empty() {
             if !loaded.get() {
-                return view! { <p class="settings-empty">"Loading devices\u{2026}"</p> }
-                    .into_any();
+                return view! { <SkeletonRows count=4/> }.into_any();
             }
             if !error.get().is_empty() {
-                return view! { <p class="settings-empty">"Could not load devices."</p> }
-                    .into_any();
+                return view! { <p class="empty-note">"Could not load devices."</p> }.into_any();
             }
             return view! {
                 // FIRST-RUN ONLY: the model in one glance. A user with devices
                 // already knows it.
                 <div class="entity-pipeline" aria-hidden="true">
-                    <span class="entity-badge entity-badge--source">"Source"</span>
-                    <span class="entity-pipeline__rel">"carries \u{2192}"</span>
-                    <span class="entity-badge entity-badge--sensor">"Sensors"</span>
-                    <span class="entity-pipeline__rel" class:u-muted=true>"bind to \u{2192}"</span>
-                    <span class="entity-badge entity-badge--zone" class:u-muted=true>"Zones"</span>
-                    <span class="entity-pipeline__rel" class:u-muted=true>"\u{2190} run by"</span>
-                    <span class="entity-badge entity-badge--controller" class:u-muted=true>"Controller"</span>
+                    <span class="entity-pipeline__part entity-stripe--source">"Source"</span>
+                    "carries"
+                    <span class="entity-pipeline__part entity-stripe--sensor">"Sensors"</span>
+                    "bound to"
+                    <span class="entity-pipeline__part entity-stripe--zone">"Zones"</span>
+                    "run by"
+                    <span class="entity-pipeline__part entity-stripe--controller">"Controller"</span>
                 </div>
                 // The shared empty state has a link; it opens the same sheet as
                 // the button does, and works as a link without one.
@@ -1059,7 +1102,7 @@ pub fn SettingsDevices() -> impl IntoView {
                     <span class="settings-checklist__count">{sources.len()}</span>
                 </h2>
                 {if sources.is_empty() {
-                    view! { <p class="settings-empty">"No station or sensor of your own yet."</p> }.into_any()
+                    view! { <p class="empty-note">"No station or sensor of your own yet."</p> }.into_any()
                 } else {
                     view! { <ul class="device-list__rows">{rows(sources)}</ul> }.into_any()
                 }}
@@ -1078,7 +1121,7 @@ pub fn SettingsDevices() -> impl IntoView {
                     <span class="settings-checklist__count">{controllers.len()}</span>
                 </h2>
                 {if controllers.is_empty() {
-                    view! { <p class="settings-empty">"No controller yet."</p> }.into_any()
+                    view! { <p class="empty-note">"No controller yet."</p> }.into_any()
                 } else {
                     view! { <ul class="device-list__rows">{rows(controllers)}</ul> }.into_any()
                 }}
@@ -1089,7 +1132,7 @@ pub fn SettingsDevices() -> impl IntoView {
 
     let discovery_results = move || {
         if discovering.get() {
-            return view! { <p class="settings-empty" role="status">"Scanning your network\u{2026}"</p> }
+            return view! { <p class="empty-note" role="status">"Scanning your network\u{2026}"</p> }
                 .into_any();
         }
         if !discovered_once.get() {
@@ -1097,7 +1140,7 @@ pub fn SettingsDevices() -> impl IntoView {
         }
         let list = discovered.get();
         if list.is_empty() {
-            return view! { <p class="settings-empty" role="status">"No gateways found on the LAN."</p> }
+            return view! { <p class="empty-note" role="status">"No gateways found on the LAN."</p> }
                 .into_any();
         }
         view! {
@@ -1123,8 +1166,24 @@ pub fn SettingsDevices() -> impl IntoView {
     // The editor pane (shown when sel != List), else the browse list.
     let detail = move || {
         let (problem, saving) = (RwSignal::new(String::new()), RwSignal::new(false));
+        let stored = |array: &str, entry: &serde_json::Value| {
+            let id = entry.get("id")?.as_str()?;
+            config.with_untracked(|cfg| find_entry(cfg, array, id))
+        };
+        let opened = RwSignal::new(sel.with(|sel| match sel {
+            Sel::EditSource(entry) => stored("sources", entry),
+            Sel::EditController(entry) => stored("controllers", entry),
+            _ => None,
+        }));
+        let over = RwSignal::new(false);
         let on_commit = Callback::new(move |entry: serde_json::Value| {
-            persist_entry.run((entry, SaveAnswer { problem, saving }));
+            let answer = SaveAnswer {
+                problem,
+                saving,
+                opened,
+                over,
+            };
+            persist_entry.run((entry, answer));
         });
         match sel.get() {
         Sel::AddSource => view! {
@@ -1278,40 +1337,6 @@ pub fn SettingsDevices() -> impl IntoView {
                     }))}
                 </ul>
             </Sheet>
-            // Both removal confirms are mounted here, once and
-            // unconditionally: a card's Remove only stages what the question is
-            // about and opens the matching sheet. One sheet per question.
-            <ConfirmSheet
-                visible=remove_source_open
-                title="Remove this source?"
-                body=Signal::derive(move || {
-                    // Names the FRIENDLY source, resolved the same way the old
-                    // confirm() did: the device whose backlink is the staged id.
-                    let id = pending_remove_source.get().unwrap_or_default();
-                    let friendly = devices
-                        .get()
-                        .into_iter()
-                        .find(|d| d.source_id.as_deref() == Some(id.as_str()))
-                        .map(|d| d.name)
-                        .unwrap_or_else(|| id.clone());
-                    format!(
-                        "This deletes \u{201c}{friendly}\u{201d} and clears every reading \
-                         pick, forecast pin, and zone soil sensor that used it. This \
-                         cannot be undone."
-                    )
-                })
-                confirm_label=Signal::derive(|| "Remove source".to_string())
-                danger=true
-                on_confirm=do_remove_source
-            />
-            <ConfirmSheet
-                visible=remove_probe_open
-                title="Remove this soil probe?"
-                body=Signal::derive(|| crate::voice::REMOVE_PROBE_BODY.to_string())
-                confirm_label=Signal::derive(|| "Remove probe".to_string())
-                danger=true
-                on_confirm=do_remove_soil
-            />
         </SettingsPage>
     }
 }
@@ -1461,75 +1486,6 @@ fn migrate_controller_id_refs(cfg: &mut serde_json::Value, old: &str, new: &str)
     }
 }
 
-/// The REMOVE-variant of `migrate_source_id_refs`: when a source is deleted, clear
-/// every config reference to its id so nothing points at a now-gone source (which
-/// would blank a pick / a soil sensor and trip zone_soil_source_missing). It clears
-/// the SAME three reference kinds the rename migrates, but by REMOVAL rather than
-/// repoint:
-///   * per-reading picks (`field_source_overrides` values == id) -> drop the entry,
-///     so the reading falls back to Auto,
-///   * the forecast source pin (`forecast_provider` == id) -> set to null,
-///   * each zone soil binding (`soil_sensor_id` starting "source:<id>:") -> null.
-/// Called by the host's on_remove BEFORE the PUT (on the same config value that is
-/// PUT), so the delete + the reference cleanup land atomically in one save.
-/// Unrelated references (a different source's picks / pin / soil) are untouched.
-fn clear_source_id_refs(cfg: &mut serde_json::Value, id: &str) {
-    let Some(root) = cfg.as_object_mut() else {
-        return;
-    };
-    // Per-reading picks: drop every field whose VALUE pins the removed id, so the
-    // reading returns to Auto rather than dangling on a gone source.
-    if let Some(map) = root
-        .get_mut("field_source_overrides")
-        .and_then(|v| v.as_object_mut())
-    {
-        map.retain(|_, v| v.as_str() != Some(id));
-    }
-    // Forecast source pin: null it if it named the removed id.
-    if root.get("forecast_provider").and_then(|v| v.as_str()) == Some(id) {
-        root.insert("forecast_provider".into(), serde_json::Value::Null);
-    }
-    // Zone soil bindings: null any "source:<id>:soilmoisture_<zone>" so the zone
-    // no longer references the gone source.
-    let prefix = format!("source:{id}:");
-    if let Some(zones) = root.get_mut("zones").and_then(|v| v.as_object_mut()) {
-        for z in zones.values_mut() {
-            let Some(zobj) = z.as_object_mut() else {
-                continue;
-            };
-            let points_at_removed = zobj
-                .get("soil_sensor_id")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s.starts_with(&prefix));
-            if let Some(probes) = zobj.get_mut("soil_probes").and_then(|v| v.as_array_mut()) {
-                probes.retain(|p| {
-                    !p.get("sensor_id")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| s.starts_with(&prefix))
-                });
-            }
-            if points_at_removed {
-                zobj.insert("soil_sensor_id".into(), serde_json::Value::Null);
-            }
-        }
-    }
-    // Per-field chains: drop the removed id from every chain, and drop a chain
-    // that becomes empty (so the field returns to Automatic order rather than
-    // rendering a permanent struck-through ghost row + a false "primary is off"
-    // warning in the chain editor).
-    if let Some(chains) = root
-        .get_mut("field_source_chains")
-        .and_then(|v| v.as_object_mut())
-    {
-        for chain in chains.values_mut() {
-            if let Some(arr) = chain.as_array_mut() {
-                arr.retain(|entry| entry.as_str() != Some(id));
-            }
-        }
-        chains.retain(|_, chain| chain.as_array().is_some_and(|a| !a.is_empty()));
-    }
-}
-
 /// The three views of the page: the key in the address, and its name.
 const VIEWS: [(&str, &str); 3] = [
     ("devices", "Your devices"),
@@ -1639,26 +1595,39 @@ async fn fetch_health() -> Option<Vec<SourceHealth>> {
     resp.json::<Health>().await.ok().map(|h| h.sources)
 }
 
-/// The state word of a device and its color: what the health API says about a
-/// source, else what its switch says.
-fn state_word(dev: &Device, health: Option<&SourceHealth>) -> (&'static str, &'static str) {
-    if dev.enabled == Some(false) {
-        return ("dim", "Off");
+/// The state word of a source and its color: what the health API says, else
+/// that it is not known.
+fn source_word(health: Option<&SourceHealth>) -> (&'static str, &'static str) {
+    let status = health.map_or("", |h| h.status.as_str());
+    let shown = super::source_status::presentation(status, true, false);
+    let slug = match shown.tone {
+        "fresh" => "owner",
+        "stale" => "warn",
+        "offline" => "fault",
+        _ => "neutral",
+    };
+    (slug, shown.label)
+}
+
+/// The state word of a controller, its color, and since when one that is
+/// offline has not answered. Without a word before the first live update.
+fn controller_word(snap: &IrrigationSnapshot, id: &str) -> (&'static str, &'static str, String) {
+    match snap.controller_answers(id) {
+        Some(true) => ("neutral", "On", String::new()),
+        Some(false) => {
+            let since = snap
+                .silent_controllers
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| {
+                    let time = since_text(c.since_epoch, &snap.timezone);
+                    format!(" \u{00b7} no answer since {time}")
+                });
+            ("fault", "Offline", since.unwrap_or_default())
+        }
+        None if snap.has_arrived() => ("neutral", "Unknown", String::new()),
+        None => ("neutral", "", String::new()),
     }
-    if let Some(h) = health.filter(|h| !h.status.is_empty()) {
-        let shown = super::source_status::presentation(&h.status, true, false);
-        let slug = match shown.tone {
-            "fresh" => "owner",
-            "stale" => "warn",
-            "offline" => "fault",
-            _ => "neutral",
-        };
-        return (slug, shown.label);
-    }
-    if dev.online == Some(false) {
-        return ("fault", "Offline");
-    }
-    ("neutral", "On")
 }
 
 /// One device: its name, kind and state, its switch and Edit at the right end,
@@ -1666,7 +1635,7 @@ fn state_word(dev: &Device, health: Option<&SourceHealth>) -> (&'static str, &'s
 #[component]
 fn DeviceRow(
     dev: Device,
-    health: RwSignal<Vec<SourceHealth>>,
+    health: RwSignal<Option<Vec<SourceHealth>>>,
     // Live config, for the soil rows and the reset line: a change made here or
     // anywhere shows without a refetch of the device list.
     config: RwSignal<serde_json::Value>,
@@ -1676,7 +1645,7 @@ fn DeviceRow(
     on_toggle: Callback<(String, bool)>,
     on_remove: Callback<String>,
     on_bind_soil: Callback<(String, String)>,
-    on_remove_soil: Callback<String>,
+    on_remove_soil: Callback<(String, String)>,
 ) -> impl IntoView {
     let name = dev.name.clone();
     let native = dev.origin == "native";
@@ -1696,23 +1665,44 @@ fn DeviceRow(
         _ => kind_label(&dev.kind).to_string(),
     };
 
+    // A controller's word comes with the live values, so it changes on an open
+    // page when the controller falls silent or answers again.
+    let answers = native_controller
+        .then(use_context::<crate::app::LiveValues>)
+        .flatten()
+        .map(|live| {
+            let id = dev.source_id.clone().unwrap_or_default();
+            Memo::new(move |_| live.irrigation.with(|s| controller_word(s, &id)))
+        });
     let state = {
-        let dev = dev.clone();
+        let enabled = dev.enabled != Some(false);
         let id = source_id.clone();
         move || {
             if !native {
                 return view! { "Managed in Home Assistant" }.into_any();
             }
-            health.with(|all| {
-                let mine = all.iter().find(|h| Some(&h.id) == id.as_ref());
-                let (slug, word) = state_word(&dev, mine);
-                let ago = mine
-                    .and_then(|h| h.last_seen_epoch)
-                    .filter(|e| *e > 0 && dev.enabled != Some(false))
-                    .map(|e| format!(" \u{00b7} {}", super::cloud_weather::relative_ago(e)));
-                view! { <span class=format!("cloud-word cloud-word--{slug}")>{word}</span>{ago} }
-                    .into_any()
-            })
+            let (slug, word, more) = if !enabled {
+                ("dim", "Off", String::new())
+            } else if let Some(answers) = answers {
+                answers.get()
+            } else {
+                health.with(|all| {
+                    let Some(all) = all else {
+                        return ("neutral", "", String::new());
+                    };
+                    let mine = all.iter().find(|h| Some(&h.id) == id.as_ref());
+                    let (slug, word) = source_word(mine);
+                    let ago = mine
+                        .and_then(|h| h.last_seen_epoch)
+                        .filter(|e| *e > 0)
+                        .map(|e| format!(" \u{00b7} {}", super::cloud_weather::relative_ago(e)));
+                    (slug, word, ago.unwrap_or_default())
+                })
+            };
+            // Before there is a word its line is held for it.
+            let word = if word.is_empty() { "\u{00a0}" } else { word };
+            view! { <span class=format!("cloud-word cloud-word--{slug}")>{word}</span>{more} }
+                .into_any()
         }
     };
 
@@ -1789,7 +1779,7 @@ fn DeviceRow(
     });
 
     view! {
-        <li class="device-row">
+        <li class="device-row" style=row_style("device", &dev.id)>
             <div class="device-row__id">
                 <span class="device-row__name">{name.clone()}</span>
                 <span class="device-row__kind">
@@ -1819,11 +1809,11 @@ fn probe_row(
     probe: DeviceChild,
     config: RwSignal<serde_json::Value>,
     on_bind_soil: Callback<(String, String)>,
-    on_remove_soil: Callback<String>,
+    on_remove_soil: Callback<(String, String)>,
 ) -> impl IntoView {
     let label = probe.label;
     let pid = probe.id;
-    let remove_pid = pid.clone();
+    let this = (pid.clone(), label.clone());
     let select = move || {
         // (slug, name) of every zone, and the one that holds this probe.
         let mut bound: Option<String> = None;
@@ -1869,22 +1859,50 @@ fn probe_row(
         <li>
             <span class="device-row__probe">{label.clone()}</span>
             {select}
-            <button
-                type="button"
-                class="soil-card__remove"
-                aria-label=format!("Remove probe {label}")
-                title="Remove this probe: clears its zone binding, and unregisters it on the gateway when the gateway login is set"
-                on:click=move |_| on_remove_soil.run(remove_pid.clone())
+            <Button
+                variant="ghost"
+                size="sm"
+                aria_label=format!("Remove probe {label}")
+                on_click=Callback::new(move |_| on_remove_soil.run(this.clone()))
             >
                 "Remove"
-            </button>
+            </Button>
         </li>
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::toggle_target;
+    use super::{controller_word, source_word, toggle_target, SourceHealth};
+    use crate::model::{IrrigationSnapshot, SilentController};
+
+    /// "On" is only ever what somebody reported.
+    #[test]
+    fn a_device_nobody_heard_from_is_not_on() {
+        let mut snap = IrrigationSnapshot::default();
+        assert_eq!(controller_word(&snap, "yard").1, "", "nothing arrived yet");
+        snap.last_refresh_epoch = 1_789_286_400;
+        snap.timezone = "UTC".into();
+        assert_eq!(controller_word(&snap, "yard").1, "Unknown");
+        snap.answering_controllers = vec!["yard".into()];
+        assert_eq!(controller_word(&snap, "yard").1, "On");
+        snap.answering_controllers.clear();
+        snap.silent_controllers = vec![SilentController {
+            id: "yard".into(),
+            since_epoch: 1_789_280_100,
+        }];
+        let (slug, word, since) = controller_word(&snap, "yard");
+        assert_eq!((slug, word), ("fault", "Offline"));
+        assert!(since.starts_with(" \u{00b7} no answer since "), "{since}");
+        assert!(since.ends_with("06:15"), "{since}");
+
+        assert_eq!(source_word(None), ("neutral", "Unknown"));
+        let watching = SourceHealth {
+            status: "watching".into(),
+            ..Default::default()
+        };
+        assert_eq!(source_word(Some(&watching)), ("owner", "Watching"));
+    }
 
     /// The card's switch writes the entry the device id names: a controller
     /// lives in `controllers`, a source in `sources`.
@@ -1943,70 +1961,7 @@ mod tests {
         assert!(!super::shown_in_services(&all[0], &all, &[]));
     }
 
-    use super::{clear_source_id_refs, migrate_controller_id_refs, migrate_source_id_refs};
-
-    // Removing a source must CLEAR all three reference kinds so nothing dangles on
-    // the gone id: per-reading picks whose VALUE is the id drop out (back to Auto),
-    // the forecast pin nulls if it named the id, and each zone soil binding starting
-    // "source:<id>:" nulls. Unrelated references (a different source's pick / pin /
-    // soil) are untouched.
-    #[test]
-    fn remove_clears_every_reference() {
-        let mut cfg = serde_json::json!({
-            "field_source_overrides": {
-                "wind_speed": "ecowitt_gw",   // -> dropped
-                "rain_rate": "noaa_mrms"      // unrelated, untouched
-            },
-            "field_source_chains": {
-                // The removed id is dropped from each chain; a chain that
-                // becomes empty is removed entirely, one that still has entries
-                // keeps them in order.
-                "temp_f": ["tempest", "ecowitt_gw", "open_meteo"],
-                "pressure": ["ecowitt_gw"]
-            },
-            "forecast_provider": "ecowitt_gw", // -> nulled
-            "zones": {
-                "front_lawn": {
-                    "soil_sensor_id": "source:ecowitt_gw:soilmoisture_front_lawn" // -> nulled
-                },
-                "back_bed": {
-                    "soil_sensor_id": "source:other_src:soilmoisture_back_bed" // untouched
-                },
-                "no_soil": { "soil_sensor_id": serde_json::Value::Null }
-            }
-        });
-
-        clear_source_id_refs(&mut cfg, "ecowitt_gw");
-
-        // Pick that pinned the removed source is gone; the unrelated pick survives.
-        assert!(cfg["field_source_overrides"].get("wind_speed").is_none());
-        assert_eq!(cfg["field_source_overrides"]["rain_rate"], "noaa_mrms");
-        // Chain drops the removed id but keeps order; a chain emptied by the
-        // removal is dropped so the field returns to Automatic.
-        assert_eq!(
-            cfg["field_source_chains"]["temp_f"],
-            serde_json::json!(["tempest", "open_meteo"])
-        );
-        assert!(cfg["field_source_chains"].get("pressure").is_none());
-        // Forecast pin nulled.
-        assert!(cfg["forecast_provider"].is_null());
-        // The removed source's zone soil binding nulled; the other zone untouched.
-        assert!(cfg["zones"]["front_lawn"]["soil_sensor_id"].is_null());
-        assert_eq!(
-            cfg["zones"]["back_bed"]["soil_sensor_id"],
-            "source:other_src:soilmoisture_back_bed"
-        );
-        assert!(cfg["zones"]["no_soil"]["soil_sensor_id"].is_null());
-    }
-
-    // Removing a source nothing references is a clean no-op (and must not panic on a
-    // config missing the optional sections).
-    #[test]
-    fn remove_with_no_references_is_noop() {
-        let mut cfg = serde_json::json!({ "sources": [] });
-        clear_source_id_refs(&mut cfg, "gone");
-        assert_eq!(cfg, serde_json::json!({ "sources": [] }));
-    }
+    use super::{migrate_controller_id_refs, migrate_source_id_refs, rename_entry};
 
     // A source rename must repoint ALL three reference kinds so nothing orphans:
     // per-reading picks (field_source_overrides values), the forecast pin, and
@@ -2057,6 +2012,39 @@ mod tests {
             "source:other_src:soilmoisture_back_bed"
         );
         assert!(cfg["zones"]["no_soil"]["soil_sensor_id"].is_null());
+    }
+
+    /// A device renamed here, whose zone somebody else put on another station
+    /// and whose own settings they changed: the rename must not take the old
+    /// ones back with it.
+    #[test]
+    fn a_rename_keeps_what_somebody_else_changed() {
+        use crate::components::config_client::rebased;
+        let settings = |id: &str, poll_s: u32, station: &str| {
+            serde_json::json!({
+                "controllers": [{ "id": id, "config": { "host": "one", "poll_s": poll_s } }],
+                "zones": { "lawn": { "controller_id": id, "controller_station": station } },
+            })
+        };
+        let (mut base, mut now) = (settings("old", 10, "1"), settings("old", 60, "7"));
+        assert!(rename_entry(&mut base, "controllers", "old", "new"));
+        assert_eq!(base, settings("new", 10, "1"));
+        assert!(rename_entry(&mut now, "controllers", "old", "new"));
+        let turned_off = |mut doc: serde_json::Value| {
+            doc["controllers"][0]["enabled"] = false.into();
+            doc
+        };
+        let mine = turned_off(settings("new", 10, "1"));
+        for mine_wins in [false, true] {
+            let joined = rebased(&base, &mine, &now, mine_wins);
+            assert_eq!(joined, Some(turned_off(settings("new", 60, "7"))));
+        }
+
+        // Somebody else took the id meanwhile, or the device is gone.
+        let mut now = settings("new", 10, "1");
+        assert!(!rename_entry(&mut now, "controllers", "old", "new"));
+        assert!(rename_entry(&mut now, "controllers", "old", "newer"));
+        assert_eq!(now, settings("new", 10, "1"));
     }
 
     // Renaming a source that nothing references must be a clean no-op (and must

@@ -1,6 +1,7 @@
 // UV / Illuminance / Solar radiation row. UV uses the WHO 0 to 11+ scale
 // with its standard color steps (green/yellow/orange/red/purple).
 
+use crate::components::ui::StatTile;
 use crate::components::units_fmt::{fmt_reading, meter_pct};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
@@ -45,16 +46,10 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                         <div class="uv-bar-fill" style=move || format!("width: {:.1}%;", uv_pct())></div>
                     </div>
                 </div>
-                <div class="solar-stats">
-                    <div class="kv">
-                        <span class="k">"solar"</span>
-                        <span class="v">{move || fmt_reading(snap.get().solar_w_m2, 0, " W/m²")}</span>
-                    </div>
+                <div class="panel-substats">
+                    <StatTile label="solar" value=Signal::derive(move || fmt_reading(snap.get().solar_w_m2, 0, " W/m²"))/>
                     <Show when=has_station>
-                        <div class="kv">
-                            <span class="k">"illuminance"</span>
-                            <span class="v">{move || format_lux(snap.get().illuminance_lx)}</span>
-                        </div>
+                        <StatTile label="illuminance" value=Signal::derive(move || format_lux(snap.get().illuminance_lx))/>
                     </Show>
                 </div>
             </div>

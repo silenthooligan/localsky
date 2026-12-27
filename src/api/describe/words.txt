@@ -1,0 +1,1025 @@
+[DecisionTrace] How a watering decision came about.
+verdict: What was decided: `run`, `skip`, or `run_extended` for longer runs in a heat wave.
+reason: The decision as a sentence.
+degraded: The station gave no fresh reading, so the forecast stood in or nothing did.
+reason_code: The `id` of the rule that decided; `run` when none stopped the watering.
+rules: Every rule, in the order it is asked.
+
+[Error] Every refused or failed request answers with this. Some routes add fields of their own.
+
+[Failure] What failed, in words that hold no secrets. A field that does not apply is absent.
+code: A stable name for this kind of failure.
+operation: What LocalSky was doing.
+message: What happened.
+next_step: What to look at next.
+http_status: The status code of the other server.
+response_format: The form the answer should have had.
+entity_id: The Home Assistant entity it is about.
+io_kind: The kind of file or network error.
+os_code: The error number of the operating system.
+sqlite_code: The error number of the database.
+error_kind: More about the kind of error.
+byte_offset: Where in the answer it was found.
+tls_reason: Why a certificate was refused.
+line: The line of the text it was found in.
+column: The column in that line.
+timeout_ms: How long LocalSky waited.
+limit_bytes: How large an answer may be.
+item_index: Which entry of a list, counted from 0.
+field: The field it is about.
+provider_code: The error number of the weather service.
+resource_id: What was asked for, by its own id.
+causes: The failures that led to this one.
+omitted_causes: How many more there were.
+
+[FailureCode] The stable names of the kinds of failure.
+
+[FailureRecord] A failure and when it happened.
+at_epoch: When it happened.
+
+[HaIntegration] What LocalSky reads from Home Assistant and gives to it.
+snapshot_source = home_assistant | standalone:
+passthrough_sources: The sources that read Home Assistant, each with the number of readings it maps.
+
+[HealthResponse] The state of the server. A list with nothing in it is absent.
+status = ok | degraded | wizard:
+conditions: Which source each of the main readings comes from now.
+soil_probe_faults: Soil probes without a valid reading for a day or more.
+
+[HealthRefusal]
+status = ok | degraded | wizard:
+conditions: Which source each of the main readings comes from now.
+soil_probe_faults: Soil probes without a valid reading for a day or more.
+
+[TaskHealth] One of the background tasks.
+name: The stable name, such as `valve_reaper`; a weather source is `source:` and its id.
+status = ok | stale | restarting:
+stale_after_s: The most `heartbeat_age_s` may be.
+
+[ConditionsProvenance] One of the main readings.
+field: The reading, as people read it.
+source: The source it comes from now.
+
+[ListenerStatus] What the listener for a Tempest station does.
+bind_addr: The address and port it uses.
+hub_serial: The only hub it listens to; null for every hub.
+detail: The error of the operating system.
+
+[RuleEval] One rule and what came of it.
+id: The stable name of the rule, such as `rain_now`.
+label: The name people read.
+category: What the rule is about.
+detail: The readings the rule saw and its limit, as text.
+outcome = fired | passed | skipped | not_reached: Whether the rule decided, let the watering pass, did not apply, or was not asked any more.
+over_line: The limit of this rule was reached, and an earlier, stronger rule decided.
+verdict: What the rule decides when it fires.
+margin_label: How far the reading was from the limit, as text.
+value: The reading, in the unit of `unit_kind`.
+threshold: The limit, in the same unit.
+unit_kind: What `value` and `threshold` measure and in which unit, such as `rain_in`.
+overridden_by: What set this rule aside after it fired; null when nothing did.
+overridden_detail: Why it was set aside.
+
+[SoilProbeFault] A soil probe of a zone without a valid reading for a day or more.
+sensor_id: The probe as the configuration names it.
+since_epoch: Its last reading above 0; null when it never had one.
+
+[SourceFreshness] A configured source.
+kind: The kind of source, as in the configuration.
+stale_for_s: How long ago `last_seen_epoch` is.
+status = active | watching | standby | falling_through | offline:
+
+[ControllerSummary] A configured controller.
+kind: The kind of controller, as in the configuration.
+default: Zones that name no controller use this one.
+
+[SubsystemReport] The parts every installation has.
+config_store = ok | missing | error:
+persistence: Always `ok`.
+
+[TrackStatus] One extra forecast model.
+id: The name you gave it in the configuration.
+model: The model at Open-Meteo.
+provider_label: Where the forecast came from, as people read it.
+fetched_at: When its forecast was last read; null when it was not.
+age_s: How old that forecast is.
+tier = primary | mirror | self-hosted | unavailable: Which server gave it: Open-Meteo itself, a mirror of it, or your own.
+degraded: The last attempt failed or the forecast is old.
+last_error: Why the last attempt failed.
+diagnostic: The same failure as a record.
+
+[UpdateStatus] What the check for a newer version found.
+current: The version that runs.
+latest: The newest version; null when no check has worked yet.
+update_available: `latest` is newer than `current`.
+release_url: Where the newest version is described.
+checked_at_epoch: When a check last worked.
+check_enabled: The daily check is on.
+attempted_at_epoch: When a check was last tried.
+diagnostic: Why the last check failed.
+
+[Line] One line of the summary.
+label: What it is about.
+value: What it says.
+
+[WeatherSnapshot] The weather now, each reading from the best source that has it. A source that goes quiet leaves its last reading here: the ages are in the `_epoch` fields.
+last_packet_epoch: When a source last sent something; 0 when none has.
+air_temp_f?: Air temperature.
+feels_like_f?: What the air feels like, from humidity in the heat and wind in the cold.
+dew_point_f?: Dew point.
+wet_bulb_f?: Wet-bulb temperature, an estimate for sea level.
+rh_pct?: Relative humidity.
+pressure_inhg?: Air pressure.
+pressure_trend_inhg: The pressure of the last hours, as pairs of time and value.
+wind_lull_mph?: The lowest wind of the last interval.
+wind_avg_mph?: The average wind of the last interval.
+wind_gust_mph?: The strongest gust of the last interval.
+wind_dir_deg?: Where the wind comes from; 0 is north.
+rapid_wind_mph?: The wind this moment, from a station that sends it every few seconds.
+rapid_wind_dir?: Where that wind comes from.
+illuminance_lx?: Brightness.
+uv_index?: UV index.
+solar_w_m2?: Sunlight.
+rain_in_last_min?: Rain of the last minute.
+rain_in_today?: Rain since midnight.
+rain_intensity_in_hr?: How hard it rains.
+et0_today?: The water a reference lawn loses today, in mm (ET0).
+flow_gpm?: Water flowing now, from a flow meter.
+flow_total_gal_today?: Water that flowed today.
+pop_pct: The chance of rain in the current hour of the forecast.
+leaf_wetness_pct: How wet a leaf sensor is.
+precip_type = 0 | 1 | 2: 0 none, 1 rain, 2 hail.
+lightning_count_last_min: Lightning strikes of the last minute.
+lightning_strikes_last_hour: Lightning strikes of the last hour.
+lightning_recent: Those strikes, one by one.
+lightning_avg_dist_mi: How far the strikes of the last interval were, on average; null without a strike.
+last_strike_distance_mi: How far the last strike was; null when the last hour had none.
+last_strike_epoch: When it was.
+battery_v?: The battery of the station.
+battery_pct?: The battery of the station.
+station_serial: The serial number of a Tempest station; empty without one.
+hub_serial: The serial number of its hub.
+source_label: The source most of these readings come from; empty before the first.
+owner_priority: The priority of that source.
+air_temp_live_epoch: When a station on site last gave the air temperature; 0 when none has.
+wind_live_epoch: The same for the wind.
+rh_live_epoch: The same for the humidity.
+rain_live_epoch: The same for the rain that falls now.
+has_live_station: A weather station on site sends readings now.
+station_configured: A weather station is set up, sending or not. Absent before setup.
+rain_today_suspect_source: A source whose rain of the day went down before midnight; null when none did.
+rain_today_suspect_epoch: When it first did today.
+cloud_cover_pct: How much of the sky is covered, from the source that says so.
+visibility_mi: How far one can see.
+sky: The sky as one condition; null when there is nothing to judge it by.
+
+[StrikeEvent] A lightning strike.
+energy: The strength the station gives, a number without a unit.
+source: The network that saw it: `tempest` or `blitzortung`.
+lat: Where it struck, from a network that knows.
+id: The same strike has the same id.
+
+[Sky] The sky, judged from every fresh reading, the sun and the forecast of this hour.
+condition: The one word for it.
+phase: Where the sun is; null without a location.
+is_day: The sun is up; null without a location.
+cloud_cover_pct: The cloud cover the answer rests on, in percent; null when there is none, as when only sunlight is measured.
+cover_basis: What the cloud cover comes from.
+precipitating: A gauge or radar measures rain, snow or hail now.
+windy: At least 20 mph of wind or gusts of 30 mph.
+at_epoch: When it was judged.
+
+[SkyCondition] The sky in one word. Later versions can have more of them.
+'low_visibility': One cannot see far; fog, smoke or dust can be the cause.
+'unknown': Nothing says what the sky does.
+
+[SunPhase] Where the sun is.
+'dawn': Low, and rising.
+'dusk': Low, and setting.
+
+[SkyBasis] What the cloud cover comes from.
+'measured_sunlight': The sunlight a station measures, compared with a clear sky.
+'observation': A sensor, or the report of a weather station nearby.
+'model': A weather model, for now.
+'forecast': The forecast of this hour.
+'none': Nothing.
+
+[ForecastSnapshot] The forecast the app and the watering use.
+last_refresh_epoch: When it was last read; 0 when it was not.
+source_reachable: The last attempt to read it worked.
+source_label: Where it came from, as people read it.
+source_is_backup: A source with a lower priority stands in for the first one.
+timezone: The time zone of the days.
+daily: Today and the days after it.
+past_daily: The days before today, oldest first, where the provider has them.
+hourly: This hour and the hours after it.
+
+[ForecastDay] One day of the forecast.
+time_epoch: A moment inside the day. It names the day and is not a time to count with.
+weather_code: The kind of weather as a WMO code.
+temp_max_f: The highest temperature.
+temp_min_f: The lowest temperature.
+humidity_pct: The humidity in the warmest hour.
+precip_sum_in: Rain and melted snow.
+precip_probability_max: The highest chance of rain of any hour.
+wind_max_mph: The strongest steady wind.
+wind_gust_max_mph: The strongest gust; 0 when the provider does not say.
+uv_index_max: The highest UV index.
+precip_hours: Hours with rain; 0 when the provider does not say.
+rain_sum_in: The part of it that is steady rain; 0 when the provider does not say.
+showers_sum_in: The part of it that is showers; 0 when the provider does not say.
+snowfall_sum_in: Snow; 0 when the provider does not say.
+sunshine_s: Sunshine in seconds; 0 when the provider does not say.
+apparent_temp_max_f: The highest temperature it feels like; 0 when the provider does not say.
+cape_max_jkg: The energy for thunderstorms; 0 when the provider does not say.
+et0_in: The water a reference lawn loses (ET0). See `et0_reported`.
+et0_reported: A 0 in `et0_in` is a real 0, not an unknown.
+solar_rad_mj_m2_day: The sunlight of the day; 0 when the provider does not say.
+wind_mean_2m_ms: The average wind 2 m above the ground.
+humidity_mean_pct: The average humidity.
+
+[ForecastHour] One hour of the forecast.
+time_epoch: When the hour starts.
+weather_code: The kind of weather as a WMO code.
+temp_f: Air temperature.
+apparent_temp_f: What it feels like.
+precip_in: Rain and melted snow in this hour.
+precip_probability: The chance of rain.
+wind_mph: Wind.
+wind_dir_deg: Where the wind comes from; 0 is north.
+humidity_pct: Relative humidity.
+cloud_cover_pct: How much of the sky is covered.
+et0_in: The water a reference lawn loses (ET0). See `et0_reported`.
+et0_reported: A 0 in `et0_in` is a real 0, not an unknown.
+vpd_kpa: How strongly the air dries plants; 0 when the provider does not say.
+soil_moisture_3_9_vwc: The model's soil moisture 3 to 9 cm deep, as a share of the volume; 0 when the provider does not say.
+soil_moisture_9_27_vwc: The same 9 to 27 cm deep.
+soil_temp_6cm_f: The model's soil temperature 6 cm deep; 0 when the provider does not say.
+wind_gusts_mph: Gusts; 0 when the provider does not say.
+snowfall_in: Snow; 0 when the provider does not say.
+snow_depth_ft: Snow on the ground; 0 when the provider does not say.
+freezing_level_ft: How high above the sea it freezes; 0 when the provider does not say.
+visibility_ft: How far one can see; 0 when the provider does not say.
+pressure_msl_hpa: Air pressure at sea level; 0 when the provider does not say.
+wet_bulb_f: Wet-bulb temperature; 0 when the provider does not say.
+
+[ForecastWindow] The hours asked for, and what they add up to. A sum or extreme is null when an hour it needs is missing.
+track: The track that was asked for.
+model: The model at Open-Meteo; null for `merged`.
+provider_label: Where the forecast came from, as people read it.
+fetched_at: When it was read; null when it was not.
+age_s: How old it is.
+hours: How many hours are here.
+expected_hours: How many hours the range has.
+complete: Every hour of the range is here.
+precipitation_hours: How many of them say how much rain.
+probability_hours: How many of them say the chance of rain.
+temperature_hours: How many of them say the temperature.
+pop_max_pct: The highest chance of rain.
+precip_max_in: The most rain in one hour.
+precip_sum_in: All the rain.
+
+[WindowHour] One hour. Rain at a time falls in the hour that starts then.
+precip_probability: The chance of rain.
+
+[ForecastModel] A forecast model you can choose for Open-Meteo.
+id: The name for the configuration.
+label: The name people read.
+agency: Who makes it.
+region: Where it works.
+
+[ForecastBias] How the forecast rain compared with the rain that fell, month by month.
+[ForecastBiasMonth] One month of the year, 1 to 12.
+
+[WeatherHistory] The recorded readings, oldest first, one list for each. The lists have no times and can differ in length.
+
+[WindHeader]
+refTime: The hour the wind is for.
+parameterNumber: 2 is the wind from west to east, 3 from south to north.
+lo1: The west edge.
+la1: The north edge.
+lo2: The east edge.
+la2: The south edge.
+
+[WindRecord] One of the two directions of the wind, on a grid.
+
+[RainForecast] The rain of the next two hours on a grid of the map.
+interval_min: The time from one frame to the next.
+max_mm: The most rain at any point in any frame.
+[RainFrame] The rain that falls in the 15 minutes from `time`.
+lead_min: How far ahead that is.
+values: Row by row from the northwest corner, in mm; null at a point without a value.
+[MapBounds] The edges of the grid, in degrees.
+
+[StormFeature] A place or a line on the map that belongs to a storm.
+geometry: A GeoJSON geometry; coordinates are longitude, latitude.
+[StormProps] What is known about the storm.
+kind = position | track | forecast_track | cone: What this feature shows.
+id: The agency's name for the storm.
+term: What such a storm is called there, such as `Typhoon`.
+agency: Who issued it.
+basin: The part of the ocean.
+classification: The class in the agency's own letters, such as `HU`.
+intensity_kt: The strongest wind.
+movement: Where it moves, as text.
+updated: When the agency issued it, ISO 8601.
+[StormAgency] Whether an agency answered.
+storms: How many storms it reported.
+
+[IrrigationSnapshot] Everything about the watering at one moment: the zones, the decision for the next run and what it rests on.
+flow: The water that flows now and flowed today.
+last_refresh_epoch: When all of this was last put together; 0 when it was not.
+ha_reachable: Home Assistant answered; always true without it.
+refresh_failed: The last attempt failed, so everything here is from `last_refresh_epoch`.
+silent_controllers: The controllers that do not answer. Absent when all do.
+answering_controllers: The ids of the controllers that answer. One in neither list was not asked, or cannot say how it is. Absent when none do.
+restart_required: Nothing waters until a saved change is in use.
+restart_reasons: The saved changes that wait for a restart, as sentences.
+changes_waiting: The saved changes that LocalSky puts to use by itself, and what they wait for. Absent when none.
+timezone: The time zone of the days here.
+tempest_last_seen_epoch: When the station last sent something; 0 when it never has.
+station_serial: The serial number of the weather station; empty without one.
+forecast_last_seen_epoch: When the forecast was last read; 0 when it was not.
+next_run_epoch: When the next watering starts; 0 when none is planned.
+next_run_state: What `next_run_epoch` means.
+next_run_day_offset: In how many days that is.
+restriction_allowed_days: The days watering is allowed, 0 for Sunday; null without a rule about days.
+next_run_total_minutes: How long the next watering takes, all zones together.
+master_enable: The controller is switched on.
+iu_enabled: Always false.
+iu_suspended: Always false.
+water_level_pct: The seasonal adjustment of the controller; 100 changes nothing.
+water_level_capable: The controller has such an adjustment.
+flow_meter: The controller can have a flow meter.
+flow_connected: A flow meter is connected and answers.
+flow_gpm: The water that flows now. `flow` says the same and from where.
+zones: The zones, in the order of the configuration.
+skip_check: The decision for the yard, with every number it used.
+forecast: The weather as the watering sees it.
+today_window: When today's watering runs; null when none is planned.
+seven_day_verdicts: Today and the six days after it: water or skip.
+water_plan: What the coming days would water if the forecast is right. Absent without a plan.
+soil_forecasts: How the soil moisture will develop, zone by zone.
+water_budgets: How much water each zone still needs this week.
+engine_scheduling_model = weekly | soil: How zones plan that do not say so themselves.
+pause_until_epoch: Rain delay: nothing waters until then; 0 when there is none.
+override_tomorrow = none | skip | run: What somebody decided for tomorrow.
+override_helpers_present: The same as `controls_persisted`.
+ha_adoption: Helpers in Home Assistant whose values LocalSky took over.
+controls_persisted: Pause and overrides can be saved.
+ha_adoption_awaiting_config: Always false.
+global_override = auto | skip | run: What somebody decided for every day.
+decision_trace: How the decision came about, rule by rule; null before the first.
+zone_verdicts: The decision for each zone.
+soil_probe_faults: Soil probes that give no valid reading for a day or more.
+units: The units the household chose for the screen.
+field_sources: Which source each reading of the weather comes from.
+current_weather: The readings the decision uses, each with its age and why it was chosen.
+force_overrode_guard: The rule that would have stopped the watering that somebody forced; null when none.
+
+[NextRunState] Why the time of the next run is what it is.
+'no_water_planned': No zone needs water in the days of the forecast.
+'at': A time is set.
+'no_legal_day': The watering rules allow no day.
+'no_sunrise': The sun does not rise in these days.
+'no_location': There is no location, so no sunrise to plan by.
+
+[FlowReadout] The water that flows, and which meter says so.
+rate_source_id: The meter or source that measures it.
+total_source_id: The one that counts the day.
+
+[SilentController] A controller that did not answer the last refresh.
+since_epoch: The first time it did not answer.
+
+[HaAdoptedHelper] A helper of Home Assistant and what became of its value.
+entity: The entity id.
+outcome: `adopted` when LocalSky has the value now, or why it does not.
+target: The setting that has the value now.
+adopted_value: The value that was taken over, as text.
+observed_value: What the helper held, where that is something else.
+previous_value: What LocalSky had before.
+epoch: When it happened.
+
+[PlannedWindow] When the watering of a day runs.
+day: The date.
+start: When it starts, in Unix seconds.
+finish: When it ends, in Unix seconds.
+min_temp_f: The lowest temperature expected in that time.
+
+[WindowKind] Which part of the morning.
+'pre_dawn': It ends 15 minutes before sunrise.
+'post_sunrise': After sunrise, because the hours before it are too cold.
+
+[CurrentWeatherSample] A reading and what speaks for it.
+source_id: The source it comes from.
+observed_epoch: When it was measured or, for a model, valid.
+max_age_s: How old it may be.
+measured: Measured, not from a model.
+selection_reason: Why this source was chosen, as text.
+
+[Zone] One zone.
+name: The name people read.
+slug: The name in the configuration and in addresses. It never changes.
+override_mode = auto | skip | run: What somebody decided for this zone.
+hex: Always empty.
+running: The controller says the zone runs. Read `running_known` first.
+running_known: The controller can say whether it runs.
+running_observed_epoch: When the controller said so.
+ledger_running: LocalSky switched the zone on and has not switched it off.
+controller_id: The controller of the zone.
+throughput_mm_hr: How much water the sprinklers give.
+today_run_minutes: Always null for now.
+bucket_mm: Water missing in the soil.
+planned_run_seconds: How long the zone runs next time.
+last_run_epoch: When it last ran; 0 when it has not lately.
+math: The numbers behind that duration.
+photo_url: The picture of the zone.
+verdict: The decision for this zone.
+soil_temp_f: Soil temperature from the zone's probe.
+soil_ec: How salty the soil is, in uS/cm, from the zone's probe.
+soil_battery_pct: The battery of the probe.
+soil_suspect: Why the reading of the probe looks wrong; null when it does not.
+smart_suppressed: The schedules that water this zone in place of LocalSky's own plan.
+
+[SmartSuppression] Schedules of your own that stand in for LocalSky's plan.
+weekdays: On these days, 0 for Sunday.
+schedules: Their names.
+active_today: One of them does so today.
+
+[ZoneMath] The numbers behind the duration of a run.
+bucket_mm: Water missing in the soil.
+kc: How much water the plants need compared with a reference lawn.
+throughput_mm_hr: How much water the sprinklers give.
+heat_mult: Always 1.
+capture_eff: The share of the water that reaches the roots, 0 to 1.
+raw_seconds: An older way to calculate it, for comparison.
+max_duration_seconds: The longest run that is allowed.
+scheduled_seconds: How long it will run.
+cap_binding: It would run longer if it were allowed to.
+
+[ZoneVerdict] The decision for one zone.
+verdict = skip | run | run_extended: What was decided.
+reason: Why, as a sentence.
+source: What decided: the whole yard (`global`), the soil or a rule for the zone.
+multiplier: How much longer (above 1) or shorter your own rules make the run.
+reason_code: The stable name of the rule that decided.
+value: The soil moisture the decision saw, in percent.
+threshold: The limit it was held against.
+
+[ScriptHold] A script of your own that holds the watering back.
+reason: Why, as the script says it.
+
+[SkipCheck] The decision for the yard and every number it used. The zones' soil readings stand beside the other fields, two for each zone: `{zone}_soil` and its limit.
+temp_now_f: Air temperature.
+rain_today_in: Rain since midnight.
+rain_today_forecast_in: The rain of today as the forecast has it.
+forecast_in: The rain expected tomorrow.
+rain_tomorrow_prob_pct: The highest chance of rain tomorrow.
+rain_3day_weighted_in: The rain of the next 3 days, each day times its chance.
+rain_7day_weighted_in: The rain of the next 7 days, each day times its chance.
+rain_next_4h_in: The rain expected in the next 4 hours.
+rain_observed_recent_in: The rain that fell today and in the days before (`rain_observed_window_days`).
+wind_max_today_mph: The strongest wind expected today.
+wind_window_max_mph: The strongest wind expected while the watering runs.
+run_window: Whether today's watering is planned before or after sunrise.
+window_min_temp_f: The lowest temperature expected while it runs.
+temp_min_24h_f: The lowest temperature of the next 24 hours.
+temp_min_24h_valid: False when that is not known.
+temp_max_3day_f: The highest temperature of today and the next 2 days.
+days_since_significant_rain: Days since at least 0.05 in of rain fell.
+heat_index_now_f: What the heat feels like.
+heat_index_max_3day_f: The highest it will feel like in the next 3 days.
+max_wind_mph: The setting: skip above this wind.
+min_temp_f: The setting: skip below this temperature.
+rain_skip_in: The setting: skip from this much rain.
+already_wet_in: The setting: from this much rain the yard counts as wet.
+rain_next_4h_skip_in: The setting: skip when this much rain comes within 4 hours.
+wind_forecast_slack_mph: The setting: how far above the limit the forecast wind may be.
+rain_observed_window_days: The setting: how many days back rain counts.
+soil_probe_configured: Which zones have a soil probe.
+soil_probe_holds: Zones whose probe looks wrong, and what holds them.
+planning_forecast_unavailable: Zones that wait because the rain of the next 24 hours is not known.
+soil_temp_yard_min_f: The coldest soil of all probes.
+soil_temp_yard_max_f: The warmest soil of all probes.
+frost_skip_soil_f: The setting: skip below this soil temperature.
+is_paused: The watering is paused.
+is_dry_run: LocalSky only logs what it would water.
+script_hold: The first script of your own that holds the watering back.
+will_skip: The next watering will not run.
+verdict = skip | run | run_extended: What was decided.
+reason: Why, as a sentence.
+reason_code: The stable name of the rule that decided; `run` when none did.
+
+[WateringWeather] The weather as the watering sees it.
+rain_today_tempest_in: Rain since midnight, from the station.
+rain_today_om_in: The rain of today as the forecast has it.
+station_source_label: The station, by name.
+forecast_source_label: The source of the forecast, by name.
+rain_intensity_in_hr: How hard it rains.
+rain_type = none | rain | hail | unknown: What falls.
+rain_is_live: The two before this come from a source that reports what falls now.
+rain_nature: How that source knows.
+rain_tomorrow_in: The rain expected tomorrow.
+rain_3day_in: The rain expected in the 3 days after today.
+eto_today_mm: The water a reference lawn loses today (ET0).
+eto_tomorrow_mm: The same for tomorrow.
+eto_3day_avg_mm: The average of 3 days.
+temp_max_today_f: The highest temperature of today.
+temp_min_today_f: The lowest temperature of today.
+wind_max_today_mph: The strongest wind of today.
+wind_gust_today_mph: The strongest gust of today.
+humidity_mean_today_pct: The average humidity of today.
+rain_3day_weighted_in: The rain of the next 3 days, each day times its chance.
+rain_7day_weighted_in: The rain of the next 7 days, each day times its chance.
+rain_next_4h_in: The rain expected in the next 4 hours.
+rain_tomorrow_prob_pct: The highest chance of rain tomorrow.
+temp_min_24h_f: The lowest temperature of the next 24 hours.
+temp_max_3day_f: The highest temperature of today and the next 2 days.
+humidity_now_pct: Relative humidity.
+heat_index_now_f: What the heat feels like.
+heat_index_max_3day_f: The highest it will feel like in the next 3 days.
+heat_multiplier: Always 1.
+days_since_significant_rain: Days since at least 0.05 in of rain fell.
+eto_spent_today_mm: The part of `eto_today_mm` that is already lost.
+vpd_now_kpa: How strongly the air dries plants now.
+vpd_max_today_kpa: The most it will today.
+soil_temp_6cm_now_f: The model's soil temperature 6 cm deep.
+soil_moisture_3_9_now_vwc: The model's soil moisture 3 to 9 cm deep, as a share of the volume.
+soil_moisture_3_9_in48h_vwc: The same in 48 hours.
+
+[RainNature] Whether rain was measured by a gauge or by radar, or comes from a model.
+
+[DayVerdict] One day: water or skip.
+day_offset: 0 is today.
+time_epoch: Midnight of that day.
+weather_code: The kind of weather as a WMO code.
+temp_max_f: The highest temperature; null when the forecast has none.
+temp_min_f: The lowest temperature.
+precip_in: The rain expected.
+rain_evidence_incomplete: The forecast does not say enough about the rain.
+precip_probability_max: The highest chance of rain.
+verdict = skip | run | run_extended: What would be decided.
+reason: Why, as a sentence; empty for a plain run.
+reason_code: The stable name of the rule that decides.
+mixed_hold: Only the zones with a weekly plan skip; those that follow the soil water.
+
+[WaterPlanDay] A day of the plan. It is calculated from the forecast and nothing in it has happened.
+date_local: The date.
+day_offset: 0 is today.
+time_epoch: Midnight of that day.
+start_epoch: When the watering would start; null without one.
+finish_epoch: When it would end.
+rain_probability_pct: The chance of rain.
+forecast_rain_mm: The rain of the forecast.
+expected_rain_mm: The part of it that counts.
+evidence_complete: The forecast has everything the plan needs.
+zones: What each zone would do.
+
+[WaterPlanZone] A zone on that day.
+zone: The slug of the zone.
+name: Its name.
+planned_seconds: How long it would run; 0 for not at all.
+reason: Why, as a sentence.
+reason_code: The stable name of that reason.
+water_need: How much water it needs, as a sentence.
+depletion_mm: Water missing in the soil.
+depletion_range_mm: The least and the most it can be, where that is not known exactly.
+trigger_mm: From this much missing the zone waters.
+capacity_mm: The most the soil can lack.
+demand_mm: What the plants use that day.
+demand_source: Where that number comes from.
+model: How the zone plans: `weekly` or `soil`.
+session_capped: It would run longer if it were allowed to.
+
+[SoilForecast] How the soil moisture of a zone will develop, in percent.
+zone_slug: The slug of the zone.
+zone_name: Its name.
+current_pct: The reading of the probe.
+target_min_pct: Below this it is too dry.
+target_max_pct: Above this it is too wet.
+predicted_pct: One value for each day, today first.
+min_predicted_pct: The lowest of them.
+max_predicted_pct: The highest of them.
+days_below_target: How many days are too dry.
+days_above_max: How many days are too wet.
+status = dry | ok | wet | no_data: The same in one word.
+
+[WaterBudget] The water of one zone over a week.
+mode_active: Always true.
+weekly_budget_in: How much water it should get in a week.
+sessions_per_week: In how many runs.
+expected_rain_mm: The rain of the next 7 days that counts.
+needed_mm: What is still missing this week.
+mm_per_session: How much one run should give.
+seconds_per_session: How long such a run is.
+session_capped: It is longer than a run may be.
+last_run_epoch: When the zone last ran; 0 when it has not lately.
+today_seconds: How long it should run today.
+today_reason: Why, as a sentence.
+observed_rain_mm: The rain of the last 7 days.
+observed_rain_source = gauge | radar | model_archive | none: Where that comes from.
+observed_rain_credited_mm: The part of it that counts.
+rain_credit_cap_mm: No day counts for more rain than this.
+rain_cap_inferred: LocalSky worked that limit out from the soil.
+applied_mm: The water given in the last 7 days.
+forecast_credit_mm: The rain expected before the next run that counts.
+forecast_credit_source = bias_forecast | unavailable | none: Whether there is such rain, or it is not known.
+bias_multiplier: What the forecast rain was multiplied with. See `/forecast/bias`.
+bias_sample_count: How many days that rests on.
+remaining_sessions: How many runs are still to come this week.
+target_inferred: LocalSky worked the target out; nobody set it.
+scheduling_model = weekly | soil: How the zone plans.
+soil_depletion_mm: Water missing in the soil; null while it is not known well enough.
+soil_depletion_range_mm: The least and the most it can be until then.
+soil_taw_mm: The water the soil can hold for the plants.
+soil_raw_mm: From this much missing the zone waters.
+soil_due: That much is missing now.
+soil_planned_seconds: How long a run that follows the soil would be.
+soil_deferred_reason: Why it does not run although it is due.
+dormant: The soil is too cold for the plants to grow.
+soil_deferred_kind: The same reason as a name.
+soil_ceiling_binding: The weekly target made the run shorter.
+soil_evidence_days: On how many days the calculation knows something. Absent when it is 0.
+soil_fallback_days: On how many days it had to assume the usual loss. Absent when it is 0.
+soil_hold_is_forecast_rain: Without the expected rain the zone would water. Absent when it is false.
+
+[SoilDeferKind] Why a zone that is due does not run.
+'forecast_rain': Rain is expected to do it.
+'forecast_unavailable': The rain of the next 24 hours is not known.
+'window': The morning is too short for it.
+'dormant': The soil is too cold for the plants to grow.
+
+[SimRequest] The numbers to change. What is left out stays as it is now.
+test_script: A script of your own to try, before it is saved.
+[SimResult] The decision now and the decision with the changed numbers.
+
+[HistoryWindow] What ran and what was decided, newest runs first.
+from_epoch: From here on.
+to_epoch: Up to here, not included.
+runs: Every run, and every row that says why nothing ran.
+daily: What was planned each morning.
+
+[RunRecord] A run of one zone.
+session_id: Runs with the same id belong together; null for runs from before there was one.
+zone: The slug of the zone.
+start_epoch: When it started.
+duration_s: How long it ran; 0 while it runs.
+skip_reason: Why nothing ran; null for a run.
+source: What started it, such as `smart_morning` or `manual`; `controller_history` for a run LocalSky did not see and read later from the controller.
+status: What became of it, such as `completed` or `aborted`.
+controller_id: The controller, where that is known.
+applied_mm: How much water it gave, worked out from the time.
+volume_gal: How much a flow meter measured.
+note: More about it, such as why it ended early.
+cycle_index: Which part of a run in parts this is, from 0.
+cycle_count: How many parts there are.
+
+[DailyDecision] A morning.
+date_local: The date.
+epoch: When it was decided.
+kind = scheduled | scheduled_legacy | missed_window | recorded_decision: Whether it was planned as usual, is from an older version, was missed, or is a decision without a plan.
+note: Set when the watering of that morning did not run through: it went on after a restart, or it ended early, with the reason.
+[DailyZone] What was planned for a zone that morning.
+zone: The slug of the zone.
+name: Its name then.
+reason_code: The stable name of the reason.
+reason: The reason as a sentence.
+water_need: How much water it needed, as a sentence.
+
+[DecisionWindow] Each change of the decision, newest first.
+from_epoch: From here on.
+to_epoch: Up to here, not included.
+[DecisionRecord] The decision changed to this.
+epoch: When it changed.
+verdict: What it became.
+reason: Why, as a sentence.
+trace: How it came about, where that was kept.
+
+[AccuracyResult] The decision of each morning beside the rain that fell.
+scored: On how many days it can be judged.
+matched: On how many of them it was right.
+[ScoreboardDay] One day.
+date: The date.
+verdict: What was decided.
+reason: Why, as a sentence.
+reason_code: The stable name of the rule that decided.
+predicted_in: The rain that was expected.
+observed_in: The rain that fell.
+assessment: What can be said about it, as a sentence.
+correct: Whether it was right; null when that cannot be said.
+
+[TuningReport] What the last weeks say about the settings of each zone.
+generated_epoch: When it was made.
+window_days: How many days it looks at.
+[ZoneTuning] One zone.
+status = recommendation | ok | insufficient_data: Whether there is something to change.
+lines: What was seen, as sentences.
+recommendation: The one change that would help most; null when there is none.
+dismissed: Somebody dismissed a suggestion for this zone.
+dismissed_fields: The settings it was about.
+[TuningRecommendation] A change of one setting.
+id: Names this suggestion with this value.
+field: The setting of the zone.
+current_value: Its value now; null when it is not set.
+suggested_value: The value that would suit better; null to clear it.
+companion_fields: Settings that change with it.
+headline: The suggestion as a sentence.
+evidence: What it rests on, as sentences.
+confidence = low | medium | high: How sure it is.
+[TuningCompanionField]
+[TuningScorecard] How often it rained after a day was skipped for rain.
+window_days: How many days it looks at.
+scored_days: The skipped days that can be judged; null while they are too few.
+confirmed_days: On how many of them it rained.
+min_scored_days: How many days it takes.
+line: The same as a sentence.
+reactive_days: Days that were skipped for rain that had already fallen.
+reactive_line: The same as a sentence.
+
+[SoilInviteDismissal] How long to hide the offer.
+kind = snooze | permanent: `snooze` for 30 days, or for good.
+[TuningDismissal] Which suggestion to hide.
+field: The setting the suggestion is about.
+recommendation_id: The `id` of the suggestion; needed for `snooze`.
+kind = snooze | permanent: `snooze` hides this suggestion for 30 days, `permanent` every suggestion for this setting.
+[TuningReminder] Allow suggestions for this setting again.
+
+[Anomaly] Something AI noticed.
+severity = info | warn | alert: How much it matters.
+type: What kind of thing it is.
+description: What it is, as a sentence.
+
+[QuickRunView] Whether a Quick Run can start, and the last one.
+available: One can start.
+reason: Why not, as a sentence.
+zones: The zones to choose from.
+run: The run now or the last one; null when there was none.
+[QuickRunZone] A zone to choose.
+zone: The slug of the zone.
+max_seconds: How long it may run.
+[QuickRunRequest] The zones to run, one after another.
+request_id: A name of your own for this request. Sending the same one again starts nothing new.
+[QuickRunChoice] A zone and how long it runs.
+zone: The slug of the zone.
+[QuickRunStatus] A Quick Run.
+names: The names of the zones, in the same order.
+completed: How many zones are done.
+current: Which zone runs, from 0; null when none does.
+current_ends_epoch: When that zone ends.
+message: What happens, as a sentence.
+stop_unconfirmed: The controller did not confirm the stop.
+[QuickRunPhase] How far it is. `interrupted` means that LocalSky was restarted.
+
+[QuickRunStop]
+id: The `id` of the run.
+
+[Device] A gateway, station, controller or weather service, with what belongs to it.
+id: `source:` or `controller:` and the id in the configuration.
+name: The name people read.
+model: The model, where it is known.
+identity: The serial number or network address of the hardware, where it is known.
+origin: Whether LocalSky talks to it or Home Assistant does.
+source_id: The id in the configuration.
+online: A controller answers; null when that is not known, and for anything else.
+last_seen_epoch: When a controller that answers was last asked; null for anything else.
+also_in_ha: Home Assistant has it too.
+enabled: It is switched on in the configuration.
+source_kind: The kind of source, as in the configuration.
+children: Its sensors or zones.
+[DeviceKind] What kind of thing it is.
+'weather_gateway': A station or gateway at home.
+'weather_cloud': A weather service.
+'irrigation_controller': A sprinkler controller.
+'ha_bridge': Home Assistant.
+'virtual': Something that sends to LocalSky, such as MQTT or a webhook.
+[DeviceOrigin] Who talks to it.
+'native': LocalSky.
+'home_assistant': Home Assistant.
+[DeviceChild] A sensor or a zone.
+id: The address of the sensor, or the slug of the zone.
+label: The name people read.
+[FoundGateway] A gateway on the home network.
+vendor: Who makes it.
+mac: The hardware address.
+port: The port it answers on.
+model: Model and firmware.
+suggested_host: What to put into the configuration as `host`.
+soil_channels: How many soil probes it has.
+[FoundController] An OpenSprinkler controller on the home network.
+vendor: Always `opensprinkler`.
+firmware: The firmware, where it says so without a password.
+password_required: It asks for a password.
+[FoundStation] A zone the controller has.
+station_id: For `controller_station` of a zone.
+[FoundSensor] A sensor that has sent something.
+id: Its address, for `soil_probes` of a zone.
+label: The name people read.
+role: What it measures: `soil`, `temperature`, `humidity`, `rain`, `wind`, `pressure` or `light`.
+source: The id of its source, or `home_assistant`.
+current_pct: The newest reading, in `unit`.
+unit: The unit; empty when it is not known.
+age_s: How old the reading is.
+[SensorInventory] Every soil probe and flow meter, and the gateways they belong to.
+[SensorGateway] Where soil probes come from.
+source_id: The id in the configuration.
+label: The name people read.
+kind: The kind of source, or `home_assistant`.
+online: False when it has sent nothing lately.
+soil_count: How many soil probes it has.
+[SoilSensor] A soil probe.
+id: Its address, for `soil_probes` of a zone.
+channel_label: The name people read.
+source_id: The id of its source.
+source_kind: The kind of source.
+age_s: How old the reading is.
+battery_pct: The battery.
+temp_f: Soil temperature.
+ec: How salty the soil is, in uS/cm.
+bound_zone_slug: The zone that uses it; null when none does.
+bound_zone_name: The name of that zone.
+excluded_from_decisions: Its zone shows it and decides without it.
+stale_after_s: From this age on the reading is not used.
+usable_for_decisions: The reading is good enough to decide with now.
+[FlowSensor] The flow meter of a controller.
+id: `controller:` and the id of the controller.
+supported: Such a controller can have one.
+connected: This one has one.
+gpm: The water that flows now.
+age_s: How old the reading is.
+[SoilProbeRemoval]
+probe_id: The `id` of the probe.
+also_gateway: Forget it at the gateway too, where the gateway can do that.
+[SoilProbeRemoved]
+zones_unbound: How many zones used it.
+gateway = later | unavailable | skipped: `later` when the gateway will be asked, `unavailable` when it cannot be, `skipped` when that was not wanted.
+detail: What to say about the gateway; empty when there is nothing to say.
+[EntityManifest] The entities the Home Assistant integration makes, and where their values are.
+schema_version: The version of this form.
+entities: One entry for each entity.
+[EntityDescriptor] One entity.
+platform = sensor | binary_sensor | number | valve | weather: The kind of entity.
+id: Its stable name.
+name: The name people read.
+snapshot = tempest | irrigation | forecast: The snapshot that has the value.
+path: The way to the value in that snapshot, field by field.
+unit: The unit of the value.
+device_class: The device class of Home Assistant.
+state_class: The state class of Home Assistant.
+icon: An icon, where the device class has none that fits.
+zone_slug: The entity belongs to this zone, and `path` starts in it.
+group: The entity belongs to this part of the device.
+min: The least a `number` can be set to.
+max: The most.
+step: The steps between.
+[ConfigReport] What is wrong with the configuration, and what may be.
+[ConfigIssue] One thing.
+code: The stable name of the problem.
+detail: What it is, as a sentence.
+[ConfigSeverity] An error stops the configuration from being saved, a warning does not.
+[ConfigVersion] A saved configuration.
+version: Its name for a rollback.
+[Removable] What can be put back: a source, a zone or a soil probe.
+'probe': A soil probe, by its address.
+[FieldSources] Which source gives which reading, and what could.
+user_fields: The readings one can choose a source for, as pairs of name and label.
+sources: The sources there are.
+overrides: One source chosen for a reading.
+field_source_chains: The order of sources chosen for a reading.
+forecast_candidates: The sources that can give the forecast.
+forecast_provider: The one that was chosen; null to let LocalSky choose.
+region_label: The part of the world the location is in.
+[FieldSourceCandidate] A source and the readings it can give.
+id: The id of the source.
+label: The name people read.
+live_current: It is a station at home, not a service.
+tier: How it gets its readings: a device at home, a service that reports what is, or one that only forecasts.
+kind: The kind of source.
+fields: The readings it can give.
+region_priority: How well this kind suits the location; higher is better.
+nature: Whether it measures or calculates.
+field_natures: The same for each reading, as pairs.
+[ForecastCandidate] A source that can give the forecast.
+id: The id of the source.
+label: The name people read.
+kind: The kind of source.
+[WeatherServices] The weather services LocalSky knows.
+lat: The place the recommendation is for.
+lon: Its longitude.
+cloud_sources: The services, the most honest first.
+[WeatherService] A weather service.
+kind: The kind for the configuration.
+data_nature: What its readings are.
+rain_nature: What its reading of the rain is.
+real_time: How up to date it is, as a sentence.
+localization: How close to your place its readings are, as a sentence.
+watering_risk: What can go wrong when its rain decides about watering, as a sentence.
+key_tier: Whether it needs a key.
+emits_current_rain: It says whether it rains now.
+pop_is_synthetic: Its chance of rain is worked out by LocalSky.
+honesty_rank: The order by how much of it is measured; higher is better.
+irrigation_rank: The order by how well its rain suits decisions; higher is better.
+upgrade_reason: Why one could want it although another does the job.
+live_current_fields: The readings it gives for now.
+field_natures: What each of them is, as pairs.
+recommended_here: Setup would choose it for this place.
+region_priority: How well it suits this place; higher is better.
+region_appropriate: It works in this place.
+upgrade_available: `upgrade_reason` says something.
+already_configured: It is in the configuration and on.
+configured_present: It is in the configuration.
+status = active | watching | standby | falling_through | offline: What it does now, as in `/health`.
+[CloudDataNature] What a reading is: measured by stations or by radar, or calculated.
+[KeyTier] What the service asks for: nothing, a free key or money.
+[MapCenter] Where the map starts.
+zoom: How close.
+located: This is the configured place. When false it is only a view of the world.
+[ApiToken] A token. The token itself cannot be read again.
+created_at: When it was made, in seconds since 1970.
+last_used_at: When it was last used, in seconds since 1970; null when it never was.
+[Advice_string] What AI said, or that it said nothing.
+status = ok | offline | disabled: `offline` when the AI service did not answer, `disabled` when AI explanations are off.
+data: The text, with `ok`.
+error: The same as `status` when that is not `ok`.
+diagnostic: Why the AI service did not answer.
+[Advice_Array_of_Anomaly] What AI found, or that it was not asked.
+status = ok | offline | disabled: `offline` when the AI service did not answer, `disabled` when AI explanations are off.
+data: What it found, with `ok`.
+error: The same as `status` when that is not `ok`.
+diagnostic: Why the AI service did not answer.
+
+[UiStyle] The styles the app can have.
+[Info] Which server this is.
+service: Always `localsky`.
+build_revision: The revision of the source code it was built from.
+api_prefix: Always `/api/v1`.
+nerd_mode_default: The setting `features.nerd_mode_default`.
+default_style: The setting `ui.default_style`; null when nobody has chosen, and then the app asks.
+[TuningChange] The suggestion to take over.
+[PutBack] What to put back.
+
+[PushDevice] A browser that can get notifications, as its `PushSubscription` says.
+endpoint: The address the browser gave.
+[PushKeys] The keys of that browser.
+p256dh: Its public key.
+auth: Its secret.
+[PushAddress] A browser that shall get no more notifications.
+endpoint: The address the browser gave.
+[PushDeviceChoices] A browser and what it wants to hear of.
+endpoint: The address the browser gave.
+[PushPreferences] What a device wants to hear of.
+enabled: It wants notifications.
+events: About these things.
+quiet_hours: When it wants to be left alone.
+daily_outlook: A message with the outlook every day.
+[QuietHours] A time without notifications.
+start: When it starts, as `HH:MM`.
+end: When it ends, as `HH:MM`.
+allow_urgent: Urgent ones come anyway.
+[EventKind] What a notification is about.
+[DailyOutlook] A message with the outlook, every day.
+enabled: It is on.
+time: When it comes, as `HH:MM`.
+[NotificationTest] A message to try the settings with.
+[NotificationService] Where the message goes.
+[FoundSoilProbe] A soil probe of the gateway.
+channel: Its number at the gateway.
+id: Its address, for `soil_probes` of a zone.
+moisture_pct: What it measures now.
+battery_pct: Its battery.
+temp_f: Soil temperature.
+ec: How salty the soil is, in uS/cm.
+[FoundPlace] A place that fits.
+display_name: The address.
+lat: Latitude, as text.
+lon: Longitude, as text.
+source = osm | census: Who knows it.
+[WizardStep] The steps of setup, in order.
+[WaterSupply] Where the water comes from.
+[Restart]
+force: Also while a zone runs. Its valve is closed at the start.
+[Restarting]
+mode: Always `in_place`.
+
+[SetupDraft] What setup has so far.
+config: The configuration so far. Its passwords and keys are replaced by a mark.
+license_accepted: The license was accepted.
+telemetry_choice: Null as long as nobody has decided.
+water_supply: Where the water comes from; null as long as nobody has said.
+last_updated_epoch: When it was last saved. Send it back unchanged: a draft that was changed meanwhile is refused with 409.
+seeded_source_ids: The weather services LocalSky put into it.
+sources_seeded_at: The place they were chosen for, latitude and longitude.
+weather_only: Weather only, without watering.
+
+[BackupStatus] What the backups LocalSky makes by itself are doing.
+
+[BackupFile] A file in the folder of the backups.
+file: Its name.
+made_epoch: When it was made, in Unix seconds.
+bytes: Its size.
+
+[BeforeUpdate] The copy of the history from before an update.
+made_epoch: When it was made, in Unix seconds.
+bytes: Its size.
+
+[BackupProblem] Why there is no file.
+at_epoch: When it happened, in Unix seconds.

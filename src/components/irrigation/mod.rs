@@ -23,7 +23,7 @@ pub mod quick_run_client;
 pub mod running_banner;
 pub mod verdict_strip;
 
-use crate::components::ui::{EmptyState, SkeletonRows};
+use crate::components::ui::{EmptyState, PageHead, SkeletonRows};
 use crate::components::zones::{zones_view, ZonesUnreachable, ZonesView};
 use crate::model::IrrigationSnapshot;
 use leptos::prelude::*;
@@ -42,10 +42,10 @@ pub fn WateringDecisionsPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoV
     daily::provide_morning_history(snap);
     view! {
         <div class="ir-stack">
-            <header class="watering-decisions-heading">
+            <div class="watering-decisions-heading">
                 <a href=crate::base::url("/irrigation")>"← Irrigation"</a>
-                <h1>"Watering decisions"</h1>
-            </header>
+                <PageHead title="Watering decisions" tab="Watering decisions · Irrigation"/>
+            </div>
             <hero::WateringDecisions snap/>
         </div>
     }

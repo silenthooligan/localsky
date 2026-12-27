@@ -7,6 +7,7 @@
 // morning against that day's actual conditions.
 
 use crate::components::forecast::glyph::weather_code_glyph;
+use crate::components::ui::PageHead;
 use crate::components::units_fmt::{
     fmt_optional_rain_amount, fmt_optional_temp_short, optional_depth_value_in,
     optional_temp_value, temp_unit, use_unit_prefs, UnitPrefs,
@@ -113,21 +114,17 @@ pub fn WateringWeekPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
     view! {
         <div class="wk-page">
-            <header class="page-head">
-                <p class="page-eyebrow">"Plan"</p>
-                <h1 class="page-title">"Watering Week"</h1>
-                <p class="wk-page__sub">
-                    "What LocalSky plans for the next seven days, and why, from each day's forecast. "
-                    "The decision itself is made each morning, on that day's weather."
-                </p>
-            </header>
+            <PageHead
+                title="Watering Week"
+                intro="What LocalSky plans for the next seven days, and why, from each day's forecast. The decision itself is made each morning, on that day's weather."
+            />
             <WeekLegend/>
             <div class="wk-list" role="list" aria-label="7-day watering plan">
                 {move || {
                     let days = snap.get().seven_day_verdicts;
                     if days.is_empty() {
                         return view! {
-                            <p class="wk-empty">
+                            <p class="empty-note">
                                 "The 7-day plan fills in once the forecast loads."
                             </p>
                         }

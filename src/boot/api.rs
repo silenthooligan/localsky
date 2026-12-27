@@ -20,8 +20,9 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::api;
 use crate::app::{shell, App};
-use crate::config::wizard::WizardStore;
-use crate::first_frame::{with_rows, FirstFrame, PageConfig, PageStores, RowStores, ROWS_LIMIT};
+use crate::config_files::wizard::WizardStore;
+use crate::first_frame::{FirstFrame, PageConfig, RadarTilesAvailable};
+use crate::page_data::{with_rows, PageStores, RowStores, ROWS_LIMIT};
 
 use super::config::BootConfig;
 use super::control::Control;
@@ -78,7 +79,7 @@ pub fn build(
         device_registry.set(crate::devices::build_devices(cfg));
     }
     if !storage.demo_mode {
-        crate::devices::ha_import::spawn(device_registry.clone(), 120);
+        crate::devices::ha_import::spawn(&stores.tasks, device_registry.clone(), 120);
     }
 
     // Built-in auth. The identity store shares the history SQLite; the
@@ -87,18 +88,21 @@ pub fn build(
     let auth_rt = history.clone().map(|hc| {
         let store = crate::auth::AuthStore::new(hc);
         let rt = Arc::new(crate::auth::AuthRuntime::new(store));
-        rt.spawn_refresh(cfg_store.clone());
+        rt.spawn_refresh(&stores.tasks, cfg_store.clone());
         rt
     });
 
-    // Scheduled local backups: a no-op unless LOCALSKY_AUTO_BACKUP_HOURS
-    // is set. The same bundle format as GET /api/backup, on an interval,
-    // pruned, so a self-hoster always has a restorable artifact.
-    crate::scheduler::backup::spawn(
+    // The backups LocalSky makes by itself: the same file as GET
+    // /api/v1/backup, once a night unless the settings or the environment say
+    // otherwise.
+    let backups = crate::scheduler::backup::Backups::new(
         cfg_store.clone(),
         history.clone(),
-        storage.history_path.clone(),
+        storage.history_path.clone().into(),
+        config.retention.clone(),
+        storage.demo_mode,
     );
+    backups.spawn(&stores.tasks);
 
     // Zone photos: uploads land here and are served back at /site/photos/*.
     let photos_dir = std::env::var("LOCALSKY_PHOTOS_DIR")
@@ -117,6 +121,10 @@ pub fn build(
     // the RUNNING system with no restart.
     let runtime_handles = crate::runtime::RuntimeHandles {
         dispatch_context: control.registry.zone_locks(),
+        running: crate::runtime::Running::of(cfg)
+            .with_sources(sources.runner.clone())
+            .with_controllers(control.controllers.clone())
+            .with_scripts(control.scripts.clone()),
         tempest_store: stores.tempest.clone(),
         forecast_priority: config.forecast_priority.clone(),
         watering_policy: config.policy.clone(),
@@ -139,6 +147,7 @@ pub fn build(
         source_last_seen: Some(sources.last_seen.clone()),
         source_reachable: Some(sources.reachable.clone()),
         active_runs: control.active_runs.clone(),
+        tasks: Some(stores.tasks.clone()),
     };
     // The zone dispatch and inventory plumbing are absent in demo mode,
     // where the zone actions answer 503 and the inventory is soil-only.
@@ -162,11 +171,15 @@ pub fn build(
     // env). Lazy: never calls upstream until an /explanation or /anomalies
     // request hits. Resolved at boot, so a change flags a restart.
     let advisor = crate::llm::AdvisorState::from_config_or_env(cfg.and_then(|c| c.llm.as_ref()));
+    let updates = crate::updates::Updates::new();
     let rows = RowStores {
         irrigation: stores.irrigation.clone(),
-        history: history.clone(),
+        history: storage.history.clone(),
         devices: device_registry.clone(),
         config: cfg_store.clone(),
+        tuning: control.tuning.clone(),
+        health: health.clone(),
+        updates: updates.clone(),
         wait: ROWS_LIMIT,
     };
     let core = api::router(api::ApiState {
@@ -174,7 +187,7 @@ pub fn build(
         irrigation: stores.irrigation.clone(),
         forecast: stores.forecast.clone(),
         advisor,
-        history: history.clone(),
+        history: storage.history.clone(),
         source: control.snapshot_source,
         devices: device_registry,
         sprinkler_prefix: cfg
@@ -188,9 +201,8 @@ pub fn build(
         started,
     });
 
-    let updates = crate::updates::Updates::new();
     if cfg.map(|c| c.updates.check_enabled).unwrap_or(false) {
-        crate::updates::spawn(&updates, storage.upstream_cache());
+        crate::updates::spawn(&stores.tasks, &updates, storage.upstream_cache());
     }
 
     // Radar tiles kept for every device of the install. Never on the demo:
@@ -200,7 +212,7 @@ pub fn build(
     } else {
         api::radar_tiles::RadarTiles::open(&storage.data_dir, cfg_store.clone())
     };
-    radar_tiles.spawn_tidy();
+    radar_tiles.spawn_tidy(&stores.tasks);
 
     // What pages are drawn from, and what their live stream goes on with.
     let pages = PageStores {
@@ -210,9 +222,9 @@ pub fn build(
     };
     let live = api::live::router(pages.clone());
 
-    let tiles = api::radar_tiles::RadarTilesAvailable(radar_tiles.available());
+    let tiles = RadarTilesAvailable(radar_tiles.available());
     let app = page_router(leptos_options, pages, rows, tiles)
-        .route("/metrics", get(metrics_handler))
+        .route("/metrics", metrics_route(stores.tasks.clone()))
         // The service worker lives at the origin root so its scope is the
         // whole app; the handler interpolates SW_VERSION at request time so
         // every deploy forces install -> waiting -> activate.
@@ -279,8 +291,7 @@ pub fn build(
     // The ingest receivers: /ingest (the address Ecowitt consoles and
     // webhook senders were given) and /api/v1/ingest.
     let ingest = api::ingest::router(api::ingest::IngestState {
-        ecowitt: sources.ecowitt.clone(),
-        webhooks: sources.webhooks.clone(),
+        receivers: sources.runner.receivers(),
         sensor_history: sources.sensor_history.clone(),
     });
     let app = app
@@ -313,7 +324,8 @@ pub fn build(
                 db: history.clone(),
                 db_path: storage.history_path.clone(),
                 runtime: Some(runtime_handles.clone()),
-            }),
+            })
+            .merge(api::backup::automatic_router(backups)),
         )
         .nest(
             "/api/v1/updates",
@@ -379,7 +391,7 @@ pub fn build(
                  check + privileged-route gate still layer and FAIL CLOSED for anonymous callers"
             );
             let gate = Arc::new(crate::auth::NoStoreGate::new());
-            gate.spawn_refresh(cfg_store.clone());
+            gate.spawn_refresh(&stores.tasks, cfg_store.clone());
             app.layer(axum::middleware::from_fn_with_state(
                 gate,
                 crate::auth::middleware::enforce_no_store,
@@ -414,8 +426,8 @@ pub fn build(
     // instance. Config-gated (network.mdns_enabled, default on); skipped
     // in demo mode. The returned announcement starts only after TCP binds.
     let mdns_enabled = cfg.map(|c| c.network.mdns_enabled).unwrap_or(true);
-    let announcement =
-        (mdns_enabled && !storage.demo_mode).then(|| crate::mdns::Announcement::new(auth_rt));
+    let announcement = (mdns_enabled && !storage.demo_mode)
+        .then(|| crate::mdns::Announcement::new(auth_rt, stores.tasks.clone()));
 
     Ok(Served {
         app,
@@ -430,31 +442,32 @@ fn page_router(
     options: LeptosOptions,
     pages: PageStores,
     rows: RowStores,
-    tiles: api::radar_tiles::RadarTilesAvailable,
+    tiles: RadarTilesAvailable,
 ) -> Router {
     let cfg_store = rows.config.clone();
+    let start = {
+        let cfg = cfg_store.clone();
+        move || {
+            // A file of the app comes by the fallback without them.
+            let Some(parts) = use_context::<Parts>() else {
+                return;
+            };
+            let cfg = cfg.load_blocking().map(Arc::new);
+            provide_context(tiles);
+            provide_context(crate::install_facts::InstallFacts::read(cfg.as_deref()));
+            provide_context(first_frame(&pages, &parts, cfg.as_deref()));
+            provide_context(PageConfig(cfg));
+        }
+    };
     Router::new()
-        .leptos_routes_with_context(
-            &options,
-            generate_route_list(App),
-            {
-                let cfg = cfg_store.clone();
-                move || {
-                    let cfg = cfg.load_blocking().map(Arc::new);
-                    provide_context(tiles);
-                    provide_context(crate::install_facts::InstallFacts::read(cfg.as_deref()));
-                    if let Some(parts) = use_context::<Parts>() {
-                        provide_context(first_frame(&pages, &parts, cfg.as_deref()));
-                    }
-                    provide_context(PageConfig(cfg));
-                }
-            },
-            {
-                let options = options.clone();
-                move || shell(options.clone())
-            },
-        )
-        .fallback(leptos_axum::file_and_error_handler(shell))
+        .leptos_routes_with_context(&options, generate_route_list(App), start.clone(), {
+            let options = options.clone();
+            move || shell(options.clone())
+        })
+        // The page for an address nobody has starts like any other.
+        .fallback(leptos_axum::file_and_error_handler_with_context(
+            start, shell,
+        ))
         .with_state(options)
         .layer(axum::middleware::from_fn_with_state(rows, with_rows))
         // An unconfigured install opens on the wizard: every page 302s to
@@ -474,7 +487,7 @@ fn first_frame(
     cfg: Option<&crate::config::Config>,
 ) -> FirstFrame {
     let place = cfg.map(|c| (c.deployment.location.lat, c.deployment.location.lon));
-    let center = api::location::resolve_map_center(place);
+    let center = crate::radar_catalog::center::resolve_map_center(place);
     let frame = pages.frame(parts, center.located.then_some((center.lat, center.lon)));
     if frame.live.is_some() {
         if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
@@ -484,14 +497,28 @@ fn first_frame(
     frame
 }
 
-/// Prometheus exposition. Public (auth-exempt in the middleware).
-async fn metrics_handler() -> impl axum::response::IntoResponse {
+fn metrics_route(tasks: crate::tasks::Tasks) -> axum::routing::MethodRouter {
+    get(metrics_handler).with_state(tasks)
+}
+
+/// Prometheus exposition. Anybody may read it; the background tasks have their
+/// names only for a caller who sees the full health detail.
+async fn metrics_handler(
+    axum::extract::State(tasks): axum::extract::State<crate::tasks::Tasks>,
+    req: axum::extract::Request,
+) -> impl axum::response::IntoResponse {
+    let tasks = tasks.report();
+    let tasks = if api::health::sees_detail(req.extensions()) {
+        crate::metrics::render_tasks(&tasks)
+    } else {
+        crate::metrics::render_task_totals(&tasks)
+    };
     (
         [(
             axum::http::header::CONTENT_TYPE,
             "text/plain; version=0.0.4",
         )],
-        crate::metrics::render(),
+        crate::metrics::render() + tasks.as_str(),
     )
 }
 
@@ -521,7 +548,9 @@ async fn cache_policy(
     if own.is_some_and(|own| radar_tile || own == "no-store") {
         return res;
     }
-    let v = if immutable {
+    // Only a file that is there keeps for a year. A name this build no longer
+    // has is a miss today and may be a file after the next update.
+    let v = if immutable && res.status().is_success() {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
@@ -546,6 +575,73 @@ mod tests {
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    /// `/metrics` behind the sign-in check, as the app mounts it.
+    #[tokio::test]
+    async fn metrics_names_the_tasks_only_to_who_may_see_them() {
+        use crate::auth::middleware::{enforce, AuthPolicy};
+        async fn scrape(app: &Router, token: Option<&str>) -> String {
+            let mut req = axum::http::Request::get("/metrics");
+            if let Some(token) = token {
+                req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let req = req.body(axum::body::Body::empty()).unwrap();
+            let answer = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(answer.status(), 200);
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            String::from_utf8(body.unwrap().to_vec()).unwrap()
+        }
+        let tasks = crate::tasks::Tasks::new();
+        let _beats = ["valve_reaper", "source:back_porch"]
+            .map(|name| tasks.watch(name, crate::tasks::STALE_AFTER));
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::persistence::run_migrations(&mut conn).unwrap();
+        let store = crate::auth::AuthStore::new(Arc::new(tokio::sync::Mutex::new(conn)));
+        let owner = store.create_user("owner", "a long password").await.unwrap();
+        let token = store.create_api_token(owner, "scraper").await.unwrap();
+        let auth = Arc::new(crate::auth::AuthRuntime::new(store));
+        let app = Router::new()
+            .route("/metrics", metrics_route(tasks))
+            .layer(axum::middleware::from_fn_with_state(auth.clone(), enforce));
+        // The age of a heartbeat is any number of seconds here.
+        let has = |text: &str, line: &str| text.lines().any(|l| l.starts_with(line));
+        let named = [
+            "localsky_task_heartbeat_age_seconds{task=\"valve_reaper\"} ",
+            "localsky_task_restarts_total{task=\"source:back_porch\"} 0",
+        ];
+
+        // Without a sign-in nothing is held back.
+        let open = scrape(&app, None).await;
+        assert!(named.iter().all(|line| has(&open, line)), "{open}");
+
+        let required = AuthPolicy {
+            required: true,
+            session_ttl_days: 30,
+            ..Default::default()
+        };
+        auth.policy.store(Arc::new(required));
+        for token in [None, Some("lsk_wrong")] {
+            let stranger = scrape(&app, token).await;
+            for line in [
+                "localsky_tasks{status=\"ok\"} 2",
+                "localsky_tasks{status=\"restarting\"} 0",
+                "localsky_tasks{status=\"stale\"} 0",
+                "localsky_task_restarts_total 0",
+            ] {
+                assert!(has(&stranger, line), "{line} in {stranger}");
+            }
+            for name in ["valve_reaper", "back_porch", "heartbeat"] {
+                assert!(!stranger.contains(name), "{name} in {stranger}");
+            }
+            assert!(has(&stranger, "# TYPE localsky_refresh_total counter"));
+        }
+        let signed_in = scrape(&app, Some(&token)).await;
+        assert!(
+            named.iter().all(|line| has(&signed_in, line)),
+            "{signed_in}"
+        );
+        assert!(!signed_in.contains("localsky_tasks{"), "{signed_in}");
     }
 
     #[tokio::test]
@@ -574,11 +670,25 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_program_file_that_is_not_there_is_asked_for_again() {
+        let app = Router::new()
+            .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
+            .layer(axum::middleware::from_fn(cache_policy));
+        let req = axum::http::Request::get("/pkg/split_other_page.abc123.wasm")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+    }
+
     mod page_rows {
         use super::*;
         use crate::auth::middleware::{AuthRequired, RequestIdentity};
         use crate::history::types::{DailyDecision, DailyZoneDecision};
         use crate::persistence::runs::{NewRun, RunsStore};
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
         use std::time::{Duration, Instant};
 
         type Db = Arc<tokio::sync::Mutex<rusqlite::Connection>>;
@@ -600,6 +710,12 @@ mod tests {
         const RUN: &str = "kitchen garden";
         const REASON: &str = "The beds are still wet from the storm";
         const GATEWAY: &str = "Ecowitt gateway";
+        /// Today's outcome, once the record of today is there.
+        const TODAY: &str = "No watering yet";
+        const RULE: &str = "Hold off in the wind";
+        const DECIDED: &str = "The pump house is being painted";
+        /// The sources its config has switched on.
+        const SOURCES: &str = "5 sources";
 
         /// These tests are about what the page holds, not how fast a loaded
         /// machine reads it, so the wait is long.
@@ -618,7 +734,14 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             let config = folder.join("localsky.toml");
             let text = include_str!("../../tests/fixtures/real_shaped_config.toml");
-            std::fs::write(&config, text.replace("REDACTED", "LEAK-device")).unwrap();
+            let rule = format!(
+                r#"rules = [{{ id = "windy", name = "{RULE}", action = "skip", condition = {{ compare = {{ metric = "wind_now_mph", op = "gt", value = 12.0 }} }} }}]"#
+            );
+            let text = text
+                .replace("REDACTED", "LEAK-device")
+                .replace("[conditions]\nrules = []", &format!("[conditions]\n{rule}"));
+            assert!(text.contains(RULE), "the config has a rule");
+            std::fs::write(&config, text).unwrap();
 
             let mut conn = rusqlite::Connection::open_in_memory().unwrap();
             crate::persistence::run_migrations(&mut conn).unwrap();
@@ -651,19 +774,46 @@ mod tests {
                     reason: REASON.into(),
                     ..Default::default()
                 }],
+                ..Default::default()
             };
             runs.daily().record(morning).await.unwrap();
+            let decided = crate::persistence::verdict_history::NewVerdict {
+                epoch: began,
+                date_local: crate::timefmt::day_key_in_tz(began, "America/Chicago"),
+                verdict: "skip".into(),
+                reason: DECIDED.into(),
+                inputs_json: "{}".into(),
+            };
+            crate::persistence::VerdictHistoryStore::new(db.clone())
+                .insert(decided)
+                .await
+                .unwrap();
 
             let pages = PageStores::sample();
+            let config = Arc::new(crate::config_files::FileConfigStore::new(config));
             let rows = RowStores {
                 irrigation: pages.irrigation.clone(),
-                history: Some(db.clone()),
+                history: Some(db.clone().into()),
                 devices: crate::devices::DeviceRegistry::new(),
-                config: Arc::new(crate::config::FileConfigStore::new(config)),
+                config: config.clone(),
+                tuning: None,
+                health: api::health::HealthState {
+                    started: api::health::Started::now(),
+                    config_store: Some(config),
+                    sensor_history: None,
+                    tempest_store: None,
+                    forecast_store: None,
+                    irrigation_store: None,
+                    source_last_seen: None,
+                    source_reachable: None,
+                    active_runs: None,
+                    tasks: None,
+                },
+                updates: crate::updates::Updates::new(),
                 wait,
             };
             let options = LeptosOptions::builder().output_name("localsky").build();
-            let tiles = api::radar_tiles::RadarTilesAvailable(false);
+            let tiles = RadarTilesAvailable(false);
             Yard {
                 app: page_router(options, pages, rows, tiles)
                     .layer(axum::Extension(AuthRequired(sign_in)))
@@ -680,37 +830,51 @@ mod tests {
             }
 
             async fn page(&self, address: &str) -> String {
+                self.answer(address, 200).await
+            }
+
+            async fn answer(&self, address: &str, status: u16) -> String {
                 let request = axum::http::Request::get(address)
                     .body(axum::body::Body::empty())
                     .unwrap();
                 let answer = self.app.clone().oneshot(request).await.unwrap();
-                assert_eq!(answer.status(), 200, "{address}");
+                assert_eq!(answer.status(), status, "{address}");
                 let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
                 String::from_utf8(body.await.unwrap().to_vec()).unwrap()
             }
         }
 
-        /// With room on the stack: without optimization the whole tree of a
-        /// page is drawn in large frames.
-        fn on_a_server<F: std::future::Future<Output = ()> + Send + 'static>(work: F) {
+        /// Room on the stack: without optimization the whole tree of a page is
+        /// drawn in large frames.
+        const STACK: usize = 32 * 1024 * 1024;
+
+        fn server() -> tokio::runtime::Runtime {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
-                .thread_stack_size(32 * 1024 * 1024)
+                .thread_stack_size(STACK)
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(async { tokio::spawn(work).await.unwrap() });
+        }
+
+        fn on_a_server<F: Future<Output = ()> + Send + 'static>(work: F) {
+            server().block_on(async { tokio::spawn(work).await.unwrap() });
         }
 
         /// What each address opens with, as the reader sees it.
-        const PAGES: [(&str, &str); 5] = [
+        const PAGES: [(&str, &str); 7] = [
             ("/history", RUN),
             // A view History does not have is the run log.
             ("/history?view=decisions", RUN),
             ("/history?view=daily", REASON),
             ("/settings/devices", GATEWAY),
             ("/settings?section=devices", GATEWAY),
+            ("/irrigation", TODAY),
+            ("/rules?tab=decisions", DECIDED),
         ];
+
+        /// The pages that need no database for it.
+        const FROM_THE_CONFIG: [(&str, &str); 2] = [("/rules", RULE), ("/about", SOURCES)];
 
         /// A row in the drawn page, not in the values sent along with it.
         fn drawn(page: &str, text: &str) -> bool {
@@ -718,6 +882,10 @@ mod tests {
                 format!("runlog-row__zone\">{text}<"),
                 format!("<p>{text}</p>"),
                 format!("device-row__name\">{text}<"),
+                format!("next-run-headline\">{text}<"),
+                format!("rulelab-history__reason\">{text}<"),
+                format!("cond-row__name\">{text}<"),
+                format!("<dd>{text}<"),
             ]
             .iter()
             .any(|row| page.contains(row))
@@ -727,7 +895,7 @@ mod tests {
         fn a_page_that_lists_rows_arrives_with_them() {
             on_a_server(async {
                 let yard = yard("open", false, RequestIdentity::Anonymous).await;
-                for (address, row) in PAGES {
+                for (address, row) in PAGES.into_iter().chain(FROM_THE_CONFIG) {
                     let page = yard.page(address).await;
                     assert!(drawn(&page, row), "{address} shows {row}");
                     assert!(!page.contains("LEAK"), "{address} keeps its secrets");
@@ -742,15 +910,96 @@ mod tests {
         }
 
         #[test]
+        fn a_page_that_is_not_there_starts_like_any_other() {
+            on_a_server(async {
+                let yard = yard("lost", false, RequestIdentity::Anonymous).await;
+                // Without a route; a zone and a step that are not there; the page
+                // of the shared parts, which this build has.
+                for address in ["/no-such-page", "/zones/nowhere", "/setup/nowhere"] {
+                    let page = yard.answer(address, 404).await;
+                    assert!(page.contains("Page not found"), "{address}");
+                    assert!(page.contains("America/Chicago"), "it has the readings");
+                }
+                for address in ["/zones/beds", "/setup/zones", "/parts"] {
+                    assert!(!yard.page(address).await.contains("Page not found"));
+                }
+            });
+        }
+
+        /// After every pause the server may go on with a page on another thread,
+        /// where the page's values are not at hand by themselves.
+        #[test]
+        fn a_page_may_change_its_thread_at_every_step() {
+            let server = server();
+            let yard = yard("moved", false, RequestIdentity::Anonymous);
+            let yard = server.block_on(async { tokio::spawn(yard).await.unwrap() });
+            let yard = Arc::new(yard);
+            let pages = PAGES.map(|(address, _)| address);
+            let others = [
+                "/",
+                "/zones",
+                "/zones/beds",
+                "/rules",
+                "/about",
+                "/setup/zones",
+            ];
+            for address in pages.into_iter().chain(others) {
+                let yard = yard.clone();
+                let page = step_by_step(&server, async move { yard.page(address).await });
+                assert!(page.contains("</html>"), "{address} is whole");
+                if address == "/zones/beds" {
+                    assert!(page.contains("<title>Beds · Zones · LocalSky</title>"));
+                }
+            }
+        }
+
+        /// Runs `work`, each step of it on a thread that has done nothing before.
+        fn step_by_step<T: Send + 'static>(
+            server: &tokio::runtime::Runtime,
+            work: impl Future<Output = T> + Send + 'static,
+        ) -> T {
+            let mut work = Box::pin(work);
+            loop {
+                let server = server.handle().clone();
+                let step = std::thread::Builder::new()
+                    .stack_size(STACK)
+                    .spawn(move || {
+                        let _inside = server.enter();
+                        let step = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                        (work, step)
+                    })
+                    .unwrap();
+                let (rest, step) = step.join().unwrap();
+                if let Poll::Ready(done) = step {
+                    return done;
+                }
+                work = rest;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        #[test]
         fn a_visitor_who_has_to_sign_in_gets_no_row() {
             on_a_server(async {
                 let yard = yard("signed-out", true, RequestIdentity::Anonymous).await;
-                for (address, _) in PAGES {
+                for (address, _) in PAGES.into_iter().chain(FROM_THE_CONFIG) {
                     let page = yard.page(address).await;
-                    for text in [RUN, "kitchen_garden", REASON, GATEWAY, "ecowitt_gw"] {
+                    for text in [
+                        RUN,
+                        "kitchen_garden",
+                        REASON,
+                        GATEWAY,
+                        "ecowitt_gw",
+                        RULE,
+                        DECIDED,
+                        SOURCES,
+                    ] {
                         assert!(!page.contains(text), "{address} has {text}");
                     }
                 }
+                // Nor whether a zone is there.
+                let nowhere = yard.page("/zones/nowhere").await;
+                assert!(!nowhere.contains("Page not found"));
             });
         }
 
@@ -765,7 +1014,9 @@ mod tests {
                 // A morning that was decided is a record, also for the run log.
                 yard.forget("runs").await;
                 assert!(!yard.page("/history").await.contains(NOTHING));
+                // The verdicts of an older version stand in for daily records.
                 yard.forget("daily_irrigation").await;
+                yard.forget("verdict_history").await;
                 for address in ["/history", "/history?view=daily"] {
                     assert!(yard.page(address).await.contains(NOTHING), "{address}");
                 }

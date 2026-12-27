@@ -9,7 +9,7 @@
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
-use crate::components::ui::{Button, Panel};
+use crate::components::ui::{Button, Panel, SkeletonRows};
 
 /// (route id, human label, optional). The step picker names optional extras.
 const STEPS: &[(&str, &str, bool)] = &[
@@ -21,7 +21,7 @@ const STEPS: &[(&str, &str, bool)] = &[
     ("zones", "Zones", true),
     ("rules", "Watering rules", true),
     ("sensors", "Sensors", true),
-    ("llm", "AI advisor", true),
+    ("llm", "AI explanations", true),
     ("notifications", "Notifications", true),
     ("account", "Account", true),
     ("review", "Review", false),
@@ -87,8 +87,9 @@ enum EntryAction {
     Fresh,
 }
 
+/// Whether LocalSky is set up, and whether a draft waits.
 #[cfg(feature = "hydrate")]
-async fn entry_state() -> Result<(bool, bool, bool), ()> {
+async fn entry_state() -> Result<(bool, bool), ()> {
     #[derive(serde::Deserialize)]
     struct State {
         config_present: bool,
@@ -102,25 +103,7 @@ async fn entry_state() -> Result<(bool, bool, bool), ()> {
         return Err(());
     }
     let state: State = response.json().await.map_err(|_| ())?;
-    let demo = if state.config_present {
-        let response = gloo_net::http::Request::get("/api/v1/info")
-            .send()
-            .await
-            .map_err(|_| ())?;
-        if !response.ok() {
-            return Err(());
-        }
-        response
-            .json::<serde_json::Value>()
-            .await
-            .map_err(|_| ())?
-            .get("demo")
-            .and_then(|v| v.as_bool())
-            .ok_or(())?
-    } else {
-        false
-    };
-    Ok((state.config_present, state.draft_present, demo))
+    Ok((state.config_present, state.draft_present))
 }
 
 /// Whether the draft is for weather only.
@@ -132,8 +115,25 @@ async fn draft_is_weather_only() -> bool {
         .unwrap_or(false)
 }
 
+/// The wizard, at the address of one of its steps.
 #[component]
 pub fn SetupShell() -> impl IntoView {
+    let params = use_params_map();
+    let is_step = Memo::new(move |_| {
+        let named = params.read().get("step");
+        named.is_none_or(|step| STEPS.iter().any(|(id, ..)| *id == step))
+    });
+    move || {
+        if is_step.get() {
+            view! { <Wizard/> }.into_any()
+        } else {
+            view! { <crate::app::NotFound/> }.into_any()
+        }
+    }
+}
+
+#[component]
+fn Wizard() -> impl IntoView {
     let params = use_params_map();
     let current_step = move || {
         params
@@ -146,6 +146,10 @@ pub fn SetupShell() -> impl IntoView {
     // check: that used to create a blank draft on configured instances.
     // A saved draft is a choice, not evidence that it matches live settings.
     let stage = RwSignal::new(EntryStage::Loading);
+    // The page says whether there is a choice to make first. Without one the
+    // steps follow, so their strip is there from the start.
+    let facts = crate::install_facts::InstallFacts::current();
+    let straight_to_steps = !facts.configured || facts.demo;
     let configured = RwSignal::new(false);
     let weather_only = RwSignal::new(false);
     provide_context(SetupState {
@@ -163,13 +167,15 @@ pub fn SetupShell() -> impl IntoView {
         stage.set(EntryStage::Loading);
         leptos::task::spawn_local(async move {
             match entry_state().await {
-                Ok((config, draft, demo)) => {
-                    configured.set(config && !demo);
+                Ok((config, draft)) => {
+                    configured.set(config && !facts.demo);
                     has_draft.set(draft);
-                    if config && !demo {
+                    if config && !facts.demo {
                         stage.set(EntryStage::Choices);
                     } else {
-                        weather_only.set(draft_is_weather_only().await);
+                        if draft {
+                            weather_only.set(draft_is_weather_only().await);
+                        }
                         stage.set(EntryStage::Editing);
                     }
                 }
@@ -244,7 +250,7 @@ pub fn SetupShell() -> impl IntoView {
                 <div class="setup-shell__top">
                     <a href="/" class="setup-brand" aria-label="LocalSky home">
                         <img src=crate::base::url("/brand-mark.svg") alt="" width="40" height="40"/>
-                        <span>"LocalSky"<small>"Your yard, connected."</small></span>
+                        <span>"LocalSky"<small>"Setup"</small></span>
                     </a>
                     <crate::components::settings::theme::AppearancePicker/>
                 </div>
@@ -265,13 +271,17 @@ pub fn SetupShell() -> impl IntoView {
                 <p class="setup-shell__subtitle setup-demo-intro" role="status">
                     "This demo is read-only. You can explore setup, but changes aren't saved and device probes are disabled."
                 </p>
-                <Show when=move || stage.get() == EntryStage::Editing><ProgressStrip current=current_step/></Show>
+                <Show when=move || match stage.get() {
+                    EntryStage::Loading => straight_to_steps,
+                    stage => stage == EntryStage::Editing,
+                }><ProgressStrip current=current_step/></Show>
             </header>
 
             <Panel title="".to_string()>
                 {move || match stage.get() {
                     EntryStage::Loading => view! {
-                        <p role="status">"Loading your setup…"</p>
+                        <p class="sr-only" role="status">"Loading your setup…"</p>
+                        <SkeletonRows count=4/>
                     }.into_any(),
                     EntryStage::Failed => view! {
                         <div class="setup-step">

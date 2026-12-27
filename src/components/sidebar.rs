@@ -20,7 +20,7 @@ pub fn Sidebar() -> impl IntoView {
         // tab-bar (MobileNav) + its accessible "More" sheet. The old hamburger
         // drawer was a redundant, a11y-broken second nav and was removed;
         // the sidebar below is desktop-only (hidden under 760px via SCSS).
-        <div class="mobile-app-bar">
+        <header class="mobile-app-bar">
             <a href="/" class="header-brand" aria-label="LocalSky home">
                 <span class="header-brand__mark" aria-hidden="true">
                     <img src=crate::base::url("/brand-mark.svg") alt="" width="20" height="20"/>
@@ -29,7 +29,7 @@ pub fn Sidebar() -> impl IntoView {
                     <span class="header-brand__local">"LOCAL"</span><span class="header-brand__sky">"SKY"</span>
                 </span>
             </a>
-        </div>
+        </header>
 
         <aside class="sidebar" aria-label="Primary navigation">
             <a href="/" class="sidebar-brand" aria-label="LocalSky home">
@@ -144,7 +144,7 @@ fn NavLink(
     icon: &'static str,
     label: &'static str,
     #[prop(optional)] sub: bool,
-    /// Optional count badge (entity-badge geometry, --attention tint)
+    /// Optional count badge (a small pill, --attention tint)
     /// after the label. Renders NOTHING at zero, so SSR and hydrate's
     /// first frame (count 0 until the shared fetch resolves) agree and a
     /// quiet install shows no badge at all.

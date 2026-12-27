@@ -53,13 +53,13 @@
 }
 @media (max-width: 600px) {
   .irrigation-overview { padding: var(--space-5); gap: var(--space-4); }
-  .irrigation-overview .next-run-glyph { width: 64px; height: 64px; border-radius: 20px; margin-bottom: var(--space-4); }
+  .irrigation-overview .next-run-glyph { width: 64px; height: 64px; border-radius: var(--radius-lg); margin-bottom: var(--space-4); }
 }
 // Watering actions use blue; no watering uses gold. Unknown stays neutral.
 [data-watering="run"] { --watering-color: var(--accent-text); }
 [data-watering="skip"] { --watering-color: var(--accent-warm); }
 [data-watering="off"] { --watering-color: var(--text-faint); }
-.watering-decisions-heading h1 { margin: var(--space-3) 0 0; font-family: var(--font-editorial); font-weight: 400; font-size: var(--text-h1); }
+.watering-decisions-heading { display: grid; gap: var(--space-3); justify-items: start; }
 .watering-decisions, .water-plan { display: grid; gap: var(--space-6); min-width: 0; }
 .water-plan__overview, .decision-live {
   padding: var(--space-6); background: var(--elev-1); border: 1px solid var(--elev-border);
@@ -78,7 +78,6 @@
 .decision-section-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-4); }
 .decision-section-heading h2 { margin: 0; font-size: var(--text-h2); }
 .decision-section-heading p { flex-basis: 100%; }
-.decision-live__badge { border: 1px solid var(--elev-border); padding: .2rem .6rem; border-radius: 999px; font-size: var(--text-meta); color: var(--text-dim); }
 .water-plan__days { display: grid; gap: var(--space-3); }
 .water-plan__day-row { flex: 1; min-width: 0; display: grid; grid-template-columns: 40px 7rem minmax(0, 1fr); gap: var(--space-4); align-items: center; padding-block: var(--space-2); font-weight: 400; }
 .water-plan__day-icon { color: var(--watering-color); }
@@ -92,10 +91,7 @@
 .plan-zone__heading h3 { margin: 0; font-size: var(--text-body); color: var(--text-bright); }
 .watering-state { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--watering-color); font-size: var(--text-meta); font-weight: 600; }
 .plan-zone__reason { margin: var(--space-3) 0; font-size: var(--text-body-sm); color: var(--text); line-height: 1.5; }
-.plan-zone__evidence dl { display: grid; gap: var(--space-2); margin: 0; }
-.plan-zone__evidence dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); font-size: var(--text-meta); }
-.plan-zone__evidence dt { color: var(--text-dim); }
-.plan-zone__evidence dd { margin: 0; font-family: var(--font-mono); color: var(--text); }
+.plan-zone__evidence dl { font-size: var(--text-meta); }
 .plan-zone__evidence p { margin: var(--space-3) 0 0; font-size: var(--text-body-sm); line-height: 1.6; color: var(--text-dim); overflow-wrap: anywhere; }
 .decision-zone-list { @include row-columns(30rem, var(--space-2)); }
 .decision-zone { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-4); border: 1px solid var(--elev-border); border-radius: var(--radius-md); background: var(--elev-2); }
@@ -103,7 +99,6 @@
 .decision-zone p { margin: 0; font-size: var(--text-body-sm); color: var(--text-dim); line-height: 1.5; }
 .decision-zone > a { grid-column: 1 / -1; justify-self: start; min-height: 32px; display: inline-flex; align-items: center; font-size: var(--text-meta); }
 .decision-live .decision-explainer { margin-top: var(--space-5); }
-.decision-live .ir-hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .decision-live .skip-breakdown { grid-template-columns: minmax(0, 1fr); }
 .decision-live .sk-row { grid-template-columns: 20px minmax(90px, 1fr) minmax(0, 3fr); align-items: start; padding: var(--space-3) 0; border-top: 1px solid var(--elev-border); line-height: 1.5; }
 .decision-live .sk-threshold { grid-column: 3; text-align: left; }

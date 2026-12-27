@@ -50,7 +50,7 @@ use leptos::tachys::view::any_view::IntoAny;
 use serde::Deserialize;
 
 use crate::components::settings::RestartBanner;
-use crate::components::ui::{Button, FormField, Icon, SecretInput, Sheet, Toggle};
+use crate::components::ui::{Button, FormField, Icon, SecretInput, Sheet, SkeletonRows, Toggle};
 
 /// One cloud weather kind as GET /api/config/source_catalog returns it: the
 /// flattened honesty facts (CloudSourceMeta) plus the live per-deployment
@@ -696,11 +696,9 @@ async fn fetch_station_entries() -> Vec<StationEntry> {
 #[cfg(feature = "hydrate")]
 async fn patch_sources<F>(mutate: F) -> Result<Vec<String>, String>
 where
-    F: FnOnce(&mut Vec<serde_json::Value>),
+    F: Fn(&mut Vec<serde_json::Value>),
 {
-    use crate::components::config_client::{get_config, put_config};
-    let mut cfg = get_config().await?;
-    {
+    let (_, outcome) = crate::components::config_client::change(|cfg| {
         let obj = cfg
             .as_object_mut()
             .ok_or_else(|| "config is not an object".to_string())?;
@@ -710,8 +708,9 @@ where
             .as_array_mut()
             .ok_or_else(|| "sources is not an array".to_string())?;
         mutate(arr);
-    }
-    let outcome = put_config(&cfg).await?;
+        Ok(())
+    })
+    .await?;
     Ok(outcome.restart_reasons)
 }
 
@@ -769,7 +768,7 @@ where
 #[cfg(feature = "hydrate")]
 async fn patch_sources_via<F>(write_draft: bool, mutate: F) -> Result<Vec<String>, String>
 where
-    F: FnOnce(&mut Vec<serde_json::Value>),
+    F: Fn(&mut Vec<serde_json::Value>),
 {
     if write_draft {
         patch_draft_sources(mutate).await.map(|()| Vec::new())
@@ -994,7 +993,7 @@ pub fn CloudWeatherServices(
     #[prop(into, optional)]
     on_edit: Option<Callback<String>>,
     /// Remove the entry a kind has in the config, its key with it. The host
-    /// asks first and clears what pointed at it.
+    /// clears what pointed at it and offers Undo.
     #[prop(into, optional)]
     on_remove: Option<Callback<String>>,
     /// A monotonic bump the HOST raises after it toggles/removes a source from the
@@ -1057,7 +1056,24 @@ pub fn CloudWeatherServices(
                 } else {
                     None
                 };
-                match fetch_catalog(draft.as_ref().and_then(draft_place)).await {
+                let listed = fetch_catalog(draft.as_ref().and_then(draft_place));
+                // Asked for together and shown together. The station entries
+                // come off the config the PUTs round-trip, so a station's TRUE
+                // priority drives its rank in the chain.
+                let (listed, live) = futures::future::join(listed, async {
+                    if write_draft {
+                        return None;
+                    }
+                    Some(futures::future::join(fetch_live_chain(), fetch_station_entries()).await)
+                })
+                .await;
+                if let Some((live, entries)) = live {
+                    live_owners.set(live.owners);
+                    live_rain_nature.set(live.rain_nature);
+                    live_refresh.set(live.refresh_epoch);
+                    stations.set(entries);
+                }
+                match listed {
                     Ok(mut c) => {
                         if let Some(draft) = &draft {
                             overlay_draft_onto_catalog(&mut c, draft);
@@ -1069,16 +1085,6 @@ pub fn CloudWeatherServices(
                         }
                     }
                     Err(e) => error.set(e),
-                }
-                if !write_draft {
-                    let live = fetch_live_chain().await;
-                    live_owners.set(live.owners);
-                    live_rain_nature.set(live.rain_nature);
-                    live_refresh.set(live.refresh_epoch);
-                    // The LOCAL station entries for the position-aware chain. Read
-                    // off the same /api/config the PUTs round-trip, so the station's
-                    // TRUE priority drives its chain rank.
-                    stations.set(fetch_station_entries().await);
                 }
                 loaded.set(true);
             });
@@ -1265,10 +1271,13 @@ pub fn CloudWeatherServices(
             })
             .collect::<Vec<_>>()
     };
-    let none_yet = move || catalog.with(|c| c.cloud_sources.is_empty());
+    // The rest of the setup step waits with the list (`_panels.scss`).
     let loading = move || {
-        (none_yet() && !loaded.get()).then(|| {
-            view! { <p class="settings-empty">"Loading weather services\u{2026}"</p> }
+        (!loaded.get()).then(|| {
+            view! {
+                <p class="sr-only" role="status">"Loading weather services\u{2026}"</p>
+                <SkeletonRows count=6/>
+            }
         })
     };
 
@@ -1333,9 +1342,6 @@ pub fn CloudWeatherServices(
 
     // Where the rain reading comes from right now, how it is known, how old.
     let status_line = move || {
-        if !loaded.get() {
-            return view! { "Checking where your rain reading comes from\u{2026}" }.into_any();
-        }
         match live_owners.with(|o| o.get(rain_field_key()).cloned()) {
             Some(label) => {
                 let owner = crate::components::sources_form::friendly_source_name(&label);
@@ -1420,7 +1426,7 @@ pub fn CloudWeatherServices(
             })
         };
         return view! {
-            <div>
+            <div class="cloud-weather-step" class:is-loading=move || !loaded.get()>
                 {location_callout}
                 {load_error}
                 {save_result}
@@ -1441,8 +1447,9 @@ pub fn CloudWeatherServices(
     }
 
     view! {
-        <section class="cloud-weather">
+        <section class="cloud-weather" class:is-loading=move || !loaded.get()>
             <h2 class="sr-only">"Weather services"</h2>
+            <Show when=move || loaded.get() fallback=|| view! { <SkeletonRows count=6/> }>
             {location_callout}
             {move || any_source_on().then(|| view! {
                 <p class="cloud-weather__status" role="status">{status_line}</p>
@@ -1459,7 +1466,7 @@ pub fn CloudWeatherServices(
             {load_error}
 
             {move || any_source_on().then(|| view! { <CapabilityMatrix catalog=catalog/> })}
-            <div class="panel">{loading}{groups}</div>
+            <div class="panel">{groups}</div>
 
             // Off everywhere (`show_chain=false`): Reading priority is the one
             // home for which source provides a reading. Kept for a host that
@@ -1471,6 +1478,7 @@ pub fn CloudWeatherServices(
                     live_owners=live_owners
                 />
             })}
+            </Show>
             {sheet}
         </section>
     }
@@ -1505,7 +1513,7 @@ fn CapabilityMatrix(catalog: RwSignal<CloudCatalog>) -> impl IntoView {
         });
         if enabled.is_empty() {
             return view! {
-                <p class="settings-empty">"Turn on a weather service to compare what each reading covers."</p>
+                <p class="empty-note">"Turn on a weather service to compare what each reading covers."</p>
             }
             .into_any();
         }
@@ -1864,7 +1872,7 @@ fn ProviderSheet(
                 <dt>"For watering"</dt>
                 <dd>
                     {entry.watering_risk.clone()}
-                    {entry.pop_is_synthetic.then_some(" Its rain probability is a heuristic, not a measured forecast probability.")}
+                    {entry.pop_is_synthetic.then_some(" Its chance of rain is its own estimate, not a forecast probability.")}
                 </dd>
             </dl>
         </div>
@@ -1907,7 +1915,7 @@ fn ActiveChain(
 
         if enabled.is_empty() && station_entries.is_empty() {
             return view! {
-                <p class="cloud-chain__empty">
+                <p class="empty-note">
                     "No source is on yet. Turn one on above to build a backup chain."
                 </p>
             }

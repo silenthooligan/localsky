@@ -10,7 +10,7 @@ import tomllib
 
 def main():
     image = os.environ['SMOKE_IMAGE']
-    expected = tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    expected = tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
     cid = subprocess.check_output(['docker', 'run', '-d', '--network', 'none',
         '--tmpfs', '/data', '--tmpfs', '/keys', '-e', 'LOCALSKY_DEMO=1',
         '-e', 'LOCALSKY_SMART_DRY_RUN=1', image], text=True).strip()

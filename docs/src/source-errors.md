@@ -1,4 +1,4 @@
-# Operational error codes
+# Error codes
 
 Each operational failure identifies its boundary, failed operation, stable code and
 next useful check. Evidence is included only when LocalSky can observe it.
@@ -73,7 +73,6 @@ those systems' logs. LocalSky does not install its own upgrades.
 | `LS_TOML_PARSE` | configuration contains invalid TOML or an incompatible value | Check the reported byte offset and field against the configuration schema; do not share secrets from the file. |
 | `LS_DATA_SERIALIZE` | data could not be serialized | Check the reported operation and data schema; this is a LocalSky error requiring a reproducible report. |
 | `LS_DATA_DATE` | stored date could not be parsed | Check the reported field and parser category against the expected ISO date format. |
-| `LS_STORAGE_CHECKPOINT_BUSY` | database checkpoint could not finish | Check long-lived database readers and retry the operation; durability has not been confirmed. |
 | `LS_STORAGE_IO` | filesystem operation failed | Use the operation, OS error kind and code to check storage permissions, available space and mount availability. |
 | `LS_SQLITE` | database operation failed | Use the SQLite extended code and operation to check schema, constraints, locks, disk space or database integrity. |
 | `LS_SQLITE_SHAPE` | database result does not match the expected schema | Inspect the identified database operation and column index; verify migrations completed on this database. |
@@ -87,6 +86,17 @@ those systems' logs. LocalSky does not install its own upgrades.
 | `LS_MQTT_DISCONNECTED` | MQTT broker is disconnected; command was not delivered | Check the broker connection and credentials; the shutoff deadline remains armed. |
 | `LS_MQTT_DEVICE_OFFLINE` | MQTT device reports offline; command was not delivered | Check device power and its availability topic; the shutoff deadline remains armed. |
 | `LS_MQTT_QUEUE` | MQTT request could not be queued | Check the broker worker lifecycle and request channel; no delivery was confirmed. |
+| `LS_MQTT_NO_ACK` | MQTT broker did not acknowledge the command; it may still have been delivered | Look at the valve, then check that the broker is running and reachable; the shutoff deadline remains armed. |
+| `LS_MQTT_UNCONFIRMED` | the broker took the off command, but the valve did not report that it closed | Look at the valve, then check the board and what it sends on the zone's state topic; the shutoff deadline remains armed. |
+| `LS_ESPHOME_DISCONNECTED` | No connection to the ESPHome device; command was not sent | Check that the device has power and network and that its address is right; a shutoff deadline stays armed. |
+| `LS_ESPHOME_KEY` | ESPHome device does not accept the encryption key | Copy the key from the device's ESPHome configuration, under api, encryption, key. A device without a key refuses one the same way: leave the field empty for it. |
+| `LS_ESPHOME_KEY_MISSING` | ESPHome device asks for an encryption key | Enter the key from the device's ESPHome configuration, under api, encryption, key. |
+| `LS_ESPHOME_NO_ENCRYPTION` | ESPHome device does not use encryption | Add encryption with a key under api in the device's ESPHome configuration and install it, or leave the encryption key empty here. |
+| `LS_ESPHOME_PASSWORD` | ESPHome device still asks for the old API password | Replace password with encryption and a key under api in the device's ESPHome configuration, install it, and enter the key here. |
+| `LS_ESPHOME_UNCONFIRMED` | Command was sent and the ESPHome device did not report the new state | Look at the valve. The shutoff deadline stays armed. Check that the switch or valve reports its state in ESPHome, for example with optimistic on a template switch. |
+| `LS_ESPHOME_NO_ANSWER` | The ESPHome device did not answer the command; it may still have arrived | Look at the valve, then check that the device has power and network; the shutoff deadline stays armed. |
+| `LS_ESPHOME_NO_ENTITY` | The ESPHome device does not have a switch or valve that a zone is set to; it was not closed | Look at the valve. Open Settings, Zones and choose the zone's Controller station again. When this names every zone, check that the address belongs to the right device. |
+| `LS_ESPHOME_TOO_MANY` | The ESPHome device has more than 512 switches and valves, too many for LocalSky | Check that the address belongs to the board with your valves. If it does, mark its other switches as internal in ESPHome, or give the valves a board of their own. |
 | `LS_RETRY_EXHAUSTED` | all permitted attempts failed | Inspect each recorded attempt and its operation; correct the underlying failure before retrying. |
 | `LS_DATA_COMPRESSION` | compressed payload could not be decoded | Check the source content encoding and payload integrity; inspect the decoder OS error kind when present. |
 | `LS_BATCH_FAILED` | every requested item failed | Inspect the per-item causes and mapping indexes; no successful result was available. |

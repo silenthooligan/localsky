@@ -126,18 +126,37 @@
   margin-left: auto;
   color: var(--text-dim);
 }
+// Link rows inside a panel: their text stands on the panel's own edge, and
+// the hover ground reaches a little past it. The list is a column of its own
+// width, not the panel's: on a wide panel the mark at the end of a row would
+// stand far from the few words it belongs to.
+.link-rows { display: flex; flex-direction: column; max-width: 30rem; }
+.link-rows > .ui-list-item { margin-inline: calc(-1 * var(--space-2)); padding-inline: var(--space-2); border-radius: var(--radius-sm); }
 
-.stat-tile {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-4);
-  @include surface($radius: (var(--radius)), $shadow: (var(--shadow-1)));
-
-  min-width: 0;
+// Name and value in two columns. The value starts right after the longest
+// name, so a wide window does not pull the two apart.
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-5); margin: 0; }
+.facts > div { display: contents; }
+.facts dt { color: var(--text-dim); }
+.facts dd {
+  margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text-bright); font-variant-numeric: tabular-nums;
+  small { margin-left: var(--space-2); color: var(--text-dim); font-size: var(--text-meta); }
+  // A state: its color, and heavier than an ordinary value.
+  &.is-good, &.is-need, &.is-warn, &.is-warn small { font-weight: 700; }
+  &.is-good { color: var(--accent-good); }
+  &.is-need { color: var(--chart-et); }
+  &.is-warn, &.is-warn small { color: var(--accent-warn); }
 }
-.stat-tile__head { display: flex; align-items: center; gap: var(--space-2); }
-.stat-tile__icon { display: inline-flex; }
+// The same list where several short lines are seen at once: as many pairs side
+// by side as fit, each value right after its name. `--fact` is the narrowest pair.
+// A list inside `.facts-room` says itself how many stand on a line (`facts-across`).
+.facts--columns {
+  @include row-columns(var(--fact, 9rem));
+  > div { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+}
+.facts-room { container: facts-room / inline-size; }
+
+.stat-tile { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .stat-tile__label {
   font-family: var(--font-sans);
   font-size: var(--text-meta);
@@ -149,25 +168,14 @@
 .stat-tile__value-row { display: flex; align-items: baseline; gap: 0.35rem; flex-wrap: wrap; }
 .stat-tile__value {
   font-family: var(--font-mono);
-  font-size: var(--text-stat);
+  font-size: var(--text-h3);
   font-weight: 700;
   letter-spacing: var(--tracking-tight);
   color: var(--text-bright);
   line-height: var(--leading-tight);
 }
 .stat-tile__unit { font-size: var(--text-body-sm); color: var(--text-dim); }
-.stat-tile__spark { margin-top: auto; }
-
-.stat-tile__detail { color: var(--text-dim); font-size: var(--text-meta); }
-.stat-tile--compact, .stat-tile--inline, .stat-tile--hero {
-  padding: 0;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  gap: var(--space-1);
-}
-.stat-tile--compact .stat-tile__value { font-size: var(--text-h3); }
-.stat-tile--compact .stat-tile__detail { color: var(--tile-accent, var(--text-dim)); }
+.stat-tile__detail { color: var(--tile-accent, var(--text-dim)); font-size: var(--text-meta); }
 .stat-tile--inline {
   display: inline-flex;
   flex-direction: row;
@@ -177,9 +185,6 @@
 .stat-tile--inline .stat-tile__label { color: var(--text-dim); }
 .stat-tile--inline .stat-tile__value { font-size: var(--text-body-sm); font-weight: 600; }
 .stat-tile--inline .stat-tile__value-row { flex-wrap: nowrap; }
-.stat-tile--hero .stat-tile__head { order: 2; }
-.stat-tile--hero .stat-tile__value-row { order: 1; }
-.stat-tile--hero .stat-tile__value { font-size: var(--text-stat); }
 
 // Keep number, degree glyph and scale together at every display size. The
 // unit has a readable floor even in the compact current-readings strip.
@@ -193,12 +198,14 @@
 }
 .temperature-value__number { font-weight: inherit; }
 .temperature-value__degree {
+  // off-scale: the degree sign keeps its share of the number, and stays readable beside a small one.
   font-size: max(0.58em, var(--text-meta));
   line-height: 1;
 }
 .temperature-value__scale {
   align-self: flex-end;
   margin-left: var(--space-1);
+  // off-scale: the F or C beside the number keeps its share of it, and stays readable.
   font-size: max(0.4em, var(--text-meta));
   font-family: var(--font-sans);
   font-weight: 600;
@@ -270,7 +277,7 @@
   font-size: var(--text-meta);
   color: var(--text-dim);
 }
-.ui-line-chart__swatch { width: 14px; height: 3px; border-radius: 2px; }
+.ui-line-chart__swatch { width: 14px; height: 3px; border-radius: 999px; }
 .ui-line-chart__swatch--dashed { mask-image: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 7px); }
 
 // ── Stepper ────────────────────────────────────────────────────────────
@@ -390,7 +397,9 @@ html:has(.ui-save-bar__text--problem) {
 // ── Toast ──────────────────────────────────────────────────────────────
 .ui-toast-viewport {
   position: fixed;
-  bottom: var(--space-5);
+  // Above the save bar where they would lie on it: the bar says where that is
+  // (`--save-bar-top`, save_bar.rs).
+  bottom: max(var(--space-5), calc(var(--save-bar-top, 0px) + var(--space-3)));
   right: var(--space-5);
   z-index: var(--z-toast);
   display: flex;
@@ -467,7 +476,7 @@ html:has(.ui-save-bar__text--problem) {
 .ui-toast--error { border-left-color: var(--accent-danger); .ui-toast__icon { color: var(--accent-danger); } }
 
 @include phone {
-  .ui-toast-viewport { left: var(--space-4); right: var(--space-4); bottom: calc(var(--space-4) + 64px); max-width: none; }
+  .ui-toast-viewport { left: var(--space-4); right: var(--space-4); bottom: max(var(--space-4) + 64px, var(--save-bar-top, 0px) + var(--space-3)); max-width: none; }
 }
 
 // ── Feature stub (placeholder marquee screens) ─────────────────────────
@@ -498,31 +507,13 @@ button.mobile-tab {
 // Zones: KPI summary + rich card grid (marquee feature 3)
 // ═══════════════════════════════════════════════════════════════════════
 .zones-page { display: flex; flex-direction: column; gap: var(--space-4); }
-.zones-page__sub { margin: 0; color: var(--text-dim); }
 
-// Zones KPI strip: content-sized stat chips clustered left (value right
-// beside its label, nothing stretched to fill the row), with a hairline
-// rule separating the summary from the zones below.
+// The six counts above the list, with a hairline under them.
 .zones-kpis {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--elev-border);
+  padding-bottom: var(--space-4); border-bottom: 1px solid var(--elev-border);
+  @include facts-across(3, 26rem);
+  @include facts-across(6, 48rem);
 }
-.zones-kpis .stat-tile {
-  flex: 0 0 auto;
-  width: max-content;
-  flex-direction: row;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-}
-.zones-kpis .stat-tile__head { order: 2; }
-.zones-kpis .stat-tile__value-row { order: 1; flex-wrap: nowrap; }
-.zones-kpis .stat-tile__value { font-size: var(--text-h3); }
-.zones-kpis .stat-tile__label { font-size: var(--text-micro); }
-.zones-kpis .stat-tile__icon { align-self: center; }
 
 // Master-detail: cards column (left) + detail pane (right).
 .zones-shell {
@@ -569,31 +560,17 @@ button.mobile-tab {
   // Match the foundation's .is-interactive signature (lift + hairline ring).
   &:hover { box-shadow: var(--shadow-2), var(--hover-ring); transform: translateY(-1px); }
 }
-.zone-card.is-selected { box-shadow: var(--shadow-2), inset 0 0 0 1px var(--zc); }
+.zone-card.is-selected { border-color: var(--zc); box-shadow: var(--shadow-2); }
 // Running = water flowing NOW: the most operationally-significant state. A
 // breathing --zc glow (plus the existing dot scale-pulse) makes it impossible to
 // miss, vs the old flat 40% ring. Reduced-motion settles it to the bright frame.
 .zone-card--running {
-  box-shadow:
-    var(--shadow-1),
-    0 0 0 1px color-mix(in oklab, var(--zc) 55%, transparent),
-    0 0 18px color-mix(in oklab, var(--zc) 20%, transparent);
-  animation: zone-breathe 2.6s var(--ease-out) infinite;
+  border-color: color-mix(in oklab, var(--zc) 70%, transparent);
+  // off-scale: the glow has the color of the zone's state, and its breathing says that water flows now.
+  box-shadow: var(--shadow-1), 0 0 26px color-mix(in oklab, var(--zc) 30%, transparent);
+  animation: zone-breathe 1.3s ease-in-out infinite alternate;
 }
-@keyframes zone-breathe {
-  0%, 100% {
-    box-shadow:
-      var(--shadow-1),
-      0 0 0 1px color-mix(in oklab, var(--zc) 50%, transparent),
-      0 0 12px color-mix(in oklab, var(--zc) 14%, transparent);
-  }
-  50% {
-    box-shadow:
-      var(--shadow-1),
-      0 0 0 1px color-mix(in oklab, var(--zc) 70%, transparent),
-      0 0 26px color-mix(in oklab, var(--zc) 30%, transparent);
-  }
-}
+@keyframes zone-breathe { from { box-shadow: var(--shadow-1); } }
 @include reduced-motion {
   .zone-card--running { animation: none; }
 }
@@ -638,23 +615,6 @@ button.mobile-tab {
 // suppression note sits quieter than the engine's own "why" line.
 .zone-card__reason--budget { color: var(--text-soft); }
 .zone-card__reason--suppressed { color: var(--text-faint); }
-// auto-fit, not a fixed 3: every agronomy zone now carries a live
-// Deficit and any probed zone adds the Soil stat, so the four-stat card
-// is the common case and a fixed 3-column grid wrapped the fourth stat
-// alone onto a ragged second row.
-.zone-card__stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: var(--space-2); }
-// The scheduling-model chip, mixed installs only (a zone whose model
-// differs from the engine default). Cool accent so it reads as a fact
-// tag, not a live status.
-.zone-card__model {
-  display: inline-flex; align-items: center;
- font-size: var(--text-micro); font-weight: 700; letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--accent-cool);
-  padding: 2px var(--space-2); @include surface($background: (color-mix(in oklab, var(--accent-cool) 10%, transparent)), $border: (1px solid color-mix(in oklab, var(--accent-cool) 45%, transparent)), $radius: (999px), $shadow: null);
-
-}
-
 // Per-zone override row on the master-detail card. Label + compact segmented
 // Auto/Skip/Force; the card content layer sits above the hit overlay
 // so it stays tappable without selecting the card.
@@ -712,27 +672,22 @@ button.mobile-tab {
   @include focus-ring(2px);
 }
 
-@include phone {
-  .zones-kpis .stat-tile {
-    flex: 1 1 40%;
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-1);
-  }
-  .zones-kpis .stat-tile__head { order: 1; }
-  .zones-kpis .stat-tile__value-row { order: 2; margin-top: auto; }
+.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-4); }
+.page-head__text { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+// The help text hangs from the line of the title, so it starts at the page's
+// edge and stays inside a narrow window.
+.page-head__title, .settings-page__heading {
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2);
+  .help-hint { position: static; margin: 0; }
 }
-
-.page-head { display: flex; flex-direction: column; gap: var(--space-2); }
-.page-eyebrow { margin: 0; font-size: var(--text-meta); letter-spacing: var(--tracking-eyebrow); text-transform: uppercase; color: var(--accent); font-weight: 700; }
+.page-head__intro { margin: 0; max-width: 70ch; color: var(--text-dim); line-height: 1.5; }
 .page-title { font-family: var(--font-editorial); font-weight: 400; line-height: 1.1; margin: 0; font-size: var(--text-h1); letter-spacing: var(--tracking-display); color: var(--text-bright); }
 .btn--danger-solid { background: var(--accent-danger); color: var(--on-danger); font-weight: 700; text-transform: uppercase; }
 
 // Shared readable key: shape plus words, never color alone.
-.chart-key { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: var(--space-3) 0; color: var(--text-dim); font-size: var(--text-caption); line-height: 1.5; }
+.chart-key { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: var(--space-3) 0; color: var(--text-dim); font-size: var(--text-meta); line-height: 1.5; }
 .chart-key__item { display: inline-flex; align-items: center; gap: var(--space-2); }
 .chart-key__mark { flex: none; width: 20px; height: 3px; background: var(--series-color); }
 .chart-key__mark--bar { width: 9px; height: 12px; }
-.chart-note { margin: var(--space-2) 0 0; color: var(--text-faint); font-size: var(--text-caption); line-height: 1.5; }
+.chart-note { margin: var(--space-2) 0 0; color: var(--text-faint); font-size: var(--text-meta); line-height: 1.5; }
 .ui-line-chart__plot:focus-visible { outline-offset: 4px; }
-.ui-line-chart__empty { padding: var(--space-5); color: var(--text-faint); }

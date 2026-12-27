@@ -1,27 +1,78 @@
-/* Editorial reading layout. mdBook still owns navigation, search and themes. */
+/* The reading column. mdBook still owns navigation, search and themes. */
 .content { padding-top: 30px; }
 .content main { line-height: 1.7; }
 .content p, .content ul, .content ol { line-height: 1.7; }
-.content main > p, .content main > ul, .content main > ol { max-width: 76ch; }
-.content h1, .content h2 { font-family: var(--ls-serif); font-weight: 400; letter-spacing: -.025em; line-height: 1.1; }
-.content main > h1 { font-size: clamp(4.2rem, 5vw, 6.4rem); margin: 2rem 0 3rem; }
-.content main > h2 { font-size: 3.8rem; margin-top: 5rem; padding-top: 2.4rem; border-top: 1px solid var(--table-border-color); }
-.content h3 { font-size: 2rem; margin-top: 3.2rem; }
+/* The text keeps a readable width; tables, code and pictures use the whole column. */
+.content main > p, .content main > ul, .content main > ol, .content main > dl { max-width: 76ch; }
+/* As in the app: the serif is for the page's title alone. */
+.content main > h1 { font-family: var(--ls-serif); font-weight: 400; letter-spacing: -.02em; line-height: 1.1; font-size: 4.8rem; margin: 2rem 0 2.4rem; }
+.content h2, .content h3 { font-weight: 700; line-height: 1.3; }
+.content main > h2 { font-size: 2.6rem; margin: 5.2rem 0 1.6rem; }
+.content h3 { font-size: 1.9rem; margin: 3.6rem 0 1.2rem; }
 .content h1, .content h2, .content h3 { overflow-wrap: anywhere; }
-.content main img { border-radius: 0; }
 .content a { text-underline-offset: .2em; }
-.content main a:not(.header):not(.ls-doc-primary):not(.ls-doc-secondary):not(.ls-doc-path) { text-decoration: underline; }
+.content main a:not(.header):not(.ls-doc-path) { text-decoration: underline; }
 .content :not(pre) > code {
   color: var(--inline-code-color); background: var(--quote-bg); padding: .1em .3em;
   white-space: normal; overflow-wrap: anywhere;
 }
-.content pre { border: 1px solid var(--table-border-color); border-radius: 0; }
-.content pre > code.hljs { padding: 20px; background: var(--ls-code-bg, var(--quote-bg)); }
+.content pre { border: 1px solid var(--table-border-color); border-radius: 6px; }
+.content pre > code.hljs { padding: 20px; border-radius: 5px; background: var(--ls-code-bg, var(--quote-bg)); }
 .content blockquote {
   margin: 2.4rem 0; padding: .4rem 2rem; border: 0; border-left: 3px solid var(--ls-green);
   border-radius: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere;
 }
 .content blockquote img { max-width: 100%; height: auto; }
+
+/* Note, tip, warning: a rule at the side and the word. */
+.content .blockquote-tag { border-left-color: currentColor; padding: .2rem 0 .2rem 2rem; background: none; max-width: 76ch; }
+.content .blockquote-tag > * { color: var(--fg); }
+.content .blockquote-tag-note { color: var(--blockquote-note-color); }
+.content .blockquote-tag-tip { color: var(--blockquote-tip-color); }
+.content .blockquote-tag-important { color: var(--blockquote-important-color); }
+.content .blockquote-tag-warning { color: var(--blockquote-warning-color); }
+.content .blockquote-tag-caution { color: var(--blockquote-caution-color); }
+.content .blockquote-tag-title { color: inherit; font-weight: 700; margin: 0 0 .4rem; }
+.content .blockquote-tag-title svg { display: none; }
+.content .blockquote-tag-title ~ p { margin: .4rem 0; }
+
+/* Steps: the figure in the text's own color, and room between them. */
+.content main > ol { padding-left: 3.2rem; }
+.content main > ol > li { padding-left: .8rem; margin: 1.2rem 0; }
+.content main > ol > li::marker { font-weight: 700; font-variant-numeric: tabular-nums; }
+.content main > ol > li > p { margin: .8rem 0; }
+
+/* A picture of the app with its caption. A phone's picture (NAME-phone.png) keeps a phone's size. */
+.content figure { margin: 3.2rem 0; }
+.content figure img { display: block; max-width: 100%; height: auto; box-sizing: border-box; border: 1px solid var(--table-border-color); border-radius: 6px; }
+.content figure img[src*='-phone'] { width: 320px; }
+/* A picture opens by itself, so a phone can zoom into it. */
+.content figure a { display: block; width: fit-content; max-width: 100%; cursor: zoom-in; }
+/* The app's own status colors beside their names (Colors and statuses). */
+.content .ls-dot { display: inline-block; width: 0.8em; height: 0.8em; margin-right: 0.6em; border-radius: 50%; background: var(--ls-dot); print-color-adjust: exact; }
+.ls-dot--blue { --ls-dot: #006ba3; }
+.ls-dot--green { --ls-dot: #337437; }
+.ls-dot--amber { --ls-dot: #935212; }
+.ls-dot--gray { --ls-dot: #5b6a5f; }
+.ls-dot--red { --ls-dot: #c43b3b; }
+.ayu .ls-dot--blue { --ls-dot: #a6d4ed; }
+.ayu .ls-dot--green { --ls-dot: #acda9e; }
+.ayu .ls-dot--amber { --ls-dot: #f6c78c; }
+.ayu .ls-dot--gray { --ls-dot: #97a29a; }
+.ayu .ls-dot--red { --ls-dot: #ff6b6b; }
+.content figcaption { margin-top: 1rem; font-size: 1.4rem; line-height: 1.5; color: var(--ls-muted); max-width: 76ch; }
+
+/* The name of a button, a tab or a page of the app. */
+.content kbd {
+  display: inline; font: inherit; font-weight: 700; line-height: inherit; vertical-align: baseline;
+  color: var(--fg); background: none; box-shadow: none;
+  border: 1px solid var(--table-border-color); border-radius: 4px; padding: .05em .4em;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+
+/* A term and what it means. */
+.content dt { font-weight: 700; margin: 1.8rem 0 .2rem; }
+.content dd { margin: 0; line-height: 1.7; }
 .ayu .hljs { color: #f4f3eb; }
 .ayu .hljs-comment { color: #b3c4b9; }
 .light .hljs-comment { color: #546360; }
@@ -41,46 +92,32 @@
 .content table th { text-align: left; font-size: .9em; }
 .content table thead tr { border: 0; }
 .content [tabindex='0']:focus-visible { outline-offset: -2px; }
-.ls-doc-hero { padding: 2.8rem 0 3.6rem; border-top: 1px solid var(--table-border-color); border-bottom: 1px solid var(--table-border-color); margin-bottom: 3rem; }
-.ls-eyebrow { font-family: var(--mono-font); font-size: 1.1rem; letter-spacing: .1em; text-transform: uppercase; color: var(--ls-muted); }
-.content .ls-doc-tagline { font-family: var(--ls-serif); font-size: clamp(3.8rem, 4.8vw, 5.6rem); letter-spacing: -.025em; line-height: 1.08; margin: 2.4rem 0; }
-.ls-doc-tagline em { color: var(--ls-green); }
-.ls-doc-hero > p:not(.ls-eyebrow):not(.ls-doc-tagline) { max-width: 60ch; }
-.content a.ls-doc-primary, .content a.ls-doc-secondary {
-  display: inline-flex; align-items: center; min-height: 48px; box-sizing: border-box;
-  padding: 1rem 1.8rem; border: 1px solid var(--fg); font-weight: 700; font-size: 1.4rem;
-  text-decoration: none; margin: 1rem 1rem 0 0;
-}
-.content a.ls-doc-primary { background: var(--ls-button-bg); color: var(--ls-button-fg); }
-.content a.ls-doc-primary:hover { background: var(--ls-green); color: var(--bg); border-color: var(--ls-green); }
-.content a.ls-doc-secondary { color: var(--fg); }
-.content a.ls-doc-secondary:hover { background: var(--quote-bg); }
-.ls-doc-paths { margin: 2rem 0 4rem; border-top: 1px solid var(--table-border-color); }
+/* The home page's list of where to go. */
+.ls-where ul { list-style: none; padding: 0; margin: 1.6rem 0; max-width: 76ch; }
+.ls-where li { padding: .8rem 0; }
+.ls-where li > a:first-child { font-weight: 700; }
+
+/* The developer guide's list of starting points. */
+.ls-doc-paths { margin: 2.4rem 0 4rem; border-top: 1px solid var(--table-border-color); }
 .content a.ls-doc-path {
-  display: grid; grid-template-columns: 32px minmax(0, 1fr) auto;
-  gap: .8rem 2.4rem; padding: 2.4rem 0; border-bottom: 1px solid var(--table-border-color);
-  text-decoration: none; color: var(--fg);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem 2.4rem;
+  padding: 1.6rem 0; border-bottom: 1px solid var(--table-border-color); text-decoration: none; color: var(--fg);
 }
-.content a.ls-doc-path:hover { background: var(--quote-bg); }
-.ls-path-number { grid-row: 1 / 3; font-family: var(--mono-font); color: var(--ls-muted); font-size: 1.2rem; padding-top: .6rem; }
-.ls-doc-path strong { grid-column: 2; font-family: var(--ls-serif); font-size: 2.8rem; font-weight: 400; line-height: 1.15; }
-.ls-doc-path > span:not(.ls-path-link):not(.ls-path-number) { grid-column: 2; font-size: 1.4rem; line-height: 1.65; max-width: 58ch; }
-.ls-path-link { grid-column: 3; grid-row: 1 / 3; align-self: center; color: var(--links); font-size: 1.2rem; font-weight: 700; text-decoration: underline; text-underline-offset: .25em; }
+.ls-doc-path > span:not(.ls-path-link) { grid-column: 1; line-height: 1.65; max-width: 62ch; }
+.ls-path-link { grid-column: 2; grid-row: 1 / 3; align-self: center; color: var(--links); text-decoration: underline; text-underline-offset: .2em; }
 @media (max-width: 760px) {
   .content { padding: 20px 0 40px; }
-  .content main > h1 { font-size: 4.2rem; margin: 2rem 0 2.4rem; }
-  .content main > h2 { font-size: 3.2rem; margin-top: 3.6rem; }
-  .content .ls-doc-tagline { font-size: 4.2rem; }
-  .ls-doc-hero { padding: 2rem 0 2.8rem; }
-  .content a.ls-doc-path { grid-template-columns: 24px minmax(0, 1fr); gap: .8rem 1.4rem; }
-  .ls-path-link { grid-column: 2; grid-row: 3; padding-top: .6rem; }
+  .content main > h1 { font-size: 4rem; margin: 1.2rem 0 2rem; }
+  .content main > h2 { font-size: 2.4rem; margin-top: 4rem; }
+  .content main > ol { padding-left: 2.4rem; }
+  .content a.ls-doc-path { grid-template-columns: minmax(0, 1fr); }
+  .ls-path-link { grid-column: 1; grid-row: 3; padding-top: .4rem; }
   .content table { font-size: .9em; }
   .content table td, .content table th { padding: 1rem .8rem; }
   .content pre > code.hljs { padding: 14px; }
 }
 @media print {
-  .content a.ls-doc-primary, .content a.ls-doc-secondary { color: black; background: white; }
-  .ls-doc-hero, .content a.ls-doc-path { break-inside: avoid; }
+  .content a.ls-doc-path, .content figure, .content .blockquote-tag { break-inside: avoid; }
   .content table { width: 100%; font-size: .8em; }
   .content pre > code.hljs { color: black; background: #f4f4f4; }
 }

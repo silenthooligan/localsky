@@ -42,7 +42,7 @@ fn split_ntfy_url(url: &str) -> Option<(String, String)> {
 #[component]
 pub fn NotificationsStep() -> impl IntoView {
     let weather_only = use_setup().weather_only;
-    let push_enabled = RwSignal::new(false);
+    let push_enabled = RwSignal::new(true);
     let mqtt_enabled = RwSignal::new(false);
     let mqtt_host = RwSignal::new(String::new());
     let ntfy_url = RwSignal::new(String::new());
@@ -78,11 +78,10 @@ pub fn NotificationsStep() -> impl IntoView {
                     .unwrap_or(serde_json::Value::Null);
 
                 push_enabled.set(
-                    notif.get("web_push").is_some_and(|v| !v.is_null())
-                        && notif
-                            .get("web_push_enabled")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(true),
+                    notif
+                        .get("web_push_enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
                 );
 
                 let mqtt = notif
@@ -126,10 +125,9 @@ pub fn NotificationsStep() -> impl IntoView {
     // changes after load. Each channel is an Option<...> in the schema, so a
     // disabled/blank channel is written as null and an enabled one as a
     // fully-formed object (the PUT deserializes the draft into a typed Config,
-    // so a partial object would 422 and lose the whole save). web_push VAPID
-    // keys are server-side (env/boot); the wizard only records intent, so an
-    // enabled web_push is a placeholder object that env_compat overwrites with
-    // the real keypair at boot. The changed-guard makes the post-hydration
+    // so a partial object would 422 and lose the whole save). Push alerts are
+    // one switch: the server makes its key by itself, and an owner's own key
+    // (`web_push`) stays as it is. The changed-guard makes the post-hydration
     // re-run a no-op (the draft already holds the loaded values), so only a
     // real user edit triggers a save. `leaving` is true once, when the step
     // goes away: only then is a changed ntfy address written over an entry
@@ -143,12 +141,6 @@ pub fn NotificationsStep() -> impl IntoView {
         if !loaded.get_untracked() {
             return;
         }
-        let web_push = retained_push_config(
-            draft
-                .get_untracked()
-                .pointer("/config/notifications/web_push"),
-            push,
-        );
         let mqtt = if mqtt_on && !host.is_empty() {
             mqtt_entry(&saved_mqtt.get_untracked(), &host)
         } else {
@@ -175,7 +167,6 @@ pub fn NotificationsStep() -> impl IntoView {
                 return;
             };
             for (key, next) in [
-                ("web_push", web_push),
                 ("web_push_enabled", serde_json::json!(push)),
                 ("mqtt", mqtt),
                 ("ntfy", ntfy),
@@ -300,17 +291,6 @@ pub fn NotificationsStep() -> impl IntoView {
 
             <SetupFooter step="notifications"/>
         </div>
-    }
-}
-
-fn retained_push_config(existing: Option<&serde_json::Value>, enabled: bool) -> serde_json::Value {
-    if let Some(config) = existing.filter(|v| !v.is_null()) {
-        return config.clone();
-    }
-    if enabled {
-        serde_json::json!({ "vapid_public": "", "vapid_private_path": "", "vapid_subject": "" })
-    } else {
-        serde_json::Value::Null
     }
 }
 
@@ -450,13 +430,5 @@ mod notification_key_tests {
             assert!(typed["auth_token"].is_null());
             assert!(ntfy_entry(existing, "", false).is_null());
         }
-    }
-    #[test]
-    fn revisiting_or_pausing_setup_retains_the_subscription_keypair() {
-        let keys = serde_json::json!({ "vapid_public": "existing-public-key", "vapid_private_path": "/data/existing.pem", "vapid_subject": "https://example.test" });
-        assert_eq!(retained_push_config(Some(&keys), true), keys);
-        assert_eq!(retained_push_config(Some(&keys), false), keys);
-        assert!(retained_push_config(None, false).is_null());
-        assert_eq!(retained_push_config(None, true)["vapid_public"], "");
     }
 }

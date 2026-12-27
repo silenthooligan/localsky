@@ -30,12 +30,12 @@ test("demo history has recent watering and daily skip reasons", async ({ page, r
   expect(history.daily.some((day: { zones: { planned_seconds: number; reason: string }[] }) => day.zones.every(zone => zone.planned_seconds === 0 && zone.reason.length > 0))).toBe(true);
   await page.goto("/history", { waitUntil: "domcontentloaded" });
   await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
-  const totals = page.locator(".hist-kpis .stat-tile__value");
+  const totals = page.locator(".hist-kpis dd");
   // Check the rendered default insights, not only the backing API. Watering
   // time, sessions and skipped mornings must all survive the UI rollups.
   await expect(totals).toHaveCount(4);
   for (const index of [0, 1, 2]) {
-    await expect.poll(async () => Number((await totals.nth(index).innerText()).replaceAll(",", ""))).toBeGreaterThan(0);
+    await expect.poll(async () => parseFloat((await totals.nth(index).innerText()).replaceAll(",", ""))).toBeGreaterThan(0);
   }
   await page.screenshot({ path: "test-results/demo-history.png" });
   // A full-year run log can exceed the browser's screenshot texture limit.
@@ -50,7 +50,8 @@ test("demo setup explains read-only mode and keeps the write guard", async ({ pa
   await expect(page.locator(".setup-demo-intro")).toContainText("This demo is read-only");
   await expect(page.locator(".setup-live-intro")).toBeHidden();
   await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
-  await expect(page.locator(".setup-footer [role=alert]")).toHaveText("This demo is read-only. Changes and device probes are disabled.");
+  // The demo keeps no draft, so nothing is refused and there is nothing to say.
+  await expect(page.locator(".setup-footer [role=alert]")).toHaveCount(0);
   await expect(page.locator(".setup-shell")).not.toContainText("LS_API_REJECTED");
   const response = await request.put("/api/v1/wizard/draft", { data: {} });
   expect(response.status()).toBe(403);

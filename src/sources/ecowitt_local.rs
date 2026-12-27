@@ -146,7 +146,7 @@ impl EcowittLocal {
         // Pushed raw it overstated every strike by 1.61x on the channel the
         // storm-safety skip reads: a 27 km strike published as 27 MILES away.
         // A quiet interval's bare 0 still means "no reading" downstream, and
-        // km_to_mi(0.0) == 0.0, so live_store's `(v > 0.0).then_some(v)`
+        // km_to_mi(0.0) == 0.0, so the live store's `(v > 0.0).then_some(v)`
         // convention survives the conversion unchanged.
         if let Some(v) = num(form, "lightning") {
             fields.push((WeatherField::LightningDistanceMi, crate::units::km_to_mi(v)));
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn lightning_distance_zero_survives_as_zero() {
-        // A quiet interval reports a bare 0, which live_store turns back into
+        // A quiet interval reports a bare 0, which the live store turns back into
         // "no reading" via `(v > 0.0).then_some(v)`. The km->mi conversion is
         // multiplicative, so 0 must stay exactly 0 and never become a small
         // positive distance that would read as a strike overhead.

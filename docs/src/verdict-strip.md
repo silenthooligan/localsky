@@ -1,24 +1,25 @@
-# The week ahead
+# The week
 
-The Irrigation outlook shows how the current plan develops over the coming days. Select a day to open its zone details.
+LocalSky plans seven days ahead. You see the plan in three places.
+
+| Where | What it shows |
+|---|---|
+| **7-Day Verdict**, the strip at the top of Irrigation on a wide screen | One badge per day |
+| **Week** in the menu | One line per day with the reason in words |
+| **Days ahead** under Watering decisions | Each zone's plan for a day you open |
+
+<figure><a href="img/week.png"><img src="img/week.png" alt="The Week page with one line for each of the next seven days, its weather and the watering plan"></a><figcaption>The Week page. The colored edge and the words say what is planned, the line below says why.</figcaption></figure>
 
 ## Read a day
 
-Check the date, projected watering status, expected rain, and zone reasons. The plan can include watering for some zones while holding others.
+1. Look at the badge or the words: does it water, or what holds it? [All badges and colors](statuses.md).
+2. Look at the rain: the amount, and how likely it is.
+3. For one zone, open **Watering decisions** on Irrigation and open the day under **Days ahead**. Some zones can water while others wait.
 
-Later days carry forward the earlier days' projected soil balance, rainfall, and watering. They are not independent copies of today's decision. Soil capacity and demand affect whether a zone can wait for expected rain.
+## Why the plan changes
 
-## What can change
+A day in the future is a forecast. New rain, a finished run, a new forecast or a changed setting can alter it. Days far ahead change the most. Each day builds on the one before: if rain is expected on Tuesday, Wednesday's plan already counts it.
 
-New observations, a refreshed forecast, a completed run, or a settings change can alter future days. Forecast uncertainty grows with distance from the present. An unknown or incomplete input is not evidence of dry weather.
+LocalSky decides each morning, on that day's weather, just before it opens a valve. To see what really happened, use [History](history.md), not the plan.
 
-Every future day is a projection. At dispatch, LocalSky checks the current evidence and applicable controls before sending a command.
-
-## Find the detail you need
-
-- **Why one zone waters:** open that day's zone list.
-- **Why the time changed:** inspect the planned sequence and weather window.
-- **What actually happened:** open History, rather than using a later forecast as a record.
-- **Which forecast is used:** see the main selected forecast under Devices. Extra forecast models serve comparisons and integrations; they do not replace the irrigation forecast.
-
-[How decisions work](irrigation-engine.md) · [Forecast sources](forecast.md)
+The plan uses the forecast you chose under Settings, **Devices**, **Reading priority**. [Forecast sources](forecast.md)

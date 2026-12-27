@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, Page } from "@playwright/test";
-import { live, startEmpty } from "./fixtures/live";
+import { LIVE, live, startEmpty } from "./fixtures/live";
 
 // Settings, Devices: three views chosen with one control. The demo's own
 // answers are used where they can be, with two gauges added whose rain total
@@ -118,6 +118,28 @@ const view = (page: Page, name: string) => page.getByRole("radiogroup", { name: 
 const row = (page: Page, name: string) => page.locator(".device-row").filter({ has: page.getByText(name, { exact: true }) });
 const provider = (page: Page, name: string | RegExp) => page.locator(".cloud-row").filter({ has: page.locator(".cloud-row__title", { hasText: name }) });
 const filled = (page: Page) => page.locator("#main-content .btn--primary:visible, #main-content .ui-empty__cta:visible");
+
+test("a device says On, or anything else, only when somebody reported it", async ({ page }) => {
+  await fixture(page);
+  const [yard, devices] = await Promise.all(["irrigation/snapshot", "devices"]
+    .map(async (path) => (await page.request.get(`/api/v1/${path}`)).json()));
+  const { name, source_id: id } = devices.find((d: any) => d.kind === "irrigation_controller");
+  delete yard.answering_controllers;
+  await page.route(LIVE, (route) => route.fulfill(live({ irrigation: yard })));
+  // The health check answers, and knows nothing of the station.
+  await page.route(/\/api\/(v1\/)?health$/, (route) => route.fulfill({ json: { sources: [] } }));
+  await open(page, DEVICES);
+  const says = (device: string) => row(page, device).locator(".device-row__status");
+  // Nobody asked the controller yet.
+  await expect(says(name)).toHaveText("Unknown");
+  await expect(says("Tempest")).toHaveText("Unknown");
+  // The word changes on the open page.
+  yard.answering_controllers = [id];
+  await expect(says(name)).toHaveText("On", { timeout: 15_000 });
+  yard.answering_controllers = [];
+  yard.silent_controllers = [{ id, since_epoch: yard.last_refresh_epoch - 7_200 }];
+  await expect(says(name)).toHaveText(/^Offline · no answer since (\w{3} \d{1,2}, )?\d\d:\d\d$/, { timeout: 15_000 });
+});
 
 for (const width of [1440, 390]) {
   test.describe(`Devices at ${width}px`, () => {

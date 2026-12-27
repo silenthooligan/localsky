@@ -58,17 +58,17 @@
   border-radius: 999px;
   background: color-mix(in oklab, var(--accent) 18%, transparent);
   color: var(--accent);
-  font-size: 1.4rem;
+  font-size: var(--text-h2);
   font-weight: 600;
   line-height: 1;
 }
 .photo-field__hint-text {
   color: var(--text);
-  font-size: 0.92rem;
+  font-size: var(--text-body-sm);
 }
 .photo-field__hint-meta {
   color: var(--text-faint);
-  font-size: 0.7rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.04em;
 }
 
@@ -76,24 +76,24 @@
   display: block;
   max-width: 100%;
   max-height: 320px;
-  border-radius: calc(var(--radius) - 1px);
+  border-radius: var(--radius-md);
   object-fit: contain;
 }
-.photo-field__clear { position: absolute; top: 0.5rem; right: 0.5rem; width: 28px; height: 28px; }
+.photo-field__drop > .photo-field__clear { position: absolute; top: 0.5rem; right: 0.5rem; width: 28px; height: 28px; }
 
 .photo-field__status {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   color: var(--text-dim);
 }
 .photo-field__error {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   color: #ff9696;
 }
 .photo-field__url {
   font-family: var(--font-mono);
-  font-size: 0.82rem;
+  font-size: var(--text-meta);
 }
 
 // shared input style used inside setup + settings forms
@@ -105,7 +105,7 @@
   padding: 0.55rem 0.75rem;
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 1rem;
+  font-size: var(--text-body);
   min-height: var(--control-h);
   transition: border-color var(--motion-fast) var(--ease-out),
     box-shadow var(--motion-fast) var(--ease-out);
@@ -213,13 +213,11 @@
   .review-row__label { width: 100%; }
 }
 
-.setup-apply-btn { min-height: 48px; }
-
 .setup-result {
   margin: 1rem 0 0;
   padding: 0.7rem 1rem;
   border-radius: var(--radius-sm);
-  font-size: 0.95rem;
+  font-size: var(--text-body);
 }
 .setup-result--ok {
   // Tokenized (was an ad-hoc rgba literal) so the confirmation tint tracks the
@@ -297,15 +295,20 @@ html[data-readonly="true"] .zone-detail__actions {
 /* Subtle banner cue so kiosk users know controls are locked. */
 html[data-readonly="true"] body::before {
   content: "kiosk mode · controls hidden";
-  display: block;
-  text-align: center;
-  font-size: 0.7rem;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  position: fixed;
+  inset-inline: 0;
+  top: var(--mode-notices-h);
+  z-index: var(--z-toast);
+  height: var(--kiosk-notice-h);
+  font-size: var(--text-meta);
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-faint);
   background: var(--bg-panel-soft);
   border-bottom: 1px solid var(--border);
-  padding: 0.35rem 0.5rem;
 }
 
 /* ── Source freshness (Settings -> Advanced) ─────────────────────────
@@ -329,7 +332,7 @@ html[data-readonly="true"] body::before {
   overflow-wrap: anywhere;
 }
 .source-status-age {
-  font-size: 0.82rem;
+  font-size: var(--text-body-sm);
   color: var(--text-dim);
 }
 .source-status-pill {
@@ -388,7 +391,7 @@ html[data-readonly="true"] body::before {
   border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
   background: var(--glass-bg, rgba(15, 19, 28, 0.55));
   color: var(--text-dim);
-  font-size: 0.78rem;
+  font-size: var(--text-meta);
   line-height: 1;
   cursor: pointer;
   list-style: none;
@@ -398,6 +401,15 @@ html[data-readonly="true"] body::before {
 .help-hint__trigger::marker { content: ""; }
 .help-hint__trigger:hover { color: var(--text); border-color: rgba(94, 200, 255, 0.4); }
 .help-hint[open] .help-hint__trigger { color: var(--text); border-color: rgba(94, 200, 255, 0.5); }
+// A finger gets 44px around a mark that stays small.
+@media (pointer: coarse) {
+  .help-hint { margin: -10px 0 -10px -4px; }
+  .help-hint__trigger {
+    border-color: transparent;
+    background: radial-gradient(circle, var(--elev-2) 11px, var(--glass-border, rgba(255, 255, 255, 0.12)) 11.5px 12px, transparent 12.5px);
+  }
+  .help-hint[open] .help-hint__trigger, .help-hint__trigger:hover { border-color: transparent; }
+}
 .help-hint__body {
   // Float as a popover anchored to the "?" instead of pushing into the layout:
   // an in-flow body reflowed the row and shifted the trigger to the far side,
@@ -412,9 +424,9 @@ html[data-readonly="true"] body::before {
   background: var(--bg-panel-soft);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-2, 0 10px 28px rgba(0, 0, 0, 0.45));
+  box-shadow: var(--shadow-2);
   color: var(--text-dim);
-  font-size: 0.86rem;
+  font-size: var(--text-body-sm);
   line-height: 1.55;
   display: flex;
   flex-direction: column;
@@ -440,7 +452,7 @@ html[data-readonly="true"] body::before {
 
 .help-hint__doc-link {
   align-self: flex-start;
-  font-size: 0.74rem;
+  font-size: var(--text-meta);
   letter-spacing: 0.04em;
   color: var(--accent);
   text-decoration: none;
@@ -454,7 +466,7 @@ html[data-readonly="true"] body::before {
 .settings-form-error { color: var(--accent-danger); line-height: 1.5; }
 .forecast-tracks { min-width: 0; margin-top: var(--space-4); }
 .forecast-tracks__intro, .forecast-tracks__coverage {
-  color: var(--text-dim); font-size: var(--text-caption); margin: .5rem 0 1rem;
+  color: var(--text-dim); font-size: var(--text-meta); margin: .5rem 0 1rem;
 }
 .forecast-tracks__list { list-style: none; padding: 0; margin: 0 0 1rem; }
 .forecast-tracks__row {
@@ -462,7 +474,7 @@ html[data-readonly="true"] body::before {
   padding: .75rem 0; border-bottom: 1px solid var(--border);
 }
 .forecast-tracks__identity { display: grid; gap: .25rem; flex: 1 1 10rem; overflow-wrap: anywhere; }
-.forecast-tracks__identity span, .forecast-tracks__status { color: var(--text-dim); font-size: var(--text-caption); }
+.forecast-tracks__identity span, .forecast-tracks__status { color: var(--text-dim); font-size: var(--text-meta); }
 .forecast-tracks__status { flex: 1 1 9rem; }
 .forecast-tracks__form { display: flex; align-items: end; gap: .75rem; flex-wrap: wrap; }
 .forecast-tracks__form .ui-form-field { flex: 1 1 12rem; min-width: 0; }

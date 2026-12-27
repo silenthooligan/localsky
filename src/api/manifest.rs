@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::{extract::State, response::Json, routing::get, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::ports::config_store::ConfigStore;
 use crate::refresher::IrrigationStore;
 
@@ -48,6 +48,7 @@ pub const MANIFEST_SCHEMA_VERSION: &str = "1.6";
 /// `snapshot`/`path` to know where to fetch state from the coordinator,
 /// and `unit`/`device_class`/`state_class`/`icon` for HA UI metadata.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct EntityDescriptor {
     /// HA platform: "sensor", "binary_sensor", "number", "valve",
     /// "weather". HACS dispatches to the matching platform setup.
@@ -105,6 +106,8 @@ pub struct EntityDescriptor {
 
 /// Top-level manifest. Returned by GET /api/v1/sensors/manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "EntityManifest"))]
 pub struct Manifest {
     /// SemVer of the descriptor shape. HACS compares against the
     /// version it was built for and falls back to its hardcoded

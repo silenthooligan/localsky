@@ -1,11 +1,11 @@
-# Build with LocalSky
+# Developer guide
 
 Use LocalSky as a data source for dashboards, automations, reports, and AI tools. The API provides current conditions, forecast windows, irrigation state, and recorded history. SSE streams deliver snapshot updates.
 
 <div class="ls-doc-paths">
-<a class="ls-doc-path" href="api-quickstart.html"><strong>Make your first request</strong><span>Connect, authenticate, and query a forecast window.</span><span class="ls-path-link">API quick start →</span></a>
-<a class="ls-doc-path" href="api.html"><strong>Find an endpoint</strong><span>Browse the reference by weather, irrigation, devices, or administration.</span><span class="ls-path-link">API reference →</span></a>
-<a class="ls-doc-path" href="ai-integrations.html"><strong>Connect an AI tool</strong><span>Import a read profile and preserve source, age, and uncertainty.</span><span class="ls-path-link">AI integration guide →</span></a>
+<a class="ls-doc-path" href="api-quickstart.html"><strong>Make your first request</strong><span>Connect, authenticate, and query a forecast window.</span><span class="ls-path-link">API quick start</span></a>
+<a class="ls-doc-path" href="api.html"><strong>Find an endpoint</strong><span>Browse the reference by weather, irrigation, devices, or administration.</span><span class="ls-path-link">API reference</span></a>
+<a class="ls-doc-path" href="ai-integrations.html"><strong>Connect an AI tool</strong><span>Import a read profile and preserve source, age, and uncertainty.</span><span class="ls-path-link">AI integration guide</span></a>
 </div>
 
 ## Pick an interface
@@ -14,12 +14,12 @@ Use LocalSky as a data source for dashboards, automations, reports, and AI tools
 |---|---|
 | Current state or a one-time query | REST JSON |
 | Live dashboard updates | [SSE](api-streams.md) |
-| Native Home Assistant entities and actions | [Companion integration](hacs.md) |
+| Native Home Assistant entities and actions | [Companion integration](home-assistant.md) |
 | Existing broker automations | MQTT publishing and supported MQTT inputs |
 | Custom weather hardware | [Sensor ingest](api-devices.md#data-ingest) |
-| An OpenAPI-compatible client | [Download the read profile](openapi.json) |
+| An OpenAPI-compatible client | [Download the description of every route](openapi-full.json), or the [read profile](openapi.json) |
 
-The OpenAPI file describes selected read endpoints. It is an importable connector profile, not an exhaustive specification of every LocalSky route. Set its server URL to your own instance.
+The description of every route is also at `GET /api/v1/openapi.json` on your own server, for the version you run. The read profile has a few read routes and suits a connector that should not see the rest. Set its server URL to your own instance.
 
 ## Start with working examples
 

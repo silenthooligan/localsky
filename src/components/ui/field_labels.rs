@@ -15,9 +15,9 @@ pub(super) fn bind(field: &web_sys::Element, label_id: &str, error_id: &str, inv
         return;
     };
     let _ = label.set_attribute("id", label_id);
-    let Ok(controls) =
-        field.query_selector_all("input:not([type=hidden]), select, textarea, [role=radiogroup]")
-    else {
+    let Ok(controls) = field.query_selector_all(
+        "input:not([type=hidden]), select, textarea, [role=radiogroup], [role=switch]",
+    ) else {
         return;
     };
     for i in 0..controls.length() {
@@ -41,7 +41,19 @@ pub(super) fn bind(field: &web_sys::Element, label_id: &str, error_id: &str, inv
                 .get_attribute(attr)
                 .is_some_and(|value| !value.trim().is_empty())
         });
-        if !explicitly_named {
+        // A switch that brings its own label (`Toggle`) is called what stands
+        // beside it. The field's label is tied to it below and is read first.
+        let own_label = control
+            .get_attribute("id")
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| {
+                field
+                    .query_selector(&format!("label.ui-toggle__label-block[for=\"{id}\"]"))
+                    .ok()
+                    .flatten()
+                    .is_some()
+            });
+        if !explicitly_named && !own_label {
             let _ = control.set_attribute("aria-labelledby", label_id);
         }
         // An id alone is not an accessible name. Reuse a caller's id when

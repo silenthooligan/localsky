@@ -72,6 +72,8 @@ fn PreferenceSwitch(
 
 #[component]
 pub fn PwaNotifications(
+    /// Set once this device's state is known, or has kept the page waiting.
+    known: RwSignal<bool>,
     server_revision: RwSignal<u32>,
     /// Saved and discarded by the page.
     form: DeviceForm,
@@ -82,7 +84,8 @@ pub fn PwaNotifications(
     #[prop(into)] saving: Signal<bool>,
 ) -> impl IntoView {
     #[cfg(not(feature = "hydrate"))]
-    let _ = server_revision;
+    let _ = (server_revision, known);
+    let demo = crate::install_facts::InstallFacts::current().demo;
     let prefs = form.prefs;
     let loaded = Signal::derive(move || form.saved.with(Option::is_some));
     let subscribed = RwSignal::new(false);
@@ -136,7 +139,7 @@ pub fn PwaNotifications(
         blocked.set(false);
         unanswered.set(false);
         error.set(String::new());
-        leptos::task::spawn_local(async move {
+        let read = async move {
             let status = crate::push_client::status().await;
             if old() {
                 return;
@@ -185,7 +188,19 @@ pub fn PwaNotifications(
                     error.set(e);
                 }
             }
+        };
+        leptos::task::spawn_local(async move {
+            read.await;
+            let _ = known.try_set(true);
         });
+    });
+    // A first visit still installs the service worker, which takes seconds.
+    // A browser that sets no timer says so in its console, and the page then
+    // waits for this device's state.
+    #[cfg(feature = "hydrate")]
+    leptos::task::spawn_local(async move {
+        gloo_timers::future::TimeoutFuture::new(1_500).await;
+        let _ = known.try_set(true);
     });
 
     let connect = move |_| {
@@ -248,7 +263,7 @@ pub fn PwaNotifications(
             }
             ("Not connected", BadgeTone::Muted)
         } else if !server_ready.get() {
-            ("Setup needed", BadgeTone::Warm)
+            ("Not available", BadgeTone::Muted)
         } else if !server_enabled.get() {
             ("Server delivery off", BadgeTone::Muted)
         } else if !prefs.get().enabled {
@@ -297,10 +312,14 @@ pub fn PwaNotifications(
                         edits=retry
                     />
                 </Show>
-                <Show when=move || !server_ready.get() && !timezone.get().is_empty()>
-                    <p class="pwa-preferences__note">"Web Push needs a server key. Enable Web Push in "<a href=crate::base::url("/setup")>"Setup"</a>" to create it."</p>
+                <Show when=move || !server_ready.get() && server_enabled.get()>
+                    <p class="pwa-preferences__note">{if demo {
+                        "The demo sends no push alerts."
+                    } else {
+                        "This LocalSky cannot send push alerts: its key for them cannot be read or made. Its log names the file."
+                    }}</p>
                 </Show>
-                <Show when=move || server_ready.get() && !server_enabled.get()>
+                <Show when=move || !server_enabled.get() && !timezone.get().is_empty()>
                     <p class="pwa-preferences__note">"Server delivery is off. Turn on Send push alerts under Push to phones and browsers below."</p>
                 </Show>
             </Panel>

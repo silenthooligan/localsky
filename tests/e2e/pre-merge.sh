@@ -6,6 +6,11 @@
 #
 #   tests/e2e/pre-merge.sh <image>
 #
+# With PICTURES=1 it compares nothing: it retakes the page pictures of
+# smoke.spec.ts on the same instance, fonts and browser the comparison uses,
+# and leaves them in smoke.spec.ts-snapshots/. With PICTURES=look it takes the
+# pictures of look.spec.ts instead, into look/.
+#
 # Everything runs through docker so it works the same on the DooD runner
 # and on a developer box: the app container and a Playwright container
 # share a private network. The Playwright image is Microsoft's, at the
@@ -108,13 +113,16 @@ for spec in "$E2E_DIR"/*.spec.ts; do
   grep -q " $(basename "$spec")" "$E2E_DIR/pre-merge.sh" || fail "$(basename "$spec") is in none of the lists in pre-merge.sh"
 done
 
-# Three parts side by side, each against its own instance, each to its end:
-# one run shows every failure. Within a part the files run one by one. The
+# Four parts side by side, each to its end: one run shows every failure.
+# Within a part the files run one by one. The
 # first part has an order: the fresh-install walk configures the instance,
 # then axe runs on the configured pages, and sign-in comes last, because it
-# creates the owner account that closes the instance (three invocations,
-# because Playwright orders files by name). The other two
-# take about the same time; put a new file where the shorter one is. The
+# creates the owner account that closes the instance (separate invocations,
+# because Playwright orders files by name). The next two have an instance of
+# their own and take about the same time; put a new file where the shorter one
+# is. The last is the short list on WebKit, the engine of an iPhone, which
+# only reads and shares the first demo. The browser image brings that engine
+# with the others. Its sign-in needs the closed instance of the first part. The
 # specs are COPIED into the Playwright container rather than bind-mounted:
 # on the docker-outside-of-docker runner the checkout lives inside the
 # job container, and a bind mount would resolve on the host, where it
@@ -127,12 +135,20 @@ docker rm -f "$PW" >/dev/null 2>&1 || true
 docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
   -e CI=true -e FRESH_INSTALL=1 -e BASE_URL="http://${APP}:8090" \
   -e DEMO_BASE_URL="http://${DEMO}:8090" -e DEMO2_BASE_URL="http://${DEMO2}:8090" \
-  -e RADAR_STAND_IN=1 \
+  -e RADAR_STAND_IN=1 -e PICTURES="${PICTURES:-}" \
   "$PW_IMG" sh -c 'apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends fonts-dejavu-core >/dev/null \
     && test "$(fc-match -f "%{family}" "DejaVu Sans")" = "DejaVu Sans" \
     && test "$(fc-match -f "%{family}" "DejaVu Sans Mono")" = "DejaVu Sans Mono" \
     && npm ci --no-audit --no-fund >/dev/null || exit 1
+    if [ "$PICTURES" = 1 ]; then
+      export BASE_URL="$DEMO_BASE_URL"
+      exec npx playwright test smoke.spec.ts --reporter=list --retries=0 --forbid-only --update-snapshots=all
+    fi
+    if [ "$PICTURES" = look ]; then
+      export BASE_URL="$DEMO_BASE_URL"
+      exec npx playwright test look.spec.ts --reporter=list --retries=0 --forbid-only
+    fi
     # run <name of its results> <spec> ...
     run() {
       out=$1; shift
@@ -141,8 +157,9 @@ docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
     (
       run fresh-install fresh-install.spec.ts || exit 1
       part=0
-      run install axe.spec.ts editor-drawer.spec.ts intent-safety.spec.ts forecast-tracks.spec.ts rachio-scan.spec.ts zone-bind.spec.ts soil-probes.spec.ts rain-reset.spec.ts || part=1
+      run install axe.spec.ts editor-drawer.spec.ts intent-safety.spec.ts forecast-tracks.spec.ts rachio-scan.spec.ts zone-bind.spec.ts esphome.spec.ts soil-probes.spec.ts rain-reset.spec.ts backups.spec.ts || part=1
       run sign-in sign-in.spec.ts || part=1
+      run webkit-sign-in webkit.spec.ts --grep "sign-in form" || part=1
       exit $part
     ) >/tmp/install.log 2>&1 & install=$!
     (
@@ -151,8 +168,12 @@ docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
     ) >/tmp/demo.log 2>&1 & demo=$!
     (
       export BASE_URL="$DEMO2_BASE_URL"
-      run demo2 demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts wide-rows.spec.ts
+      run demo2 every-page.spec.ts demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts wide-rows.spec.ts zone-detail.spec.ts two-windows.spec.ts
     ) >/tmp/demo2.log 2>&1 & demo2=$!
+    (
+      export BASE_URL="$DEMO_BASE_URL"
+      run webkit webkit.spec.ts --grep-invert "sign-in form"
+    ) >/tmp/webkit.log 2>&1 & webkit=$!
     status=0
     wait $install || status=1
     cat /tmp/install.log
@@ -160,6 +181,8 @@ docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
     cat /tmp/demo.log
     wait $demo2 || status=1
     cat /tmp/demo2.log
+    wait $webkit || status=1
+    cat /tmp/webkit.log
     exit $status' >/dev/null
 for f in package.json package-lock.json playwright.config.ts "$E2E_DIR"/*.spec.ts; do
   case "$f" in /*) src="$f" ;; *) src="$E2E_DIR/$f" ;; esac
@@ -172,6 +195,13 @@ docker start -a "$PW" || status=$?
 rm -rf "$E2E_DIR/playwright-report" "$E2E_DIR/test-results"
 docker cp "$PW:/e2e/playwright-report" "$E2E_DIR/playwright-report" >/dev/null 2>&1 || true
 docker cp "$PW:/e2e/test-results" "$E2E_DIR/test-results" >/dev/null 2>&1 || true
+if [ "${PICTURES:-}" = 1 ] && [ "$status" = 0 ]; then
+  docker cp "$PW:/e2e/smoke.spec.ts-snapshots/." "$E2E_DIR/smoke.spec.ts-snapshots/" || status=$?
+fi
+if [ "${PICTURES:-}" = look ]; then
+  # Also after a failure: the pictures that were taken can be looked at.
+  docker cp "$PW:/e2e/look" "$E2E_DIR/" || status=$?
+fi
 docker rm -f "$PW" >/dev/null 2>&1 || true
 # What each failed page held, as text in the log. The report has the pictures.
 if [ "$status" != 0 ]; then
@@ -182,5 +212,9 @@ if [ "$status" != 0 ]; then
   done
 fi
 [ "$status" = 0 ] || fail "playwright reported failures (exit $status)"
+if [ -n "${PICTURES:-}" ]; then
+  echo "PAGE PICTURES TAKEN: nothing was compared"
+  exit 0
+fi
 echo "PRE-MERGE E2E OK: persisted wizard, accessibility, interactions, actual render and fixed visual baselines"
 cleanup

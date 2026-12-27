@@ -1135,7 +1135,7 @@ fn parse_daily(periods: &[ForecastPeriod]) -> Vec<DailyEntry> {
                     .map(|v| v.round() as u32),
                 wind_max_mph: parse_wind_max_mph(p.wind_speed.as_deref()),
                 wind_gust_max_mph: 0.0,
-                uv_index_max: 0.0,
+                uv_index_max: None,
                 sunrise_epoch: 0,
                 sunset_epoch: 0,
                 ..Default::default()
@@ -1171,7 +1171,7 @@ fn parse_daily(periods: &[ForecastPeriod]) -> Vec<DailyEntry> {
                 .map(|v| v.round() as u32),
             wind_max_mph: parse_wind_max_mph(p.wind_speed.as_deref()),
             wind_gust_max_mph: 0.0,
-            uv_index_max: 0.0,
+            uv_index_max: None,
             sunrise_epoch: 0,
             sunset_epoch: 0,
             ..Default::default()
@@ -2007,6 +2007,8 @@ mod tests {
         assert_eq!(d0.precip_probability_max, Some(40));
         // Max sustained wind across the pair (day max 10, night max 15).
         assert_eq!(d0.wind_max_mph, Some(15.0));
+        // These periods carry no UV, which is not a UV of 0.
+        assert_eq!(d0.uv_index_max, None);
         // Code from the daytime shortForecast ("Mostly Sunny" -> 2).
         assert_eq!(d0.weather_code, 2);
         // Epoch is the daytime period start (sane, > 2026-01-01).

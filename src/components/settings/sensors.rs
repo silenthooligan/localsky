@@ -11,8 +11,8 @@
 //       PUT /api/config                -> persist a binding
 //
 // The config GET/PUT go through crate::components::config_client (the one
-// browser client for the config document); only the inventory and
-// soil/remove calls are made directly here.
+// browser client for the config document, and for removing a probe); only the
+// inventory is fetched directly here.
 //
 // Like every other settings component this is HTTP-only (gloo_net) so it
 // compiles for both ssr and hydrate without touching any ssr-gated module.
@@ -21,9 +21,13 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
 use super::page::SettingsPage;
+use crate::components::config_rows::{use_came_back, Removed};
 use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
-use crate::components::ui::{Button, ConfirmSheet, Panel};
+use crate::components::ui::{use_toast, Button, Panel, SkeletonRows};
+#[cfg(feature = "hydrate")]
+use crate::components::ui::{with_move, Move};
 use crate::components::units_fmt::{temp_unit, temp_value, use_unit_prefs, UnitPrefs};
+use crate::config::put_back::Removable;
 use crate::docs::doc_url;
 
 use serde::Deserialize;
@@ -124,43 +128,6 @@ async fn fetch_inventory() -> Result<Inventory, String> {
     resp.json::<Inventory>().await.map_err(|e| e.to_string())
 }
 
-/// Result of POST /sensors/soil/remove (mirror of the server RemoveSoilResp).
-#[cfg(feature = "hydrate")]
-#[derive(Clone, Debug, Deserialize)]
-pub(crate) struct RemoveResult {
-    #[serde(default)]
-    pub(crate) zones_unbound: usize,
-    #[serde(default)]
-    pub(crate) gateway: String,
-    #[serde(default)]
-    pub(crate) detail: String,
-}
-
-/// Retire a soil probe: clear its LocalSky binding and (when the gateway has a
-/// login set) unregister it on the gateway too.
-#[cfg(feature = "hydrate")]
-pub(crate) async fn remove_soil_probe(
-    probe_id: String,
-    also_gateway: bool,
-) -> Result<RemoveResult, String> {
-    use gloo_net::http::Request;
-    let body = serde_json::json!({ "probe_id": probe_id, "also_gateway": also_gateway });
-    let resp = Request::post("/api/v1/sensors/soil/remove")
-        .json(&body)
-        .map_err(|e| e.to_string())?
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.ok() {
-        let b = resp.text().await.unwrap_or_default();
-        return Err(crate::components::settings_ui::save_error_message(
-            resp.status(),
-            &b,
-        ));
-    }
-    resp.json::<RemoveResult>().await.map_err(|e| e.to_string())
-}
-
 // ---------------------------------------------------------------------------
 // Small formatting helpers.
 // ---------------------------------------------------------------------------
@@ -205,34 +172,40 @@ pub fn SettingsSensors() -> impl IntoView {
     // card/row fns as a prop, the way VerdictCell takes prefs.
     let prefs = use_unit_prefs();
 
-    // Load on mount and on every Retry bump.
+    let toast = use_toast();
+    let came_back = use_came_back();
+
+    // Load on mount, on every Retry bump, and when a removed probe came back.
+    // The configuration carries the removed list, so both answers go on the
+    // page together: a probe leaves one list and stands in the other at once.
     #[cfg(feature = "hydrate")]
-    {
-        Effect::new(move |_| {
-            let _ = load_retry.get();
-            wasm_bindgen_futures::spawn_local(async move {
-                // Config first: without it we can't render the bind dropdown
-                // or save, so a config failure is the hard "load failed".
-                match crate::components::config_client::get_config().await {
-                    Ok(cfg) => {
-                        config_json.set(cfg);
-                        load_error.set(None);
-                    }
-                    Err(e) => {
-                        load_error.set(Some(e));
-                        loaded.set(true);
-                        return;
-                    }
-                }
-                // Inventory is best-effort: an empty/failed inventory still
-                // renders the page (empty state), it just has no probes.
-                if let Ok(inv) = fetch_inventory().await {
-                    inventory.set(inv);
-                }
-                loaded.set(true);
-            });
+    let load = move || async move {
+        // Without the configuration there is no zone list and no save, so its
+        // failure is the hard "load failed".
+        let cfg = crate::components::config_client::get_config().await?;
+        // The inventory is best-effort: without it the page has no probes.
+        let inv = fetch_inventory().await;
+        let show = move || {
+            config_json.set(cfg);
+            if let Ok(inv) = inv {
+                inventory.set(inv);
+            }
+        };
+        if loaded.try_get_untracked() == Some(true) {
+            with_move(Move::Rows, show);
+        } else {
+            show();
+        }
+        Ok::<(), String>(())
+    };
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let _ = (load_retry.get(), came_back.count());
+        wasm_bindgen_futures::spawn_local(async move {
+            load_error.set(load().await.err());
+            loaded.set(true);
         });
-    }
+    });
 
     // Zone options for the bind dropdown, read straight from the config the
     // same way the zone editor reads them (object keyed by slug, value has
@@ -266,6 +239,7 @@ pub fn SettingsSensors() -> impl IntoView {
         if saving.get() {
             return;
         }
+        let before = config_json.get_untracked();
         config_json.update(|cfg| {
             if let Some(zones) = cfg.get_mut("zones").and_then(|z| z.as_object_mut()) {
                 crate::config::soil::bind_json(zones, &probe_id, &zone_key);
@@ -277,11 +251,10 @@ pub fn SettingsSensors() -> impl IntoView {
         result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::components::config_client::put_config(&candidate)
-                .await
-                .map(|_| ())
-            {
-                Ok(()) => {
+            use crate::components::config_client::{adopt, save_change};
+            match save_change(&before, &candidate).await {
+                Ok((stored, _)) => {
+                    adopt(config_json, &candidate, stored);
                     crate::components::settings_ui::toast_saved(
                         result_msg,
                         result_ok,
@@ -293,6 +266,11 @@ pub fn SettingsSensors() -> impl IntoView {
                     }
                 }
                 Err(e) => {
+                    // Not stored, so the page does not go on from it.
+                    config_json.set(before);
+                    if e == crate::voice::CHANGED_ELSEWHERE {
+                        let _ = load().await;
+                    }
                     result_ok.set(false);
                     result_msg.set(e);
                 }
@@ -302,119 +280,80 @@ pub fn SettingsSensors() -> impl IntoView {
         #[cfg(not(feature = "hydrate"))]
         {
             saving.set(false);
-            let _ = candidate;
+            let _ = (before, candidate);
         }
     });
 
-    // Retire a probe entirely: clear its binding in LocalSky AND, when the
-    // gateway has a login configured, unregister it on the gateway (Tier 1
-    // device management), so a dead/removed sensor stops showing in both
-    // places. Confirmed first because the gateway write is destructive: the
-    // row's Remove button only stages the probe, the shared ConfirmSheet
-    // mounted once in the page view below asks the question, and `do_remove`
-    // makes the call after the sheet closes.
-    let pending_remove: RwSignal<Option<String>> = RwSignal::new(None);
-    let remove_open = RwSignal::new(false);
-    let remove = Callback::new(move |probe_id: String| {
-        if saving.get() {
+    // Remove a probe, by its id and name. It leaves its zone and its card, and
+    // the notice offers Undo.
+    let remove = Callback::new(move |(id, name): (String, String)| {
+        if saving.get_untracked() {
             return;
         }
-        pending_remove.set(Some(probe_id));
-        remove_open.set(true);
-    });
-
-    let do_remove = Callback::new(move |()| {
-        let Some(probe_id) = pending_remove.get_untracked() else {
-            return;
+        result_msg.set(String::new());
+        let removed = Removed {
+            kind: Removable::Probe,
+            id,
+            name,
         };
-        pending_remove.set(None);
-        if saving.get() {
-            return;
-        }
-        saving.set(true);
-        result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
-        wasm_bindgen_futures::spawn_local(async move {
-            match remove_soil_probe(probe_id, true).await {
-                Ok(r) => {
-                    let gw = match r.gateway.as_str() {
-                        "unregistered" => "; unregistered on the gateway.",
-                        "not_registered" => "; the gateway channel was already gone.",
-                        "failed" => "; the gateway removal FAILED (check the gateway login / logs).",
-                        "unavailable" => "; gateway removal unavailable (add the gateway login to remove it there too).",
-                        _ => ".",
-                    };
-                    result_ok.set(r.gateway != "failed");
-                    let unbound = match r.zones_unbound {
-                        0 => String::new(),
-                        1 => " and cleared its zone binding".to_string(),
-                        n => format!(" and cleared {n} zone bindings"),
-                    };
-                    result_msg.set(format!("Removed probe{unbound}{gw}"));
-                    // The config carries the removed list. Fetch it and the
-                    // inventory first, then set both, so the probe leaves
-                    // its card and shows under Removed probes in one paint.
-                    let cfg = crate::components::config_client::get_config().await;
-                    let inv = fetch_inventory().await;
-                    if let Ok(inv) = inv {
-                        inventory.set(inv);
-                    }
-                    if let Ok(cfg) = cfg {
-                        config_json.set(cfg);
-                    }
-                }
-                Err(e) => {
+        {
+            saving.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                let done = match removed.remove_probe(toast, came_back).await {
+                    Ok(()) => load().await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = done {
                     result_ok.set(false);
                     result_msg.set(e);
                 }
-            }
-            saving.set(false);
-        });
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = probe_id;
+                saving.set(false);
+            });
         }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (removed, toast, came_back);
     });
 
-    // Bring a removed probe back: drop it from `ui.hidden_soil_probes` and
-    // PUT the config, the same read-modify-write the zone binding uses.
+    // Bring a removed probe back: drop it from `ui.hidden_soil_probes` as it is
+    // on the server now. Its gateway may have let go of it since this page was
+    // loaded, and then there is nothing to show.
     let restore = Callback::new(move |probe_id: String| {
-        if saving.get() {
+        if saving.get_untracked() {
             return;
         }
-        config_json.update(|cfg| show_probe_again(cfg, &probe_id));
-        let candidate = config_json.get();
-        saving.set(true);
         result_msg.set(String::new());
         #[cfg(feature = "hydrate")]
-        wasm_bindgen_futures::spawn_local(async move {
-            match crate::components::config_client::put_config(&candidate)
-                .await
-                .map(|_| ())
-            {
-                Ok(()) => {
-                    crate::components::settings_ui::toast_saved(
+        {
+            saving.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                let shown = crate::components::config_client::change(|cfg| {
+                    if !show_probe_again(cfg, &probe_id) {
+                        return Err(
+                            "This probe is not among the removed ones any more. If it is not                              listed above either, register it on its gateway again."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                })
+                .await;
+                let loaded = load().await;
+                match shown.and(loaded) {
+                    Ok(()) => crate::components::settings_ui::toast_saved(
                         result_msg,
                         result_ok,
                         crate::voice::SAVED_LIVE,
-                    );
-                    if let Ok(inv) = fetch_inventory().await {
-                        inventory.set(inv);
+                    ),
+                    Err(e) => {
+                        result_ok.set(false);
+                        result_msg.set(e);
                     }
                 }
-                Err(e) => {
-                    result_ok.set(false);
-                    result_msg.set(e);
-                }
-            }
-            saving.set(false);
-        });
-        #[cfg(not(feature = "hydrate"))]
-        {
-            saving.set(false);
-            let _ = candidate;
+                saving.set(false);
+            });
         }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = probe_id;
     });
 
     // Probes Remove keeps out of the lists, each with the way back. A probe
@@ -564,7 +503,7 @@ pub fn SettingsSensors() -> impl IntoView {
             >
                 <Show
                     when=move || loaded.get()
-                    fallback=|| view! { <p class="settings-empty">"Loading sensors…"</p> }
+                    fallback=|| view! { <SkeletonRows count=4/> }
                 >
                     {move || {
                         if soil_empty() {
@@ -584,15 +523,6 @@ pub fn SettingsSensors() -> impl IntoView {
                     <SettingsResult result_msg=result_msg result_ok=result_ok/>
                 </Show>
             </Show>
-
-            <ConfirmSheet
-                visible=remove_open
-                title="Remove this soil probe?"
-                body=Signal::derive(|| crate::voice::REMOVE_PROBE_BODY.to_string())
-                confirm_label=Signal::derive(|| "Remove".to_string())
-                danger=true
-                on_confirm=do_remove
-            />
         </SettingsPage>
     }
 }
@@ -608,20 +538,21 @@ fn gateway_panel(
     probes: Vec<SoilProbe>,
     zone_opts: Vec<ZoneOpt>,
     bind: Callback<(String, String)>,
-    remove: Callback<String>,
+    remove: Callback<(String, String)>,
     prefs: UnitPrefs,
 ) -> impl IntoView {
     let count = probes.len();
-    let what = [
-        kind_label(&gw.kind),
-        match gw.online {
-            Some(true) => "Online".to_string(),
-            Some(false) => "Offline".to_string(),
-            None => "State unknown".to_string(),
-        },
-        format!("{count} probe{}", if count == 1 { "" } else { "s" }),
+    // What is not known is left out.
+    let what: Vec<String> = [
+        (gw.kind != "unknown").then(|| kind_label(&gw.kind)),
+        gw.online
+            .map(|online| if online { "Online" } else { "Offline" }.to_string()),
+        Some(crate::voice::counted(count, "probe")),
     ]
-    .join(" · ");
+    .into_iter()
+    .flatten()
+    .collect();
+    let what = what.join(" · ");
     let rows: Vec<_> = probes
         .into_iter()
         .map(|p| soil_probe_row(p, zone_opts.clone(), bind, remove, prefs))
@@ -676,14 +607,19 @@ fn hidden_probes(cfg: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Drop one probe from `ui.hidden_soil_probes` in the config document.
-fn show_probe_again(cfg: &mut serde_json::Value, probe_id: &str) {
-    if let Some(list) = cfg
+/// Drop one probe from `ui.hidden_soil_probes` in the config document. The
+/// answer says whether it was there.
+#[cfg(any(feature = "hydrate", test))]
+fn show_probe_again(cfg: &mut serde_json::Value, probe_id: &str) -> bool {
+    let Some(list) = cfg
         .pointer_mut("/ui/hidden_soil_probes")
         .and_then(|v| v.as_array_mut())
-    {
-        list.retain(|v| v.as_str() != Some(probe_id));
-    }
+    else {
+        return false;
+    };
+    let had = list.len();
+    list.retain(|v| v.as_str() != Some(probe_id));
+    list.len() < had
 }
 
 /// Ids of the configured controllers that are switched off (`enabled = false`).
@@ -705,15 +641,15 @@ fn soil_probe_row(
     p: SoilProbe,
     zone_opts: Vec<ZoneOpt>,
     bind: Callback<(String, String)>,
-    remove: Callback<String>,
+    remove: Callback<(String, String)>,
     prefs: UnitPrefs,
 ) -> impl IntoView {
     let probe_id = p.id.clone();
-    let remove_id = probe_id.clone();
     let label = p
         .channel_label
         .clone()
         .unwrap_or_else(|| p.id.replace(['-', '_'], " "));
+    let this = (probe_id.clone(), label.clone());
     let reading = p
         .moisture_pct
         .map(|m| format!("{m:.1}%"))
@@ -779,7 +715,7 @@ fn soil_probe_row(
                     .collect_view()}
             </select>
             <div class="device-row__more device-row__actions">
-                <Button variant="ghost" size="sm" on_click=Callback::new(move |_| remove.run(remove_id.clone()))>
+                <Button variant="ghost" size="sm" on_click=Callback::new(move |_| remove.run(this.clone()))>
                     "Remove probe"
                 </Button>
             </div>
@@ -932,14 +868,14 @@ mod tests {
         let mut cfg = serde_json::json!({
             "ui": {"hidden_soil_probes": ["ha:sensor.a", "ha:sensor.b"]}
         });
-        super::show_probe_again(&mut cfg, "ha:sensor.a");
+        assert!(super::show_probe_again(&mut cfg, "ha:sensor.a"));
         assert_eq!(
             cfg["ui"]["hidden_soil_probes"],
             serde_json::json!(["ha:sensor.b"])
         );
         // A document without the list is left alone.
         let mut bare = serde_json::json!({"ui": {}});
-        super::show_probe_again(&mut bare, "ha:sensor.a");
+        assert!(!super::show_probe_again(&mut bare, "ha:sensor.a"));
         assert_eq!(bare, serde_json::json!({"ui": {}}));
     }
 

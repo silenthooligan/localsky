@@ -9,7 +9,7 @@
 // labels, needle, and hub all read from CSS custom properties so the
 // face inverts cleanly in light mode without losing depth.
 
-use crate::components::units_fmt::{fmt_wind, use_unit_prefs, UnitPrefs};
+use crate::components::units_fmt::{fmt_wind, use_unit_prefs, UnitPrefs, UNKNOWN};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
@@ -68,7 +68,7 @@ pub fn WindPanel(
         value("rapid_wind_bearing_deg", s.rapid_wind_dir)
             .or_else(|| value("wind_bearing_deg", s.wind_dir_deg))
     };
-    let cardinal = move || dir().map(cardinal_for).unwrap_or("—");
+    let cardinal = move || dir().map(cardinal_for).unwrap_or(UNKNOWN);
     let scale = move || {
         let s = snap.get();
         s.wind_gust_mph
@@ -199,7 +199,7 @@ pub fn WindPanel(
                     </svg>
                     <div class="compass-readout">
                         <div class="compass-card">{cardinal}</div>
-                        <div class="compass-deg">{move || dir().map(|d| format!("{d:.0}°")).unwrap_or_else(|| "—".into())}</div>
+                        <div class="compass-deg">{move || dir().map(|d| format!("{d:.0}°")).unwrap_or_else(|| UNKNOWN.into())}</div>
                     </div>
                 </div>
                 <div class="wind-bars">
@@ -246,7 +246,7 @@ where
             <div class="wind-bar-track">
                 <div class="wind-bar-fill" style=move || format!("width: {:.1}%;", pct())></div>
             </div>
-            <span class="wind-bar-value">{move || mph().map(|v| fmt_wind(v, prefs.get())).unwrap_or_else(|| "—".into())}</span>
+            <span class="wind-bar-value">{move || mph().map(|v| fmt_wind(v, prefs.get())).unwrap_or_else(|| UNKNOWN.into())}</span>
         </div>
     }
 }

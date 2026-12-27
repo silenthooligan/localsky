@@ -269,7 +269,7 @@ fn build_snapshot(resp: &WkResponse, timezone: &str, now_epoch: i64) -> Forecast
                         wind_gust_max_mph: kph_to_mph(
                             part.and_then(|p| p.wind_gust_speed_max).unwrap_or(0.0),
                         ),
-                        uv_index_max: d.max_uv_index.unwrap_or(0.0),
+                        uv_index_max: d.max_uv_index.filter(|uv| uv.is_finite() && *uv >= 0.0),
                         sunrise_epoch: d.sunrise.as_deref().map(iso_to_epoch).unwrap_or(0),
                         sunset_epoch: d.sunset.as_deref().map(iso_to_epoch).unwrap_or(0),
                         ..Default::default()

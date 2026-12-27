@@ -289,7 +289,7 @@ pub fn extract_numeric(payload: &[u8], json_path: Option<&str>) -> Option<f64> {
     text.parse::<f64>().ok()
 }
 
-fn walk_json<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+pub(crate) fn walk_json<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     let mut cur = v;
     for seg in path.split('.') {
         if seg.is_empty() {

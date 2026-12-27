@@ -6,7 +6,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{Button, FormField, Panel, SaveBar};
+use crate::components::ui::{Button, FormField, Panel, SaveBar, Toggle};
 use crate::docs::doc_url;
 
 pub mod field_map_forms;
@@ -513,7 +513,7 @@ fn kind_tile(kind: &'static str, value: RwSignal<String>) -> impl IntoView {
         >
             <span class="source-kind-tile__label">{label}</span>
             {recommended.then(|| view! {
-                <span class="source-kind-tile__tag">"Recommended"</span>
+                <span class="recommended">"Recommended"</span>
             })}
         </button>
     }
@@ -866,8 +866,8 @@ pub fn SourceEditorPanel(
                     // explains the existing source (so "what am I editing" is clear).
                     <div class="source-pick" aria-live="polite">
                         <p class="source-caps">
-                            <span class="source-caps__badge">{move || kind_caps(&kind.get())}</span>
-                            <span class="source-caps__name">{move || kind_pretty(&kind.get())}</span>
+                            <span class="plain-kind">{move || kind_caps(&kind.get())}</span>
+                            <span class="plain-kind">{move || kind_pretty(&kind.get())}</span>
                         </p>
                         <p class="source-pick__blurb">{move || kind_blurb(&kind.get())}</p>
                         // Cloud weather services get the SHARED plain-language
@@ -876,13 +876,13 @@ pub fn SourceEditorPanel(
                         // what NWS or OpenWeather are and whether they need a key.
                         {move || cloud_service_descriptor(&kind.get()).map(|d| view! {
                             <p class="source-pick__cloud">
-                                <span class="source-tier-chip source-tier-chip--cloud">"Cloud service"</span>
+                                <span class="plain-kind">"Cloud service"</span>
                                 {d}
                             </p>
                         })}
                         {move || is_recommended_default(&kind.get()).then(|| view! {
                             <p class="source-pick__zero-config">
-                                <span class="source-pick__zero-config-tag">"Recommended"</span>
+                                <span class="recommended">"Recommended"</span>
                                 "Free, no API key, works immediately. The best choice if you "
                                 "don't have hardware."
                             </p>
@@ -968,17 +968,10 @@ pub fn SourceEditorPanel(
 
                 <FormField
                     label="Enabled".to_string()
-                    helptext="Unchecked sources stay configured but don't poll/receive.".to_string()
+                    helptext="When off, it stays set up but is not read.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
-                    <label class:u-touch-row=true>
-                        <input
-                            type="checkbox"
-                            prop:checked=move || enabled.get()
-                            on:input=move |ev| enabled.set(event_target_checked(&ev))
-                        />
-                        "Enable this source"
-                    </label>
+                    <Toggle checked=enabled id="source-enabled" label="Enable this source"/>
                 </FormField>
             </Panel>
 
@@ -992,7 +985,7 @@ pub fn SourceEditorPanel(
                     >
                         <textarea
                             class="ui-input"
-                            style="min-height: 180px; font-family: var(--font-mono); font-size: 0.85rem;"
+                            style="min-height: 180px; font-family: var(--font-mono); font-size: var(--text-body-sm);"
                             prop:value=move || config_text.get()
                             on:input=move |ev| config_text.set(event_target_value(&ev))
                         ></textarea>

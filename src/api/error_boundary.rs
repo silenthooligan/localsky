@@ -16,17 +16,14 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// Refusals of the kept radar pictures (src/api/radar_tiles.rs) that say all
 /// is well: 429 for a tile is the request budget doing its work, dozens of
-/// times a minute while a loop fills, and 404 for the status says that this
-/// server keeps none. As warnings they would push everything else out of the
-/// log lines the diagnostics bundle sends. `/metrics` counts the refused
-/// tiles. A 404 marked `off` is a server that keeps no pictures for now: the
+/// times a minute while a loop fills. As warnings they would push everything
+/// else out of the log lines the diagnostics bundle sends. `/metrics` counts
+/// the refused tiles. A 404 marked `off` is a server that keeps no pictures for now: the
 /// module logged that once, and a map asks here again every few minutes.
 fn is_expected(path: &str, status: u16, headers: &HeaderMap) -> bool {
     match status {
         429 => path.starts_with("/api/v1/radar/tiles/"),
-        404 => {
-            path == "/api/v1/radar/tiles" || headers.get(RESULT_HEADER).is_some_and(|v| v == "off")
-        }
+        404 => headers.get(RESULT_HEADER).is_some_and(|v| v == "off"),
         _ => false,
     }
 }

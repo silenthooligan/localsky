@@ -1,27 +1,37 @@
-# Location and timezone
+# Location and time zone
 
-Set latitude, longitude, and elevation during setup. LocalSky uses them for sunrise, solar calculations, forecast coverage, and map placement. The timezone is inferred from coordinates.
+LocalSky needs to know where your yard is: for the forecast, the sunrise and the clock.
 
-Use address search, your device's location, or enter coordinates directly. Check the result, especially near a timezone boundary. Enter a known elevation when the automatic lookup is unavailable or inaccurate.
+## Set the location
 
-## Address search
+1. Open <kbd>Settings</kbd>, **Location**.
+2. Find your yard in one of these ways:
+   - Type a street, town or landmark under **Find by address** and press Enter.
+   - Press <kbd>Use my location</kbd>.
+   - Press <kbd>Pick on map</kbd>, tap your yard, and drag the pin until it is right.
+   - Type the **Latitude** and **Longitude**.
+3. Check the coordinates and the **Elevation (m)**.
+4. Leave **Timezone** blank to take it from the coordinates, or enter it.
+5. Save.
 
-Type a street, town, or landmark and press Enter. LocalSky looks it up in OpenStreetMap through its own server, so your browser never talks to the map service directly. When nothing matches, it retries with the town dropped (OpenStreetMap often files a street under a nearby place rather than the postal town) and then, for a United States address with a house number, asks the US Census Bureau geocoder, which lists new streets before OpenStreetMap has them named. Each result says which service found it.
+The Weather page then shows the forecast for your yard. After a move, also check the start time of the next watering and your [restrictions](restrictions.md).
 
-If a search comes back empty, try the street or landmark on its own, add the ZIP or postal code, or include a house number for a street built in the last few years. Coordinates from your phone's map app always work.
+## When the search finds nothing
 
-Searches are limited to 30 a minute per device, and LocalSky spaces its own requests to OpenStreetMap one second apart, as that service requires.
+- Try the street or the landmark on its own.
+- Add the ZIP or postal code.
+- For a new street in the United States, include a house number. LocalSky then also asks the US Census Bureau.
+- Copy the coordinates from the map app on your phone. That always works.
 
-## Pick on the map
+You can search 30 times a minute.
 
-The button opens a map under the search box. Tap or click where you are to drop the pin, drag it to fine-tune, and the coordinates below follow. A search result, your device's location, or a typed coordinate moves the pin too. The map tiles come from OpenStreetMap and are fetched only while the map is open.
+## When "Use my location" does not work
 
-## Use my location
+Browsers share the location only over HTTPS or on the computer that runs LocalSky, and only when you allow it. Inside Home Assistant, open LocalSky in its own tab first. Indoors the position can be off by tens of meters, so check it.
 
-The button asks your browser for the device's position. Browsers only share it over HTTPS or on localhost, and only after you allow it. When LocalSky is embedded in Home Assistant, open it in its own tab first. An indoor fix can be off by tens of meters, so check the coordinates before moving on.
+> [!NOTE]
+> Searches and map pictures come from OpenStreetMap. LocalSky's server sends the search, not your browser. The map loads only while it is open.
 
-After moving an installation, update its location in Settings and confirm the timezone, forecast coverage, and next scheduled run. Daily history and permitted watering days depend on local time.
+## Places without a sunrise
 
-Sunrise scheduling requires a valid sunrise. At locations or dates without one, inspect the reported scheduling state and configure an appropriate supported schedule instead of assuming the usual morning window exists.
-
-[Manual schedules](schedules.md) · [Watering restrictions](restrictions.md)
+Where the sun does not rise or set for weeks, LocalSky has no sunrise to plan for. Use a [fixed schedule](schedules.md) in that time.

@@ -1,46 +1,44 @@
-# Runs, skips, and history
+# History
 
-History separates delivered watering from the decisions that scheduled or held it.
+History shows what was watered, what was skipped, and why.
 
-## Run log
+<figure><a href="img/history.png"><img src="img/history.png" alt="The History page with the Daily log, the Run log and the watering insights"></a><figcaption>The Daily log and the Run log, with the figures for the last weeks below.</figcaption></figure>
 
-Choose a date range or month, then search by zone or reason. **All Months** includes the available history across months.
+## Find out what happened on a day
 
-The newest 14 days are drawn first, and 14 more each time you come near the end of the list. The last line says how much is shown, such as "Showing 28 of 445 days", beside **Older days**, which does the same by hand. The Daily log works the same way. Search, the month list and **Print** always cover the whole range; your browser's own find-in-page sees only the days drawn so far.
+1. Open <kbd>History</kbd> and choose **Daily log**.
+2. Look for the day. It has the outcome of the morning and the reason for each zone.
+3. Open **Run log** to see the runs themselves: start, minutes, and the parts of a run that was split to soak in.
 
-Watering sessions are grouped by their start date in your installation's timezone. Expand a session to see its cycle-and-soak segments and original records. Automatic and manual runs retain their sources.
+Choose a range above the list, or a month under **Jump to a month**. **All months** goes back to the whole range. The search box finds a zone or a reason. <kbd>Older days</kbd> at the end of the list shows more.
 
-A session ID identifies related records. Older records without an ID remain separate; nearby timestamps alone do not establish that they belong together.
+A day without an entry is not a skipped day. It means that LocalSky recorded nothing, for example because it was off. With a [Rachio](controllers.md#rachio) the runs of that time are added when LocalSky is back, up to seven days. They say "recorded by Rachio while LocalSky was not running".
 
-## Daily log
+> [!TIP]
+> Search and <kbd>Print</kbd> cover the whole range. The search of your browser only sees the days on the screen.
 
-Use the Daily log to answer **what happened to the normal run that morning?** It includes recorded automatic watering and skipped mornings, with zone reasons.
+## Read the figures
 
-A live hold shown in the app is not automatically a historical skip. The log needs a recorded outcome. When that evidence is absent, LocalSky shows no record.
+**Watering insights** sums up the last 30 days, 90 days or year.
 
-## Watering insights
-
-Choose the labeled 30-day, 90-day, or one-year reporting window.
-
-| Measure | Meaning |
+| Figure | Meaning |
 |---|---|
-| Watering time | Valve-open time, excluding soak waits and duplicate observations |
-| Watering sessions | Recorded watering events |
-| Skipped zone mornings | Recorded automatic holds by zone and local day |
-| Daily and zone breakdowns | Where and when recorded watering occurred |
+| Watering time | How long valves were open, without the soaking pauses |
+| Watering sessions | How many times it watered |
+| Skipped zone mornings | How many times a zone was skipped in the morning |
+| Watering calendar | A square for each day; deeper blue means more watering |
 
-Duration is not measured volume. Gallons require a supported, connected flow meter and valid readings. An empty day does not prove a skip or zero use.
+These are minutes, not gallons. Gallons need a [flow meter](sensors.md#flow-meters).
 
-## Rain forecast review
+## Compare the rain forecast with the rain
 
-Expand **Rain forecast review** below the watering insights to compare past forecasts with observed rain. Only completed days with enough evidence are scored. Today's partial rainfall cannot establish whether a forecast was correct.
+Open **Rain forecast review** below the figures. For each finished day it compares the forecast rain with the rain that fell. Today is not in it, because the day is not over.
 
-This comparison measures forecast outcomes, not water saved.
+## Save or print
 
-## Export and recovery
+- <kbd>Download CSV</kbd> saves the runs and skips of the range you chose. With **All** that is up to ten years. With a month chosen, the file starts at that month and ends today. A search does not shorten the file.
+- <kbd>Print</kbd> makes a report.
 
-**Download CSV** saves the stored runs and skips of the range you chose above the log: the last 7, 30 or 90 days, or with **All** up to ten years. With a month chosen, the file starts at that month and ends today. A search does not shorten the file. **Print** creates a report. History lives in LocalSky's database and is included in a LocalSky backup.
+How long LocalSky keeps its records is under Settings, **History retention**. The history is in your [backup](backup-restore.md).
 
-A failed history request is shown as unavailable. It is not converted into an empty successful report.
-
-[Backup and restore](backup-restore.md) · [History API](api-irrigation.md)
+[What each status means](statuses.md) · [Watering did not run](did-not-run.md)

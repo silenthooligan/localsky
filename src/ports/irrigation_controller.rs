@@ -2,6 +2,7 @@
 // HA service call, ESPHome native, Rachio cloud, DryRun) implements this.
 
 use crate::failure::{Failure, FailureCode};
+use crate::model::ValveUnread;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -86,6 +87,8 @@ pub type ControllerResult<T> = Result<T, ControllerError>;
 /// store in `ZoneConfig.controller_station` (OpenSprinkler: 1-based
 /// station number as a string; Rachio: zone uuid).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FoundStation"))]
 pub struct DiscoveredZone {
     pub station_id: String,
     pub name: String,
@@ -210,6 +213,7 @@ pub struct RunRecord {
     pub start_epoch: i64,
     pub end_epoch: Option<i64>,
     pub duration_s: Option<u32>,
+    /// Who recorded the run, by the name people know ("Rachio"). History says it.
     pub source: String,
 }
 
@@ -262,6 +266,11 @@ pub trait IrrigationController: Send + Sync {
     async fn stop_zone(&self, slug: &str) -> ControllerResult<()>;
     async fn stop_all(&self) -> ControllerResult<()>;
     async fn status(&self) -> ControllerResult<ControllerStatus>;
+    /// The zones whose valve this controller will not read out, given what it
+    /// just answered. A state that is only not known yet is not one.
+    async fn unread_valves(&self, _answer: &ControllerStatus) -> Vec<(String, ValveUnread)> {
+        Vec::new()
+    }
     /// A reading taken NOW, going past any cache in front of the adapter.
     ///
     /// The default is `status`: an adapter that is read on demand is
@@ -272,13 +281,15 @@ pub trait IrrigationController: Send + Sync {
     async fn status_fresh(&self) -> ControllerResult<ControllerStatus> {
         self.status().await
     }
-    /// Backfill from the controller's own history if it supports the query.
-    /// Adapters that can't query history return an empty Vec.
+    /// The finished runs since `since_epoch` from the controller's own record,
+    /// each with the length it really had. A run still going is left out, and
+    /// so is a run the record does not give in full. One request, not a poll.
+    /// Adapters without `history_query` return an empty Vec.
     async fn run_history(&self, since_epoch: i64) -> ControllerResult<Vec<RunRecord>>;
 
     /// Enumerate the controller's zones/stations for onboarding (the
     /// wizard's "scan zones", auto-populates ZoneConfig). Adapters that
-    /// can't enumerate (MQTT/ESPHome/HA) return `Unsupported` by default.
+    /// can't enumerate (MQTT/HA) return `Unsupported` by default.
     async fn discover_zones(&self) -> ControllerResult<Vec<DiscoveredZone>> {
         Err(ControllerError::Unsupported("zone discovery".into()))
     }

@@ -2,7 +2,7 @@
 //! No watering decisions are recomputed here; detailed evidence has its own route.
 use super::daily::{recorded_morning, MorningHistory};
 use crate::history::types::HistoryWindow;
-use crate::model::{IrrigationSnapshot, WaterPlanDay};
+use crate::model::{DayVerdict, IrrigationSnapshot, WaterPlanDay};
 use crate::timefmt::{day_key_in_tz, format_hm};
 use leptos::prelude::*;
 
@@ -68,6 +68,40 @@ pub(super) fn short_reasons<'a>(reasons: impl Iterator<Item = (&'a str, &'a str)
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => text,
+    }
+}
+
+/// Tomorrow as the engine sees it: by zone where the plan has them, else by the
+/// day, as the week's page shows it.
+fn tomorrow_of(s: &IrrigationSnapshot) -> Status {
+    let planned = s.water_plan.iter().find(|d| d.day_offset == 1);
+    if planned.is_some_and(|d| !d.zones.is_empty()) {
+        return projected(planned, &s.timezone);
+    }
+    match s.seven_day_verdicts.iter().find(|d| d.day_offset == 1) {
+        Some(day) => projected_day(day),
+        None => projected(planned, &s.timezone),
+    }
+}
+
+/// Without a plan by zone, a day says whether its weather lets the zones water,
+/// not that one of them will.
+fn projected_day(day: &DayVerdict) -> Status {
+    let no_data = day.rain_evidence_incomplete
+        || crate::gates_catalog::GateFamily::of(&day.reason_code, &day.reason)
+            == crate::gates_catalog::GateFamily::NoData;
+    let why = || short_reasons([(day.reason_code.as_str(), day.reason.as_str())].into_iter());
+    if no_data {
+        status("Awaiting data", why(), "off", "alert-triangle")
+    } else if day.verdict == "skip" {
+        status("Not watering", why(), "skip", "sprinkler-off")
+    } else {
+        status(
+            "Watering possible",
+            "The weather allows it. Each zone decides in the morning.",
+            "off",
+            "droplet",
+        )
     }
 }
 
@@ -149,10 +183,7 @@ fn today(s: &IrrigationSnapshot, history: Option<&Result<HistoryWindow, String>>
             "alert-triangle",
         );
     }
-    if s.zones
-        .iter()
-        .any(|z| !z.running_known || z.ledger_running && !z.running)
-    {
+    if s.zones.iter().any(|z| z.awaits_valve()) {
         return status(
             "Checking valves",
             "Waiting for controller confirmation.",
@@ -160,7 +191,8 @@ fn today(s: &IrrigationSnapshot, history: Option<&Result<HistoryWindow, String>>
             "alert-triangle",
         );
     }
-    let running: Vec<_> = s.zones.iter().filter(|z| z.running).collect();
+    let zones = s.zones.iter();
+    let running: Vec<_> = zones.filter(|z| z.is_running_or_unconfirmed()).collect();
     if let Some(first) = running.first() {
         let names = if running.len() > 1 {
             format!("{} + {} more", first.name, running.len() - 1)
@@ -280,10 +312,7 @@ fn today(s: &IrrigationSnapshot, history: Option<&Result<HistoryWindow, String>>
 pub fn IrrigationOverview(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let history = expect_context::<MorningHistory>().0;
     let current = Memo::new(move |_| today(&snap.get(), history.get().as_ref()));
-    let tomorrow = Memo::new(move |_| {
-        let s = snap.get();
-        projected(s.water_plan.iter().find(|d| d.day_offset == 1), &s.timezone)
-    });
+    let tomorrow = Memo::new(move |_| snap.with(tomorrow_of));
     view! {
         <section class="next-run-hero irrigation-overview"
             class:hero-run=move || current.get().tone == "run"
@@ -352,6 +381,61 @@ mod tests {
         day.zones[0].planned_seconds = 0;
         assert_eq!(projected(Some(&day), "UTC").headline, "Not watering");
         assert!(!projected(Some(&day), "UTC").detail.contains("08:00"));
+    }
+
+    #[test]
+    fn a_day_without_a_plan_by_zone_says_what_its_weather_allows() {
+        let day = |verdict: &str, code: &str| DayVerdict {
+            day_offset: 1,
+            verdict: verdict.into(),
+            reason_code: code.into(),
+            reason: code.into(),
+            ..Default::default()
+        };
+        let with = |day: DayVerdict| {
+            tomorrow_of(&IrrigationSnapshot {
+                seven_day_verdicts: vec![day],
+                ..Default::default()
+            })
+        };
+        let skip = with(day("skip", "tomorrow_rain"));
+        assert_eq!(skip.headline, "Not watering");
+        assert_eq!(skip.detail, "Rain forecasted");
+        assert_eq!(with(day("run", "run")).headline, "Watering possible");
+        let mut unknown = day("run", "run");
+        unknown.rain_evidence_incomplete = true;
+        assert_eq!(with(unknown).headline, "Awaiting data");
+        assert_eq!(
+            tomorrow_of(&IrrigationSnapshot::default()).headline,
+            "Awaiting forecast"
+        );
+    }
+
+    /// A valve that will be reported is waited for. One that never is shows what
+    /// LocalSky knows by itself.
+    #[test]
+    fn only_a_valve_that_will_be_reported_is_waited_for() {
+        let headline = |valve_unread, ledger_running| {
+            let zone = crate::model::ZoneState {
+                name: "Front".into(),
+                running_known: false,
+                ledger_running,
+                valve_unread,
+                ..Default::default()
+            };
+            let snap = IrrigationSnapshot {
+                ha_reachable: true,
+                last_refresh_epoch: 1789210317,
+                zones: vec![zone],
+                ..Default::default()
+            };
+            today(&snap, None).headline
+        };
+        let never = Some(crate::model::ValveUnread::NotReported);
+        assert_eq!(headline(None, false), "Checking valves");
+        assert_eq!(headline(None, true), "Checking valves");
+        assert_eq!(headline(never, false), "Loading today");
+        assert_eq!(headline(never, true), "Watering now");
     }
 
     #[test]

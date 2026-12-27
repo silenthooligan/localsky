@@ -7,8 +7,8 @@
 //
 // A "recent decisions" rail lets you click any past day to load the trace
 // that was captured at decision time (persisted via M0007); "Today (live)"
-// shows the running trace off the snapshot. Editable thresholds are the
-// remaining follow-up.
+// shows the running trace off the snapshot. The thresholds are edited in
+// Settings, Skip rules.
 
 pub mod conditions;
 
@@ -16,13 +16,69 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
 use crate::components::rules::conditions::ConditionsSection;
-use crate::components::ui::{Button, ConfirmSheet, Disclosure, HelpHint, Switch};
+use crate::components::ui::{Button, ConfirmSheet, Disclosure, PageHead, Switch, ViewSwitch};
 use crate::components::units_fmt::{use_unit_prefs, UnitPrefs};
 use crate::components::verdict::{verdict_label, verdict_token};
+use crate::first_frame::PageRows;
 use crate::history::types::DecisionRecord;
 use crate::model::{DecisionTrace, IrrigationSnapshot, RuleEval};
 use crate::reason_render::{plain_watering_reason, render_rule_detail, render_trace_reason};
 use crate::timefmt::{day_key_in_tz, format_md, format_wday_short};
+use serde::{Deserialize, Serialize};
+
+/// What Rule Lab opens with (`first_frame`): the rules, or the days on which
+/// something was decided, whichever its address asks for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RuleRows {
+    /// The parts of `/api/config` the page shows. A change is made to a
+    /// configuration read again just before it.
+    config: Option<serde_json::Value>,
+    /// Without what each check saw, which the page asks for by itself.
+    days: Option<Vec<(DecisionRecord, usize)>>,
+}
+
+impl RuleRows {
+    /// How far back the recorded decisions go.
+    pub const DAYS: i64 = 30;
+
+    pub fn opens_on_decisions(search: &str) -> bool {
+        search.contains("tab=decisions")
+    }
+
+    #[cfg(feature = "ssr")]
+    pub fn of_config(config: &serde_json::Value) -> Self {
+        let rules = config.pointer("/conditions/rules");
+        let off = config.pointer("/engine/skip_rules/disabled_rules");
+        Self {
+            config: Some(serde_json::json!({
+                "conditions": { "rules": rules },
+                "engine": { "skip_rules": { "disabled_rules": off } },
+            })),
+            days: None,
+        }
+    }
+
+    /// `decided` is newest first.
+    #[cfg(feature = "ssr")]
+    pub fn of_decisions(decided: Vec<DecisionRecord>, tz: &str) -> Self {
+        Self {
+            config: None,
+            days: Some(group_by_day(&decided, tz)),
+        }
+    }
+
+    fn brought() -> Self {
+        match PageRows::brought() {
+            Some(PageRows::Rules(rows)) => rows,
+            _ => Self::default(),
+        }
+    }
+
+    /// The rules the page came with; null when it has to ask for them.
+    fn config() -> serde_json::Value {
+        Self::brought().config.unwrap_or_default()
+    }
+}
 
 /// The home's day, whatever zone the reader is in.
 fn fmt_day(epoch: i64, tz: &str) -> String {
@@ -33,10 +89,11 @@ fn fmt_day(epoch: i64, tz: &str) -> String {
 /// so a single day can hold dozens of identical entries) to one row per
 /// calendar day of the home: the latest decision that day, plus how many
 /// evaluations it represents. Input is newest-first; output preserves that order.
-fn group_by_day(decisions: Vec<DecisionRecord>, tz: &str) -> Vec<(DecisionRecord, usize)> {
+/// The checks behind a decision stay behind: the list does not show them.
+fn group_by_day(decisions: &[DecisionRecord], tz: &str) -> Vec<(DecisionRecord, usize)> {
     use std::collections::HashMap;
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for d in &decisions {
+    for d in decisions {
         *counts.entry(day_key_in_tz(d.epoch, tz)).or_insert(0) += 1;
     }
     let mut seen: HashMap<String, ()> = HashMap::new();
@@ -45,7 +102,13 @@ fn group_by_day(decisions: Vec<DecisionRecord>, tz: &str) -> Vec<(DecisionRecord
         let k = day_key_in_tz(d.epoch, tz);
         if seen.insert(k.clone(), ()).is_none() {
             let n = *counts.get(&k).unwrap_or(&1);
-            out.push((d, n));
+            let shown = DecisionRecord {
+                epoch: d.epoch,
+                verdict: d.verdict.clone(),
+                reason: d.reason.clone(),
+                trace: None,
+            };
+            out.push((shown, n));
         }
     }
     out
@@ -54,12 +117,22 @@ fn group_by_day(decisions: Vec<DecisionRecord>, tz: &str) -> Vec<(DecisionRecord
 #[component]
 pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     // Past decisions (newest first). None selected = show today's live trace.
-    let decisions = RwSignal::new(Vec::<DecisionRecord>::new());
+    // The list is in a page that opens on it; the checks of each decision
+    // come after it, `None` until they have.
+    let first_days = RuleRows::brought().days;
+    let listed = first_days.is_some();
+    let decisions = RwSignal::new(None::<Vec<DecisionRecord>>);
     let selected: RwSignal<Option<i64>> = RwSignal::new(None);
     let history_error = RwSignal::new(false);
-    let history_loading = RwSignal::new(true);
+    let history_loading = RwSignal::new(!listed);
     let history_retry = RwSignal::new(0_u32);
     let timezone = Memo::new(move |_| snap.with(|s| s.timezone.clone()));
+    let days = Memo::new(move |_| {
+        decisions.with(|loaded| match loaded {
+            Some(loaded) => group_by_day(loaded, &timezone.get()),
+            None => first_days.clone().unwrap_or_default(),
+        })
+    });
     // Per-device unit preference; the ladder's per-rule detail + margin re-render
     // unit-aware from the structured RuleEval (P2 units architecture).
     let prefs = use_unit_prefs();
@@ -68,7 +141,7 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     {
         Effect::new(move |_| {
             history_retry.get();
-            history_loading.set(true);
+            history_loading.set(!listed);
             history_error.set(false);
             leptos::task::spawn_local(async move {
                 let loaded = async {
@@ -90,7 +163,7 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     Some(w) => {
                         let mut d = w.decisions;
                         d.reverse(); // newest first
-                        decisions.set(d);
+                        decisions.set(Some(d));
                     }
                     None => history_error.set(true),
                 }
@@ -105,33 +178,36 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     // jumping straight out, and a tab deep-links.
     let loc = use_location();
     let tab = Signal::derive(move || {
-        if loc.search.get().contains("tab=decisions") {
+        if RuleRows::opens_on_decisions(&loc.search.get()) {
             "decisions"
         } else {
             "rules"
         }
     });
-    let nav_rules = use_navigate();
-    let go_rules = move |_| nav_rules("/rules", Default::default());
-    let nav_dec = use_navigate();
-    let go_dec = move |_| nav_dec("/rules?tab=decisions", Default::default());
+    let navigate = use_navigate();
+    let go = Callback::new(move |to: String| {
+        let to = if to == "decisions" {
+            "/rules?tab=decisions"
+        } else {
+            "/rules"
+        };
+        navigate(to, Default::default());
+    });
 
     view! {
         <div class="rulelab-page">
-            <header class="page-head">
-                <p class="page-eyebrow">"Irrigation logic"</p>
-                <h1 class="page-title">"Rule Lab"<HelpHint topic="skip-rules"/></h1>
-                <p class="rulelab-page__sub">
-                    "Set watering rules and review how a decision was made."
-                </p>
-            </header>
+            <PageHead
+                title="Rule Lab"
+                help="skip-rules"
+                intro="Set watering rules and review how a decision was made."
+            />
 
-            <div class="rulelab-tabs" role="group" aria-label="Rule Lab view">
-                <button type="button" class="rulelab-tab" class:is-active=move || tab.get() == "rules"
-                    aria-pressed=move || (tab.get() == "rules").to_string() on:click=go_rules>"Rules"</button>
-                <button type="button" class="rulelab-tab" class:is-active=move || tab.get() == "decisions"
-                    aria-pressed=move || (tab.get() == "decisions").to_string() on:click=go_dec>"Decisions"</button>
-            </div>
+            <ViewSwitch
+                shown=Signal::derive(move || tab.get().to_string())
+                options=vec![("rules", "Rules"), ("decisions", "Decisions")]
+                aria_label="Rule Lab view"
+                go
+            />
 
             {move || if tab.get() == "decisions" {
                 view! {
@@ -150,16 +226,20 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             <Show when=move || history_loading.get()><p role="status">"Loading recorded decisions…"</p></Show>
                             <Show when=move || history_error.get()>
                                 <div class="rulelab-load-error" role="alert">
-                                    <p>"Recorded decisions could not be loaded."</p>
-                                    <button type="button" class="btn btn--ghost" on:click=move |_| history_retry.update(|n| *n += 1)>"Retry decisions"</button>
+                                    <p>{move || if days.with(Vec::is_empty) {
+                                        "Recorded decisions could not be loaded."
+                                    } else {
+                                        "The details of these decisions could not be loaded."
+                                    }}</p>
+                                    <Button variant="ghost" on_click=Callback::new(move |_| history_retry.update(|n| *n += 1))>"Retry decisions"</Button>
                                 </div>
                             </Show>
-                            <Show when=move || !history_loading.get() && !history_error.get() && decisions.get().is_empty()>
-                                <p>"No recorded decisions in the last 30 days."</p>
+                            <Show when=move || !history_loading.get() && !history_error.get() && days.with(Vec::is_empty)>
+                                <p class="empty-note">"No recorded decisions in the last 30 days."</p>
                             </Show>
                             {move || {
                                 let tz = timezone.get();
-                                group_by_day(decisions.get(), &tz).into_iter().map(|(d, n)| {
+                                days.get().into_iter().map(|(d, n)| {
                                     let ep = d.epoch;
                                     let tok = verdict_token(&d.verdict);
                                     let lab = verdict_label(&d.verdict);
@@ -176,7 +256,7 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                             <span class="rulelab-history__day">
                                                 {day}
                                                 {(n > 1).then(|| view! {
-                                                    <span class="rulelab-history__count" title="Decisions recorded that day">{n}" checks"</span>
+                                                    <span class="plain-kind" title="Decisions recorded that day">{n}" checks"</span>
                                                 })}
                                             </span>
                                             <span class="rulelab-history__pill" style=format!("--v:{tok}")>{lab}</span>
@@ -192,13 +272,19 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                 match selected.get() {
                                     None => match snap.get().decision_trace {
                                         Some(trace) => view! { <TraceView trace prefs heading="Live decision".to_string()/> }.into_any(),
-                                        None => view! { <div class="rulelab-empty">"No live decision is available yet."</div> }.into_any(),
+                                        None => view! { <p class="empty-note">"No live decision is available yet."</p> }.into_any(),
                                     },
                                     Some(ep) => {
-                                        let rec = decisions.get().into_iter().find(|d| d.epoch == ep);
+                                        let Some(loaded) = decisions.get() else {
+                                            // The line beside the list says when they cannot be loaded.
+                                            return (!history_error.get()).then(|| view! {
+                                                <p class="empty-note" role="status">"Loading the details of this decision…"</p>
+                                            }).into_any();
+                                        };
+                                        let rec = loaded.into_iter().find(|d| d.epoch == ep);
                                         match rec.and_then(|d| d.trace) {
                                             Some(trace) => view! { <TraceView trace prefs heading=format!("Recorded decision · {}", fmt_day(ep, &timezone.get()))/> }.into_any(),
-                                            None => view! { <div class="rulelab-empty">"Rule details were not recorded for this decision."</div> }.into_any(),
+                                            None => view! { <p class="empty-note">"Rule details were not recorded for this decision."</p> }.into_any(),
                                         }
                                     }
                                 }
@@ -404,9 +490,9 @@ fn RuleRow(r: RuleEval, prefs: Signal<UnitPrefs>, step: usize) -> impl IntoView 
 fn readable_rule_detail(rule: &RuleEval, prefs: UnitPrefs) -> String {
     let detail = render_rule_detail(rule, prefs);
     match (rule.id.as_str(), detail.as_str()) {
-        ("paused", "paused = false") => "Vacation pause is off".into(),
-        ("paused", "paused = true") => "Vacation pause is on".into(),
-        ("pause_until", "no timed pause set") => "No timed pause is set".into(),
+        ("paused", "paused = false") => "Not paused".into(),
+        ("paused", "paused = true") => "Paused until you resume".into(),
+        ("pause_until", "no timed pause set") => "No rain delay is set".into(),
         ("restart_required", "startup configuration is active") => {
             "Current settings are active".into()
         }
@@ -423,14 +509,18 @@ fn readable_rule_detail(rule: &RuleEval, prefs: UnitPrefs) -> String {
 /// explicit acknowledgement that names the consequence.
 #[component]
 fn BuiltinGateManager() -> impl IntoView {
-    let config = RwSignal::new(serde_json::Value::Null);
-    let loading = RwSignal::new(true);
+    let config = RwSignal::new(RuleRows::config());
+    let loading = RwSignal::new(config.with_untracked(serde_json::Value::is_null));
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let retry = RwSignal::new(0_u32);
     #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
+    Effect::new(move |before: Option<()>| {
         retry.get();
+        // The page came with them.
+        if before.is_none() && !loading.get_untracked() {
+            return;
+        }
         loading.set(true);
         error.set(None);
         leptos::task::spawn_local(async move {
@@ -480,8 +570,7 @@ fn BuiltinGateManager() -> impl IntoView {
             leptos::task::spawn_local(async move {
                 // Read current configuration before changing this one field. Do
                 // not display success or flip the switch before the save replies.
-                let result = async {
-                    let mut candidate = crate::components::config_client::get_config().await?;
+                let result = crate::components::config_client::change(|candidate| {
                     let sr = candidate
                         .pointer_mut("/engine/skip_rules")
                         .and_then(|v| v.as_object_mut())
@@ -495,15 +584,16 @@ fn BuiltinGateManager() -> impl IntoView {
                         .ok_or_else(|| "The disabled-rule list could not be read.".to_string())?;
                     arr.retain(|x| x.as_str() != Some(id.as_str()));
                     if disable {
-                        arr.push(serde_json::Value::String(id));
+                        arr.push(serde_json::Value::String(id.clone()));
                     }
-                    let outcome = crate::components::config_client::put_config(&candidate).await?;
-                    config.set(candidate);
-                    Ok::<_, String>(outcome)
-                }
+                    Ok(())
+                })
                 .await;
                 match result {
-                    Ok(outcome) => toast.success(outcome.save_confirmation()),
+                    Ok((stored, outcome)) => {
+                        config.set(stored);
+                        toast.success(outcome.save_confirmation());
+                    }
                     Err(e) => {
                         // A response can fail after the server saved; reconcile
                         // with the server rather than inventing a rollback.
@@ -534,8 +624,8 @@ fn BuiltinGateManager() -> impl IntoView {
             <Show when=move || error.get().is_some()>
                 <div class="rulelab-load-error" role="alert">
                     <p>{move || error.get().unwrap_or_default()}</p>
-                    <button type="button" class="btn btn--ghost" disabled=move || loading.get() || busy.get()
-                        on:click=move |_| retry.update(|n| *n += 1)>"Reload rules"</button>
+                    <Button variant="ghost" disabled=Signal::derive(move || loading.get() || busy.get())
+                        on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Reload rules"</Button>
                 </div>
             </Show>
             <Show when=move || !loading.get() && !config.get().is_null()>
@@ -641,7 +731,7 @@ mod tests {
         // already 29 June in London.
         let (noon, night) = (1_782_669_900, 1_782_669_900 + 8 * 3600);
         let days = |tz| {
-            group_by_day(vec![record(night), record(noon)], tz)
+            group_by_day(&[record(night), record(noon)], tz)
                 .into_iter()
                 .map(|(d, n)| (fmt_day(d.epoch, tz), n))
                 .collect::<Vec<_>>()

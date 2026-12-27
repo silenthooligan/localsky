@@ -1,5 +1,6 @@
 // Rain panel: instantaneous rate, today accumulation, precip-type tag.
 
+use crate::components::ui::StatTile;
 use crate::components::units_fmt::{fmt_rain_amount, fmt_rain_rate, meter_pct, use_unit_prefs};
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
@@ -31,20 +32,10 @@ pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                         style=move || format!("width: {:.1}%;", pct())></div>
                 </div>
             </div>
-            <div class="rain-stats">
-                <div class="kv">
-                    <span class="k">"today"</span>
-                    <span class="v">
-                        {move || fmt_rain_amount(snap.get().rain_in_today, prefs.get())}
-                    </span>
-                </div>
+            <div class="panel-substats">
+                <StatTile label="today" value=Signal::derive(move || fmt_rain_amount(snap.get().rain_in_today, prefs.get()))/>
                 <Show when=has_station>
-                    <div class="kv">
-                        <span class="k">"last min"</span>
-                        <span class="v">
-                            {move || fmt_rain_amount(snap.get().rain_in_last_min, prefs.get())}
-                        </span>
-                    </div>
+                    <StatTile label="last min" value=Signal::derive(move || fmt_rain_amount(snap.get().rain_in_last_min, prefs.get()))/>
                 </Show>
             </div>
         </section>

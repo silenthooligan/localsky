@@ -141,6 +141,7 @@ async fn tropical(State(st): State<TropicalState>) -> Response {
 /// without existence checks; `term` + `name` drive the localized
 /// tooltip ("Typhoon Hagibis", "Cyclone Tracy").
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct StormProps {
     /// position | track | forecast_track | cone
     pub(crate) kind: &'static str,
@@ -164,6 +165,8 @@ pub(crate) struct StormProps {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "StormFeature"))]
 pub(crate) struct Feature {
     #[serde(rename = "type")]
     pub(crate) typ: &'static str,
@@ -185,6 +188,8 @@ impl Feature {
 /// FeatureCollection so the frontend can distinguish a quiet globe
 /// from a dead feed.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "StormAgency"))]
 pub(crate) struct SourceStatus {
     pub(crate) agency: &'static str,
     pub(crate) ok: bool,

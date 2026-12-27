@@ -11,6 +11,8 @@
 //                                                  "remaining_s": 120 } ],
 //                                     "flow_gpm": 0.0,                    (optional)
 //                                     "rain": false }                    (optional)
+//                                  A zone without "running" is in an unknown
+//                                  state, not a closed one.
 //   GET  {base}/zones           -> { "zones": [ { "id": "1", "name": "Back Yard" } ] }
 //   POST {base}/zone/{id}/run     body { "seconds": 600 }
 //   POST {base}/zone/{id}/stop
@@ -39,6 +41,7 @@ use tracing::warn;
 
 use crate::config::schema::HttpGenericConfig;
 use crate::controllers::zone_map::ZoneMap;
+use crate::model::ValveUnread;
 use crate::ports::irrigation_controller::{
     ControllerCaps, ControllerError, ControllerResult, ControllerStatus, DiscoveredZone,
     IrrigationController, RunHandle, RunRecord, ZoneRuntimeStatus,
@@ -56,6 +59,9 @@ pub struct HttpGeneric {
     /// /zones and the run/stop URLs). Built from config.zones before
     /// construction; the wizard test controller passes an empty map.
     zones: ZoneMap<String>,
+    /// The test's own board. The guarded client refuses its loopback address.
+    #[cfg(test)]
+    fake: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,8 +79,9 @@ struct StatusResponse {
 #[derive(Debug, Deserialize)]
 struct StatusZone {
     id: String,
+    /// Left out, the board has not said whether the valve is open.
     #[serde(default)]
-    running: bool,
+    running: Option<bool>,
     #[serde(default)]
     remaining_s: Option<u32>,
 }
@@ -102,7 +109,20 @@ impl HttpGeneric {
             id: id.into(),
             config,
             zones: ZoneMap::new(zone_to_station),
+            #[cfg(test)]
+            fake: false,
         })
+    }
+
+    async fn client(
+        &self,
+        url: &str,
+    ) -> Result<(reqwest::Client, reqwest::Url), crate::net::safe_fetch::SafeFetchError> {
+        #[cfg(test)]
+        if self.fake {
+            return Ok((crate::net::client(HTTP_TIMEOUT), url.parse().unwrap()));
+        }
+        crate::net::safe_fetch::build_safe_client(url, HTTP_TIMEOUT).await
     }
 
     fn base(&self) -> &str {
@@ -125,14 +145,12 @@ impl HttpGeneric {
         path: &str,
     ) -> Result<T, ControllerError> {
         let url = format!("{}{}", self.base(), path);
-        let (client, safe_url) = crate::net::safe_fetch::build_safe_client(&url, HTTP_TIMEOUT)
-            .await
-            .map_err(|e| {
-                ControllerError::init(crate::net::source_failure::from_safe(
-                    &e,
-                    "HTTP controller initialize request",
-                ))
-            })?;
+        let (client, safe_url) = self.client(&url).await.map_err(|e| {
+            ControllerError::init(crate::net::source_failure::from_safe(
+                &e,
+                "HTTP controller initialize request",
+            ))
+        })?;
         let mut req = client.get(safe_url);
         if let Some(token) = &self.config.bearer_token {
             req = req.bearer_auth(token);
@@ -178,14 +196,12 @@ impl HttpGeneric {
 
     async fn post(&self, path: &str, body: serde_json::Value) -> Result<(), ControllerError> {
         let url = format!("{}{}", self.base(), path);
-        let (client, safe_url) = crate::net::safe_fetch::build_safe_client(&url, HTTP_TIMEOUT)
-            .await
-            .map_err(|e| {
-                ControllerError::init(crate::net::source_failure::from_safe(
-                    &e,
-                    "HTTP controller initialize request",
-                ))
-            })?;
+        let (client, safe_url) = self.client(&url).await.map_err(|e| {
+            ControllerError::init(crate::net::source_failure::from_safe(
+                &e,
+                "HTTP controller initialize request",
+            ))
+        })?;
         let mut req = client.post(safe_url).json(&body);
         if let Some(token) = &self.config.bearer_token {
             req = req.bearer_auth(token);
@@ -237,6 +253,10 @@ impl IrrigationController for HttpGeneric {
             per_zone_stop: true,
             duration_quantum_s: 1,
         }
+    }
+
+    fn mapped_zone_slugs(&self) -> Vec<String> {
+        self.zones.slugs()
     }
 
     async fn run_zone(&self, slug: &str, duration_s: u32) -> ControllerResult<RunHandle> {
@@ -321,10 +341,10 @@ impl IrrigationController for HttpGeneric {
             .into_iter()
             .map(|z| ZoneRuntimeStatus {
                 slug: self.slug_for_station(&z.id),
-                running: z.running,
-                remaining_s: z.remaining_s.filter(|_| z.running),
+                running: z.running.unwrap_or(false),
+                remaining_s: z.remaining_s.filter(|_| z.running == Some(true)),
                 last_run_epoch: None,
-                running_known: true,
+                running_known: z.running.is_some(),
             })
             .collect();
         Ok(ControllerStatus {
@@ -341,6 +361,20 @@ impl IrrigationController for HttpGeneric {
             flow_connected: r.flow_gpm.is_some(),
             firmware: r.firmware,
         })
+    }
+
+    /// The zones this answer says nothing about: `running` is left out, or the
+    /// whole zone is. Some boards send it only while it is true.
+    async fn unread_valves(&self, answer: &ControllerStatus) -> Vec<(String, ValveUnread)> {
+        let mut unread = self.zones.slugs();
+        unread.retain(|slug| {
+            let mut zones = answer.zone_states.iter();
+            !zones.any(|z| z.slug == *slug && z.running_known)
+        });
+        unread
+            .into_iter()
+            .map(|slug| (slug, ValveUnread::NotReported))
+            .collect()
     }
 
     async fn run_history(&self, _since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
@@ -406,6 +440,7 @@ mod tests {
             h.zones.station_for("nope").unwrap_err(),
             ControllerError::ZoneUnknown(_)
         ));
+        assert_eq!(h.mapped_zone_slugs(), ["back_yard", "front_yard"]);
     }
 
     #[test]
@@ -450,7 +485,7 @@ mod tests {
         let r: StatusResponse = serde_json::from_value(body).unwrap();
         assert_eq!(r.firmware.as_deref(), Some("1.2.0"));
         assert_eq!(r.zones.len(), 2);
-        assert!(r.zones[0].running);
+        assert_eq!(r.zones[0].running, Some(true));
         assert_eq!(r.zones[0].remaining_s, Some(120));
         assert_eq!(r.flow_gpm, Some(3.5));
         assert_eq!(r.rain, Some(false));
@@ -462,9 +497,54 @@ mod tests {
         let body = serde_json::json!({ "zones": [ {"id": "1"} ] });
         let r: StatusResponse = serde_json::from_value(body).unwrap();
         assert_eq!(r.zones.len(), 1);
-        assert!(!r.zones[0].running);
+        assert_eq!(r.zones[0].running, None);
         assert_eq!(r.flow_gpm, None);
         assert_eq!(r.rain, None);
+    }
+
+    /// A board that does not say whether its valve is open has not said that it
+    /// is closed: the stop owed since startup stays owed until it succeeds.
+    #[tokio::test]
+    async fn a_status_without_running_retires_no_owed_stop() {
+        use crate::controllers::dispatch::Dispatcher;
+        use axum::{http::StatusCode, routing, Json, Router};
+        for (second, still_owed) in [
+            (json!({ "id": "2" }), true),
+            (json!({ "id": "2", "running": null }), true),
+            (json!({ "id": "2", "running": false }), false),
+        ] {
+            let status = json!({ "zones": [{ "id": "1", "running": false }, second] });
+            let refuse = || async { StatusCode::SERVICE_UNAVAILABLE };
+            let app = Router::new()
+                .route("/status", routing::get(|| async { Json(status) }))
+                .route("/stop_all", routing::post(refuse))
+                .route("/zone/{id}/stop", routing::post(refuse));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut board = ctl();
+            board.config.base_url = format!("http://{}", listener.local_addr().unwrap());
+            board.fake = true;
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let answer = board.status().await.unwrap();
+            // Nobody waits for a word the board does not send.
+            let unread = board.unread_valves(&answer).await;
+            let expected = [("front_yard".to_string(), ValveUnread::NotReported)];
+            assert_eq!(unread, expected[..usize::from(still_owed)]);
+            let states = answer.zone_states;
+            assert_eq!(states[1].running_known, !still_owed);
+            assert!(!states[1].running);
+            let mut db = rusqlite::Connection::open_in_memory().unwrap();
+            crate::persistence::run_migrations(&mut db).unwrap();
+            let ledger = crate::persistence::ActiveRunsStore::new(std::sync::Arc::new(
+                tokio::sync::Mutex::new(db),
+            ));
+            ledger.owe_stop("diy", 900);
+            let controller: std::sync::Arc<dyn IrrigationController> = std::sync::Arc::new(board);
+            Dispatcher::new(Default::default(), None, Some(&ledger))
+                .retry_owed_stop(&controller, 1_000)
+                .await;
+            assert_eq!(!ledger.owed_stops().is_empty(), still_owed);
+        }
     }
 
     #[test]

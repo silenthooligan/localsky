@@ -2,32 +2,34 @@
 // PushEvents emitted by the HA refresher and fans them out to all
 // currently-subscribed browsers via Web Push (VAPID-signed).
 //
-// Failure mode: web-push errors with a 410 Gone (or 404) when a
+// Failure mode: the push service answers 410 Gone (or 404) when a
 // subscription has been revoked by the browser. We delete those rows
 // immediately so the subscription list stays clean; other transient
 // errors are logged and the row is preserved for the next attempt.
 //
-// VAPID config is resolved at delivery, CONFIG FIRST then env:
-// `notifications.web_push` in /data/localsky.toml (what the wizard's Web
-// Push toggle writes, with an auto-generated keypair) wins; a legacy
-// VAPID_* env trio is the fallback for v0.1 continuity deployments. Missing
-// both = browser delivery is unavailable; shared channels still work.
+// The key that signs them (VAPID) is looked up at delivery: one named in the
+// settings, else one named in the environment, else the installation's own,
+// which it makes the first time somebody asks for its public half
+// (`vapid_public_key`). Without a key browser delivery is unavailable; the
+// shared channels still work.
 
+use crate::config::schema::{Notifications, WebPushConfig};
 use crate::failure::{Failure, FailureCode};
 use crate::notification_preferences::EventKind;
+use crate::notifications::Fanout;
+use crate::ports::notification_sink::NotificationEvent;
+use crate::push::message;
 use crate::push::store::{self, StoredSubscription};
+use crate::tasks::{Heartbeat, Tasks};
 use anyhow::Result;
-use base64::Engine;
 use chrono::Timelike;
-use futures::FutureExt;
 use rusqlite::Connection;
 use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
-use web_push::{
-    ContentEncoding, IsahcWebPushClient, SubscriptionInfo, SubscriptionKeys, VapidSignatureBuilder,
-    WebPushClient, WebPushError, WebPushMessage, WebPushMessageBuilder,
-};
+use tokio::task::{Id, JoinError, JoinSet};
 
 #[derive(Debug, Clone)]
 pub enum PushEvent {
@@ -125,6 +127,9 @@ pub enum PushEvent {
         controller_id: String,
         overdue_s: i64,
     },
+    /// The task that closes a valve past its shutoff deadline has done no
+    /// round for `silent_s`, so a valve left open would stay open.
+    ValveCheckStopped { silent_s: u64 },
     /// The flow meter reads water moving while no zone is commanded on.
     FlowWithoutCommand { gpm: f64 },
     /// A configured weather source has stopped reporting.
@@ -154,9 +159,9 @@ fn allowed_for_device(
         PushEvent::DispatchFailed { .. } | PushEvent::ControllerOffline { .. } => {
             EventKind::WateringProblem
         }
-        PushEvent::ValveUnclosed { .. } | PushEvent::FlowWithoutCommand { .. } => {
-            EventKind::UrgentEquipment
-        }
+        PushEvent::ValveUnclosed { .. }
+        | PushEvent::ValveCheckStopped { .. }
+        | PushEvent::FlowWithoutCommand { .. } => EventKind::UrgentEquipment,
         PushEvent::SoilProbeFault { .. } | PushEvent::SoilProbeSuspect { .. } => {
             EventKind::SoilSensor
         }
@@ -180,6 +185,57 @@ fn allowed_for_device(
     sub.preferences.allows(kind, minute)
 }
 
+/// How long the push service keeps a message for a phone that is off or
+/// asleep, and how much that phone's battery it is worth (RFC 8030, `TTL` and
+/// `Urgency`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Class {
+    /// The safety of a valve, or a controller that does not do as it is told.
+    Urgent,
+    /// News that is old after an hour.
+    Timely,
+    /// What is still true a day later.
+    Standing,
+    /// The test message from Settings. Somebody is waiting for it.
+    Test,
+}
+
+impl Class {
+    /// Every kind of message is named here, with no arm for the rest: a new
+    /// kind does not compile until it has been given its class.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn of(event: &PushEvent) -> Self {
+        match event {
+            PushEvent::ValveUnclosed { .. }
+            | PushEvent::ValveCheckStopped { .. }
+            | PushEvent::FlowWithoutCommand { .. }
+            | PushEvent::DispatchFailed { .. }
+            | PushEvent::ControllerOffline { .. } => Self::Urgent,
+            PushEvent::ZoneStarted { .. }
+            | PushEvent::ZoneStopped { .. }
+            | PushEvent::Weather { .. }
+            | PushEvent::DeviceOutlook { .. }
+            | PushEvent::DailyVerdict { .. } => Self::Timely,
+            PushEvent::SourceOffline { .. }
+            | PushEvent::SoilProbeFault { .. }
+            | PushEvent::SoilProbeSuspect { .. }
+            | PushEvent::TuningReportReady { .. }
+            | PushEvent::RunCapRaised { .. }
+            | PushEvent::InferredTargetsPlanned { .. } => Self::Standing,
+        }
+    }
+
+    /// `TTL`, in seconds, and `Urgency`.
+    fn headers(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Urgent => ("86400", "high"),
+            Self::Timely => ("3600", "normal"),
+            Self::Standing => ("86400", "normal"),
+            Self::Test => ("60", "high"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PushDispatcher {
     sender: mpsc::Sender<PushEvent>,
@@ -198,150 +254,294 @@ impl PushDispatcher {
     /// closed (push is fire-and-forget). Cheap; safe to call from the
     /// HA refresher's hot loop.
     pub fn emit(&self, ev: PushEvent) {
-        if let Err(e) = self.sender.try_send(ev) {
+        self.try_emit(ev);
+    }
+
+    /// `emit` for an event that must not be lost: false when it was dropped.
+    pub fn try_emit(&self, ev: PushEvent) -> bool {
+        let sent = self.sender.try_send(ev);
+        if let Err(e) = &sent {
             tracing::debug!("push channel full or closed, dropping event: {e}");
+        }
+        sent.is_ok()
+    }
+}
+
+/// How many events may wait for the dispatcher, and how many messages for one
+/// device or for the shared channels. What comes on top of that is dropped.
+const QUEUE: usize = 64;
+
+/// How many devices are sent to at the same moment.
+const AT_ONCE: usize = 8;
+
+/// Spawn the background dispatcher task. Returns a sender handle the
+/// HA refresher captures and emits into.
+pub fn spawn_dispatcher(tasks: &Tasks, conn: Option<Arc<Mutex<Connection>>>) -> PushDispatcher {
+    start_dispatcher(tasks, conn, sinks_config, VapidConfig::current)
+}
+
+/// `settings` and `key` are read at delivery, so that a saved ntfy topic, Slack
+/// webhook or key takes effect without a restart. Events are rare; the reads
+/// are cheap.
+fn start_dispatcher(
+    tasks: &Tasks,
+    conn: Option<Arc<Mutex<Connection>>>,
+    settings: impl Fn() -> Notifications + Clone + Send + Sync + 'static,
+    key: impl Fn() -> Option<VapidConfig> + Clone + Send + Sync + 'static,
+) -> PushDispatcher {
+    let (sender, events) = mpsc::channel(QUEUE);
+    // Shared by every start of the task: what was sent meanwhile and what waits
+    // for a device is delivered.
+    let kept = Arc::new(Mutex::new((events, Outbox::default())));
+    let own = (kept, conn, settings, key, shared_channels(tasks));
+    tasks.supervise_events("notifications", own, |beat, own| async move {
+        let (kept, conn, settings, key, shared) = own;
+        let mut kept = kept.lock().await;
+        let (events, outbox) = &mut *kept;
+        dispatch(&beat, events, outbox, conn, settings, key, shared).await;
+    });
+    PushDispatcher { sender }
+}
+
+/// Hand every event to the channels and devices it is for. Nobody waits here
+/// for an answer, so no silent service holds up a later event. Ends when nobody
+/// is left who could send an event, once the last message is sent.
+async fn dispatch(
+    beat: &Heartbeat,
+    events: &mut mpsc::Receiver<PushEvent>,
+    outbox: &mut Outbox,
+    conn: Option<Arc<Mutex<Connection>>>,
+    settings: impl Fn() -> Notifications + Send + Sync,
+    key: impl Fn() -> Option<VapidConfig> + Send + Sync,
+    shared: mpsc::Sender<(Fanout, NotificationEvent)>,
+) {
+    enum Step {
+        Event(PushEvent),
+        Sent(std::result::Result<(Id, ()), JoinError>),
+        Over,
+    }
+    // Built once, so that messages to one service share its connection.
+    let client = push_client(crate::net::extra_ca::current(), SEND_TIMEOUT);
+    loop {
+        let step = beat
+            .while_waiting(async {
+                tokio::select! {
+                    Some(ev) = events.recv() => Step::Event(ev),
+                    Some(task) = outbox.sending.join_next_with_id() => Step::Sent(task),
+                    else => Step::Over,
+                }
+            })
+            .await;
+        match step {
+            Step::Event(ev) => {
+                let made = receive(ev, conn.as_ref(), &settings, &key, &shared).await;
+                if let Some((message, subs)) = made {
+                    outbox.add(message, subs);
+                }
+            }
+            Step::Sent(task) => outbox.ended(task),
+            Step::Over => break,
+        }
+        if let Some(conn) = &conn {
+            outbox.start(&client, conn);
+        }
+    }
+    tracing::warn!("push: dispatcher channel closed");
+}
+
+/// Give the shared channels the event, and make the message for the devices,
+/// with the list of them. None when no device is to hear of it.
+async fn receive(
+    ev: PushEvent,
+    conn: Option<&Arc<Mutex<Connection>>>,
+    settings: &(impl Fn() -> Notifications + Send + Sync),
+    key: &(impl Fn() -> Option<VapidConfig> + Send + Sync),
+    shared: &mpsc::Sender<(Fanout, NotificationEvent)>,
+) -> Option<(Message, Vec<StoredSubscription>)> {
+    let preferences = settings();
+    let outlook = matches!(ev, PushEvent::DailyVerdict { .. });
+    // Recheck at delivery: disabling summaries or leaving the scheduled
+    // window also suppresses anything in the queue.
+    if outlook {
+        let now = crate::timeutil::now_local();
+        let minute = now.hour() * 60 + now.minute();
+        if !preferences.daily_outlook.due_at(minute) {
+            return None;
+        }
+    }
+    let now = chrono::Utc::now().timestamp();
+    if let Some(sink_event) = crate::notifications::from_push_event(&ev, now) {
+        let fanout = Fanout::from_config(&preferences);
+        if !fanout.is_empty() && shared.try_send((fanout, sink_event)).is_err() {
+            tracing::warn!("push: ntfy or Slack is too far behind; dropping event");
+        }
+    }
+    let Some(conn) = conn else {
+        tracing::debug!("push: history db not configured; dropping event");
+        return None;
+    };
+    if !preferences.web_push_enabled || outlook {
+        return None;
+    }
+    let cfg = key()?;
+    match store::list_all(conn.clone()).await {
+        Ok(subs) => Some((Message::new(ev, cfg), subs)),
+        Err(e) => {
+            tracing::warn!("push: list subscriptions failed: {e}");
+            None
         }
     }
 }
 
-/// Spawn the background dispatcher task. Returns a sender handle the
-/// HA refresher captures and emits into.
-pub fn spawn_dispatcher(conn: Option<Arc<Mutex<Connection>>>) -> PushDispatcher {
-    let (tx, mut rx) = mpsc::channel::<PushEvent>(64);
-
-    tokio::spawn(async move {
-        // Build the WebPush client once.
-        let client = match PushClient::new(crate::net::extra_ca::current()) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!("push: failed to construct WebPushClient: {e}");
-                return;
-            }
-        };
-
-        // Restart-on-panic supervisor. A panic while handling one event
-        // (payload serialization, webpush internals) would otherwise kill the
-        // dispatcher for the whole process lifetime, silently dropping every
-        // later notification. catch_unwind turns a panic into a logged restart
-        // of the recv loop; `rx` is borrowed (not moved) by the inner future,
-        // so it survives the unwind. The channel-closed path breaks out cleanly.
-        loop {
-            let outcome = std::panic::AssertUnwindSafe(async {
-                while let Some(ev) = rx.recv().await {
-                    let preferences = sinks_config();
-                    // Recheck at delivery: disabling summaries or leaving the
-                    // scheduled window also suppresses anything in the queue.
-                    if matches!(ev, PushEvent::DailyVerdict { .. }) {
-                        use chrono::Timelike;
-                        let now = crate::timeutil::now_local();
-                        if !preferences
-                            .daily_outlook
-                            .due_at(now.hour() * 60 + now.minute())
-                        {
-                            continue;
-                        }
-                    }
-                    // Every enabled sink first, read from the on-disk config
-                    // at delivery so a saved ntfy topic or Slack webhook
-                    // takes effect without a restart. Events are rare; the
-                    // read is cheap.
-                    if let Some(sink_event) =
-                        crate::notifications::from_push_event(&ev, chrono::Utc::now().timestamp())
-                    {
-                        let fanout = crate::notifications::Fanout::from_config(&preferences);
-                        if !fanout.is_empty() {
-                            fanout.deliver(&sink_event).await;
-                        }
-                    }
-                    let Some(conn) = conn.as_ref() else {
-                        tracing::debug!("push: history db not configured; dropping event");
-                        continue;
-                    };
-                    if !preferences.web_push_enabled || matches!(ev, PushEvent::DailyVerdict { .. })
-                    {
-                        continue;
-                    }
-                    let Some(cfg) = VapidConfig::from_config_or_env() else {
-                        continue;
-                    };
-
-                    let payload = render_payload(&ev);
-                    let mut message =
-                        serde_json::to_value(&payload).expect("serializable push payload");
-                    if let PushEvent::ZoneStarted {
-                        stop: Some(stop), ..
-                    } = &ev
-                    {
-                        message["stop"] = serde_json::json!(stop);
-                    }
-                    let body = match serde_json::to_string(&message) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            tracing::warn!("push: payload serialize failed: {e}");
-                            continue;
-                        }
-                    };
-
-                    let subs = match store::list_all(conn.clone()).await {
-                        Ok(v) => v,
-                        Err(e) => {
-                            tracing::warn!("push: list subscriptions failed: {e}");
-                            continue;
-                        }
-                    };
-
-                    for sub in subs {
-                        // Evaluate just before each send, including the date and
-                        // summary window, so queued work cannot escape quiet hours.
-                        if !allowed_for_device(&ev, &sub, crate::timeutil::now_local()) {
-                            continue;
-                        }
-                        let result = send_one(&client, &cfg, &sub, body.as_bytes()).await;
-                        match result {
-                            Ok(()) => {
-                                tracing::debug!(
-                                    "push: sent {} -> {}",
-                                    payload.tag,
-                                    mask_endpoint(&sub.endpoint)
-                                );
-                            }
-                            Err(SendErr::Gone) | Err(SendErr::NotFound) => {
-                                tracing::info!(
-                                    "push: pruning revoked endpoint {}",
-                                    mask_endpoint(&sub.endpoint)
-                                );
-                                let _ = store::delete_endpoint(conn.clone(), sub.endpoint).await;
-                            }
-                            Err(SendErr::Failed { why, .. }) => {
-                                tracing::warn!(
-                                    "push: send to {} failed: {why}",
-                                    mask_endpoint(&sub.endpoint)
-                                );
-                            }
-                        }
-                    }
-                }
-            })
-            .catch_unwind()
-            .await;
-            match outcome {
-                Ok(()) => break,
-                Err(_) => {
-                    tracing::error!("push: dispatcher task panicked; restarting recv loop");
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                }
-            }
+/// ntfy and Slack get their messages from a task of their own, one after
+/// another, so that they and the devices do not wait for each other.
+fn shared_channels(tasks: &Tasks) -> mpsc::Sender<(Fanout, NotificationEvent)> {
+    let (sender, messages) = mpsc::channel::<(Fanout, NotificationEvent)>(QUEUE);
+    // A panic costs the message it came with, not the ones behind it.
+    let own = Arc::new(Mutex::new(messages));
+    tasks.supervise_events("shared_notifications", own, |beat, own| async move {
+        let mut messages = own.lock().await;
+        while let Some((fanout, event)) = beat.while_waiting(messages.recv()).await {
+            fanout.deliver(&event).await;
         }
-        tracing::warn!("push: dispatcher channel closed");
     });
+    sender
+}
 
-    PushDispatcher { sender: tx }
+/// One event as the devices get it, and the key it goes out with.
+struct Message {
+    event: PushEvent,
+    cfg: VapidConfig,
+    tag: String,
+    body: String,
+}
+
+impl Message {
+    fn new(event: PushEvent, cfg: VapidConfig) -> Self {
+        let payload = render_payload(&event);
+        let mut message = serde_json::to_value(&payload).expect("serializable push payload");
+        if let PushEvent::ZoneStarted {
+            stop: Some(stop), ..
+        } = &event
+        {
+            message["stop"] = serde_json::json!(stop);
+        }
+        Self {
+            body: message.to_string(),
+            tag: payload.tag,
+            event,
+            cfg,
+        }
+    }
+}
+
+/// The messages on their way to devices. Several devices are sent to side by
+/// side. One device gets its messages one at a time and in order, so that
+/// "started" never arrives after "done", and a device whose push service is
+/// silent keeps only its own messages waiting.
+#[derive(Default)]
+struct Outbox {
+    /// Each for one device, the oldest first.
+    waiting: VecDeque<(Arc<Message>, StoredSubscription)>,
+    sending: JoinSet<()>,
+    /// The endpoint each task of `sending` sends to.
+    busy: HashMap<Id, String>,
+}
+
+impl Outbox {
+    fn add(&mut self, message: Message, subs: Vec<StoredSubscription>) {
+        let message = Arc::new(message);
+        for sub in subs {
+            let ahead = self.waiting.iter();
+            if ahead.filter(|(_, to)| to.endpoint == sub.endpoint).count() >= QUEUE {
+                tracing::warn!(
+                    "push: {} is too far behind; dropping {}",
+                    mask_endpoint(&sub.endpoint),
+                    message.tag
+                );
+                continue;
+            }
+            self.waiting.push_back((message.clone(), sub));
+        }
+    }
+
+    /// Send what can go now: the oldest message of every device that is not
+    /// being sent to, as far as there is room.
+    fn start(&mut self, client: &reqwest::Client, conn: &Arc<Mutex<Connection>>) {
+        while self.sending.len() < AT_ONCE {
+            let next = self
+                .waiting
+                .iter()
+                .position(|(_, sub)| !self.busy.values().any(|to| *to == sub.endpoint));
+            let Some((message, sub)) = next.and_then(|at| self.waiting.remove(at)) else {
+                return;
+            };
+            // Evaluate just before each send, including the date and
+            // summary window, so queued work cannot escape quiet hours.
+            if !allowed_for_device(&message.event, &sub, crate::timeutil::now_local()) {
+                continue;
+            }
+            let endpoint = sub.endpoint.clone();
+            let (client, conn) = (client.clone(), conn.clone());
+            let task = self
+                .sending
+                .spawn(async move { deliver(&client, &conn, sub, &message).await });
+            self.busy.insert(task.id(), endpoint);
+        }
+    }
+
+    /// The device of a task that has ended can have its next message, also
+    /// when the task panicked.
+    fn ended(&mut self, task: std::result::Result<(Id, ()), JoinError>) {
+        let id = match &task {
+            Ok((id, ())) => *id,
+            Err(e) => e.id(),
+        };
+        let endpoint = self.busy.remove(&id).unwrap_or_default();
+        if task.is_err() {
+            tracing::error!("push: sending to {} panicked", mask_endpoint(&endpoint));
+        }
+    }
+}
+
+/// Send one device a message and act on the answer: a device its push service
+/// no longer knows is forgotten, every other one stays for the next event.
+async fn deliver(
+    client: &reqwest::Client,
+    conn: &Arc<Mutex<Connection>>,
+    sub: StoredSubscription,
+    message: &Message,
+) {
+    let Message {
+        event,
+        cfg,
+        tag,
+        body,
+    } = message;
+    match send_one(client, cfg, &sub, Class::of(event), body.as_bytes()).await {
+        Ok(()) => {
+            tracing::debug!("push: sent {tag} -> {}", mask_endpoint(&sub.endpoint));
+        }
+        Err(SendErr::Gone) | Err(SendErr::NotFound) => {
+            tracing::info!(
+                "push: pruning revoked endpoint {}",
+                mask_endpoint(&sub.endpoint)
+            );
+            let _ = store::delete_endpoint(conn.clone(), sub.endpoint).await;
+        }
+        Err(SendErr::Failed { why, .. }) => {
+            tracing::warn!(
+                "push: send to {} failed: {why}",
+                mask_endpoint(&sub.endpoint)
+            );
+        }
+    }
 }
 
 /// The notifications block of the on-disk config, the same way the VAPID
 /// keypair is read: the dispatcher is spawned before the boot config is
 /// loaded and a saved change should apply without a restart.
-pub(crate) fn sinks_config() -> crate::config::schema::Notifications {
+pub(crate) fn sinks_config() -> Notifications {
     let config_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "/data/localsky.toml".to_string());
     crate::config::loader::load_from_path(std::path::Path::new(&config_path))
@@ -392,6 +592,12 @@ fn render_payload(ev: &PushEvent) -> PushPayload {
             ),
             tag: format!("unclosed-{zone_slug}"),
             url: format!("/zones/{zone_slug}"),
+        },
+        PushEvent::ValveCheckStopped { silent_s } => PushPayload {
+            title: "LocalSky stopped checking that valves close".to_string(),
+            body: crate::notifications::valve_check_stopped(*silent_s),
+            tag: "valve-check".to_string(),
+            url: "/irrigation".to_string(),
         },
         PushEvent::SourceOffline { source_id, silent_s } => PushPayload {
             title: format!("{source_id} went quiet"),
@@ -568,129 +774,72 @@ impl SendErr {
         let failure = Box::new(Failure::new(FailureCode::Request, OPERATION));
         Self::Failed { failure, why }
     }
-
-    fn bundled(error: WebPushError) -> Self {
-        let failure = match &error {
-            WebPushError::EndpointNotValid(_) => return Self::Gone,
-            WebPushError::EndpointNotFound(_) => return Self::NotFound,
-            WebPushError::Unauthorized(info)
-            | WebPushError::BadRequest(info)
-            | WebPushError::NotImplemented(info)
-            | WebPushError::ServerError { info, .. }
-            | WebPushError::Other(info) => Failure::http(info.code, None, OPERATION),
-            // What the client makes of every failed connection.
-            WebPushError::Unspecified => Failure::new(FailureCode::Connection, OPERATION),
-            _ => Failure::new(FailureCode::Request, OPERATION),
-        };
-        let failure = Box::new(failure);
-        let why = format!("{error:?}");
-        Self::Failed { failure, why }
-    }
 }
 
-/// What carries a message to the browser's push service.
-enum PushClient {
-    /// web-push's own client, which trusts the system's authorities.
-    Bundled(IsahcWebPushClient),
-    /// The app's HTTP client, once the operator has added authorities: the
-    /// bundled one can only take a file in place of the system's.
-    ExtraCa(reqwest::Client),
-}
+/// How long a push service may take for one message. The next one for the same
+/// device waits for it.
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-impl PushClient {
-    fn new(extra: &crate::net::extra_ca::ExtraCa) -> Result<Self, WebPushError> {
-        if extra.loaded().is_none() {
-            return IsahcWebPushClient::new().map(Self::Bundled);
-        }
-        let timeout = std::time::Duration::from_secs(30);
-        // The push service is a third party: it gets the product name, not
-        // the per-install identity the weather services ask for.
-        Ok(Self::ExtraCa(crate::net::client_without_redirects(
-            extra, timeout, "LocalSky",
-        )))
-    }
-
-    async fn send(&self, message: WebPushMessage) -> Result<(), SendErr> {
-        let client = match self {
-            Self::Bundled(client) => {
-                return client.send(message).await.map_err(SendErr::bundled);
-            }
-            Self::ExtraCa(client) => client,
-        };
-        let (parts, body) =
-            web_push::request_builder::build_request::<Vec<u8>>(message).into_parts();
-        let mut request = client.post(parts.uri.to_string()).body(body);
-        for (name, value) in &parts.headers {
-            request = request.header(name.as_str(), value.as_bytes());
-        }
-        let failed = |failure: Failure| SendErr::Failed {
-            why: failure.to_string(),
-            failure: Box::new(failure),
-        };
-        let response = request
-            .send()
-            .await
-            .map_err(|e| failed(crate::net::source_failure::from_reqwest(&e, OPERATION)))?;
-        match response.status().as_u16() {
-            200..=299 => Ok(()),
-            404 => Err(SendErr::NotFound),
-            410 => Err(SendErr::Gone),
-            status => Err(failed(Failure::http(status, None, OPERATION))),
-        }
-    }
+/// The app's HTTP client as a push takes it: the push service is a third
+/// party, so it gets the product name, not the per-install identity the
+/// weather services ask for.
+fn push_client(extra: &crate::net::extra_ca::ExtraCa, timeout: Duration) -> reqwest::Client {
+    crate::net::client_without_redirects(extra, timeout, "LocalSky")
 }
 
 async fn send_one(
-    client: &PushClient,
+    client: &reqwest::Client,
     cfg: &VapidConfig,
     sub: &StoredSubscription,
+    class: Class,
     body: &[u8],
 ) -> Result<(), SendErr> {
-    let info = SubscriptionInfo {
-        endpoint: sub.endpoint.clone(),
-        keys: SubscriptionKeys {
-            p256dh: sub.p256dh.clone(),
-            auth: sub.auth.clone(),
-        },
-    };
+    let service =
+        reqwest::Url::parse(&sub.endpoint).map_err(|e| SendErr::unsent(format!("address: {e}")))?;
+    let now = chrono::Utc::now().timestamp();
+    let authorization = message::authorization(&cfg.key, &service, &cfg.subject, now)
+        .map_err(|e| SendErr::unsent(format!("sign: {e}")))?;
+    let sealed = message::seal(&sub.p256dh, &sub.auth, body)
+        .map_err(|e| SendErr::unsent(format!("seal: {e}")))?;
 
-    // VapidSignatureBuilder::from_pem returns a PartialVapidSignatureBuilder
-    // bound to this subscription. add_claim mutates in place and returns ().
-    let mut sig_builder = match VapidSignatureBuilder::from_pem(cfg.private_pem.as_bytes(), &info) {
-        Ok(b) => b,
-        Err(e) => return Err(SendErr::unsent(format!("vapid pem: {e}"))),
+    let failed = |failure: Failure| SendErr::Failed {
+        why: failure.to_string(),
+        failure: Box::new(failure),
     };
-    sig_builder.add_claim("sub", cfg.subject.clone());
-    let sig = match sig_builder.build() {
-        Ok(s) => s,
-        Err(e) => return Err(SendErr::unsent(format!("vapid sign: {e}"))),
-    };
-
-    let mut msg = WebPushMessageBuilder::new(&info);
-    // Never replay stale activity or a daytime alert in quiet hours when a
-    // phone reconnects. The app retains current status and run history.
-    msg.set_ttl(0);
-    msg.set_payload(ContentEncoding::Aes128Gcm, body);
-    msg.set_vapid_signature(sig);
-
-    let built = match msg.build() {
-        Ok(m) => m,
-        Err(e) => return Err(SendErr::unsent(format!("build: {e}"))),
-    };
-
-    client.send(built).await
+    let (ttl, urgency) = class.headers();
+    let response = client
+        .post(service)
+        .header("TTL", ttl)
+        .header("Urgency", urgency)
+        .header("Content-Encoding", "aes128gcm")
+        .header("Content-Type", "application/octet-stream")
+        .header("Authorization", authorization)
+        .body(sealed)
+        .send()
+        .await
+        .map_err(|e| failed(crate::net::source_failure::from_reqwest(&e, OPERATION)))?;
+    match response.status().as_u16() {
+        200..=299 => Ok(()),
+        404 => Err(SendErr::NotFound),
+        410 => Err(SendErr::Gone),
+        status => Err(failed(Failure::http(status, None, OPERATION))),
+    }
 }
 
 /// Send one device a message now, the way every notification travels, for the
 /// person who asked for it in Settings. Neither quiet hours nor the device's
 /// choices hold it back.
-pub(crate) async fn send_test(
+pub(crate) async fn send_test(sub: &StoredSubscription, timeout: Duration) -> Result<(), SendErr> {
+    let cfg = VapidConfig::current().ok_or_else(|| SendErr::unsent("no server key".to_string()))?;
+    send_test_from(&cfg, sub, timeout).await
+}
+
+async fn send_test_from(
+    cfg: &VapidConfig,
     sub: &StoredSubscription,
-    timeout: std::time::Duration,
+    timeout: Duration,
 ) -> Result<(), SendErr> {
-    let cfg = VapidConfig::from_config_or_env()
-        .ok_or_else(|| SendErr::unsent("no server key".to_string()))?;
-    let client = PushClient::new(crate::net::extra_ca::current()).map_err(SendErr::bundled)?;
+    let client = push_client(crate::net::extra_ca::current(), timeout);
     let body = serde_json::to_string(&PushPayload {
         title: "LocalSky test".into(),
         body: "This is a test from LocalSky. Notifications for this device will arrive here."
@@ -699,139 +848,174 @@ pub(crate) async fn send_test(
         url: "/settings/notifications".into(),
     })
     .expect("serializable push payload");
-    // The bundled client never gives up by itself.
-    tokio::time::timeout(timeout, send_one(&client, &cfg, sub, body.as_bytes()))
-        .await
-        .unwrap_or_else(|_| {
-            Err(SendErr::Failed {
-                failure: Box::new(Failure::new(FailureCode::Timeout, OPERATION)),
-                why: "no answer in time".to_string(),
-            })
-        })
+    send_one(&client, cfg, sub, Class::Test, body.as_bytes()).await
 }
 
+/// The key pair push alerts are signed with. The private file is all there is:
+/// the public half is worked out from it at every use, so no copy of it, in the
+/// settings, a backup or the environment, can disagree with the key that signs.
 #[derive(Clone)]
 struct VapidConfig {
-    /// PEM-encoded EC P-256 private key.
-    private_pem: String,
+    /// The private half, on the curve P-256.
+    key: p256::SecretKey,
     /// "mailto:..." or HTTPS URL.
     subject: String,
-    /// Base64url-encoded public key (raw or DER form, decided by the
-    /// generator). Stored only for the /api/push/vapid-key endpoint.
+    /// The public half as a browser takes it (base64url, no padding).
     public_key_b64u: String,
 }
 
-/// Preserve a working legacy environment identity when the wizard adopts an
-/// existing installation. Only the public key and private-file path enter the
-/// draft; the private PEM is never returned to the browser.
-pub(crate) fn environment_key_config() -> Option<crate::config::schema::WebPushConfig> {
-    let existing = VapidConfig::from_env()?;
-    Some(crate::config::schema::WebPushConfig {
-        vapid_public: existing.public_key_b64u,
-        vapid_private_path: std::env::var("VAPID_PRIVATE_KEY_PATH").ok()?,
-        vapid_subject: existing.subject,
-    })
+/// Why there is no key pair to use.
+#[derive(Debug, PartialEq)]
+enum NoKey {
+    /// Nobody named one and this installation has made none yet.
+    NotMade,
+    /// One was named, or made, and cannot be used. Making another would cut
+    /// off every device that trusts it, so that is left to the owner.
+    Unusable,
 }
 
+/// Who the push service may turn to, when the owner names nobody (RFC 8292).
+const PROJECT_CONTACT: &str = "https://github.com/silenthooligan/localsky";
+
 impl VapidConfig {
-    /// Resolve the active VAPID config CONFIG-FIRST: the wizard's Web Push
-    /// toggle writes `notifications.web_push` (vapid_public + a path to the
-    /// generated private PEM + subject) into /data/localsky.toml, which the
-    /// runtime now actually reads. A legacy VAPID_* env trio is the fallback
-    /// (v0.1 continuity); env never silently overrides a configured keypair.
-    fn from_config_or_env() -> Option<Self> {
-        Self::from_config().or_else(Self::from_env)
+    /// The pair whose private half is this file.
+    fn read(path: &std::path::Path, contact: &str) -> std::result::Result<Self, String> {
+        let private_pem =
+            std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let key = message::read_key(&private_pem)
+            .map_err(|e| format!("{} is no push key: {e}", path.display()))?;
+        Ok(Self {
+            public_key_b64u: message::public_half(&key),
+            key,
+            subject: contact.to_string(),
+        })
     }
 
-    /// Build from `notifications.web_push` in the on-disk config. Reads the
-    /// config off CONFIG_PATH directly (the dispatcher is spawned before the
-    /// boot config snapshot is loaded in main.rs, and its signature is fixed),
-    /// the same pattern other ssr sources use for their sidecars. None when no
-    /// config exists, push is unconfigured, or the keypair fields are blank.
-    fn from_config() -> Option<Self> {
-        let config_path =
-            std::env::var("CONFIG_PATH").unwrap_or_else(|_| "/data/localsky.toml".to_string());
-        let cfg = crate::config::loader::load_from_path(std::path::Path::new(&config_path)).ok()?;
-        let wp = cfg.notifications.web_push.as_ref()?;
-        if wp.vapid_public.trim().is_empty() || wp.vapid_private_path.trim().is_empty() {
-            return None;
+    /// The pair in use now, if there is one.
+    fn current() -> Option<Self> {
+        let path = config_path();
+        Self::find(settings_key(&path).as_ref(), &environment_key(), &path).ok()
+    }
+
+    /// The pair named in the settings, else the one named in the environment,
+    /// else the installation's own.
+    fn find(
+        settings: Option<&WebPushConfig>,
+        environment: &WebPushConfig,
+        config_path: &std::path::Path,
+    ) -> std::result::Result<Self, NoKey> {
+        let own = own_key_path(config_path);
+        let named = || settings.into_iter().chain([environment]);
+        let contact = named()
+            .map(|key| key.vapid_subject.trim())
+            .find(|contact| !contact.is_empty())
+            .unwrap_or(PROJECT_CONTACT);
+        let mut unusable = false;
+        for key in named() {
+            let path = std::path::Path::new(key.vapid_private_path.trim());
+            // Until 1.2.5 setup wrote the own key into the settings, and a
+            // backup leaves the key itself out. Restored on another server,
+            // such settings name a file that was never there.
+            if path.as_os_str().is_empty() || (path == own && !own.exists()) {
+                continue;
+            }
+            match Self::read(path, contact) {
+                Ok(pair) => return Ok(pair),
+                Err(error) => {
+                    tracing::warn!(%error, "push: the key named for push alerts cannot be used");
+                    unusable = true;
+                }
+            }
         }
-        let private_pem = match std::fs::read_to_string(&wp.vapid_private_path) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(
-                    "push: VAPID private key at {} (from config) unreadable: {e}",
-                    wp.vapid_private_path
-                );
+        if unusable {
+            return Err(NoKey::Unusable);
+        }
+        if !own.exists() {
+            return Err(NoKey::NotMade);
+        }
+        Self::read(&own, contact).map_err(|error| {
+            tracing::warn!(%error, "push: this installation's key for push alerts cannot be used");
+            NoKey::Unusable
+        })
+    }
+
+    /// The pair in use, made now when there never was one.
+    fn find_or_make(
+        settings: Option<&WebPushConfig>,
+        environment: &WebPushConfig,
+        config_path: &std::path::Path,
+    ) -> Option<Self> {
+        // Two pages that ask at the same moment get the same key.
+        static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        match Self::find(settings, environment, config_path) {
+            Ok(pair) => return Some(pair),
+            Err(NoKey::Unusable) => return None,
+            Err(NoKey::NotMade) => {}
+        }
+        match generate_vapid_keypair(&own_key_path(config_path)) {
+            Ok(_) => tracing::info!("made the key pair for push alerts"),
+            Err(error) => {
+                tracing::warn!(%error, "push alerts stay off: no key could be made");
                 return None;
             }
-        };
-        if let Err(e) =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(wp.vapid_public.trim())
-        {
-            tracing::warn!("push: config web_push.vapid_public is not valid base64url: {e}");
-            return None;
         }
-        // RFC 8292 allows an https: subject; default when the operator left it
-        // blank (the wizard fills a default, so this is belt-and-suspenders).
-        let subject = if wp.vapid_subject.trim().is_empty() {
-            "https://github.com/silenthooligan/localsky".to_string()
+        Self::find(settings, environment, config_path).ok()
+    }
+}
+
+fn config_path() -> std::path::PathBuf {
+    std::env::var("CONFIG_PATH")
+        .unwrap_or_else(|_| "/data/localsky.toml".to_string())
+        .into()
+}
+
+/// The key named in the settings (`[notifications.web_push]`).
+fn settings_key(config_path: &std::path::Path) -> Option<WebPushConfig> {
+    crate::config::loader::load_from_path(config_path)
+        .ok()?
+        .notifications
+        .web_push
+}
+
+/// The key named in the environment. The sample Compose file always sets a
+/// path, so a key is named only where its public half is given too.
+fn environment_key() -> WebPushConfig {
+    let var = |name: &str| std::env::var(name).unwrap_or_default().trim().to_string();
+    let vapid_public = var("VAPID_PUBLIC_KEY");
+    WebPushConfig {
+        vapid_private_path: if vapid_public.is_empty() {
+            String::new()
         } else {
-            wp.vapid_subject.clone()
-        };
-        Some(Self {
-            private_pem,
-            subject,
-            public_key_b64u: wp.vapid_public.trim().to_string(),
-        })
+            var("VAPID_PRIVATE_KEY_PATH")
+        },
+        vapid_public,
+        vapid_subject: var("VAPID_SUBJECT"),
     }
+}
 
-    fn from_env() -> Option<Self> {
-        let private_path = std::env::var("VAPID_PRIVATE_KEY_PATH").ok()?;
-        let public_b64u = std::env::var("VAPID_PUBLIC_KEY").ok()?;
-        // RFC 8292 allows an https: URL subject; the project URL is a
-        // sane operator-neutral default when VAPID_SUBJECT is unset.
-        let subject = std::env::var("VAPID_SUBJECT")
-            .unwrap_or_else(|_| "https://github.com/silenthooligan/localsky".to_string());
-
-        let private_pem = match std::fs::read_to_string(&private_path) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("push: VAPID private key at {private_path} unreadable: {e}");
-                return None;
-            }
-        };
-
-        // Sanity-check the public key is decodable. We don't need the
-        // bytes here, just to surface a clearer log if it's malformed.
-        if let Err(e) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&public_b64u) {
-            tracing::warn!("push: VAPID_PUBLIC_KEY is not valid base64url: {e}");
-            return None;
-        }
-
-        Some(Self {
-            private_pem,
-            subject,
-            public_key_b64u: public_b64u,
-        })
-    }
+/// Where an installation keeps the private key it makes: beside its settings
+/// file, on the same volume.
+fn own_key_path(config_path: &std::path::Path) -> std::path::PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("/data"))
+        .join("keys")
+        .join("vapid-private.pem")
 }
 
 /// Generate a fresh VAPID keypair, write the PKCS#8 PEM private key to
 /// `private_path` (0600, parent dirs created), and return the base64url
 /// (URL-safe, no pad) encoding of the RAW uncompressed 65-byte P-256 public
 /// point, which is exactly the `applicationServerKey` the browser's
-/// PushManager.subscribe() expects and what `web-push`'s own
-/// `PartialVapidSignatureBuilder::get_public_key()` produces for this key.
+/// PushManager.subscribe() expects.
 ///
 /// Pure RustCrypto (p256 + the rand OsRng already in the ssr tree), so it
 /// adds no new dependency and pulls no C crypto backend. ssr-only; never
-/// runs in the WASM bundle. Called by the wizard apply path when the
-/// operator enables Web Push without supplying keys.
+/// runs in the WASM bundle.
 pub fn generate_vapid_keypair(
     private_path: &std::path::Path,
 ) -> std::result::Result<String, String> {
-    use p256::elliptic_curve::sec1::ToSec1Point;
     use p256::elliptic_curve::Generate;
     use p256::pkcs8::{EncodePrivateKey, LineEnding};
     use p256::SecretKey;
@@ -840,35 +1024,45 @@ pub fn generate_vapid_keypair(
     // fallible by design, so surface the error instead of unwrapping.
     let secret = SecretKey::try_generate().map_err(|e| format!("generate p256 key: {e}"))?;
 
-    // Private key as PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`); web-push's
-    // from_pem accepts exactly this (or SEC1).
+    // Private key as PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`).
     let pem = secret
         .to_pkcs8_pem(LineEnding::LF)
         .map_err(|e| format!("encode pkcs8 pem: {e}"))?;
 
-    // Raw uncompressed public point (0x04 || X || Y), base64url no-pad.
-    let public_point = secret.public_key().to_sec1_point(false);
-    let public_b64u =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public_point.as_bytes());
-
     if let Some(parent) = private_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create key dir: {e}"))?;
     }
-    std::fs::write(private_path, pem.as_bytes()).map_err(|e| format!("write key: {e}"))?;
-    // Best-effort tighten perms to owner-only on unix; the key is a secret.
+    // Written beside its place and moved there whole: half a key would keep
+    // push alerts off for good. Nobody else may read it at any moment.
+    let half_done = private_path.with_extension("pem.new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(private_path, std::fs::Permissions::from_mode(0o600));
-    }
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&half_done)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, pem.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&half_done, private_path))
+        .map_err(|e| format!("write key: {e}"))?;
 
-    Ok(public_b64u)
+    Ok(message::public_half(&secret))
 }
 
-/// The public key browsers subscribe against, resolved once at boot for
-/// the push API's state (the keypair does not change at runtime).
+/// The public key browsers connect with. An installation without a key makes
+/// its own here, the first time a page asks. The demo sends nothing and makes
+/// none.
 pub fn vapid_public_key() -> Option<String> {
-    VapidConfig::from_config_or_env().map(|c| c.public_key_b64u.clone())
+    let path = config_path();
+    let settings = settings_key(&path);
+    let pair = if crate::auth::demo_guard::is_demo() {
+        VapidConfig::find(settings.as_ref(), &environment_key(), &path).ok()
+    } else {
+        VapidConfig::find_or_make(settings.as_ref(), &environment_key(), &path)
+    };
+    pair.map(|pair| pair.public_key_b64u)
 }
 
 pub(crate) fn mask_endpoint(endpoint: &str) -> String {
@@ -885,10 +1079,610 @@ pub(crate) fn mask_endpoint(endpoint: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
 
-    /// With the operator's authorities loaded, a push goes through the client
-    /// that trusts them. Apple's verifier refuses these fixtures, see
-    /// `net::extra_ca`.
+    /// A browser as its push service knows it: a key pair and a secret.
+    struct Browser {
+        key: p256::SecretKey,
+        auth: [u8; 16],
+    }
+
+    impl Browser {
+        fn new() -> Self {
+            use p256::elliptic_curve::Generate;
+            Self {
+                key: p256::SecretKey::generate(),
+                auth: Generate::generate(),
+            }
+        }
+
+        fn at(&self, endpoint: String) -> StoredSubscription {
+            use p256::elliptic_curve::sec1::ToSec1Point;
+            let public = self.key.public_key().to_sec1_point(false);
+            let text =
+                |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+            StoredSubscription {
+                endpoint,
+                p256dh: text(public.as_bytes()),
+                auth: text(&self.auth),
+                preferences: Default::default(),
+            }
+        }
+
+        /// Open a message the way a browser does (RFC 8291 and RFC 8188),
+        /// written out here and not borrowed from the sender.
+        fn open(&self, sealed: &[u8]) -> Vec<u8> {
+            use aes_gcm::aead::{Aead, KeyInit};
+            use p256::elliptic_curve::sec1::ToSec1Point;
+            fn hkdf(salt: &[u8], secret: &[u8], info: &[u8]) -> Vec<u8> {
+                use hmac::digest::{KeyInit, Mac};
+                let mac = |key: &[u8], text: &[u8]| {
+                    hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
+                        .unwrap()
+                        .chain_update(text)
+                        .finalize()
+                        .into_bytes()
+                        .to_vec()
+                };
+                mac(&mac(salt, secret), &[info, &[1]].concat())
+            }
+            let (salt, rest) = sealed.split_at(16);
+            assert_eq!(rest[..5], [0, 0, 16, 0, 65], "4096 byte records, one key");
+            let (sender, record) = rest[5..].split_at(65);
+            let shared = self
+                .key
+                .diffie_hellman(&p256::PublicKey::from_sec1_bytes(sender).unwrap());
+            let own = self.key.public_key().to_sec1_point(false);
+            let secret = hkdf(
+                &self.auth,
+                shared.raw_secret_bytes(),
+                &[&b"WebPush: info\0"[..], own.as_bytes(), sender].concat(),
+            );
+            let key = hkdf(salt, &secret, b"Content-Encoding: aes128gcm\0");
+            let nonce = hkdf(salt, &secret, b"Content-Encoding: nonce\0");
+            let nonce: [u8; 12] = nonce[..12].try_into().unwrap();
+            let mut message = aes_gcm::Aes128Gcm::new_from_slice(&key[..16])
+                .unwrap()
+                .decrypt(&nonce.into(), record)
+                .expect("sealed for this browser");
+            assert_eq!(message.len() % 128, 0, "the length does not tell the text");
+            while message.pop_if(|last| *last == 0).is_some() {}
+            assert_eq!(message.pop(), Some(2), "the last record");
+            message
+        }
+    }
+
+    fn signing(home: &Installation) -> VapidConfig {
+        generate_vapid_keypair(&home.own()).unwrap();
+        VapidConfig::read(&home.own(), "mailto:owner@example.com").unwrap()
+    }
+
+    /// What the push service of a browser is handed: a message only that
+    /// browser can open, and a token signed for that service.
+    #[tokio::test]
+    async fn a_push_is_sealed_for_its_browser_and_signed_for_its_service() {
+        use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+        let service = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(201))
+            .mount(&service)
+            .await;
+        let home = Installation::new("sealed");
+        let cfg = signing(&home);
+        let browser = Browser::new();
+        let sub = browser.at(format!("{}/send/device-id", service.uri()));
+        let client = push_client(&Default::default(), SEND_TIMEOUT);
+
+        // Its padding takes a whole block for a text that fills one.
+        for text in ["{\"title\":\"Back Yard started\"}", &"x".repeat(128)] {
+            send_one(&client, &cfg, &sub, Class::Urgent, text.as_bytes())
+                .await
+                .expect("the service took it");
+            let sent = service.received_requests().await.unwrap().pop().unwrap();
+            assert_eq!(sent.method.as_str(), "POST");
+            assert_eq!(sent.url.path(), "/send/device-id");
+            let header = |name: &str| sent.headers[name].to_str().unwrap();
+            assert_eq!(header("ttl"), "86400");
+            assert_eq!(header("urgency"), "high");
+            assert_eq!(header("content-encoding"), "aes128gcm");
+            assert_eq!(header("content-type"), "application/octet-stream");
+            assert_eq!(header("content-length"), sent.body.len().to_string());
+            assert_eq!(header("user-agent"), "LocalSky");
+            assert_eq!(browser.open(&sent.body), text.as_bytes());
+
+            let (token, key) = header("authorization")
+                .strip_prefix("vapid t=")
+                .and_then(|rest| rest.split_once(", k="))
+                .expect("RFC 8292, section 3");
+            assert_eq!(key, cfg.public_key_b64u, "the key the browser trusts");
+            let read = |text: &str| {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(text)
+                    .unwrap()
+            };
+            let (signed, signature) = token.rsplit_once('.').unwrap();
+            VerifyingKey::from_sec1_bytes(&read(key))
+                .unwrap()
+                .verify(
+                    signed.as_bytes(),
+                    &Signature::from_slice(&read(signature)).unwrap(),
+                )
+                .expect("signed with that key");
+            let (head, claims) = signed.split_once('.').unwrap();
+            let head: serde_json::Value = serde_json::from_slice(&read(head)).unwrap();
+            assert_eq!(head, serde_json::json!({ "alg": "ES256", "typ": "JWT" }));
+            let claims: serde_json::Value = serde_json::from_slice(&read(claims)).unwrap();
+            let made = claims["iat"].as_i64().unwrap();
+            assert!((chrono::Utc::now().timestamp() - made).abs() <= 60);
+            assert_eq!(
+                claims,
+                serde_json::json!({
+                    "aud": service.uri(),
+                    "sub": "mailto:owner@example.com",
+                    "iat": made,
+                    "nbf": made,
+                    "exp": made + 12 * 3600,
+                })
+            );
+        }
+    }
+
+    /// A device goes when its push service says it is gone, and only then, not
+    /// when it does not answer in time.
+    #[tokio::test]
+    async fn only_a_device_its_service_no_longer_knows_is_forgotten() {
+        let service = wiremock::MockServer::start().await;
+        for (path, status) in [
+            ("/taken", 201),
+            ("/gone", 410),
+            ("/missing", 404),
+            ("/refused", 403),
+            ("/busy", 503),
+        ] {
+            wiremock::Mock::given(wiremock::matchers::path(path))
+                .respond_with(wiremock::ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&service)
+                .await;
+        }
+        // Connections to it are made and never answered.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("http://{}/silent", silent.local_addr().unwrap());
+
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::persistence::run_migrations(&mut db).unwrap();
+        let db = Arc::new(Mutex::new(db));
+        let home = Installation::new("forgotten");
+        let message = Message::new(may_be_open("Front"), signing(&home));
+        let browser = Browser::new();
+        let at = |path: &str| format!("{}{path}", service.uri());
+        for endpoint in [
+            silent.clone(),
+            at("/gone"),
+            at("/missing"),
+            at("/refused"),
+            at("/busy"),
+            at("/taken"),
+        ] {
+            let sub = browser.at(endpoint);
+            store::upsert(db.clone(), sub.clone()).await.unwrap();
+            let patience = Duration::from_millis(if sub.endpoint == silent { 200 } else { 10_000 });
+            let client = push_client(&Default::default(), patience);
+            deliver(&client, &db, sub, &message).await;
+        }
+        let mut kept: Vec<String> = store::list_all(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|sub| sub.endpoint)
+            .collect();
+        kept.sort();
+        let mut expected = [silent, at("/refused"), at("/busy"), at("/taken")];
+        expected.sort();
+        assert_eq!(kept, expected);
+    }
+
+    /// A push service that takes every message.
+    async fn taking() -> wiremock::MockServer {
+        let service = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(201))
+            .mount(&service)
+            .await;
+        service
+    }
+
+    /// A push service that takes connections and never answers one.
+    struct Silent {
+        listener: std::net::TcpListener,
+        connections: Vec<std::net::TcpStream>,
+    }
+
+    impl Silent {
+        fn new() -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            Self {
+                listener,
+                connections: Vec::new(),
+            }
+        }
+
+        fn at(&self, path: &str) -> String {
+            format!("http://{}{path}", self.listener.local_addr().unwrap())
+        }
+
+        /// How many messages somebody has tried to send here until now.
+        fn tried(&mut self) -> usize {
+            while let Ok((connection, _)) = self.listener.accept() {
+                self.connections.push(connection);
+            }
+            self.connections.len()
+        }
+    }
+
+    /// Stop the clock that time limits go by. It then moves only with
+    /// `tokio::time::advance`: while a blocking task runs, it does not run ahead
+    /// by itself. This one runs until what is returned is dropped.
+    fn stop_the_clock() -> std::sync::mpsc::Sender<()> {
+        tokio::time::pause();
+        let (stopped, wait) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || wait.recv());
+        stopped
+    }
+
+    /// Give the other tasks and the servers time until `done`.
+    macro_rules! until {
+        ($done:expr) => {{
+            let began = std::time::Instant::now();
+            loop {
+                let done = $done;
+                if done {
+                    break;
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "it never came");
+                tokio::task::yield_now().await;
+            }
+        }};
+    }
+
+    /// The first `count` messages that come in at this path.
+    async fn arrived(
+        service: &wiremock::MockServer,
+        path: &str,
+        count: usize,
+    ) -> Vec<wiremock::Request> {
+        let mut got;
+        until!({
+            got = service.received_requests().await.unwrap();
+            got.retain(|sent| sent.url.path() == path);
+            got.len() >= count
+        });
+        got
+    }
+
+    /// The dispatcher as the app runs it, with these settings, for these
+    /// devices. Each wants to hear everything at any hour.
+    async fn dispatching(
+        name: &str,
+        devices: &[StoredSubscription],
+        settings: Notifications,
+    ) -> (PushDispatcher, Arc<Mutex<Connection>>) {
+        use crate::notification_preferences::{PushPreferences, QuietHours};
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::persistence::run_migrations(&mut db).unwrap();
+        let db = Arc::new(Mutex::new(db));
+        for sub in devices.iter().cloned() {
+            store::upsert(db.clone(), sub.clone()).await.unwrap();
+            let everything = PushPreferences {
+                events: EventKind::ALL.into(),
+                quiet_hours: QuietHours {
+                    enabled: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            store::preferences(
+                db.clone(),
+                sub.endpoint,
+                sub.p256dh,
+                sub.auth,
+                Some(everything),
+            )
+            .await
+            .unwrap()
+            .expect("the device is in the list");
+        }
+        let cfg = signing(&Installation::new(name));
+        let push = start_dispatcher(
+            &Tasks::new(),
+            Some(db.clone()),
+            move || settings.clone(),
+            move || Some(cfg.clone()),
+        );
+        (push, db)
+    }
+
+    fn may_be_open(zone: &str) -> PushEvent {
+        PushEvent::ValveUnclosed {
+            zone_name: zone.into(),
+            zone_slug: zone.to_lowercase(),
+            controller_id: "controller".into(),
+            overdue_s: 120,
+        }
+    }
+
+    /// The title a browser reads in each of these messages.
+    fn titles(browser: &Browser, sent: &[wiremock::Request]) -> Vec<String> {
+        let title = |sent: &wiremock::Request| {
+            let text: serde_json::Value =
+                serde_json::from_slice(&browser.open(&sent.body)).unwrap();
+            text["title"].as_str().unwrap().to_string()
+        };
+        sent.iter().map(title).collect()
+    }
+
+    /// The first device's push service takes the message and says nothing. The
+    /// clock stands still, so its time limit never comes: whatever waited for
+    /// it would wait for good.
+    #[tokio::test]
+    async fn one_silent_service_holds_up_no_other_device_and_no_channel() {
+        use crate::config::schema::{NtfyConfig, SlackConfig};
+        let (mut silent, service) = (Silent::new(), taking().await);
+        let browser = Browser::new();
+        let devices = [
+            browser.at(silent.at("/silent")),
+            browser.at(format!("{}/phone", service.uri())),
+        ];
+        let settings = Notifications {
+            ntfy: Some(NtfyConfig {
+                base_url: service.uri(),
+                topic: "lawn".into(),
+                auth_token: None,
+            }),
+            slack: Some(SlackConfig {
+                webhook_url: format!("{}/slack", service.uri()),
+            }),
+            ..Default::default()
+        };
+        let (push, db) = dispatching("silent", &devices, settings).await;
+        let _stopped = stop_the_clock();
+
+        push.emit(may_be_open("Front"));
+        until!(silent.tried() == 1);
+        for channel in ["/phone", "/lawn", "/slack"] {
+            arrived(&service, channel, 1).await;
+        }
+        // Nor does a later event wait, and it does not overtake an earlier one.
+        push.emit(may_be_open("Back"));
+        push.emit(may_be_open("Side"));
+        for channel in ["/lawn", "/slack"] {
+            arrived(&service, channel, 3).await;
+        }
+        assert_eq!(
+            titles(&browser, &arrived(&service, "/phone", 3).await),
+            [
+                "Front may still be open",
+                "Back may still be open",
+                "Side may still be open"
+            ]
+        );
+        // The silent one has its first message still, and gets the next after
+        // the time limit.
+        assert_eq!(silent.tried(), 1);
+        tokio::time::advance(SEND_TIMEOUT + Duration::from_secs(1)).await;
+        until!(silent.tried() == 2);
+        assert_eq!(store::list_all(db).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn at_most_eight_devices_are_sent_to_at_once() {
+        let mut silent = Silent::new();
+        let browser = Browser::new();
+        let devices: Vec<_> = (0..AT_ONCE + 2)
+            .map(|n| browser.at(silent.at(&format!("/{n}"))))
+            .collect();
+        let (push, _) = dispatching("eight", &devices, Default::default()).await;
+        let _stopped = stop_the_clock();
+        push.emit(may_be_open("Front"));
+        until!(silent.tried() == 8);
+        for _ in 0..1000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(silent.tried(), 8, "the others wait for a free place");
+        tokio::time::advance(SEND_TIMEOUT + Duration::from_secs(1)).await;
+        until!(silent.tried() == 10);
+    }
+
+    /// A damaged row of the list, or a text no push service takes, comes to
+    /// nothing: nothing is sent, the device is kept, and the next device and
+    /// the next message are not touched by it.
+    #[tokio::test]
+    async fn what_cannot_be_sent_costs_only_itself() {
+        let service = taking().await;
+        let browser = Browser::new();
+        let phone = browser.at(format!("{}/phone", service.uri()));
+        // As long as a real key, and no point of the curve.
+        let mut off_the_curve = browser.at(format!("{}/off-the-curve", service.uri()));
+        let mut point = [1; 65];
+        point[0] = 4;
+        assert!(p256::PublicKey::from_sec1_bytes(&point).is_err());
+        off_the_curve.p256dh = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(point);
+        let no_scheme = browser.at("push.example/device".into());
+
+        let cfg = signing(&Installation::new("unsendable"));
+        let client = push_client(&Default::default(), SEND_TIMEOUT);
+        let too_long = "x".repeat(4000);
+        for (sub, text, step) in [
+            (&off_the_curve, "{}", "seal: "),
+            (&phone, too_long.as_str(), "seal: "),
+            (&no_scheme, "{}", "address: "),
+        ] {
+            let unsent = send_one(&client, &cfg, sub, Class::Urgent, text.as_bytes()).await;
+            assert!(
+                matches!(&unsent, Err(SendErr::Failed { why, .. }) if why.starts_with(step)),
+                "{unsent:?}"
+            );
+        }
+        assert!(service.received_requests().await.unwrap().is_empty());
+
+        let devices = [off_the_curve, no_scheme, phone];
+        let (push, db) = dispatching("unsendable-list", &devices, Default::default()).await;
+        push.emit(may_be_open("Front"));
+        push.emit(PushEvent::DispatchFailed {
+            zone_name: "Side".into(),
+            zone_slug: "side".into(),
+            controller_id: "controller".into(),
+            error: too_long,
+        });
+        push.emit(may_be_open("Back"));
+        let sent = arrived(&service, "/phone", 2).await;
+        assert_eq!(
+            titles(&browser, &sent),
+            ["Front may still be open", "Back may still be open"]
+        );
+        assert_eq!(service.received_requests().await.unwrap().len(), 2);
+        let mut kept: Vec<_> = store::list_all(db).await.unwrap();
+        kept.sort_by(|a, b| a.endpoint.cmp(&b.endpoint));
+        let mut stored: Vec<_> = devices.iter().map(|sub| &sub.endpoint).collect();
+        stored.sort();
+        assert_eq!(
+            kept.iter().map(|sub| &sub.endpoint).collect::<Vec<_>>(),
+            stored
+        );
+    }
+
+    /// What the push service is told of each of these messages, in order.
+    async fn told(name: &str, events: Vec<PushEvent>) -> Vec<String> {
+        let service = taking().await;
+        let phone = Browser::new().at(format!("{}/phone", service.uri()));
+        let (push, _) = dispatching(name, &[phone], Default::default()).await;
+        let count = events.len();
+        for event in events {
+            push.emit(event);
+        }
+        waits(&arrived(&service, "/phone", count).await)
+    }
+
+    fn waits(sent: &[wiremock::Request]) -> Vec<String> {
+        let header =
+            |sent: &wiremock::Request, name: &str| sent.headers[name].to_str().unwrap().to_string();
+        sent.iter()
+            .map(|sent| format!("{} s, {}", header(sent, "ttl"), header(sent, "urgency")))
+            .collect()
+    }
+
+    /// Each of the four classes, with every kind of message in it, as it
+    /// reaches the push service. The first is the one that must not get lost.
+    #[tokio::test]
+    async fn an_alert_about_a_valve_waits_a_day_for_a_phone_and_is_urgent() {
+        let (zone_name, zone_slug) = ("Front".to_string(), "front".to_string());
+        let controller_id = "controller".to_string();
+        let urgent = vec![
+            may_be_open("Front"),
+            PushEvent::FlowWithoutCommand { gpm: 2.0 },
+            PushEvent::DispatchFailed {
+                zone_name,
+                zone_slug,
+                controller_id: controller_id.clone(),
+                error: "refused".into(),
+            },
+            PushEvent::ControllerOffline {
+                controller_id,
+                error: "no answer".into(),
+            },
+        ];
+        assert_eq!(told("urgent", urgent).await, ["86400 s, high"; 4]);
+    }
+
+    #[tokio::test]
+    async fn news_of_a_run_or_of_the_weather_is_dropped_after_an_hour() {
+        let mut timely = vec![
+            PushEvent::ZoneStarted {
+                name: "Front".into(),
+                slug: "front".into(),
+                stop: None,
+            },
+            PushEvent::ZoneStopped {
+                name: "Front".into(),
+                slug: "front".into(),
+                duration_min: 12,
+            },
+        ];
+        for kind in EventKind::ALL {
+            if kind.group() == "Weather" {
+                let body = "Measured at your station.".into();
+                timely.push(PushEvent::Weather { kind, body });
+            }
+        }
+        assert_eq!(told("timely", timely).await, ["3600 s, normal"; 7]);
+        // A device gets its outlook only at its own time of the day, and the
+        // outlook of the household goes to ntfy and Slack alone.
+        for outlook in [
+            PushEvent::DeviceOutlook {
+                endpoint: "phone".into(),
+                date_local: "2026-10-05".into(),
+                reason: "plan".into(),
+            },
+            PushEvent::DailyVerdict {
+                verdict: "run".into(),
+                reason: "plan".into(),
+            },
+        ] {
+            assert_eq!(Class::of(&outlook), Class::Timely);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_still_holds_tomorrow_waits_a_day_without_urgency() {
+        let (zone_name, zone_slug) = ("Front".to_string(), "front".to_string());
+        let standing = vec![
+            PushEvent::SourceOffline {
+                source_id: "station".into(),
+                silent_s: 3600,
+            },
+            PushEvent::SoilProbeFault {
+                zone_name: zone_name.clone(),
+                zone_slug: zone_slug.clone(),
+                since_epoch: None,
+            },
+            PushEvent::SoilProbeSuspect {
+                zone_name: zone_name.clone(),
+                zone_slug: zone_slug.clone(),
+                raw_pct: None,
+                yard_pct: 30.0,
+            },
+            PushEvent::TuningReportReady {
+                recommendation_count: 2,
+            },
+            PushEvent::RunCapRaised {
+                zone_name: zone_name.clone(),
+                zone_slug,
+                minutes: 90,
+            },
+            PushEvent::InferredTargetsPlanned {
+                zones: vec![zone_name],
+            },
+        ];
+        assert_eq!(told("standing", standing).await, ["86400 s, normal"; 6]);
+    }
+
+    #[tokio::test]
+    async fn a_test_message_is_urgent_and_dropped_after_a_minute() {
+        let service = taking().await;
+        let browser = Browser::new();
+        let phone = browser.at(format!("{}/phone", service.uri()));
+        let cfg = signing(&Installation::new("test-message"));
+        send_test_from(&cfg, &phone, SEND_TIMEOUT)
+            .await
+            .expect("the service took it");
+        let sent = service.received_requests().await.unwrap();
+        assert_eq!(waits(&sent), ["60 s, high"]);
+        assert_eq!(titles(&browser, &sent), ["LocalSky test"]);
+    }
+
+    /// The operator's authorities count for a push as for every connection.
+    /// Apple's verifier refuses these fixtures, see `net::extra_ca`.
     #[tokio::test]
     async fn a_push_trusts_the_extra_authorities() {
         use crate::net::{extra_ca::ExtraCa, tls_server};
@@ -901,48 +1695,40 @@ mod tests {
             include_str!("../../tests/fixtures/tls/private-server.crt"),
             include_str!("../../tests/fixtures/tls/private-server.key"),
         );
-        let message_to = |path: &str| {
-            WebPushMessageBuilder::new(&SubscriptionInfo {
-                endpoint: format!("{server}{path}"),
-                keys: SubscriptionKeys {
-                    p256dh: String::new(),
-                    auth: String::new(),
-                },
-            })
-            .build()
-            .unwrap()
-        };
-        let message = || message_to("/");
+        let home = Installation::new("authorities");
+        let cfg = signing(&home);
+        let browser = Browser::new();
+        let to = |path: &str| browser.at(format!("{server}{path}"));
 
-        let trusting = PushClient::new(&extra).unwrap();
-        assert!(matches!(trusting, PushClient::ExtraCa(_)));
-        trusting
-            .send(message())
+        let trusting = push_client(&extra, SEND_TIMEOUT);
+        send_one(&trusting, &cfg, &to("/"), Class::Urgent, b"{}")
             .await
             .expect("the extra root signs it");
         // The answers that end a subscription, and a redirect to a page that
         // answers 200: the message was not delivered there.
         assert!(matches!(
-            trusting.send(message_to("/gone")).await,
+            send_one(&trusting, &cfg, &to("/gone"), Class::Urgent, b"{}").await,
             Err(SendErr::Gone)
         ));
         assert!(matches!(
-            trusting.send(message_to("/missing")).await,
+            send_one(&trusting, &cfg, &to("/missing"), Class::Urgent, b"{}").await,
             Err(SendErr::NotFound)
         ));
-        let moved = trusting.send(message_to("/moved")).await;
+        let moved = send_one(&trusting, &cfg, &to("/moved"), Class::Urgent, b"{}").await;
         assert!(
             matches!(&moved, Err(SendErr::Failed { failure, .. }) if failure.http_status == Some(302)),
             "{moved:?}"
         );
 
-        let bundled = PushClient::new(&ExtraCa::default()).unwrap();
-        assert!(matches!(bundled, PushClient::Bundled(_)));
-        // Its connection fails on the certificate.
-        assert!(matches!(
-            bundled.send(message()).await,
-            Err(SendErr::Failed { failure, .. }) if failure.code == FailureCode::Connection
-        ));
+        // Without the file the certificate is refused, and the failure says so.
+        let without = push_client(&ExtraCa::default(), SEND_TIMEOUT);
+        let refused = send_one(&without, &cfg, &to("/"), Class::Urgent, b"{}").await;
+        assert!(
+            matches!(&refused, Err(SendErr::Failed { failure, .. })
+                if failure.code == FailureCode::Connection
+                    && failure.causes.iter().any(|c| c.tls_reason == Some("unknown_issuer"))),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -1036,23 +1822,14 @@ mod tests {
 
         let public_b64u = generate_vapid_keypair(&priv_path).expect("keypair generation");
 
-        // The PEM exists, is PKCS#8, and web-push can parse it (the exact call
-        // send_one makes), proving the generated key is sign-ready.
+        // The PEM exists, is PKCS#8, and the sender reads the same key from it.
         let pem = std::fs::read_to_string(&priv_path).expect("private pem written");
         assert!(
             pem.contains("BEGIN PRIVATE KEY"),
             "private key must be PKCS#8 PEM"
         );
-        let info = SubscriptionInfo {
-            endpoint: "https://example.com/ep".into(),
-            keys: SubscriptionKeys {
-                p256dh: "BPublicKeyNotChecked".into(),
-                auth: "authNotChecked".into(),
-            },
-        };
-        // web-push must accept the generated PKCS#8 PEM as a signing key.
-        VapidSignatureBuilder::from_pem(pem.as_bytes(), &info)
-            .expect("web-push must accept the generated PKCS#8 PEM");
+        let read = message::read_key(&pem).expect("a key the sender can read");
+        assert_eq!(message::public_half(&read), public_b64u);
 
         // The base64url we return (the applicationServerKey the browser
         // subscribes with) must be a valid raw uncompressed P-256 point.
@@ -1063,6 +1840,180 @@ mod tests {
         assert_eq!(bytes[0], 0x04, "uncompressed point prefix");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of its own for one installation: `localsky.toml` and `keys`.
+    struct Installation(std::path::PathBuf);
+
+    impl Installation {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("ls-vapid-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn config(&self) -> std::path::PathBuf {
+            self.0.join("localsky.toml")
+        }
+        fn own(&self) -> std::path::PathBuf {
+            own_key_path(&self.config())
+        }
+        fn find(
+            &self,
+            settings: Option<&WebPushConfig>,
+            environment: &WebPushConfig,
+        ) -> std::result::Result<String, NoKey> {
+            VapidConfig::find(settings, environment, &self.config())
+                .map(|pair| pair.public_key_b64u)
+        }
+        fn ask(
+            &self,
+            settings: Option<&WebPushConfig>,
+            environment: &WebPushConfig,
+        ) -> Option<String> {
+            VapidConfig::find_or_make(settings, environment, &self.config())
+                .map(|pair| pair.public_key_b64u)
+        }
+    }
+
+    impl Drop for Installation {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn named(public: &str, path: &std::path::Path) -> WebPushConfig {
+        WebPushConfig {
+            vapid_public: public.into(),
+            vapid_private_path: path.to_string_lossy().into_owned(),
+            vapid_subject: String::new(),
+        }
+    }
+
+    fn nothing() -> WebPushConfig {
+        named("", std::path::Path::new(""))
+    }
+
+    #[test]
+    fn an_installation_makes_one_key_and_keeps_it() {
+        let home = Installation::new("own");
+        assert_eq!(home.find(None, &nothing()), Err(NoKey::NotMade));
+        let key = home.ask(None, &nothing()).expect("a key");
+        assert_eq!(home.ask(None, &nothing()).as_ref(), Some(&key));
+        assert_eq!(home.find(None, &nothing()).as_ref(), Ok(&key));
+        assert!(!home.own().with_extension("pem.new").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.own()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // The entry setup wrote with its switch, and before 1.2.5 with the key.
+        for entry in [nothing(), named(&key, &home.own())] {
+            assert_eq!(home.ask(Some(&entry), &nothing()).as_ref(), Some(&key));
+        }
+    }
+
+    /// An owner's key file as `openssl ecparam -genkey` lays it out (SEC1): with
+    /// a block before the key that names the curve, or without it (`-noout`),
+    /// which is what `.env.example` tells owners to make. The text is put
+    /// together here, from a key made for the test.
+    #[test]
+    fn an_owners_key_is_read_with_and_without_the_block_that_names_its_curve() {
+        use p256::elliptic_curve::{sec1::ToSec1Point, Generate};
+        let key = p256::SecretKey::generate();
+        // Version 1, the private key, the name of the curve, the public key.
+        let der = [
+            &[0x30, 0x77, 0x02, 0x01, 0x01, 0x04, 0x20][..],
+            key.to_bytes().as_slice(),
+            &[0xa0, 0x0a, 0x06, 0x08],
+            &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
+            &[0xa1, 0x44, 0x03, 0x42, 0x00],
+            key.public_key().to_sec1_point(false).as_bytes(),
+        ]
+        .concat();
+        let text = base64::engine::general_purpose::STANDARD.encode(der);
+        let mut noout = "-----BEGIN EC PRIVATE KEY-----\n".to_string();
+        for line in text.as_bytes().chunks(64) {
+            noout += std::str::from_utf8(line).unwrap();
+            noout += "\n";
+        }
+        noout += "-----END EC PRIVATE KEY-----\n";
+        let curve =
+            "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n";
+
+        let home = Installation::new("sec1");
+        let file = home.0.join("openssl.pem");
+        for (form, text) in [
+            ("without the block", noout.clone()),
+            ("with the block", format!("{curve}{noout}")),
+            ("saved on Windows", noout.replace('\n', "\r\n")),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(
+                home.ask(Some(&named("", &file)), &nothing()),
+                Some(message::public_half(&key)),
+                "{form}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_no_key_is_left_alone() {
+        let home = Installation::new("broken");
+        std::fs::create_dir_all(home.own().parent().unwrap()).unwrap();
+        std::fs::write(home.own(), "not a key").unwrap();
+        assert_eq!(home.ask(None, &nothing()), None);
+        assert_eq!(std::fs::read_to_string(home.own()).unwrap(), "not a key");
+    }
+
+    /// Settings from a backup name a key the backup leaves out.
+    #[test]
+    fn a_restored_backup_goes_on_with_the_key_of_its_new_home() {
+        let old = Installation::new("old-home");
+        let old_key = old.ask(None, &nothing()).unwrap();
+        for made_before in [false, true] {
+            let new = Installation::new(&format!("new-home-{made_before}"));
+            let own = made_before.then(|| new.ask(None, &nothing()).unwrap());
+            let restored = named(&old_key, &new.own());
+            let key = new.ask(Some(&restored), &nothing()).expect("a key");
+            assert_ne!(key, old_key);
+            if let Some(own) = own {
+                assert_eq!(key, own, "devices connected here stay connected");
+            }
+            // What browsers get is the half of the key that signs.
+            let signs = VapidConfig::find(Some(&restored), &nothing(), &new.config()).unwrap();
+            assert_eq!(signs.public_key_b64u, key);
+            assert_eq!(message::public_half(&signs.key), key);
+        }
+    }
+
+    /// Devices trust the owner's key. While its file is away nothing takes its
+    /// place, and when it is back they get their alerts again.
+    #[test]
+    fn an_owners_key_that_cannot_be_read_is_not_replaced() {
+        let home = Installation::new("owner");
+        let file = home.0.join("elsewhere.pem");
+        let key = generate_vapid_keypair(&file).unwrap();
+        let away = home.0.join("away.pem");
+        let owners = named(&key, &file);
+        for (settings, environment) in [(Some(&owners), nothing()), (None, owners.clone())] {
+            assert_eq!(home.ask(settings, &environment).as_ref(), Some(&key));
+            std::fs::rename(&file, &away).unwrap();
+            assert_eq!(home.find(settings, &environment), Err(NoKey::Unusable));
+            assert_eq!(home.ask(settings, &environment), None);
+            assert!(!home.own().exists(), "no key of its own meanwhile");
+            std::fs::rename(&away, &file).unwrap();
+            assert_eq!(home.ask(settings, &environment).as_ref(), Some(&key));
+        }
+        // The settings go before the environment, and either names the contact.
+        let other = home.0.join("other.pem");
+        let mut second = named(&generate_vapid_keypair(&other).unwrap(), &other);
+        second.vapid_subject = "mailto:owner@example.com".into();
+        let pair = VapidConfig::find(Some(&owners), &second, &home.config()).unwrap();
+        assert_eq!(pair.public_key_b64u, key);
+        assert_eq!(pair.subject, "mailto:owner@example.com");
     }
 
     #[test]

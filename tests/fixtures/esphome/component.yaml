@@ -1,0 +1,54 @@
+# A node with ESPHome's own `sprinkler` component, for tests/esphome_node.rs.
+# The key is public and belongs to nothing.
+esphome:
+  name: component
+  friendly_name: Component
+
+host:
+  mac_address: "06:35:69:ab:f6:81"
+
+logger:
+
+api:
+  port: 6055
+  # Each state is sent at once instead of after a tenth of a second. A switch of
+  # the component repeats what it was told before it says what its valve does,
+  # and this way that echo is always what comes first.
+  batch_delay: 0ms
+  encryption:
+    key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+sprinkler:
+  - id: lawn
+    main_switch: "Whole Yard"
+    auto_advance_switch: "Auto Advance"
+    valve_open_delay: 2s
+    valves:
+      - valve_switch: "Front Lawn"
+        run_duration: 600s
+        valve_switch_id: front_relay
+      - valve_switch: "Back Lawn"
+        run_duration: 600s
+        valve_switch_id: back_relay
+  # Opens its valve later than LocalSky waits.
+  - id: beds
+    pump_start_valve_delay: 20s
+    valves:
+      - valve_switch: "Slow Bed"
+        run_duration: 600s
+        pump_switch_id: pump_relay
+        valve_switch_id: bed_relay
+
+switch:
+  - platform: template
+    id: front_relay
+    optimistic: true
+  - platform: template
+    id: back_relay
+    optimistic: true
+  - platform: template
+    id: pump_relay
+    optimistic: true
+  - platform: template
+    id: bed_relay
+    optimistic: true

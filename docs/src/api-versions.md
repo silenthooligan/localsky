@@ -10,7 +10,7 @@ The shape of each `/api/v1/*` GET response is locked at build time by `insta` sn
 
 ### Deprecated on v1
 
-These compatibility fields were deprecated during API 1 and remain in API 2.0.0. Snapshot fields carry a `DEPRECATED (0.9.0)` note in `src/model/snapshot.rs`; a test pins their reader counts so they cannot gain new consumers. The last column records intended future removal, not a change in API 2.0.0.
+These compatibility fields were deprecated during API 1 and remain in API 2.0.0. Snapshot fields carry a `DEPRECATED (0.9.0)` note in `crates/localsky-model/src/model/snapshot.rs`; a test pins their reader counts so they cannot gain new consumers. The last column records intended future removal, not a change in API 2.0.0.
 
 | field | on | what it says now | future removal |
 |---|---|---|---|
@@ -28,6 +28,42 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 | `POST /wizard/test_source` | endpoint | structural validation only; nothing in the UI calls it | absent |
 
 ## Migration notes
+
+**2.10.0** (LocalSky 1.2.5). New endpoint
+[`POST /config/put_back`](api-admin.md#post-apiv1configput_back): it puts one
+removed source, zone or soil probe back from the kept configurations.
+New endpoint `GET /openapi.json`: the server's description of its own API in the
+OpenAPI 3.1 format, from which the [route pages](api-routes.md) are built.
+One answer changed: `POST /sensors/soil/remove` answers before the gateway is
+asked, so its `gateway` is `later` where it used to be the gateway's result. It
+answers `500` when the removal could not be saved and `503` when there is no
+configuration. Answers with the configuration name its revision in the header
+`X-LocalSky-Config-Revision`; a write that sends one back is refused with
+`409 config_changed` when somebody else has saved since. The header is optional
+([details](api-admin.md#when-somebody-else-saves-too)). `GET /wizard/draft` can
+have `based_on`. Full `/health` detail adds [`tasks`](api-errors.md#background-tasks),
+the background tasks and when each last gave a sign of life. A zone in the
+irrigation snapshot has
+[`valve_unread`](api-irrigation.md) when its controller does not say
+what its valve does. The snapshot also has `answering_controllers[]`, the ids of
+the controllers that answer, and `changes_waiting[]`, the saved changes that
+LocalSky puts to use by itself; `restart_reasons[]` names only those that wait for
+a restart. In
+[`GET /devices`](api-devices.md#get-apiv1devices) a controller has `online` and
+`last_seen_epoch`, which were always `null`. A daily entry of the history has a
+[`note`](api-irrigation.md) when that morning's watering went on after a restart
+or was ended early.
+
+The controller kind `esphome_native` works now. Its `config` has
+`encryption_key`; the field `password`, which nothing read, is gone and is passed
+over in an older configuration. The warning `zone_controller_not_built` is gone
+with it. `GET /wizard/discover` adds `esphome[]`: the devices found over mDNS, each
+with `node`, `name`, `ip`, `port`, `version` and `encrypted`.
+
+[`GET /backup/status`](api-admin.md#get-apiv1backupstatus) is new: when LocalSky
+makes a backup by itself, how many it keeps, the last one, and why there is none.
+`GET /backup/last` hands out that last one.
+Configuration accepts `[persistence.backup]`.
 
 **2.9.0** (LocalSky 1.2.4). `GET /info` adds `started_ms`, the time of this start
 in Unix milliseconds: a different value means that a restart is over. It also adds
@@ -198,7 +234,7 @@ The unreleased 1.31.0 additions below are included in 2.0.0.
 
 Additive fields on each `water_budgets[]` row: `scheduling_model` (`"weekly"` or `"soil"`; empty string on JSON from an older producer), `soil_depletion_mm` / `soil_taw_mm` / `soil_raw_mm` (the replayed deficit and the zone's capacity and trigger, mm; `null` where no bucket could be derived), `soil_due` (depletion crossed the trigger), `soil_planned_seconds` (under the weekly model, the shadow figure: what the soil model would water today; under the soil model, what `today_seconds` starts from, with window admission already applied: 0 on a window-deferred morning, `soil_deferred_reason` carrying the hold, while the pre-admission refill desire stays recoverable from `soil_depletion_mm`), `soil_deferred_reason` (the hold that zeroed a due soil zone), and `soil_ceiling_binding` (an operator-set weekly target clamped today's refill).
 
-Additive config: `engine.scheduling_model` (`weekly` or `soil`; an absent key means the operator never chose, and the install follows the shipped default, `soil` today. The key is omitted from `GET /config` while unset, so a round-tripped body cannot stamp the default in as an explicit choice; the setup wizard writes `soil` for new installs at apply time) and `ZoneConfig.scheduling_model` (`null` = the engine default), both on `GET`/`PUT /api/config`, the config schema, and the per-field apply path. The behavior change is scoped to zones the soil model governs: their `today_seconds` / `today_reason` / `session_capped` come from the soil plan (refill sizing, defer by deficit, window admission, the weekly-ceiling clamp), and three forward-rain gates plus the heat-advisory extension are inert for them. Weekly-governed rows are byte-identical to 1.26.0 apart from the additive fields and one declared value change, with the sizing math golden-pinned in `src/engine/budget.rs`: the run-evidence fetch widened from 8 to 15 days to cover the soil replay window, and `last_run_epoch` (on the `water_budgets[]` row, on `zones[]`, and behind the zone detail's last-ran line) reduces over all fetched rows, so a zone whose newest run ended 8-15 days ago now reports that run's end where it read `0`. Planned seconds, reasons, session spacing, and the forecast credit are unchanged (the session interval is at most 7 days). No HACS integration change is required: the new fields are ignorable, and the returning `<slug>_soil_bucket` entity is the same manifest descriptor 1.25.0 documented.
+Additive config: `engine.scheduling_model` (`weekly` or `soil`; an absent key means the operator never chose, and the install follows the shipped default, `soil` today. The key is omitted from `GET /config` while unset, so a round-tripped body cannot stamp the default in as an explicit choice; the setup wizard writes `soil` for new installs at apply time) and `ZoneConfig.scheduling_model` (`null` = the engine default), both on `GET`/`PUT /api/config`, the config schema, and the per-field apply path. The behavior change is scoped to zones the soil model governs: their `today_seconds` / `today_reason` / `session_capped` come from the soil plan (refill sizing, defer by deficit, window admission, the weekly-ceiling clamp), and three forward-rain gates plus the heat-advisory extension are inert for them. Weekly-governed rows are byte-identical to 1.26.0 apart from the additive fields and one declared value change, with the sizing math golden-pinned in `crates/localsky-model/src/engine/budget.rs`: the run-evidence fetch widened from 8 to 15 days to cover the soil replay window, and `last_run_epoch` (on the `water_budgets[]` row, on `zones[]`, and behind the zone detail's last-ran line) reduces over all fetched rows, so a zone whose newest run ended 8-15 days ago now reports that run's end where it read `0`. Planned seconds, reasons, session spacing, and the forecast credit are unchanged (the session interval is at most 7 days). No HACS integration change is required: the new fields are ignorable, and the returning `<slug>_soil_bucket` entity is the same manifest descriptor 1.25.0 documented.
 
 **1.26.0** (single-day rain stops out-crediting the soil). Minor, following the 1.25.0 precedent. Three additive fields on each `water_budgets[]` row: `observed_rain_credited_mm` (the trailing observed rain the balance actually offset against the weekly target, each day held to the cap before summing; equal to `observed_rain_mm` whenever no single day exceeded it), `rain_credit_cap_mm` (the per-day rain-credit cap in effect, mm; `0` on JSON from an older producer means unknown/legacy, no cap applied), and `rain_cap_inferred` (`true` when the cap was derived from the zone's soil texture and root depth rather than set by the operator). `observed_rain_mm` keeps carrying the RAW trailing 7-day sum, unchanged.
 
@@ -214,14 +250,14 @@ Three fields become nullable on the irrigation snapshot: `zones[].bucket_mm`, `z
 
 Additive in 1.6: `min`, `max` and `step` on `number` descriptors. The three threshold entities (`max_wind_mph`, `min_temp_f`, `rain_skip_in`) carry the range the server enforces, filled from the same function `POST /api/irrigation/action` checks a `set_threshold` against, so the entity cannot offer a value the write path refuses. The shipping integration was built against 1.5 and builds those three from fixed ranges of its own, 0 to 50 mph, 20 to 60 F and 0 to 1 in, all inside what the server accepts (0 to 50 mph, 20 to 70 F, 0 to 10 in), so no value its sliders offer is refused; a write outside the server's range from any other client is answered `400` with the range in the message. That refusal is new: before the migration, `set_threshold` passed any number straight to the `input_number` helper. Nothing produced a deficit at this version (the 1.27.0 soil model later reintroduced a producer, and the value-based gate brings the sensor back on zones that carry a value), so that sensor stopped being advertised and no permanently unavailable entity was registered. A manifest-driven value of `null` already reads `unavailable`, which is what a gated-in sensor would show. On the HACS path the existing `<slug>_soil_bucket` entities become unavailable and can be deleted. MQTT discovery gates the same way and also cleans up after itself: an earlier version published the bucket sensor retained, carrying a fabricated `0.00`, so skipping the publish would have left Home Assistant holding that value forever. LocalSky now publishes an empty retained payload to `homeassistant/sensor/<node>/zone_<slug>_bucket_mm/config` and to its state topic whenever no deficit exists, which removes the entity and drops the stale value from the broker.
 
-One additive field: `zones[].smart_suppressed`, an object `{ weekdays: [0..6], schedules: [name], active_today: bool }`, or `null`. It is set when an enabled `Override` manual schedule suppresses smart dispatch for that zone, so a client can say which days are affected. Display only; the suppression behavior itself is unchanged.
+One additive field: `zones[].smart_suppressed`, an object `{ weekdays: [0..6], schedules: [name], active_today: bool }`, or `null`. It is set when an enabled `Override` manual schedule suppresses the automatic dispatch for that zone, so a client can say which days are affected. Display only; the suppression behavior itself is unchanged.
 
 Behavior changes with no shape change:
 
 - `zones[].math.kc` comes from the native species catalog (`kc_at_doy_lat`, hemisphere aware) using the zone's configured species, not from an entity attribute.
 - `water_budgets[]` no longer lets HA `input_number` helpers outrank LocalSky's own `weekly_budget_in` and `sessions_per_week`.
 - The 24-hour rain-defer gate weights forecast rain by precipitation probability, and reads the configured `engine.session_rain_defer_in` instead of a compile-time constant. Both make `water_budgets[].today_seconds` and `today_reason` move for the same weather.
-- A smart-morning dispatch that fails now writes a `skipped` run row carrying the controller's error text, so `GET /api/v1/history/runs` shows failed mornings. That row is excluded from the boot dedupe, so a restart inside the catch-up window can still dispatch a morning whose every row is a dispatch failure. A scheduler skip row (a per-zone verdict, a manual stop, a missed window) is not excluded and still marks the morning handled. The dedupe's other arm is unchanged and day-wide: two or more zones with a completed row still mark the whole morning handled, so a sequence that failed partway through does not re-dispatch its remaining zones until the next window.
+- An automatic morning dispatch that fails now writes a `skipped` run row carrying the controller's error text, so `GET /api/v1/history/runs` shows failed mornings. That row is excluded from the boot dedupe, so a restart inside the catch-up window can still dispatch a morning whose every row is a dispatch failure. A scheduler skip row (a per-zone verdict, a manual stop, a missed window) is not excluded and still marks the morning handled. The dedupe's other arm is unchanged and day-wide: two or more zones with a completed row still mark the whole morning handled, so a sequence that failed partway through does not re-dispatch its remaining zones until the next window.
 - Dispatch skips any zone whose snapshot reports `running == true` with `running_known == true`, on the scheduled path and the catch-up path alike, so an open valve is never commanded open again. `running_known == false` (a fire-and-forget controller such as `mqtt_command`) is not treated as running. The claim is confirmed against the controller before the zone is dropped from the morning: a cloud controller is polled on the interval it declares, so a zone whose run ended in the minute before would otherwise be skipped for the day. A controller that cannot answer keeps the claim.
 - `ZoneConfig.sessions_per_week` is constrained to `1..=7`. `PUT /api/config` answers `422` with the new validation error `zone_sessions_per_week_range`, and `POST /api/v1/config/zones/apply` refuses an out-of-range value the way it refuses other out-of-band fields. Sessions space at `floor(7 / sessions_per_week)` days, so a larger value yielded a zero-day interval and disabled the gate that stops a zone watering twice in one day. A value already on disk is clamped at read time rather than made unloadable.
 - `zones[].math.cap_binding` now reports that the per-run ceiling is what set tonight's minutes: `scheduled_seconds` equals `max_duration_seconds` and some stage wanted more than that (the weekly allocator's ideal session, the seasonal dial, or a condition-rule multiplier). It is `false` whenever no run is planned, so a zone held at zero by spacing, a rain defer, budget mode off, or an Override schedule does not read as shorted by its cap. Before this release the field was `raw_seconds > max_duration_seconds`, and `raw_seconds` came only from the Smart Irrigation soil deficit, so it could go true only on a Home Assistant install carrying `sensor.smart_irrigation_<slug>`; a standalone install read the absent entity as a `0.0` deficit and the field was always `false`.

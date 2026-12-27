@@ -9,7 +9,7 @@
 ## How to test
 
 <!-- The minimum someone needs to verify this works. e.g. -->
-<!-- 1. `LOCALSKY_DEMO=1 cargo leptos serve` -->
+<!-- 1. `LOCALSKY_DEMO=1 cargo leptos serve --split` -->
 <!-- 2. Visit /irrigation -->
 <!-- 3. Verify ... -->
 

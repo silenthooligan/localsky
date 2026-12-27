@@ -56,9 +56,6 @@ struct Silence {
 #[component]
 pub fn HealthBanner(snap: ReadSignal<crate::model::IrrigationSnapshot>) -> impl IntoView {
     let trouble: RwSignal<Trouble> = RwSignal::new(Trouble::default());
-    // What the user dismissed.
-    let snoozed: RwSignal<Trouble> = RwSignal::new(Trouble::default());
-    let has_irrigation = use_context::<crate::app::HasIrrigation>();
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -86,18 +83,27 @@ pub fn HealthBanner(snap: ReadSignal<crate::model::IrrigationSnapshot>) -> impl 
         });
     });
 
+    view! { <TroubleBanner snap trouble/> }
+}
+
+/// What the last answer had to say, until it is dismissed.
+#[component]
+fn TroubleBanner(
+    snap: ReadSignal<crate::model::IrrigationSnapshot>,
+    trouble: RwSignal<Trouble>,
+) -> impl IntoView {
+    // What the user dismissed.
+    let snoozed: RwSignal<Trouble> = RwSignal::new(Trouble::default());
+    let has_irrigation = use_context::<crate::app::HasIrrigation>();
+
     let dismiss = move |_| {
         snoozed.set(trouble.get_untracked());
     };
 
     move || {
-        let mut now = trouble.get();
+        let now = trouble.get();
         if snoozed.get() == now {
             return ().into_any();
-        }
-        // Saved sources start with the restart that another notice asks for.
-        if snap.with(|s| s.restart_required) {
-            now.silence = None;
         }
         if now == Trouble::default() {
             return ().into_any();
@@ -399,6 +405,25 @@ mod tests {
         v["sources"][0]["enabled"] = json!(false);
         assert_eq!(weather_silence(&v), None);
         assert_eq!(coverage_gaps(&v).len(), 1);
+    }
+
+    /// A source starts with the save, so a restart that something else waits
+    /// for does not explain why none reports.
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_silence_is_told_while_something_waits_for_a_restart() {
+        let owner = Owner::new();
+        owner.set();
+        let (snap, _) = signal(crate::model::IrrigationSnapshot {
+            restart_reasons: vec!["The settings for AI explanations changed.".into()],
+            ..Default::default()
+        });
+        let trouble = RwSignal::new(Trouble {
+            silence: since(7_200),
+            ..Trouble::default()
+        });
+        let html = view! { <TroubleBanner snap trouble/> }.to_html();
+        assert!(html.contains("No weather source has reported"), "{html}");
     }
 
     #[test]

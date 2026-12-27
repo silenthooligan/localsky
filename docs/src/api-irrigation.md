@@ -1,26 +1,14 @@
-# Irrigation and history API
+# Irrigation and history
 
-Use snapshots for current state and projections. Use history for recorded outcomes. All routes below are under `/api/v1/irrigation`.
+Use snapshots for current state and projections. Use history for recorded outcomes. All routes below are under `/api/v1/irrigation`. Their parameters and fields are under [Watering routes](api-routes-watering.md); this page says how to read them.
 
 ## Current state
 
-**GET /snapshot** returns the irrigation snapshot. **GET /stream** sends the same shape as snapshot events.
+**GET /snapshot** returns the [irrigation snapshot](api-routes-watering.md#irrigationsnapshot). **GET /stream** sends the same shape as snapshot events.
 
-| Field | Use |
-|---|---|
-| `last_refresh_epoch` | Snapshot assembly time |
-| `refresh_failed` | The most recent refresh did not complete; with `last_refresh_epoch` 0, none ever has |
-| `silent_controllers` | Controllers that did not answer the last refresh: `id` and `since_epoch`, the first refresh missed. Absent while all answer |
-| `timezone` | Local calendar used for planning |
-| `current_weather` | Selected inputs with source, observation time, and freshness limit |
-| `zones` | Zone identity, planned runtime, reported state, and available soil data |
-| `zone_verdicts` | Current zone decisions |
-| `decision_trace` | Compared rules, reasons, and evidence |
-| `water_budgets` | Zone allocation and soil-model details |
-| `water_plan` | Progressive daily projections |
-| `restart_required`, `restart_reasons` | Saved changes that pause watering until restart |
+Start with `zones` for the state of each zone, `zone_verdicts` and `decision_trace` for what was decided and why, `water_budgets` for the soil model, and `water_plan` for the days ahead. `restart_required` means that a saved change holds all watering until it is in use. `restart_reasons` names every saved change that waits for a restart, also one that holds no watering. `changes_waiting` is there while LocalSky puts a changed controller or zone to use by itself, and says what it waits for. `refresh_failed` with a `last_refresh_epoch` of 0 means that no refresh has ever completed.
 
-A zone's `running` value must be read with `running_known`. `ledger_running` records LocalSky's outstanding run tracking; it is not a substitute for controller confirmation. Nullable flow and soil fields remain unknown when unavailable.
+A zone's `running` value must be read with `running_known`. `ledger_running` records LocalSky's outstanding run tracking; it is not a substitute for controller confirmation. `valve_unread` says why `running_known` is false and will stay so: `not_reported` when the controller does not report the zone, `unreadable_topic` when the zone watered and nothing LocalSky can read came in on its MQTT state topic. It is absent otherwise, also while the state is only not known yet. Nullable flow and soil fields remain unknown when unavailable.
 
 ## One-time Quick Run
 
@@ -57,9 +45,7 @@ History. Both POST routes require the same authorization and Origin checks as
 
 `water_plan` is omitted when no plan rows are available. Treat that as an unavailable projection, not a promise of no watering.
 
-Each `water_plan` day contains its local date, day offset, optional start/finish times, forecast rain, expected rain, probability, evidence completeness, and zones.
-
-Each zone names its planned seconds, reason code, reason, water need, model, and available depletion, trigger, capacity, and demand values.
+The fields of a day and of its zones are under [`WaterPlanDay`](api-routes-watering.md#waterplanday).
 
 `next_run_state` can be `at`, `no_water_planned`, `no_legal_day`, `no_sunrise`, or `no_location`. Check the state before interpreting `next_run_epoch`. A zero epoch is not a scheduled run.
 
@@ -71,17 +57,13 @@ These are projections. They do not prove that a valve was commanded or that wate
 
 Returns `from_epoch`, `to_epoch`, `runs`, and `daily`. The default range is 30 days. `days=0` requests all retained records; positive ranges are bounded to 36,500 days. With `before`, a UTC epoch second, records from that second on are left out and `to_epoch` is no later than it.
 
-Run records include:
+The fields of a run are under [`RunRecord`](api-routes-watering.md#runrecord).
 
-- `zone`, `start_epoch`, `duration_s`
-- `source`, `status`, nullable `skip_reason`
-- nullable `session_id`, `controller_id`, `note`
-- nullable `applied_mm`, `volume_gal`
-- nullable `cycle_index`, `cycle_count`
+`source` says where a record came from. `controller_history` is a run LocalSky did not see and read afterwards from the controller's own record; `note` names the controller and why.
 
 Use session IDs to group related records. For applied-water totals, use the union of valve-open intervals per zone; overlapping command and observer records can otherwise count the same water twice. Dry-run rows are not delivered water.
 
-Daily entries contain `date_local`, `epoch`, `kind`, and `zones`. Zone entries provide planned seconds and the recorded reason. Kinds include `scheduled`, `scheduled_legacy`, `missed_window`, and `recorded_decision`.
+`daily` has [one entry for each morning](api-routes-watering.md#dailydecision) with the planned seconds and the reason for each zone. An entry has a `note` when that morning's watering did not run through: it went on after a restart, or it was ended early, with the reason.
 
 Daily planning evidence and actual run records have different meanings. A generic historical decision does not prove that a scheduled valve dispatch was skipped.
 
@@ -94,7 +76,7 @@ Daily planning evidence and actual run records have different meanings. A generi
 | `GET /export?days=365&format=csv` | Downloadable run/skip export; JSON also supported. `days` is 1 to 3650, 365 when left out |
 | `GET /accuracy?days=30` | Completed-day forecast/observed comparison |
 | `GET /tuning?days=14` | Zone tuning suggestions and evidence |
-| `GET /explanation` | Optional advisor explanation |
+| `GET /explanation` | Optional AI explanation of the decision |
 | `GET /anomalies` | Optional advisory checks |
 
 Export ranges clamp to 1 to 3,650 days. Accuracy uses 1 to 365 days and does not score incomplete current days. Tuning uses 7 to 30 days.
@@ -105,18 +87,7 @@ History-dependent routes require persistent storage. An unavailable or failed hi
 
 **POST /action** accepts JSON selected by `kind`.
 
-| Kind | Other fields |
-|---|---|
-| `run` | `zone`, `seconds` |
-| `stop` | `zone` |
-| `stop_all` | None |
-| `set_pause_until` | `epoch`; zero clears |
-| `clear_pause_until` | None |
-| `toggle` | `key`: `irrigation_pause` or `irrigation_dry_run`; `on`: boolean |
-| `set_global_override` | `mode`: `auto`, `skip`, or `run` |
-| `set_zone_override` | `zone`; `mode`: `auto`, `skip`, or `run` |
-| `set_override_tomorrow` | `mode`: `none`, `skip`, or `run` |
-| `set_threshold` | `key`, `value` |
+The kinds and the fields of each are under [`WateringAction`](api-routes-watering.md#wateringaction). An `epoch` of 0 in `set_pause_until` ends the pause.
 
 Use the LocalSky zone slug, not a guessed controller name. For example:
 

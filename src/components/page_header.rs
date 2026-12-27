@@ -36,7 +36,7 @@ pub fn PageHeader() -> impl IntoView {
     };
 
     view! {
-        <div class="page-header" aria-label="Page header">
+        <div class="page-header" role="group" aria-label="Display">
             <crate::components::connection::ConnPill/>
             <label class="appearance-control">
                 <span class="sr-only">"Display mode"</span>
@@ -65,7 +65,7 @@ pub fn PageHeader() -> impl IntoView {
                     class=nerd_class
                     on:click=set_nerd
                     aria-pressed=move || if nerd_mode.get() { "true" } else { "false" }
-                    title="Nerd mode: show the forecast intelligence, ET0, the advisory soil model and the full skip-check breakdown"
+                    title="Nerd mode: show the rain forecast in detail, ET0, the soil model and every rule check"
                 >
                     "Nerd"
                 </button>

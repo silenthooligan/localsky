@@ -88,6 +88,16 @@ impl StopToken {
         }
     }
 
+    /// `request_stop` on the captured gate, from a task that outlives the
+    /// request it came with.
+    pub fn request(&self) {
+        self.scoped
+            .as_deref()
+            .unwrap_or(&GLOBAL)
+            .0
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
     pub fn requested(&self) -> bool {
         self.scoped
             .as_deref()

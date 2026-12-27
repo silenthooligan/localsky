@@ -12,7 +12,8 @@
 // kept, and brings the cookie up to date.
 
 pub use crate::units::{
-    c_to_f, f_to_c, in_to_mm, inhg_to_hpa, kph_to_mph, mi_to_km, mm_to_in, mph_to_kph,
+    c_to_f, f_to_c, in_to_mm, inhg_to_hpa, kph_to_mph, mi_to_km, mm_to_in, mph_to_kph, temp_unit,
+    wind_unit, UnitPrefs,
 };
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -48,26 +49,6 @@ pub fn prefs_from_units(units: crate::model::Units) -> UnitPrefs {
         crate::model::Units::Metric => METRIC,
         crate::model::Units::Imperial => IMPERIAL,
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-pub struct UnitPrefs {
-    /// Show temperatures in Celsius (source values are Fahrenheit).
-    pub temp_c: bool,
-    /// Show precipitation in millimeters (source values are inches).
-    pub rain_mm: bool,
-    /// Show wind speeds in km/h (source values are mph).
-    pub wind_metric: bool,
-    /// Show pressure in hPa (source values are inHg).
-    pub pressure_metric: bool,
-    /// Show distances in km (source values are miles).
-    pub distance_metric: bool,
-    /// Show areas in m² (source values are square feet).
-    pub area_metric: bool,
-    /// Render clock times as 12-hour with AM/PM (source epochs are
-    /// rendered 24-hour by default). A display preference beside the
-    /// units, per device.
-    pub clock_12h: bool,
 }
 
 /// What this device chose for itself in Settings, Units.
@@ -297,7 +278,7 @@ impl Dimension {
 }
 
 /// What a page shows for a reading nobody has reported.
-pub const UNKNOWN: &str = "—";
+pub const UNKNOWN: &str = "-";
 
 /// `format` of a value that is there, [`UNKNOWN`] for one that is not. A live
 /// reading nobody reported is NaN, never 0 (`Snapshot::unreported`).
@@ -340,7 +321,7 @@ pub fn fmt_temp_short(temp_f: f64, p: UnitPrefs) -> String {
 pub fn fmt_optional_temp_short(temp_f: Option<f64>, p: UnitPrefs) -> String {
     temp_f
         .filter(|v| v.is_finite())
-        .map_or_else(|| "—".into(), |v| fmt_temp_short(v, p))
+        .map_or_else(|| UNKNOWN.into(), |v| fmt_temp_short(v, p))
 }
 
 pub fn optional_temp_value(temp_f: Option<f64>, p: UnitPrefs) -> String {
@@ -358,14 +339,6 @@ pub fn temp_value(temp_f: f64, p: UnitPrefs) -> String {
             format!("{temp_f:.0}")
         }
     })
-}
-
-pub fn temp_unit(p: UnitPrefs) -> &'static str {
-    if p.temp_c {
-        "°C"
-    } else {
-        "°F"
-    }
 }
 
 /// Rain rate: "0.02in/h" or "0.5mm/h".
@@ -394,7 +367,7 @@ pub fn fmt_rain_amount(inches: f64, p: UnitPrefs) -> String {
 pub fn fmt_optional_rain_amount(inches: Option<f64>, p: UnitPrefs) -> String {
     inches
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .map_or_else(|| "—".into(), |v| fmt_rain_amount(v, p))
+        .map_or_else(|| UNKNOWN.into(), |v| fmt_rain_amount(v, p))
 }
 
 pub fn optional_depth_value_in(inches: Option<f64>, p: UnitPrefs) -> String {
@@ -448,18 +421,8 @@ pub fn depth_value_mm(mm: f64, p: UnitPrefs) -> String {
 /// surplus: no producer can emit a positive bucket today, but if one
 /// ever does it renders with an explicit "+" so it can never
 /// masquerade as a shortfall. Wire convention untouched; this is the
-/// display boundary only.
-pub fn deficit_value_mm(bucket_mm: f64, p: UnitPrefs) -> String {
-    if bucket_mm > 0.0 {
-        format!("+{}", depth_value_mm(bucket_mm, p))
-    } else {
-        depth_value_mm(bucket_mm.abs(), p)
-    }
-}
-
-/// The same deficit display rule with the unit attached ("0.20\"" /
-/// "5.2mm"), for rows that render value and unit as one string (the
-/// math panel's Soil deficit row).
+/// display boundary only. The unit is part of it, written as in
+/// `fmt_rain_amount_mm`: "0.20\"" or "5.2mm".
 pub fn deficit_amount_mm(bucket_mm: f64, p: UnitPrefs) -> String {
     if bucket_mm > 0.0 {
         format!("+{}", fmt_rain_amount_mm(bucket_mm, p))
@@ -516,7 +479,7 @@ pub fn fmt_wind(mph: f64, p: UnitPrefs) -> String {
 /// Missing forecast wind is unknown, while a reported zero is real calm wind.
 pub fn fmt_optional_wind(mph: Option<f64>, p: UnitPrefs) -> String {
     mph.filter(|v| v.is_finite() && *v >= 0.0)
-        .map_or_else(|| "—".into(), |v| fmt_wind(v, p))
+        .map_or_else(|| UNKNOWN.into(), |v| fmt_wind(v, p))
 }
 
 /// Bare wind value for value/unit splits, whole numbers.
@@ -525,14 +488,6 @@ pub fn wind_value(mph: f64, p: UnitPrefs) -> String {
         format!("{:.0}", mph_to_kph(mph))
     } else {
         format!("{mph:.0}")
-    }
-}
-
-pub fn wind_unit(p: UnitPrefs) -> &'static str {
-    if p.wind_metric {
-        "km/h"
-    } else {
-        "mph"
     }
 }
 
@@ -756,18 +711,18 @@ mod tests {
 
     #[test]
     fn missing_temperature_is_unknown_in_visual_and_spoken_output() {
-        assert_eq!(fmt_optional_temp_short(None, IMPERIAL), "—");
+        assert_eq!(fmt_optional_temp_short(None, IMPERIAL), UNKNOWN);
         assert_eq!(optional_temp_value(None, METRIC), "unknown");
         assert_eq!(fmt_optional_temp_short(Some(0.0), IMPERIAL), "0°");
         assert_eq!(optional_temp_value(Some(32.0), METRIC), "0");
-        assert_eq!(fmt_optional_temp_short(Some(f64::NAN), IMPERIAL), "—");
+        assert_eq!(fmt_optional_temp_short(Some(f64::NAN), IMPERIAL), UNKNOWN);
     }
 
     #[test]
     fn missing_forecast_wind_is_unknown_while_reported_calm_keeps_its_units() {
         for prefs in [IMPERIAL, METRIC] {
             for unknown in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
-                assert_eq!(fmt_optional_wind(unknown, prefs), "—");
+                assert_eq!(fmt_optional_wind(unknown, prefs), UNKNOWN);
             }
         }
         assert_eq!(fmt_optional_wind(Some(0.0), IMPERIAL), "0 mph");
@@ -781,11 +736,11 @@ mod tests {
         assert_eq!(fmt_rain_rate(0.5, METRIC), "12.7mm/h");
         assert_eq!(fmt_rain_amount(0.5, IMPERIAL), "0.50\"");
         assert_eq!(fmt_rain_amount(0.5, METRIC), "12.7mm");
-        assert_eq!(fmt_optional_rain_amount(None, IMPERIAL), "—");
+        assert_eq!(fmt_optional_rain_amount(None, IMPERIAL), UNKNOWN);
         assert_eq!(optional_depth_value_in(None, METRIC), "unknown");
         assert_eq!(fmt_optional_rain_amount(Some(0.0), IMPERIAL), "0.00\"");
         assert_eq!(fmt_optional_rain_amount(Some(0.0), METRIC), "0.0mm");
-        assert_eq!(fmt_optional_rain_amount(Some(f64::NAN), IMPERIAL), "—");
+        assert_eq!(fmt_optional_rain_amount(Some(f64::NAN), IMPERIAL), UNKNOWN);
         assert_eq!(optional_depth_value_in(Some(-1.0), IMPERIAL), "unknown");
     }
 
@@ -822,16 +777,14 @@ mod tests {
     fn deficit_display_is_magnitude_with_sign_reserved_for_surplus() {
         // The everyday case: a thirsty zone's negative bucket reads as a
         // plain magnitude in either unit system.
-        assert_eq!(deficit_value_mm(-5.2, IMPERIAL), "0.20");
-        assert_eq!(deficit_value_mm(-5.2, METRIC), "5.2");
         assert_eq!(deficit_amount_mm(-5.2, IMPERIAL), "0.20\"");
         assert_eq!(deficit_amount_mm(-5.2, METRIC), "5.2mm");
         // A charged bucket is a clean zero, never "-0.00".
-        assert_eq!(deficit_value_mm(0.0, IMPERIAL), "0.00");
-        assert_eq!(deficit_value_mm(-0.0, IMPERIAL), "0.00");
+        assert_eq!(deficit_amount_mm(0.0, IMPERIAL), "0.00\"");
+        assert_eq!(deficit_amount_mm(-0.0, IMPERIAL), "0.00\"");
         // The impossible-today surplus keeps an explicit sign so it can
         // never read as a shortfall.
-        assert_eq!(deficit_value_mm(2.0, IMPERIAL), "+0.08");
+        assert_eq!(deficit_amount_mm(2.0, IMPERIAL), "+0.08\"");
         assert_eq!(deficit_amount_mm(25.4, METRIC), "+25.4mm");
     }
 

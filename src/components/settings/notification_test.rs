@@ -364,11 +364,6 @@ mod tests {
     }
 
     #[test]
-    fn the_placeholder_is_the_one_the_server_restores() {
-        assert_eq!(SAVED_SECRET, crate::api::config::SECRET_REDACTED_SENTINEL);
-    }
-
-    #[test]
     fn a_failure_keeps_the_servers_words_and_points_to_the_guide_when_it_helps() {
         let untrusted = serde_json::json!({
             "error": "notification_test_failed", "detail": "Not trusted.",

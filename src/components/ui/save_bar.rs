@@ -7,6 +7,8 @@
 // It looks after the keyboard focus. When it appears, the field being edited
 // is brought above it. When it leaves, the focus goes back to the control
 // that was edited last, or to the container's heading.
+//
+// And it tells the notices where it stands, so they come up above it.
 
 use leptos::prelude::*;
 
@@ -26,15 +28,23 @@ pub fn SaveBar(
     /// form's own message can be a screen away from this Save.
     #[prop(into, optional)]
     problem: Signal<String>,
+    /// The settings were changed somewhere else, so Save cannot go through as
+    /// it is: its button loads the current ones, and `on_save` does that.
+    #[prop(into, optional)]
+    behind: Signal<bool>,
     on_save: Callback<()>,
     /// Puts the form back as it was loaded or last saved.
     on_discard: Callback<()>,
 ) -> impl IntoView {
     let anchor = NodeRef::<leptos::html::P>::new();
+    let bar = NodeRef::<leptos::html::Section>::new();
     // Save or Discard was pressed, so the focus was in the bar.
     let pressed = StoredValue::new(false);
     #[cfg(feature = "hydrate")]
-    keep_focus(anchor, visible, saving, edits, pressed);
+    {
+        keep_focus(anchor, visible, saving, edits, pressed);
+        keep_notices_above(bar);
+    }
     #[cfg(not(feature = "hydrate"))]
     let _ = edits;
 
@@ -44,7 +54,7 @@ pub fn SaveBar(
             {move || visible.get().then_some("There are unsaved changes. Save and Discard follow the form.")}
         </p>
         <Show when=move || visible.get()>
-            <section class="ui-save-bar" aria-label="Unsaved changes">
+            <section class="ui-save-bar" aria-label="Unsaved changes" node_ref=bar>
                 {move || {
                     let problem = problem.get();
                     if problem.is_empty() {
@@ -68,7 +78,7 @@ pub fn SaveBar(
                         pressed.set_value(true);
                         on_save.run(());
                     })
-                >"Save changes"</Button>
+                >{move || if behind.get() { "Load the current settings" } else { "Save changes" }}</Button>
             </section>
         </Show>
     }
@@ -87,6 +97,82 @@ fn focused_control() -> Option<web_sys::HtmlElement> {
         })?
         .dyn_into()
         .ok()
+}
+
+/// Where the notices would lie on the bar, writes on them how far above the
+/// window's lower edge it begins (`--save-bar-top`, style/_primitives.scss), so
+/// they come up above it. Looked at again whenever either may have moved: the bar
+/// goes with the page once its form ends and is taller while it says why a save
+/// failed, and every notice makes the notices taller.
+#[cfg(feature = "hydrate")]
+fn keep_notices_above(bar: NodeRef<leptos::html::Section>) {
+    use wasm_bindgen::{closure::Closure, JsCast};
+
+    const NAME: &str = "--save-bar-top";
+    type Watch = (web_sys::ResizeObserver, Closure<dyn FnMut()>);
+    let watch = StoredValue::new_local(None::<Watch>);
+    let notices = || {
+        document()
+            .query_selector(".ui-toast-viewport")
+            .ok()
+            .flatten()?
+            .dyn_into::<web_sys::HtmlElement>()
+            .ok()
+    };
+    let stop = move || {
+        let Some((observer, tell)) = watch.try_update_value(Option::take).flatten() else {
+            return;
+        };
+        observer.disconnect();
+        for event in ["scroll", "resize"] {
+            let _ = window().remove_event_listener_with_callback_and_bool(
+                event,
+                tell.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+        if let Some(notices) = notices() {
+            let _ = notices.style().remove_property(NAME);
+        }
+    };
+    Effect::new(move |_| {
+        let bar = bar.get();
+        stop();
+        let Some(bar) = bar else { return };
+        let shown = bar.clone();
+        let tell: Closure<dyn FnMut()> = Closure::new(move || {
+            let Some(notices) = notices() else { return };
+            // First at the place they have by themselves.
+            let _ = notices.style().remove_property(NAME);
+            let (bar, own) = (
+                shown.get_bounding_client_rect(),
+                notices.get_bounding_client_rect(),
+            );
+            let covers = own.top() < bar.bottom()
+                && own.bottom() > bar.top()
+                && own.left() < bar.right()
+                && own.right() > bar.left();
+            if let (true, Ok(height)) = (covers, window().inner_height()) {
+                let above = height.as_f64().unwrap_or_default() - bar.top();
+                let _ = notices.style().set_property(NAME, &format!("{above}px"));
+            }
+        });
+        let call: &js_sys::Function = tell.as_ref().unchecked_ref();
+        // It answers at once, and then with every change of a size.
+        let Ok(observer) = web_sys::ResizeObserver::new(call) else {
+            return;
+        };
+        observer.observe(&bar);
+        if let Some(notices) = notices() {
+            observer.observe(&notices);
+        }
+        // `true`: a side panel scrolls by itself, and its scroll does not bubble.
+        for event in ["scroll", "resize"] {
+            let _ = window().add_event_listener_with_callback_and_bool(event, call, true);
+        }
+        watch.set_value(Some((observer, tell)));
+    });
+    on_cleanup(stop);
 }
 
 #[cfg(feature = "hydrate")]

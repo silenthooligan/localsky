@@ -13,7 +13,9 @@ use chrono::Timelike;
 
 use crate::persistence::TuningReportStateStore;
 use crate::push::dispatcher::{PushDispatcher, PushEvent};
+use crate::tasks::Tasks;
 
+const EVERY: Duration = Duration::from_secs(3600);
 /// Minimum local days between notifications.
 const NOTIFY_INTERVAL_DAYS: i64 = 7;
 /// The notice lands in a morning window (local hours, half-open) so it
@@ -25,6 +27,7 @@ const MORNING_END_HOUR: u32 = 10;
 /// lifetime; every decision below re-reads persisted state, so restarts
 /// need no boot reconciliation (the dedupe IS the DB row).
 pub fn spawn(
+    tasks: &Tasks,
     state: TuningReportStateStore,
     push: PushDispatcher,
     tuning: std::sync::Arc<crate::tuning::TuningHandles>,
@@ -33,13 +36,17 @@ pub fn spawn(
         interval_days = NOTIFY_INTERVAL_DAYS,
         "tuning report notifier: spawning hourly tick"
     );
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    let own = (state, push, tuning);
+    let stale_after = EVERY * 2;
+    tasks.supervise("tuning_report", stale_after, own, |beat, own| async move {
+        let (state, push, tuning) = own;
+        let mut tick = tokio::time::interval(EVERY);
         // interval fires immediately; consume it so boot (often seconds
         // after a redeploy) never races the report against half-started
         // stores.
         tick.tick().await;
         loop {
+            beat.mark();
             tick.tick().await;
             use futures::FutureExt;
             let outcome = std::panic::AssertUnwindSafe(run_once(&state, &push, &tuning))

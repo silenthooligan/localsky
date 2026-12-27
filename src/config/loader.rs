@@ -30,11 +30,19 @@ pub enum LoadError {
 /// Load + validate a Config from the given path. Errors propagate verbatim
 /// so the boot path can choose to fall back to env_compat on `NotFound`.
 pub fn load_from_path(path: &Path) -> Result<Config, LoadError> {
-    let raw = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+    load_from_text(&read_text(path)?)
+}
+
+pub fn read_text(path: &Path) -> Result<String, LoadError> {
+    std::fs::read_to_string(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => LoadError::NotFound(path.display().to_string()),
         _ => LoadError::Io(path.display().to_string(), e),
-    })?;
-    let interpolated = interpolate_env(&raw)?;
+    })
+}
+
+/// The settings a document holds, as `load_from_path` reads them.
+pub fn load_from_text(raw: &str) -> Result<Config, LoadError> {
+    let interpolated = interpolate_env(raw)?;
     let mut cfg: Config = toml::from_str(&interpolated)?;
     normalize_legacy_values(&mut cfg);
     validate(&cfg)?;
@@ -65,6 +73,21 @@ pub fn load_from_path(path: &Path) -> Result<Config, LoadError> {
 /// writes); a non-finite value drops to None, the derived cap.
 pub fn normalize_legacy_values(cfg: &mut Config) {
     crate::config::soil::migrate_bindings(cfg);
+    let backup = &mut cfg.persistence.backup;
+    let (hour, keep) = (
+        backup.hour.min(23),
+        backup
+            .keep
+            .clamp(1, crate::config::schema::BackupConfig::MOST_KEPT),
+    );
+    if (backup.hour, backup.keep) != (hour, keep) {
+        tracing::warn!(
+            stored = ?(backup.hour, backup.keep),
+            used = ?(hour, keep),
+            "the hour of the backup or the number to keep is out of range"
+        );
+        (backup.hour, backup.keep) = (hour, keep);
+    }
     for (slug, z) in cfg.zones.iter_mut() {
         if let Some(n) = z.sessions_per_week {
             if !(1..=7).contains(&n) {
@@ -497,6 +520,19 @@ mod tests {
         // Also verify a few common accents + a Cyrillic char for good measure.
         let src2 = "city = \"São Paulo · 春日\"";
         assert_eq!(interpolate_env(src2).unwrap(), src2);
+    }
+
+    #[test]
+    fn a_backup_hour_or_number_out_of_range_on_disk_is_brought_into_range() {
+        for (stored, used) in [((24, 0), (23, 1)), ((99, 500), (23, 30)), ((5, 2), (5, 2))] {
+            let mut cfg = Config::default();
+            let backup = &mut cfg.persistence.backup;
+            (backup.hour, backup.keep) = stored;
+            normalize_legacy_values(&mut cfg);
+            let backup = &cfg.persistence.backup;
+            assert_eq!((backup.hour, backup.keep), used);
+            assert!(backup.enabled);
+        }
     }
 
     /// A `sessions_per_week` already on disk must not write-lock the whole

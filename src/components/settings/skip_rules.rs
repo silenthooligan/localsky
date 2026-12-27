@@ -74,10 +74,11 @@ pub fn SettingsSkipRules() -> impl IntoView {
         Effect::new(move |_| {
             let _ = load_retry.get();
             wasm_bindgen_futures::spawn_local(async move {
-                match fetch_skip_rules().await {
-                    Ok(d) => {
-                        fill(d);
-                        form.loaded();
+                match crate::components::config_client::get_config().await {
+                    Ok(cfg) => {
+                        let d = skip_rules_of(&cfg);
+                        fill(d.clone());
+                        form.loaded(d);
                         loaded.set(true);
                         load_error.set(None);
                     }
@@ -89,7 +90,9 @@ pub fn SettingsSkipRules() -> impl IntoView {
 
     let on_save = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
-        form.save(patch_skip_rules);
+        form.save(fill, skip_rules_of, write_skip_rules, |_| {
+            crate::voice::SAVED_LIVE
+        });
     });
 
     // Reset writes the ENGINE's defaults, taken from the schema's own
@@ -424,9 +427,8 @@ struct SkipRulesDraft {
 }
 
 #[cfg(feature = "hydrate")]
-async fn fetch_skip_rules() -> Result<SkipRulesDraft, String> {
-    let val = crate::components::config_client::get_config().await?;
-    let sr = val.get("engine").and_then(|e| e.get("skip_rules"));
+fn skip_rules_of(cfg: &serde_json::Value) -> SkipRulesDraft {
+    let sr = cfg.get("engine").and_then(|e| e.get("skip_rules"));
     let f64_at = |key: &str, default: f64| -> f64 {
         sr.and_then(|v| v.get(key))
             .and_then(|v| v.as_f64())
@@ -444,7 +446,7 @@ async fn fetch_skip_rules() -> Result<SkipRulesDraft, String> {
     // against the engine's 10 / 38 / 35), so a config missing a key
     // loaded a number the engine never used and saved it as a choice.
     let d = crate::config::schema::SkipRuleParams::default();
-    Ok(SkipRulesDraft {
+    SkipRulesDraft {
         already_wet_in: f64_at("already_wet_in", d.already_wet_in),
         rain_now_in_hr: f64_at("rain_now_in_hr", d.rain_now_in_hr),
         rain_next_4h_skip_in: f64_at("rain_next_4h_skip_in", d.rain_next_4h_skip_in),
@@ -460,14 +462,13 @@ async fn fetch_skip_rules() -> Result<SkipRulesDraft, String> {
         min_temp_f: f64_at("min_temp_f", d.min_temp_f),
         rain_skip_in: f64_at("rain_skip_in", d.rain_skip_in),
         frost_skip_soil_f: f64_at("frost_skip_soil_f", d.frost_skip_soil_f),
-    })
+    }
 }
 
+// Skip-rule thresholds hot-reload (the engine reads them on its next tick), so
+// a save's restart reasons are not surfaced here.
 #[cfg(feature = "hydrate")]
-async fn patch_skip_rules(d: SkipRulesDraft) -> Result<&'static str, String> {
-    // Read-merge-write: the merge below must start from the live document,
-    // so a failed GET is a failed save, never a PUT built on garbage.
-    let mut cfg = crate::components::config_client::get_config().await?;
+fn write_skip_rules(cfg: &mut serde_json::Value, d: SkipRulesDraft) -> Result<(), String> {
     let engine = cfg
         .as_object_mut()
         .and_then(|c| c.get_mut("engine"))
@@ -519,11 +520,7 @@ async fn patch_skip_rules(d: SkipRulesDraft) -> Result<&'static str, String> {
     // The seasonal dial + cycle/soak knobs sit on `engine` beside
     // `skip_rules` and are owned by the Engine settings page now; this page
     // merges only skip_rules keys so a save here never touches them.
-    // Skip-rule thresholds hot-reload (the engine reads them on its next
-    // tick), so the PUT's restart reasons are not surfaced here.
-    crate::components::config_client::put_config(&cfg)
-        .await
-        .map(|_| crate::voice::SAVED_LIVE)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ use tokio::sync::Mutex;
 use crate::api::config::SECRET_REDACTED_SENTINEL;
 use crate::api::secret_address;
 use crate::config::schema::{Notifications, NtfyConfig, SlackConfig};
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::failure::{Failure, FailureCode, FailureRecord};
 use crate::net::extra_ca::{self, ExtraCa};
 use crate::net::safe_fetch::SafeFetchError;
@@ -69,6 +69,8 @@ struct Running {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "NotificationService"))]
 #[serde(rename_all = "lowercase")]
 enum Channel {
     Ntfy,
@@ -77,10 +79,15 @@ enum Channel {
 
 /// No Debug on purpose: the fields carry a token and a webhook.
 #[derive(Deserialize)]
-struct TestBody {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "NotificationTest"))]
+pub(super) struct TestBody {
+    /// Where to send it.
     channel: Channel,
+    /// The settings to try for ntfy; the saved ones when left out.
     #[serde(default)]
     ntfy: Option<NtfyConfig>,
+    /// The settings to try for Slack; the saved ones when left out.
     #[serde(default)]
     slack: Option<SlackConfig>,
 }

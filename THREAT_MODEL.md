@@ -230,8 +230,11 @@ A few other endpoints are anonymous by design and carry nothing sensitive.
 `/metrics` is the Prometheus exposition endpoint: aggregate operational counters
 only (verdict mix, refresh and degraded counts, controller/cloud error counts,
 last-fetch latency), no secrets, config, or PII, so a scraper reaches it without
-credentials. A deployment that does not want its metrics public firewalls
-`/metrics` at the proxy. `/docs/*` serves the bundled handbook (static pages, no
+credentials. On an auth-required instance only a signed-in scrape (a session, an
+API token or a trusted network) gets the background tasks by name, each with the
+age of its last sign of life and its restarts; an anonymous one gets how many are
+in each state and the total of restarts. A deployment that does not want its
+metrics public firewalls `/metrics` at the proxy. `/docs/*` serves the bundled handbook (static pages, no
 secrets) so in-app help and the setup guide work pre-login and on a fresh
 install. `/api/v1/health` is reachable for liveness, but trims per-source and
 topology detail for anonymous callers on an auth-required instance.

@@ -34,7 +34,10 @@ pub struct PhotosState {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "ZonePhoto"))]
 pub struct UploadResponse {
+    /// Where the picture is, for `photo_url` of the zone.
     pub url: String,
     pub filename: String,
 }

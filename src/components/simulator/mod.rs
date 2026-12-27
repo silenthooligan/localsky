@@ -8,7 +8,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{Button, Slider};
+use crate::components::ui::{Button, PageHead, Slider};
 use crate::components::units_fmt::{
     depth_unit, f_to_c, in_to_mm, mph_to_kph, temp_unit, use_unit_prefs, wind_unit, UnitPrefs,
 };
@@ -213,11 +213,10 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     view! {
         <div class="sim-page">
-            <header class="page-head">
-                <p class="page-eyebrow">"Analyze"</p>
-                <h1 class="page-title">"Simulator"</h1>
-                <p class="sim-page__sub">"Try weather changes against the current rule ladder. No watering is started."</p>
-            </header>
+            <PageHead
+                title="Simulator"
+                intro="Try weather changes against the current rules. No watering is started."
+            />
 
             <div class="sim-layout">
                 <section class="sim-inputs">
@@ -303,18 +302,17 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <Show when=move || error.get().is_some()>
                         <div class="settings-load-error" role="alert">
                             <p>"Simulation unavailable. "{move || error.get().unwrap_or_default()}</p>
-                            <button type="button" class="btn btn--ghost" on:click=move |_| retry.update(|n| *n += 1)>"Retry simulation"</button>
+                            <Button variant="ghost" on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Retry simulation"</Button>
                         </div>
                     </Show>
                     {move || match result.get() {
                         None if error.get().is_some() => ().into_any(),
                         None => view! {
                             <div class="sim-result__empty">
-                                <crate::components::ui::Icon name="simulator" size=34/>
-                                <p class="sim-result__empty-title" role="status">{move || if pending.get() { "Calculating your scenario…" } else { "Waiting for current weather…" }}</p>
-                                <p class="sim-result__empty-body">
-                                    "Adjust the inputs to compare with current conditions."
+                                <p class="empty-note" role="status">
+                                    {move || if pending.get() { "Calculating your scenario…" } else { "Waiting for current weather…" }}
                                 </p>
+                                <p class="empty-note">"Adjust the inputs to compare with current conditions."</p>
                             </div>
                         }.into_any(),
                         Some(r) => view! { <SimVerdict r prefs/> }.into_any(),

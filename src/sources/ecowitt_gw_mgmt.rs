@@ -43,14 +43,11 @@ struct RawSensor {
     idst: Option<serde_json::Value>,
 }
 
-/// Outcome of an unregister request, so the caller and UI stay honest about
-/// what actually happened at the gateway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnregisterOutcome {
-    /// The channel was registered and is now disabled on the gateway.
-    Unregistered,
-    /// The channel was not registered (already gone / never present): no write.
-    NotRegistered,
+/// Where a gateway answers and the login for its management pages.
+pub struct Gateway {
+    pub host: String,
+    pub username: String,
+    pub password: String,
 }
 
 /// Registered when idst is anything other than "0"/0.
@@ -67,11 +64,10 @@ fn is_registered(v: Option<&serde_json::Value>) -> bool {
 /// concatenating pages before parsing yields invalid JSON (a real footgun that
 /// silently returns nothing), so we fetch + parse one page at a time.
 async fn resolve_soil_channel(
-    host: &str,
-    user: &str,
-    pass: &str,
+    gateway: &Gateway,
     channel: u32,
 ) -> Result<Option<(serde_json::Value, bool)>> {
+    let host = &gateway.host;
     let want = format!("Soil moisture CH{channel}");
     let mut failures = Vec::new();
     for page in 1..=MAX_PAGES {
@@ -83,7 +79,7 @@ async fn resolve_soil_channel(
             })?;
         let resp = client
             .get(safe_url)
-            .basic_auth(user, Some(pass))
+            .basic_auth(&gateway.username, Some(&gateway.password))
             .send()
             .await
             .map_err(|e| {
@@ -134,33 +130,29 @@ async fn resolve_soil_channel(
     Ok(None)
 }
 
-/// Unregister (disable) an Ecowitt soil-moisture channel on the gateway so it
-/// stops showing as a registered sensor. Idempotent: a channel that isn't
-/// registered returns `NotRegistered` without writing.
-pub async fn unregister_soil_channel(
-    host: &str,
-    username: &str,
-    password: &str,
-    channel: u32,
-) -> Result<UnregisterOutcome> {
-    let Some((type_code, registered)) =
-        resolve_soil_channel(host, username, password, channel).await?
-    else {
-        return Ok(UnregisterOutcome::NotRegistered);
-    };
-    if !registered {
-        return Ok(UnregisterOutcome::NotRegistered);
-    }
-    let url = format!("http://{host}/set_sensors_info");
+/// A slot of a gateway that has a sensor, by the gateway's own type code.
+pub struct Slot(serde_json::Value);
+
+/// The slot of a soil moisture channel, `None` when no sensor is registered
+/// there. It only reads, page by page, so it can take a while.
+pub async fn registered_slot(gateway: &Gateway, channel: u32) -> Result<Option<Slot>> {
+    let found = resolve_soil_channel(gateway, channel).await?;
+    Ok(found.and_then(|(type_code, registered)| registered.then_some(Slot(type_code))))
+}
+
+/// Unregister the sensor in a slot and disable the slot, so that the gateway
+/// lists nothing there any more. One request of at most [`MGMT_TIMEOUT`].
+pub async fn disable(gateway: &Gateway, slot: &Slot) -> Result<()> {
+    let url = format!("http://{}/set_sensors_info", gateway.host);
     let (client, safe_url) = crate::net::safe_fetch::build_safe_client(&url, MGMT_TIMEOUT)
         .await
         .map_err(|e| {
             crate::net::source_failure::from_safe(&e, "Ecowitt initialize management request")
         })?;
-    let body = serde_json::json!({ "type": type_code, "id": DISABLE_ID });
+    let body = serde_json::json!({ "type": slot.0, "id": DISABLE_ID });
     client
         .post(safe_url)
-        .basic_auth(username, Some(password))
+        .basic_auth(&gateway.username, Some(&gateway.password))
         .json(&body)
         .send()
         .await
@@ -171,7 +163,7 @@ pub async fn unregister_soil_channel(
         .map_err(|e| {
             crate::net::source_failure::from_reqwest(&e, "Ecowitt unregister soil channel")
         })?;
-    Ok(UnregisterOutcome::Unregistered)
+    Ok(())
 }
 
 /// Parse the channel number out of a soil binding spec

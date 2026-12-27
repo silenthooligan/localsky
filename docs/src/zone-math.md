@@ -1,13 +1,13 @@
-# Zone water needs and duration
+# Zone water needs and minutes
 
-Open a zone's detail view to see its governing model, water need, planned minutes, and limiting factors.
+This page explains how LocalSky gets from dry soil to minutes. To see the figures of a zone, open <kbd>Zones</kbd>, choose the zone and open **Why this duration?**
 
 ## From depth to time
 
 At its simplest:
 
 ```text
-runtime in minutes = required gross depth in mm / application rate in mm/hour × 60
+runtime in minutes = required gross depth in mm / application rate in mm/hour * 60
 ```
 
 The gross depth accounts for the applicable capture efficiency. The final runtime also reflects configured adjustments, zone caps, restrictions, and scheduling capacity.
@@ -33,8 +33,8 @@ percentage. LocalSky replays recent weather and watering history:
 
 ```text
 deficit = previous deficit + plant water use - effective rain - retained irrigation
-plant water use = reference ET × the plant's seasonal crop coefficient
-retained irrigation = valve-open hours × application rate × retained fraction
+plant water use = reference ET * the plant's seasonal crop coefficient
+retained irrigation = valve-open hours * application rate * retained fraction
 ```
 
 The result stays between zero and the soil's available storage. Soil texture

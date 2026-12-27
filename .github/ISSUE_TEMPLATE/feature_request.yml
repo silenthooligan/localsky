@@ -28,7 +28,7 @@ body:
         - Irrigation controller (new hardware or integration)
         - Engine (skip rule, ET model, soil model, scheduling)
         - UI (dashboard, settings, wizard, mobile)
-        - HACS integration (entities, services, device card)
+        - Home Assistant integration (entities, services, device card)
         - Docs
         - Other
     validations:

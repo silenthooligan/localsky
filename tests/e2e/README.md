@@ -3,11 +3,11 @@
 The Rust CI proves the WASM UI **compiles**. These tests prove it **renders**:
 they load the five pages a real user lives in, assert each shows content and a
 nav (so it did not hydrate blank or fall through to NotFound), fail on any
-uncaught console error or WASM panic, and capture a baseline screenshot so
-visual regressions are caught instead of silently shipped.
+uncaught console error or WASM panic, and compare a picture of each page with the
+one kept here, so visual regressions are caught instead of silently shipped.
 
 Pages covered: `/` (weather home), `/irrigation`, `/zones`, `/history`,
-`/settings`.
+`/settings`, and `/parts`, the page of every shared part, with what opens over it.
 
 ## Run it
 
@@ -18,7 +18,7 @@ container on `:8091`.
 ```bash
 cd tests/e2e
 npm install
-npm run install-browsers          # one-time: chromium + deps
+npm run install-browsers          # one-time: chromium, webkit + deps
 
 # against a local demo container (docker run -e LOCALSKY_DEMO=1 -p 8091:8091 ...)
 npm test
@@ -30,10 +30,34 @@ BASE_URL=https://demo.localsky.io npm test
 npm test -- --update-snapshots
 ```
 
-First run records baseline screenshots under `__screenshots__/`; commit them.
-Later runs diff against those baselines and fail on layout drift beyond a small
-threshold. The forecast values and clock jitter between runs, so the baselines
-are about layout, not exact pixels (`maxDiffPixelRatio`).
+The pictures are in `smoke.spec.ts-snapshots/`. They are taken on recorded data and a
+clock that stands still (`fixtures/fixed.ts`), with the fonts of the build machine, and
+50 pixels of one may differ. Retake them on that machine, never on another:
+`PICTURES=1 sh pre-merge.sh <image>`.
+
+`look.spec.ts` compares nothing. It takes pictures for somebody to look at, of pages
+and of what opens over them, in both themes and at two widths, into `look/`:
+`PICTURES=look sh pre-merge.sh <image>`.
+
+## WebKit
+
+Every browser on an iPhone is WebKit. `webkit.spec.ts` is a short list for that
+engine: Weather, the Quick Run sheet, Settings, Notifications, the first step of
+setup, and the sign-in. The project `webkit` in `playwright.config.ts` runs it
+with an iPhone's screen and touch, and runs nothing else; the project `chromium`
+runs all other files. The version of the engine comes with `@playwright/test`,
+as Chromium's does, and the browser image of the pre-merge gate has both.
+
+```sh
+npx playwright test webkit.spec.ts
+```
+
+## Waiting
+
+A test waits for a state, not for a fixed time. `fixtures/settled.ts` has what
+to wait for: an answer the page has taken, a value that holds still, animations that
+are over, a page at rest. What the page does on a timer happens on a clock the
+test moves (`installClock` and `pass`).
 
 ## How it fits CI
 

@@ -2,6 +2,7 @@
 // plus stats, last strike time/distance and 1h/1m counts. Strikes plot
 // at distance-scaled radii on concentric range rings (5/10/20/30 mi).
 
+use crate::components::ui::{Fact, StatTile};
 use crate::components::units_fmt::{fmt_distance_mi, use_unit_prefs};
 use crate::tempest::packets::STRIKE_SOURCE_BLITZORTUNG;
 use crate::tempest::state::Snapshot;
@@ -56,6 +57,9 @@ pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
             None => "-".to_string(),
         }
     };
+    let distance = move |mi: Option<f64>| {
+        mi.map_or_else(|| "-".to_string(), |mi| fmt_distance_mi(mi, prefs.get()))
+    };
 
     view! {
         <Show when=move || shown.get()>
@@ -104,32 +108,12 @@ pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     }}
                 </svg>
                 <div class="lightning-stats">
-                    <div class="kv">
-                        <span class="k">"strikes (1h)"</span>
-                        <span class="v big">{move || snap.get().lightning_strikes_last_hour}</span>
-                    </div>
-                    <div class="kv">
-                        <span class="k">"last strike"</span>
-                        <span class="v">{last_age}</span>
-                    </div>
-                    <div class="kv">
-                        <span class="k">"last distance"</span>
-                        <span class="v">
-                            {move || match snap.get().last_strike_distance_mi {
-                                Some(d) => fmt_distance_mi(d, prefs.get()),
-                                None => "-".to_string(),
-                            }}
-                        </span>
-                    </div>
-                    <div class="kv">
-                        <span class="k">"avg distance"</span>
-                        <span class="v">
-                            {move || match snap.get().lightning_avg_dist_mi {
-                                Some(mi) => fmt_distance_mi(mi, prefs.get()),
-                                None => "-".to_string(),
-                            }}
-                        </span>
-                    </div>
+                    <StatTile label="strikes (1h)" value=Signal::derive(move || snap.get().lightning_strikes_last_hour.to_string())/>
+                    <dl class="facts">
+                        <Fact label="Last strike" value=Signal::derive(last_age)/>
+                        <Fact label="Last distance" value=Signal::derive(move || distance(snap.get().last_strike_distance_mi))/>
+                        <Fact label="Avg distance" value=Signal::derive(move || distance(snap.get().lightning_avg_dist_mi))/>
+                    </dl>
                 </div>
             </div>
             <p class="chart-note">{move || format!(

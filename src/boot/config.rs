@@ -14,7 +14,7 @@ use anyhow::Context;
 use arc_swap::ArcSwap;
 
 use crate::config::schema::{Config, ManualSchedule};
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::ports::config_store::{ConfigStore, ConfigStoreError};
 use crate::refresher::WateringPolicy;
 
@@ -215,13 +215,17 @@ async fn seed_region_authorities(
         return Some(cfg);
     }
     let mut ledger = store.ledger();
-    let (appended, changed) =
-        crate::config::region::seed_missing_forecast_authorities(&mut cfg, &mut ledger);
+    let (appended, changed) = crate::config::region::seed_missing_forecast_authorities(
+        &mut cfg,
+        &mut ledger.seeded_source_ids,
+    );
     for line in &appended {
         tracing::info!("{line}");
     }
-    let (repaired, repaired_changed) =
-        crate::config::region::repair_flat_default_priorities(&mut cfg, &mut ledger);
+    let (repaired, repaired_changed) = crate::config::region::repair_flat_default_priorities(
+        &mut cfg,
+        &mut ledger.priority_repaired_ids,
+    );
     for line in &repaired {
         tracing::info!("{line}");
     }

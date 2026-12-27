@@ -306,7 +306,7 @@ pub fn LineChart(
                 })}
                 {scrub}
             </div>
-            {empty.then(|| view! { <p class="ui-line-chart__empty">"No readings available for this period."</p> })}
+            {empty.then(|| view! { <p class="empty-note">"No readings available for this period."</p> })}
             {(!empty && !x_ticks.is_empty()).then(|| view! {
                 <div class="ui-line-chart__xaxis">
                     {x_ticks.into_iter().map(|t| view! { <span>{t}</span> }).collect_view()}

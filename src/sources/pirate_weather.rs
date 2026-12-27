@@ -283,7 +283,7 @@ impl PirateWeather {
                         precip_probability_max: d.precip_probability.map(frac_to_pct),
                         wind_max_mph: d.wind_speed.filter(|w| w.is_finite() && *w >= 0.0),
                         wind_gust_max_mph: d.wind_gust.unwrap_or(0.0),
-                        uv_index_max: d.uv_index.unwrap_or(0.0),
+                        uv_index_max: d.uv_index.filter(|uv| uv.is_finite() && *uv >= 0.0),
                         sunrise_epoch: d.sunrise_time.unwrap_or(0),
                         sunset_epoch: d.sunset_time.unwrap_or(0),
                         ..Default::default()
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(d.precip_probability_max, Some(35)); // 0.35 -> 35%
         assert!((d.wind_max_mph.unwrap() - 9.0).abs() < 1e-6);
         assert!((d.wind_gust_max_mph - 21.5).abs() < 1e-6);
-        assert!((d.uv_index_max - 7.0).abs() < 1e-6);
+        assert!((d.uv_index_max.unwrap() - 7.0).abs() < 1e-6);
         assert_eq!(d.weather_code, 63); // "rain" -> WMO 63
 
         // hourly[0]

@@ -18,6 +18,8 @@ use tracing::debug;
 /// A gateway found on the LAN. `mac` is the stable identity used to dedup
 /// the same device against an HA-imported copy in Phase F.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FoundGateway"))]
 pub struct DiscoveredGateway {
     /// Vendor family. "ecowitt" for now; the field future-proofs the API.
     pub vendor: String,

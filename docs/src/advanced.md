@@ -1,16 +1,18 @@
 # Advanced settings
 
-Use **Settings > Advanced** for extra diagnostic detail, raw configuration, backups, and display controls.
+Settings, **Advanced** has the backup, more detail for those who want it, and the settings file. Most households only need the backup.
 
 ## Nerd mode
 
-Shows more of the inputs and calculations behind a decision. Use it when comparing source values, zone demand, and rule results. This is a browser preference; it does not change the engine.
+**Nerd mode** shows soil estimates, the watering math and every rule check. It belongs to this browser and changes nothing about the watering.
 
 ## Kiosk mode
 
-Hides irrigation controls on this browser for a shared display. It is a presentation preference, not server authorization. Someone with an operator credential can still call the API.
+**Kiosk mode** hides the watering and editing controls in this browser, for a tablet on the wall. It is not a lock. To keep people out, use a [login](authentication.md).
 
-Use [authentication](authentication.md) and network access controls for an installation that other people can reach.
+## Backup and restore
+
+LocalSky makes a backup every night. Here you see when the last one was made, choose the time and how many to keep, and download or restore one. [Backup guide](backup-restore.md)
 
 ## Raw configuration
 
@@ -20,12 +22,12 @@ Use the [configuration reference](configuration.md) for fields and [backup guide
 
 ## Source and API diagnostics
 
-Source status is in **Settings > Devices**. Check the field's observation time as well as the connection status.
+Source status is in Settings, **Devices**.
 
 Use `/api/v1/info` to identify the server, health for component status, and diagnostics for a report. [Error codes](source-errors.md) and [API errors](api-errors.md) explain the detail to preserve.
 
 ## Release checks
 
-The browser's release-check preference applies to this device. Server-side checks are separate and optional. Neither setting installs an update.
+**Check for new releases** asks once a day whether there is a new version, for this browser. It does not install anything.
 
 [Update LocalSky](upgrading.md)

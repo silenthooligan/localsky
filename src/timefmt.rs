@@ -126,11 +126,21 @@ thread_local! {
     static CLOCK_12H: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The clock and the units of the page being drawn, for code without a
+/// `first_frame::FirstFrame` at hand. The first frame leaves it in the
+/// context.
+#[cfg(feature = "ssr")]
+#[derive(Debug, Clone, Copy)]
+pub struct PageClock {
+    pub now_epoch: i64,
+    pub twelve_hour: bool,
+}
+
 /// The server draws many pages at a time, so the page's clock is in its
 /// context, not in the process.
 #[cfg(feature = "ssr")]
 mod page_clock {
-    use crate::first_frame::PageClock;
+    use super::PageClock;
     use leptos::prelude::use_context;
 
     pub fn now() -> Option<i64> {
@@ -408,22 +418,7 @@ pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
     imp::format_hm(epoch_secs, tz_iana, clock_12h())
 }
 
-/// The minute after midnight a "HH:MM" text names (00:00 to 23:59). `None`
-/// for anything else, a missing leading zero included.
-pub fn hhmm_minute(text: &str) -> Option<u32> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 5
-        || bytes[2] != b':'
-        || ![bytes[0], bytes[1], bytes[3], bytes[4]]
-            .iter()
-            .all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    let hour = u32::from(bytes[0] - b'0') * 10 + u32::from(bytes[1] - b'0');
-    let minute = u32::from(bytes[3] - b'0') * 10 + u32::from(bytes[4] - b'0');
-    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
-}
+pub use crate::text::hhmm_minute;
 
 /// "HH:MM" for a minute after midnight: the spelling a config stores.
 pub fn minute_hhmm(minute: u32) -> String {

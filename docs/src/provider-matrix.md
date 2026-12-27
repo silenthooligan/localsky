@@ -1,4 +1,4 @@
-# Provider capabilities
+# What each provider offers
 
 Use a local instrument for the readings it actually measures. Use other stations and weather services to fill gaps, with their age and location in view.
 

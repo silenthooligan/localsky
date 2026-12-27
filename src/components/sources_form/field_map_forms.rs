@@ -1099,18 +1099,4 @@ mod tests {
         apply_device_field_map(&mut cfg, &[no_id, no_path, ok], "tuya_cloud");
         assert_eq!(cfg["device_field_map"].as_array().unwrap().len(), 1);
     }
-
-    // References crate::sources (cfg ssr). Gated so bare `cargo test` compiles.
-    #[cfg(feature = "ssr")]
-    #[test]
-    fn every_field_option_is_a_real_weather_field() {
-        use crate::sources::mqtt_subscribe::parse_weather_field;
-        for (val, _label) in WEATHER_FIELD_OPTIONS {
-            assert!(
-                parse_weather_field(val).is_some(),
-                "field option {val} is not a parseable WeatherField"
-            );
-        }
-        assert_eq!(WEATHER_FIELD_OPTIONS[0].0, DEFAULT_FIELD);
-    }
 }

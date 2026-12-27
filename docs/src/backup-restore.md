@@ -1,138 +1,171 @@
-# Backup, restore, and recovery
+# Backup and restore
 
-Keep a recoverable copy of configuration and history outside the LocalSky host. Use the built-in bundle for routine backups, and a stopped-service copy when you need the complete data directory and instance identity.
+A backup is one file with your settings and your history. LocalSky makes one every night by itself and keeps the newest three. You need to switch nothing on. Now and then, and before an update, download one too and keep it on another computer.
 
-## What is in /data
+## See that it works
 
-| File | What it holds |
+Open <kbd>Settings</kbd>, **Advanced**. Under **Backup and restore** you see:
+
+| Name | What it says |
 |---|---|
-| `localsky.toml` | Your entire configuration: location, sources, controllers, zones, schedules, restrictions, notification channels |
-| `localsky.ledger.toml` | LocalSky's own record beside the config: which config migrations have run, which forecast authorities it seeded, the Home Assistant helper migration. Not for editing |
-| `irrigation.db` | The SQLite database: run history, sensor history, verdict history, decision traces, web push subscriptions, and (when auth is enabled) accounts, sessions, and API tokens. It also holds a small cache of outside answers: the map's forecast, wind and storm layers, the NWS grid cell and stations for your location, and the update check |
-| `irrigation.db-wal`, `irrigation.db-shm` | SQLite write-ahead-log sidecars; present while the container runs |
-| `*.restore`, `irrigation.db.restore-state.json` | Pending restore files and the durable record that identifies a complete staged set; preserve them if startup reports an interrupted restore |
-| `localsky.toml.restore-hot-apply.pending` | Present during a config-only restore; a leftover means the apply did not finish and startup requires recovery |
-| `*.pre-restore.<transaction>` | Prior live files retained during restore activation, including the old database's journal sidecars |
-| `localsky.toml.draft` | First-run wizard progress, if you saved mid-wizard; deleted when the wizard finishes |
-| `instance-id` | A stable random identity used for mDNS and Home Assistant pairing |
-| `site/photos/` | Zone photos uploaded through the zone editor |
-| `radar-tiles/` | Radar pictures kept for the map, at most 200 MB. LocalSky fetches them again when they are missing |
+| **Last backup** | When the newest one was made, and its size, with a <kbd>Download</kbd> button. A dash means that the folder could not be read, and why |
+| **Last problem** | Why the last try gave no backup. It is there only while there is a problem |
+| **Folder** | Where the backups are |
+| **Before the last update** | When the copy from before an update was made, and its file ([more](#go-back-after-an-update)) |
 
-The database runs in WAL mode, so SQLite can recover interrupted database transactions. Replacing the config, ledger, and database is a separate operation: an interrupted restore refuses startup until you recover a complete set.
+The times are those of your household, wherever you are. A new installation makes its first backup about ten minutes after LocalSky starts. If LocalSky was off at the time you chose, it makes that night's backup after the next start.
 
-## The size of the database
+There you also choose the time, how many to keep, and whether LocalSky makes backups at all.
 
-Most of `irrigation.db` is sensor readings. Since release 1.2.4 a reading takes about a tenth of the space it took before. Two minutes after the first start of the new release, LocalSky begins to move the readings you have to the new form. That takes minutes on a fast disk and can take hours on an SD card. Watering, pages and backups work as usual meanwhile, and a restart only interrupts the move. The log has one line when it begins and one when it is done, with the number of readings and the sizes.
+## What is in a backup
 
-Backups made after that are small. The file `irrigation.db` itself still has its old size then, with most of it free. The next time LocalSky starts, it gives the free part back to the disk, before it connects to your controllers. The log has a line with the size before and after and the time it took: seconds on a fast disk. LocalSky does this whenever at least half of the file is free and that is 50 MB or more.
+- Your settings, with every password and key in them
+- Your history: watering, sensor readings and decisions
+- Your LocalSky account, its tokens, and the devices that get phone alerts
 
-If a zone was running when LocalSky stopped, closing the valve comes first, and a later start shrinks the file. If the small copy of the file takes longer than 10 seconds to build, or the disk is too full, LocalSky leaves the file as it is, says so in the log, and tries again at the first start after 30 days. On a slow disk you can do it yourself instead. Wait for the line that says the move is done, stop LocalSky when no zone is running, and rewrite the file:
+What is **not** in it:
+
+- Photos of your zones. If they matter to you, copy the folder `/data/site/photos/` yourself.
+- The key for phone alerts. On another server LocalSky makes a new one, and each phone needs <kbd>Connect this device</kbd> once more under Settings, **Notifications**.
+- The identity that Home Assistant knows this LocalSky by. On another server you pair it again.
+- Radar pictures and other answers from outside services. LocalSky fetches them again.
+- Passwords you did not type into LocalSky but gave its container as a variable, such as `${MQTT_PASSWORD}` in the settings file. Keep your Compose file and its `.env` file too.
+
+> [!WARNING]
+> The file contains your passwords and keys in readable form. Store it like a password, and never attach it to a public report.
+
+## Where the backups are
+
+They are in the folder `backups` inside LocalSky's data folder: `/data/backups` in the container. That is the same disk LocalSky runs on. If the disk breaks, the backups are gone with it, so keep one somewhere else:
+
+- **Download one.** Under Settings, **Advanced**, <kbd>Download</kbd> beside **Last backup** gets the newest of the automatic ones, and <kbd>Download backup</kbd> makes one of this moment. Move the file to another computer.
+- **Or let LocalSky write to another disk.** Mount a folder from there into the container and name it in `LOCALSKY_BACKUP_DIR` ([below](#with-variables-in-place-of-settings)). Give each LocalSky a folder of its own. Only the user LocalSky runs as, and an administrator, can open the files.
+
+On Home Assistant OS the data folder belongs to the app and you cannot open it. Use <kbd>Download</kbd> beside **Last backup** there, or Home Assistant's own backups, which include LocalSky.
+
+### When there is not enough room
+
+Before it begins, LocalSky checks that the backup fits and leaves 100 MB free on the disk. In the data folder it needs twice the size of the file `irrigation.db` for a moment. If there is not enough room, it makes no backup, keeps the ones it has, says so in Settings, and tries again the next night.
+
+An older backup goes only after a new one is complete and was read back. A backup that a power failure cut off is removed at the next start.
+
+## Restore a backup
+
+1. Open <kbd>Settings</kbd>, **Advanced**.
+2. Under **Backup and restore**, press <kbd>Restore from bundle…</kbd> and pick the file.
+3. Confirm with <kbd>Restore</kbd>.
+4. Restart LocalSky.
+
+LocalSky checks the file before it changes anything. Until the restart no new watering starts. A zone that is already running finishes, so stop it if you need to. After the restart, check your zones, your devices and the history.
+
+To restore the last backup LocalSky made by itself, press <kbd>Download</kbd> beside **Last backup** first. An older one you copy out of its folder. The name has the date and time, in UTC:
 
 ```bash
-docker stop localsky
-sqlite3 /opt/localsky/data/irrigation.db "VACUUM;"
-docker start localsky
+docker exec localsky ls /data/backups
+docker cp localsky:/data/backups/localsky-auto-backup-20261226-060000.tar.gz .
 ```
 
-The rewrite needs free disk space of up to twice the size the file ends at: one copy in the system's temporary folder, one beside the database.
+LocalSky takes files of up to 200 MB.
 
-An older release does not see the readings that were moved. To go back to one, restore a backup made before the update.
+## I broke my config and the UI still loads
 
-## Built-in backup (recommended)
+You do not need a backup for this. LocalSky keeps the settings as they were before each of the last 20 saves.
 
-LocalSky can produce a consistent backup bundle while running: a `.tar.gz` containing `localsky.toml`, `localsky.ledger.toml` (the server-owned migration and seeding record beside it), a point-in-time copy of `irrigation.db` (made with SQLite's `VACUUM INTO`, safe against concurrent writes), and a small `manifest.json` recording the version and timestamp.
+1. Open <kbd>Settings</kbd>, **Advanced**, and find **Earlier versions**.
+2. Pick the time before the mistake and press <kbd>Go back</kbd>.
 
-**From the UI:** Settings -> Advanced -> Backup and restore -> **Download backup**.
+The present settings are kept in the list, so you can return to them. This does not touch the history.
 
-**From the command line:**
+## Go back after an update
 
-```bash
-curl -f -OJ http://localhost:8090/api/v1/backup
-# saves localsky-backup-<version>-<timestamp>.tar.gz
-```
+An update can change how the history file is built, and an earlier LocalSky then refuses it. So before such an update LocalSky copies the file into `/data/backups`, on the same disk, and keeps that copy until the next update of that kind. The name is like `localsky-before-update-M0028.db`, where the number is the last change the file had.
 
-Backup endpoints are privileged. For a script, send an [API token](authentication.md):
+The better way back is a full backup from before the update. Without one:
 
-```bash
-curl -f -OJ -H "Authorization: Bearer lsk_yourtoken" \
-  http://localhost:8090/api/v1/backup
-```
+1. Find the copy to use. Settings, **Advanced** names it at **Before the last update**. If you cannot open Settings, look in the folder: take the newest file that ends in `.db.new`, which LocalSky leaves there when an update did not finish. If there is none, take the newest one that ends in `.db`.
+2. Stop LocalSky.
+3. Move `irrigation.db`, `irrigation.db-wal` and `irrigation.db-shm` from the data folder to another folder.
+4. Copy the file from step 1 into the data folder and name it `irrigation.db`.
+5. Start the earlier version.
 
-A scheduler can call this endpoint with its token stored as a secret. Retain multiple generations outside the LocalSky host.
+What was recorded after the update is not in the copy. Your settings stay as they are. If the earlier version does not take them, put back an earlier version of them ([below](#settings-or-database-will-not-load)).
 
-> **Backups contain credentials.** Configuration is included with its real secrets so it can be restored. Store bundles securely and do not attach them to public issue reports.
+A start waits a minute at most for the copy and its check. If only the check was not done by then, the copy has `not-checked` in its name and Settings says so. It is complete, but nobody has made sure that it is sound, so the older copy stays beside it.
 
-Deliberately **not** in the bundle:
+LocalSky updates without a copy when there is no room for it, or when copying takes longer than a minute, and says so in Settings. It needs twice the size of `irrigation.db` and 100 MB more: for the copy, and for the update itself.
 
-- The web push VAPID private key (wherever `VAPID_PRIVATE_KEY_PATH` points). A casually shared backup should not leak a signing key; copy it separately if you use web push.
-- `instance-id`. Restoring a bundle onto new hardware mints a new identity on purpose.
-- The cache of outside answers in the database. LocalSky fetches them again when they are needed.
-- The kept radar pictures (`/data/radar-tiles/`). LocalSky fetches them again.
-- Zone photos (`/data/site/photos/`). Copy that directory yourself if the photos matter to you.
+## With variables in place of settings
 
-## Full data-directory copy
+The choice under Settings, **Advanced** is enough for most people. These variables in LocalSky's Docker settings win over it:
 
-Stop LocalSky before copying its complete data directory. Include the database and its own journal sidecars, configuration and ledger, instance identity, and photos. Copy any Web Push key stored outside that directory separately.
-
-The copy also carries up to 200 MB of radar pictures in `radar-tiles`. LocalSky can fetch them again, so you can leave that folder out.
-
-A raw copy of a running SQLite database can miss committed WAL data. Use the built-in bundle for online backups instead. Keep the original directory until a restore has been tested.
-
-## Scheduled backups (automatic)
-
-LocalSky can write backup bundles on an interval. Add these settings to your existing deployment:
+| Variable | What it does |
+|---|---|
+| `LOCALSKY_AUTO_BACKUP_HOURS` | A backup every so many hours, at no fixed time. `0` means none. It keeps the newest 7 unless the next variable says otherwise |
+| `LOCALSKY_BACKUP_KEEP` | How many to keep |
+| `LOCALSKY_BACKUP_DIR` | The folder. It has no place in Settings |
 
 ```yaml
 environment:
-  LOCALSKY_AUTO_BACKUP_HOURS: "24"
-  LOCALSKY_BACKUP_KEEP: "7"
-  LOCALSKY_BACKUP_DIR: /data/backups
+  LOCALSKY_BACKUP_DIR: /backups
+volumes:
+  - /mnt/other-disk/localsky:/backups
 ```
 
-Bundles are written as `localsky-backup-<epoch>.tar.gz` in `LOCALSKY_BACKUP_DIR` (default `/data/backups`, so they live inside your mounted volume), in the exact same format as the API bundle above, so they restore through the same flow. Two more optional knobs:
+When a variable decides, Settings shows its value and its name. To choose in Settings again, remove the variable and recreate the container.
 
-- `LOCALSKY_BACKUP_DIR`: where bundles are written (default `/data/backups`).
-- `LOCALSKY_BACKUP_KEEP`: how many newest bundles to retain; older ones are pruned (default `7`).
+- **Set the number before you remove it.** With `LOCALSKY_AUTO_BACKUP_HOURS` the newest 7 are kept, without it 3, and the next backup removes the ones over that number. While the variable is there, Settings has no field for it, so set `keep` under [`[persistence.backup]`](configuration.md#persistencebackup) in the settings file.
+- **An old `.env` file can keep backups off.** Earlier examples had the line `LOCALSKY_AUTO_BACKUP_HOURS=0`, which means none. It counts only if your Compose file passes it to the container. Then remove that line.
 
-These bundles contain **real secrets** (like every backup), and by default land inside `/data`, so keep the volume protected. For off-box durability, point `LOCALSKY_BACKUP_DIR` at a mounted path that is itself backed up, or copy the directory out on your own schedule. Verify a scheduled bundle with [Test your restore](#test-your-restore) once.
+## Move to another computer
 
-## Restoring
+1. Stop LocalSky on the old computer.
+2. Copy its whole data folder to the new one. That keeps the photos and the pairing with Home Assistant. If you keep a push key outside this folder, copy it too.
+3. Start LocalSky on the new computer and check zones, devices and history.
+4. Do not start the old one again. Two LocalSkys on the same valves water twice.
 
-### From a backup bundle
+With only a backup file you can restore on the new computer too. Then copy the photos yourself and pair Home Assistant again.
 
-**From the UI:** Settings -> Advanced -> Backup and restore -> **Restore from bundle**, then pick the `.tar.gz`.
+Never copy the data folder while LocalSky runs. The copy can miss the newest records.
 
-**From the command line:**
+## A restore was interrupted
+
+If the power fails during a restore, LocalSky may refuse to start and say in its log that a restore is incomplete. It does so on purpose: half-restored settings could open the wrong valve. Restarting again does not help.
+
+1. Stop LocalSky and copy the whole data folder. Do not delete anything in it.
+2. Choose one complete set to go back to: a good backup, or the files with `.pre-restore.` in their name, which are your settings and history from before the restore. Do not mix the two.
+3. Put back the settings, their ledger and the database together.
+4. Move the marker and the files ending in `.restore` to another folder.
+5. Start LocalSky. Check the log, the zones and the history before you let it water.
+
+What each file is: [Files in the data folder](configuration.md#files-in-the-data-folder)
+
+## Settings or database will not load
+
+Copy the whole data folder and the error first. If only the settings are damaged, put back an earlier version from the folder `snapshots` together with its ledger. If the database is damaged, restore a good backup. The newest are in the folder `backups`. A new, empty database loses your history and your account, so it is the last resort.
+
+## With commands
+
+Backup endpoints need an [API token](authentication.md#create-a-token-for-an-integration) when sign-in is on.
 
 ```bash
-curl -f -X POST \
+# Download a backup
+curl -f -OJ -H "Authorization: Bearer lsk_yourtoken" \
+  http://localhost:8090/api/v1/backup
+
+# Restore one, then restart
+curl -f -X POST -H "Authorization: Bearer lsk_yourtoken" \
   -F bundle=@localsky-backup.tar.gz \
   http://localhost:8090/api/v1/backup/restore
 docker restart localsky
 ```
 
-What the restore does, exactly:
+What a restore does step by step: [Backup and restore in the API](api-admin.md#backup-and-restore)
 
-- **Validate every uploaded part before changing live or staged files.** Config and ledger must parse and the config must be supported by this release. A database must pass SQLite integrity checks, match a supported LocalSky migration history and schema, and successfully run pending migrations on a disposable copy. Malformed uploads and unsupported or inconsistent databases are rejected; the original uploaded database bytes stay unchanged.
-- **Stage database-bearing restores for restart.** The supplied config, ledger, and database become `localsky.toml.restore`, `localsky.ledger.toml.restore`, and `irrigation.db.restore`. A synced `irrigation.db.restore-state.json` records their paths, hashes, and which optional parts are absent. It moves from `publishing` to `ready` only after the complete set is published. A DB-only restore replaces any earlier pending set without inheriting its stale config or ledger stages.
-- **Hold new watering.** Accepting a database-bearing restore, including DB-only, latches the shared restart hold before staging changes. Manual runs and overrides cannot bypass it, and another settings save cannot clear it. Already-running controller timers may finish; the hold does not stop an active valve. Use Stop if you need to stop current watering. The response reports `restart_required` and its reasons.
-- **Verify and activate at boot.** Before opening the database or registering controllers, LocalSky verifies the complete `ready` set and its compatibility again, then records `applying`. Prior config, ledger, and database files are retained as `.pre-restore.<transaction>` copies; the old database's WAL, SHM and rollback-journal files move with its recovery copy. The marker clears only after all replacements succeed, the database opens, and the config loads. Any failure refuses startup.
+What the backups LocalSky makes by itself are doing: [`GET /api/v1/backup/status`](api-admin.md#get-apiv1backupstatus)
 
-These are separate file replacements, **not an atomic multi-file restore**. Ordinary staging errors attempt to restore the previous stages. Power loss, process termination, or an uncertain rollback can leave a partial set; the durable marker prevents a new process from running against it. An interrupted `publishing` or `applying` marker, mismatched files, or an older release's unmarked `.restore` files require [manual recovery](#a-restore-was-interrupted).
+### Test your restore
 
-A **config-only** upload applies through the normal config and runtime path. Threshold-only changes can take effect immediately. Changes to startup connections or deployment settings require restart and hold new watering. During the apply, `localsky.toml.restore-hot-apply.pending` protects the config/ledger pair; it clears only after saving both and publishing the runtime change. A failed or interrupted apply leaves recovery required rather than claiming the previous config was restored.
-
-You can also restore pieces individually: `-F config=@localsky.toml` applies a config, while `-F db=@irrigation.db` stages only a database. Read the response's `restart_required` and `restart_reasons` fields after either request. A disconnected HTTP client does not cancel an already accepted restore; check its state before submitting another.
-
-### From plain file copies
-
-Stop LocalSky and preserve the current directory first. Restore the selected config, its matching ledger, and database as one recovery set. A self-contained SQLite backup must not be combined with unrelated WAL, SHM, or rollback-journal files. A cold database copy may need its own journals.
-
-Copying files bypasses upload validation. Validate the selected set in an isolated instance before reconnecting it to controllers. If pending stages or restore markers exist, follow [interrupted restore recovery](#a-restore-was-interrupted) first.
-
-## Test your restore
-
-A restore test needs a separate data directory and an instance that cannot reach your controllers. Demo mode rejects privileged restore requests, so use a normal instance with networking disabled. The following test exposes no host port; access it through `docker exec`. Select the image version you intend to restore into and provide any environment variables referenced by your config.
+A backup is only proven once it was restored. This test runs in a separate container without a network, so it cannot reach your valves. Use the version you would restore into.
 
 ```bash
 restore_test_dir=$(mktemp -d /tmp/localsky-restore-test.XXXXXX)
@@ -142,7 +175,7 @@ docker run -d --name localsky-test --network none \
   -e LLM_ADVISOR_DISABLED=1 \
   ghcr.io/silenthooligan/localsky:VERSION_YOU_ARE_TESTING
 
-# Wait until the fresh process responds, then upload from inside its network namespace:
+# Wait until it answers, then restore from inside:
 docker exec localsky-test curl -f http://127.0.0.1:8090/api/v1/health
 docker cp localsky-backup-....tar.gz localsky-test:/tmp/restore-bundle.tar.gz
 docker exec localsky-test curl -f -X POST \
@@ -153,52 +186,4 @@ docker logs localsky-test
 docker exec localsky-test curl -f http://127.0.0.1:8090/api/v1/health
 ```
 
-Check the startup log for successful restore activation, then use `docker exec` and the read-only config, irrigation snapshot, and history endpoints to check your zones, settings, and history. After restart, authentication follows the restored config and database; provide a valid restored API token if required. Unreachable sources and controllers are expected with networking disabled. This proves restore and loading, not physical device operation. Keep the network disabled and do not issue run actions. Remove the test container when finished; its isolated data directory remains available for inspection:
-
-```bash
-docker rm -f localsky-test
-printf 'Test data retained at %s\n' "$restore_test_dir"
-```
-
-## Recovery patterns
-
-### "I broke my config and the UI still loads"
-
-Settings -> Advanced -> **Earlier versions** lists the configuration as it was before each of the last 20 saves. **Go back** makes one of them the configuration again and keeps the present one in the list.
-
-Settings -> Advanced -> **Raw TOML editor** edits `/data/localsky.toml` directly and validates before saving. Or push a known-good config file without restoring the database:
-
-```bash
-curl -f -X POST -F config=@localsky-good.toml \
-  http://localhost:8090/api/v1/backup/restore
-```
-
-Config saves retain the previous document in the config directory's `snapshots/` folder, keeping the newest 20. List them at `GET /api/v1/config/snapshots` or `GET /api/v1/backup/snapshots`, and restore one with `POST /api/v1/config/rollback` and JSON `{"ts": <snapshot timestamp>}`. Rollback uses the normal validation and runtime apply path; inspect its restart requirement. These config snapshots do not replace database backups.
-
-### "A restore was interrupted"
-
-If the log reports an incomplete restore, repeated restarts will not finish or undo it automatically. LocalSky refuses to register controllers or start schedulers against an uncertain set. Recover with the process stopped:
-
-1. Preserve the complete data directory, startup error, marker, `.restore` stages, `.pre-restore.<transaction>` files and any `.restore.previous-<pid>-<sequence>` copies. For a config-only failure, preserve `localsky.toml.restore-hot-apply.pending` too. Do not delete a marker merely to bypass the startup check.
-2. Choose one complete, verified recovery set: a known-good backup, or the matching pre-restore files. A partially activated restore can contain a mixture of old and new live files; do not select each file independently by its timestamp. A database recovery copy may depend on the WAL journal archived beside it.
-3. Restore the selected config, its ledger, and database together while LocalSky is stopped. Keep that database's own journal files when recovering a WAL-based copy; exclude unrelated journals when restoring a self-contained backup. Validate the config and database with the intended LocalSky version in an isolated instance before returning it to service.
-4. Only after the selected live set is complete and verified, archive the obsolete marker and pending stages outside their watched paths. Do not fabricate a `ready` marker or edit its hashes to make a partial set pass. Unmarked `.restore` files left by an older release need this same deliberate recovery.
-5. Start LocalSky and check the startup log, health, configuration, zones and history. A fresh process clears the runtime restart hold; successful loading and the expected bindings still need verification before resuming watering.
-
-### Configuration or database will not load
-
-Preserve the full directory and startup error. If only configuration is damaged, recover a validated config snapshot with its ledger. For database corruption, restore a known-good compatible backup; keep the damaged database and journals for diagnosis.
-
-Creating a fresh database discards history and account data. It is a deliberate reset, not a routine repair. Do not remove journal files or configuration to make an unexplained startup error disappear.
-
-### Move to another host
-
-Use a stopped-service copy of the full data directory to retain instance identity and photos. A built-in bundle deliberately excludes them; a new host restored from that bundle needs HA pairing reviewed and photos copied separately.
-
-Copy the Web Push signing key separately and preserve its configured path if you want existing subscriptions to remain usable. Start the new instance in isolation, verify its configuration and history, then retire the old scheduler before connecting the replacement to controllers.
-
-## Related pages
-
-- [Upgrading LocalSky](upgrading.md): always back up before an upgrade; restoring is the supported downgrade path
-- [Configuration reference](configuration.md): every field in `localsky.toml`
-- [Authentication](authentication.md): creating the `lsk_` API tokens used in the curl examples
+The log says whether the restore worked. Devices are offline in this test, which is expected. Remove it with `docker rm -f localsky-test`.

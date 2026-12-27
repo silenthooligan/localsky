@@ -1,42 +1,39 @@
-# The LocalSky guide
+# Welcome to LocalSky
 
-<div class="ls-doc-hero">
-<p class="ls-eyebrow">THE LOCALSKY GUIDE · v{{LOCALSKY_VERSION}}</p>
-<p class="ls-doc-tagline">Know your weather.<br><em>Understand your watering.</em></p>
-<p>LocalSky brings weather, soil conditions, and irrigation into one app on your own hardware. See what happened today, what is planned next, and why.</p>
-<a class="ls-doc-primary" href="getting-started.html">Install LocalSky →</a>
-<a class="ls-doc-secondary" href="https://demo.localsky.io">Explore the demo</a>
+LocalSky waters a household's lawn and garden by the weather. It reads your weather station and the forecast, decides each morning whether the grass needs water and for how long, runs your sprinkler controller, and tells you why.
+
+<figure>
+<a href="img/irrigation.png"><img src="img/irrigation.png" alt="The Irrigation page: a Quick Run button, seven days with their weather and a watering decision each, and below them today's result and the rain so far." width="1200" height="760"></a>
+<figcaption>The Irrigation page shows today's decision and the days ahead. The pictures in this guide come from the demo, whose yard is made up.</figcaption>
+</figure>
+
+## Where to go
+
+<div class="ls-where">
+
+- [Install LocalSky](getting-started.md)<br>
+  Run it with Docker, or as an app on [Home Assistant OS](home-assistant-app.md).
+- [Water your first zone](first-zone.md)<br>
+  The first day: from a finished setup to water coming out of one zone.
+- [Use it every day](daily-use.md)<br>
+  Read what LocalSky decided for today and what comes next. [Colors and statuses](statuses.md) explains each word you see.
+- [Watering did not run](did-not-run.md)<br>
+  Find the reason by what the app shows you.
+- [Pause, skip, vacation and winter](pause-and-skip.md)<br>
+  Hold the water for a day or for a season, and start it again.
+- [LocalSky on your phone](phone.md)<br>
+  Put it on the home screen and let it notify you.
+
 </div>
 
-## Find your path
+## Good to know
 
-<div class="ls-doc-paths">
-<a class="ls-doc-path" href="getting-started.html"><span class="ls-path-number">01</span><strong>Set up LocalSky</strong><span>Choose Docker or Home Assistant OS, connect devices, and finish your first setup.</span><span class="ls-path-link">Start here →</span></a>
-<a class="ls-doc-path" href="daily-use.html"><span class="ls-path-number">02</span><strong>Use it every day</strong><span>Read today's status, understand the next run, and find the history behind it.</span><span class="ls-path-link">Explore the app →</span></a>
-<a class="ls-doc-path" href="developers.html"><span class="ls-path-number">03</span><strong>Build an integration</strong><span>Connect dashboards, automations, and AI tools with the API and working examples.</span><span class="ls-path-link">Open the developer guide →</span></a>
-</div>
+- LocalSky runs on a computer in your home. It needs no account and no subscription.
+- Devices on your home network keep working without the internet. Online forecasts, radar and cloud controllers need it.
+- No sprinklers? LocalSky also works for the weather alone.
+- [Home Assistant](home-assistant.md) is optional. The two can share readings and controls.
+- You can try the [demo](https://demo.localsky.io) first. It needs no installation.
 
-## How LocalSky fits
+This guide is for LocalSky {{LOCALSKY_VERSION}}. Your installation has its own copy at **/docs**, made for the version you run.
 
-**LocalSky is the server and app.** It collects readings, keeps local history, plans watering, and talks to your controller. Run it with Docker or as a Home Assistant OS app. Use it for weather alone if you do not have irrigation.
-
-**The Home Assistant integration is an optional companion.** It brings LocalSky's readings, valves, and actions into HA. Existing HA sensors can also supply LocalSky through a separate passthrough source.
-
-**Your connections determine what needs the internet.** Local devices can communicate over your LAN. Online forecasts, radar, cloud controllers, and remote advisors need their respective services. LocalSky itself requires no vendor account or subscription.
-
-## Common tasks
-
-| I need to… | Read |
-|---|---|
-| Connect my weather station | [Weather and soil sensors](sensors.md) |
-| Keep HA's WeatherFlow integration | [Use HA weather sensors](hacs.md#use-home-assistant-weather-sensors) |
-| Set up sprinklers | [Controllers](controllers.md), then [Zones](zones.md) |
-| Understand a skipped run | [Watering decisions](irrigation-engine.md) |
-| See runs and skipped mornings | [History](history.md) |
-| Recover or move an installation | [Backup and restore](backup-restore.md) |
-| Diagnose a problem | [Troubleshooting](troubleshooting.md) |
-| Query weather or forecast data | [API quick start](api-quickstart.md) |
-
-This guide describes the released version above. Your installation also includes its own version-matched copy at **/docs**, available on your LAN.
-
-[GitHub](https://github.com/silenthooligan/localsky) · [Release notes](https://github.com/silenthooligan/localsky/releases) · [Report a problem](https://github.com/silenthooligan/localsky/issues)
+[Troubleshooting](troubleshooting.md) helps when something else is wrong. You can also read the [release notes](https://github.com/silenthooligan/localsky/releases) or [report a problem](https://github.com/silenthooligan/localsky/issues).

@@ -3,9 +3,10 @@
 // One file holds every table LocalSky keeps: runs, verdict history,
 // sensor readings, active-run deadlines, config snapshots, push
 // subscriptions. This opens it, sets the pragmas every reader depends on
-// and applies the versioned migrations; the stores beside it own the
-// tables themselves. It also gives the free part of the file back to the disk,
-// at a start and nowhere else (`shrink`).
+// and applies the versioned migrations, with a copy of the file made first
+// (`update_copy.rs`); the stores beside it own the tables themselves. It also
+// gives the free part of the file back to the disk, at a start and nowhere else
+// (`shrink`).
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -75,25 +76,33 @@ pub struct HistoryDb {
 impl HistoryDb {
     /// Open or create the SQLite file at the given path and run all
     /// versioned migrations. Idempotent: re-opening an already-migrated
-    /// database is a no-op.
+    /// database is a no-op. For a start: it removes what a backup that was cut
+    /// off left behind.
     pub fn open(path: PathBuf) -> Result<Self> {
+        Self::open_with(path, super::bundle::free_space, super::update_copy::LIMIT)
+    }
+
+    /// With the room on the disk and the time for a copy before an update.
+    pub(super) fn open_with(
+        path: PathBuf,
+        free_space: super::bundle::FreeSpace,
+        limit: Duration,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
+        super::bundle::remove_leftovers(&path);
         let mut conn =
             Connection::open(&path).with_context(|| format!("open sqlite at {path:?}"))?;
-        conn.pragma_update(None, "journal_mode", "WAL").ok();
-        conn.pragma_update(None, "synchronous", "NORMAL").ok();
-        // Wait out a concurrent writer instead of failing the statement. The
-        // refresher + the chatty Ecowitt/webhook ingest contend on this file;
-        // without a busy timeout a SQLITE_BUSY drops a reading or a decision row.
-        conn.busy_timeout(std::time::Duration::from_secs(5)).ok();
+        super::prepare_writer(&conn);
+        let before = super::update_copy::take(&conn, &path, free_space, limit);
         // Apply v2 migrations. This evolves a legacy v0.1 database to
         // the v2 schema in-place (runs gets zone_slug etc; decisions
         // gets renamed to verdict_history) and creates fresh tables on
         // a clean install.
         let applied = crate::persistence::run_migrations(&mut conn)
             .with_context(|| "applying schema migrations")?;
+        before.went_through();
         if !applied.is_empty() {
             tracing::info!(applied = ?applied, "applied schema migrations");
         }
@@ -129,8 +138,15 @@ impl HistoryDb {
         }
     }
 
+    /// The connection that writes.
     pub fn handle(&self) -> Arc<Mutex<Connection>> {
         self.conn.clone()
+    }
+
+    /// The same connection with readers beside it (`pool.rs`). They are opened
+    /// here, so call it once, after `shrink`.
+    pub fn with_readers(&self) -> super::Database {
+        super::Database::beside(self.handle())
     }
 }
 

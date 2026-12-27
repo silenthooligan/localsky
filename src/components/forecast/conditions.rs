@@ -12,7 +12,7 @@
 // "zero looks alarming" (e.g. visibility 0 means "unknown", not "fog").
 // Advisory display only; nothing here feeds a skip decision.
 
-use crate::components::ui::TemperatureValue;
+use crate::components::ui::{Fact, TemperatureValue};
 use crate::components::units_fmt::{fmt_wind, use_unit_prefs, UnitPrefs};
 use crate::forecast::snapshot::ForecastSnapshot;
 use crate::timefmt::{format_hm, format_wday_short};
@@ -323,25 +323,13 @@ pub fn ConditionCards(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
                                         </dl>
                                     })}
                                     {(!c.note.is_empty()).then(|| view! { <p class="condition-card__note">{c.note}</p> })}
-                                    <dl class="condition-card__rows">
-                                        {c.rows
-                                            .into_iter()
-                                            .map(|(k, v)| {
-                                                view! {
-                                                    <div class="kv">
-                                                        <dt class="k">{k}</dt>
-                                                        <dd class="v">{v}</dd>
-                                                    </div>
-                                                }
-                                            })
-                                            .collect::<Vec<_>>()}
+                                    <dl class="facts">
+                                        {c.rows.into_iter().map(|(k, v)| view! { <Fact label=k value=v/> }).collect::<Vec<_>>()}
                                     </dl>
                                     {(!c.details.is_empty()).then(|| view! {
                                         <crate::components::ui::Disclosure label="Forecast details" class="condition-card__details">
-                                            <dl class="condition-card__rows">
-                                                {c.details.into_iter().map(|(k, v)| view! {
-                                                    <div class="kv"><dt class="k">{k}</dt><dd class="v">{v}</dd></div>
-                                                }).collect::<Vec<_>>()}
+                                            <dl class="facts">
+                                                {c.details.into_iter().map(|(k, v)| view! { <Fact label=k value=v/> }).collect::<Vec<_>>()}
                                             </dl>
                                         </crate::components::ui::Disclosure>
                                     })}

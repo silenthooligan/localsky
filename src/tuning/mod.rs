@@ -14,19 +14,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
-use rusqlite::Connection;
-use tokio::sync::Mutex;
 
 use crate::config::schema::{Config, ZoneConfig};
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::engine::tuning::{
     self, is_watering_evidence, BackoutInputs, CapClampInputs, CheckOutcome, DriftInputs,
     IntervalInputs, RunSegment, SkipDayRecord, SoilBinding, ZoneCheckOutcomes,
 };
-use crate::forecast::ForecastStore;
+use crate::forecast_feed::ForecastStore;
 use crate::history::types::{TuningReport, TuningScorecard};
 use crate::persistence::verdict_history::classify_reason_code;
-use crate::persistence::{ForecastObservationsStore, RunsStore, SensorHistoryStore};
+use crate::persistence::{Database, ForecastObservationsStore, RunsStore, SensorHistoryStore};
 use crate::ports::config_store::{ConfigStore, ConfigStoreError};
 use crate::refresher::IrrigationStore;
 
@@ -39,7 +37,7 @@ const PROBE_SERIES_LIMIT: usize = 50_000;
 /// carried in the state of every route that generates a report, and by
 /// the weekly notifier.
 pub struct TuningHandles {
-    pub history_conn: Arc<Mutex<Connection>>,
+    pub history_conn: Database,
     pub cfg_store: Arc<FileConfigStore>,
     pub irrigation: Arc<IrrigationStore>,
     pub forecast: Arc<ForecastStore>,
@@ -151,7 +149,7 @@ pub async fn generate_report_with(
     // stripped recommendation never reaches the wire, so cards, counts,
     // auto-select, and the weekly push all go quiet together.
     let dismissals: Vec<crate::persistence::DismissalRow> =
-        crate::persistence::TuningDismissalsStore::new(handles.history_conn.clone())
+        crate::persistence::TuningDismissalsStore::new(handles.history_conn.writer())
             .active(now)
             .await
             .map(|rows| {
@@ -725,7 +723,7 @@ fn classify_binding(spec: Option<&str>) -> BindingKind {
 /// present, else classify_reason_code), and hand engine::tuning the
 /// window-aware confirmation.
 async fn build_scorecard(
-    conn: &Arc<Mutex<Connection>>,
+    conn: &Database,
     obs_by_date: &BTreeMap<NaiveDate, (f64, f64)>,
     today: NaiveDate,
     now: i64,

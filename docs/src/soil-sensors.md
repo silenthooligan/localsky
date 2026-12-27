@@ -1,69 +1,50 @@
-# Calibrate soil probes
+# Calibrating soil probes
 
-A soil probe adds evidence about a particular zone. It can support a saturation hold or show that the zone is dry enough to reconsider a soft forecast recommendation.
+Tell LocalSky which readings of a probe mean dry and which mean wet enough, so that it waters the zone at the right time.
 
-## Bind the reading
+## Set the limits of a zone
 
-For an Ecowitt channel or discovered HA sensor, add the probe under **Zone → Soil probes**. A zone can use multiple probes.
+1. Open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> on the zone and open **Advanced**.
+2. Set **Healthy band low %**. Below it, the zone reads "dry" on the Sensors page.
+3. Set **Saturation % (skip at/above)**. From this value on, the zone is not watered.
+4. Press <kbd>Save zone changes</kbd>.
 
-For MQTT, HTTP, and other manually mapped channels, first set **Bind to zone** in the source mapping. Wait for a reading, then select that channel in the zone editor. A source mapping and the zone's selected probe serve different purposes.
+To find good values, look at the probe the morning after a good rain and again when the lawn starts to look dry. The probe must be connected first: [Connect a soil probe](first-soil-sensor.md).
 
-Verify the channel on the Sensors page before relying on it. A gateway being online does not prove a particular probe is current.
+A probe's percentage is its own scale. Without a calibration, LocalSky shows it and does not forecast an exact percentage.
 
-[First-probe walkthrough](first-soil-sensor.md)
+## What a reading does
 
-## Set calibration and targets
+- A zone that is wet enough is skipped. The other zones go on.
+- A zone that is clearly dry can be watered although some rain is forecast.
+- An old, broken or excluded probe does not count.
+- When none of a zone's probes is usable, the zone is not watered.
+- A zone without a probe waters by the weather and the soil you entered.
 
-Use the supported dry/wet calibration values and the zone's target band. Place the probe where it represents the root zone, away from an isolated emitter or a consistently unwatered edge.
+## Several probes in one zone
 
-A relative probe percentage is not automatically volumetric water content. Without suitable calibration, the app can show the reading without claiming a precise future soil-percentage curve.
+Under **Combine readings**, choose how they count together:
 
-## How readings affect watering
+| Choice | Meaning |
+|---|---|
+| **Median** | The middle value. The usual choice. |
+| **Average** | All probes count the same. |
+| **Lowest** | The driest probe decides. |
 
-- A sufficiently wet zone can be held independently of neighboring zones.
-- Reliable dry evidence can demote supported soft forecast-rain recommendations.
-- Stale, invalid, and excluded probes do not contribute to the combined value.
-- A configured zone is held when none of its probes are usable.
-- A zone with no probe binding can use the weather and soil model.
+**Stale after (seconds)** says how old a reading may be. The default is 86400, which is a day. A probe that reports every five minutes can use 900, so that a fault shows after three missed reports.
 
-A true zero reading is not the same as missing data. Freshness and fault checks matter alongside the number.
+**Exclude from decisions** keeps a probe and its history but does not count it. If every probe is excluded, the zone is not watered. To water by the weather again, remove the probes from the zone.
 
-## Combine probes and handle failures
+> [!NOTE]
+> For MQTT, each probe needs its own exact topic. A stored ("retained") message does not count as a new reading; LocalSky waits for the next one.
 
-Choose **Median**, **Average**, or **Lowest** in the zone editor. Median is the
-default and uses the middle value, or the mean of the two middle values for an
-even count. Average gives every usable probe equal weight. Lowest lets the
-driest included probe drive the zone. Different placements can produce valid
-different values; review calibration and placement before choosing a policy.
+## Temperature, conductivity and battery
 
-Each probe has a **Stale after (seconds)** setting, from 1 to 604800 seconds.
-The default stays at 86400 seconds for compatibility. Set it above the expected
-reporting interval, allowing for missed reports. For example, a five-minute
-probe can use 900 seconds if three missed intervals should make it stale.
-Check the individual probe status in Settings, Sensors; a healthy peer does
-not refresh another probe's age.
+These appear only when the probe measures them. The WH51 measures moisture only. Check the battery and the place of the probe when its value stays flat or does not fit the zone.
 
-**Exclude from decisions** retains the binding, measurements, and history.
-The other usable probes continue to supply the zone reading. If every probe
-is excluded or unavailable, watering stays held. Removing every binding is a
-separate action that returns the zone to its weather and soil model.
+## Suggestions
 
-MQTT soil mappings require one exact topic per probe. Weather mappings still
-support wildcards. Retained messages received after subscribing or reconnecting
-do not refresh soil measurements. LocalSky waits for a live publication.
-Existing mapped channels receive independent IDs on upgrade; their old mixed
-history is retained without being attributed to a particular probe. From 1.1.1
-the old shared zone readings are no longer listed under Devices or a source's
-live readings, and each probe is labeled by its topic, entity or query.
+After some weeks LocalSky can suggest better settings from the readings. Nothing changes until you apply a suggestion. [Tuning](tuning-report.md).
 
-## Temperature, conductivity, and battery
+[Zones](zones.md) · [Weather stations and sensors](sensors.md)
 
-Available fields depend on the hardware. WH51 moisture probes do not provide soil temperature or conductivity. Those values appear only when the device supports and reports them.
-
-Check batteries and placement when readings flatline or disagree with the zone's condition. Do not change a soil texture just to silence a probe fault.
-
-## Tuning
-
-Recorded probe trends can support drying-rate and sprinkler-rate suggestions when enough valid observations exist. Suggestions need evidence and remain reviewable; a single watering event is not enough to establish a new application rate.
-
-[Zone setup](zones.md) · [Tuning report](tuning-report.md) · [Sensor sources](sensors.md)

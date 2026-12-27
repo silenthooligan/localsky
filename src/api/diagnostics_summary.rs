@@ -20,6 +20,7 @@ use crate::config::schema::SourceKind;
 use crate::config::Config;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Line {
     pub label: &'static str,
     pub value: String,
@@ -27,8 +28,10 @@ pub struct Line {
 
 /// The answer: the lines, and the same lines as the text the issue gets.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Summary {
     pub lines: Vec<Line>,
+    /// All lines as one text, ready to paste.
     pub text: String,
 }
 
@@ -141,6 +144,9 @@ fn health_line(h: &HealthResponse) -> String {
             parts.push(format!("{what} {n}"));
         }
     }
+    // A source goes by an id the owner can choose, so it is not named here.
+    let trouble = h.tasks.iter().filter(|t| t.is_trouble());
+    parts.extend(trouble.map(|t| format!("task {} {}", t.name, t.status)));
     parts.join(", ")
 }
 
@@ -396,7 +402,8 @@ mod tests {
             "availability_topic": "LEAK-topic", "payload_available": "LEAK-on",
             "payload_not_available": "LEAK-off", "flow_topic": "LEAK-flow",
             "zone_command_map": { "LEAK-zone": { "topic": "LEAK-topic", "on_payload": "LEAK-on",
-                "off_payload": "LEAK-off", "state_topic": "LEAK-topic", "state_on_payload": "LEAK-on" } }
+                "off_payload": "LEAK-off", "state_topic": "LEAK-topic", "state_on_payload": "LEAK-on",
+                "state_json_path": "LEAK-path" } }
         }"#
             .replace("MAP", map),
         )
@@ -406,7 +413,7 @@ mod tests {
             let mut config = all.clone();
             match kind {
                 "tempest_ws" => config["station_id"] = 45678.into(),
-                "davis_wll" => config["soil_zone_map"] = Value::Object(Default::default()),
+                "davis_wll" => config["soil_zone_map"] = json!({ "45678": "LEAK-entity" }),
                 "hydrawise" => config["controller_id"] = 45678.into(),
                 _ => {}
             }
@@ -525,10 +532,143 @@ mod tests {
             .into()
     }
 
+    /// Documents that between them fill every field of a type and take every
+    /// way it can be written, with a marked string in each text. They come
+    /// from the type itself, so a field or a whole block that is new in it is
+    /// covered without a word here.
+    fn every<'a>(schema: &'a Value, root: &'a Value, name: &str, inside: &[&'a str]) -> Vec<Value> {
+        if let Some(to) = schema["$ref"].as_str() {
+            if inside.contains(&to) {
+                return vec![]; // a type that holds itself
+            }
+            let inside = [inside, &[to][..]].concat();
+            return every(root.pointer(&to[1..]).unwrap(), root, name, &inside);
+        }
+        if let Some(word) = schema.get("const").or_else(|| schema["enum"].get(0)) {
+            return vec![word.clone()];
+        }
+        assert!(schema["allOf"].is_null(), "{name}: teach `every` about it");
+        let is = |kind: &str| {
+            schema["type"] == kind
+                || schema["type"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|t| t == kind))
+        };
+        let mut all = Vec::new();
+        if is("object") {
+            let mut fields = serde_json::Map::new();
+            let mut others = Vec::new();
+            for (key, field) in schema["properties"].as_object().into_iter().flatten() {
+                let mut ways = every(field, root, key, inside).into_iter();
+                let required = schema["required"].as_array();
+                match ways.next() {
+                    Some(way) => drop(fields.insert(key.clone(), way)),
+                    None if required.is_some_and(|all| all.contains(&json!(key))) => return vec![],
+                    None => {}
+                }
+                others.extend(ways.map(|way| (key.clone(), way)));
+            }
+            if schema["additionalProperties"].is_object() {
+                let ways = every(&schema["additionalProperties"], root, name, inside);
+                let named = ways.into_iter().enumerate();
+                fields.extend(named.map(|(i, way)| (format!("LEAK-{name}-{i}"), way)));
+            }
+            // A map with numbers for keys says so in a pattern.
+            let numbered = schema["patternProperties"].as_object();
+            for of in numbered.into_iter().flat_map(|map| map.values()) {
+                let ways = every(of, root, name, inside).into_iter().enumerate();
+                fields.extend(ways.map(|(i, way)| ((45678 + i).to_string(), way)));
+            }
+            all.push(Value::Object(fields.clone()));
+            for (key, way) in others {
+                let mut other = fields.clone();
+                other.insert(key, way);
+                all.push(Value::Object(other));
+            }
+        } else if is("array") {
+            all.push(Value::Array(every(&schema["items"], root, name, inside)));
+        } else if is("string") {
+            all.push(json!(format!("LEAK-{name}")));
+        } else if is("number") {
+            all.push(json!(47.123456));
+        } else if is("integer") {
+            let small = schema["maximum"].as_u64().is_some_and(|max| max < 45678);
+            all.push(json!(if small { 1 } else { 45678 }));
+        } else if is("boolean") {
+            all.push(json!(true));
+        }
+        let mut ways: Vec<Value> = ["oneOf", "anyOf"]
+            .iter()
+            .filter_map(|one_of| schema[*one_of].as_array())
+            .flatten()
+            .flat_map(|way| every(way, root, name, inside))
+            .collect();
+        // One word of a fixed set stands for all of them.
+        ways.dedup_by(|b, a| a.is_string() && b.is_string());
+        if all.is_empty() {
+            return ways;
+        }
+        // An entry: its own fields, and those of its kind beside them.
+        let beside = |own: &Value, kind: &Value| {
+            let mut both = own.as_object().unwrap().clone();
+            both.extend(kind.as_object().unwrap().clone());
+            Value::Object(both)
+        };
+        if let Some((first, more)) = ways.split_first() {
+            let more: Vec<Value> = more.iter().map(|kind| beside(&all[0], kind)).collect();
+            all = all.iter().map(|own| beside(own, first)).collect();
+            all.extend(more);
+        }
+        all
+    }
+
+    fn every_value_of(schema: schemars::Schema) -> Vec<Value> {
+        let schema = schema.to_value();
+        every(&schema, &schema, "", &[])
+    }
+
+    fn every_config() -> Vec<Config> {
+        every_value_of(schemars::schema_for!(Config))
+            .into_iter()
+            .map(|doc| serde_json::from_value(doc).expect("the type reads what it describes"))
+            .collect()
+    }
+
+    /// What `every` is there for: a type with a block nobody told it about.
+    #[test]
+    fn a_text_field_that_is_new_in_a_type_is_marked_by_itself() {
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        struct Settings {
+            block: Option<Block>,
+            by_name: BTreeMap<String, Vec<Way>>,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        struct Block {
+            typed: Option<String>,
+            more: Vec<Block>,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        enum Way {
+            Plain,
+            Other,
+            Typed { note: String },
+        }
+        assert_eq!(
+            every_value_of(schemars::schema_for!(Settings)),
+            [json!({
+                "block": { "typed": "LEAK-typed", "more": [] },
+                "by_name": { "LEAK-by_name-0": ["Plain", { "Typed": { "note": "LEAK-note" } }] },
+            })]
+        );
+    }
+
     fn health(cfg: &Config) -> HealthResponse {
         let bind_addr = "LEAK-bind:45678".to_string();
         HealthResponse {
-            forecast_tracks: vec![crate::forecast::tracks::TrackStatus {
+            forecast_tracks: vec![crate::forecast::window::TrackStatus {
                 id: "LEAK-track".into(),
                 model: "LEAK-model".into(),
                 provider_label: "LEAK-label".into(),
@@ -592,6 +732,23 @@ mod tests {
                 hacs_streaming: false,
             }),
             conditions: vec![],
+            tasks: vec![
+                task("source:LEAK-source", "restarting"),
+                task(crate::tasks::VALVE_REAPER, "stale"),
+                task("notifications", "ok"),
+            ],
+        }
+    }
+
+    fn task(name: &str, status: &'static str) -> crate::tasks::TaskHealth {
+        crate::tasks::TaskHealth {
+            name: name.into(),
+            label: name.into(),
+            status,
+            running: true,
+            heartbeat_age_s: 400,
+            stale_after_s: 300,
+            restarts: 1,
         }
     }
 
@@ -677,6 +834,7 @@ mod tests {
     fn nothing_the_owner_typed_and_no_location_is_in_the_summary() {
         let mut texts: Vec<String> = marked_configs()
             .iter()
+            .chain(&every_config())
             .map(|cfg| as_text(&lines_of(cfg, true)))
             .collect();
         texts.push(as_text(&marked_lines(false)));
@@ -783,7 +941,7 @@ mod tests {
             value("Health"),
             "degraded, config_store ok, persistence ok, home_assistant unreachable, \
              tempest_listener address_in_use, soil probes silent 1, \
-             valves not confirmed closed 1, extra models failing 1"
+             valves not confirmed closed 1, extra models failing 1, task valve_reaper stale"
         );
         assert_eq!(value("Recent log"), "warnings 1, errors 1 (last 3 lines)");
         assert_eq!(utc_offset(0), "UTC+0");

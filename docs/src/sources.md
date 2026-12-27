@@ -1,47 +1,43 @@
-# Choose reading sources
+# Choosing sources
 
-Open **Settings → Devices → Reading priority** to choose where temperature, wind, rain, and other readings come from.
+When you have several weather sources, choose which one gives the temperature, the wind, the rain and the other readings.
 
 A source can be useful for one field and unsuitable for another. For example, a nearby measured wind observation and a modeled wind estimate are different kinds of evidence.
 
 ## Set the order
 
-Each reading has an ordered source chain. Use the automatic order or move sources into a custom order. **Reset to automatic** restores the default selection.
+1. Open <kbd>Settings</kbd>, **Devices**, and choose **Reading priority**.
+2. Under **Current readings**, find the reading, for example Rain.
+3. Drag the source you trust most to the top, or use its arrows.
 
-LocalSky evaluates available, fresh readings and reports the selected source. Backups can take over when a preferred source stops supplying usable data. If no suitable source remains, the value is unavailable.
+The top source that reports is used and says **Reporting now**. If it goes quiet, the next one takes over by itself, and the top one is used again when it returns. **Reset to automatic** goes back to LocalSky's own order.
 
-Check the source's capability label and timestamp, not only its brand name. Forecast, modeled, radar-derived, and measured data are identified separately.
+A measured value from your yard is usually better than a value from a weather service. The page says for each source whether its value is measured or a forecast.
 
-## Understand status
+## What the words mean
 
 | Status | Meaning |
 |---|---|
-| Selected / reporting | Supplying the current reading |
-| Standby | Available but another source is preferred |
-| Stale or unreachable | No longer supplying usable current evidence |
-| Disabled | Turned off in configuration |
-
-A successful network poll does not necessarily mean a sensor has a fresh observation. HA passthrough preserves the entity's original report time.
-
-Default rank is an advanced setting used by arbitration. Prefer the visible per-reading chain for routine changes.
+| **Reporting now** | This source gives the current reading |
+| **Standby** | It works, but another source is higher in the list |
+| **Backstop** | It is used only when the others have nothing |
+| **Off** | You switched it off under Devices |
 
 ## Choose the main forecast
 
-The forecast picker controls the selected daily and hourly forecast. That forecast also supplies irrigation planning evidence. A preferred provider can fall back to another usable provider.
+On the same page, choose the **Forecast provider**. This forecast is shown in the app and used to plan the watering. **Auto (follow the chain)** lets LocalSky choose. When your provider does not answer, another one can fill in.
 
-Extra forecast models serve separate comparisons and queries. They do not replace the main forecast or station observations. [Forecast sources](forecast.md).
+[Forecast sources](forecast.md) says more, also about extra forecasts for other programs.
 
 ## Rain needs the right meaning
 
-Match the sensor's measurement interval to its mapping. A preceding-minute rainfall amount is not a daily total. HA WeatherFlow users should select **Rain last minute (accumulate today)** for that sensor.
-
-Forecast rain remains expected rain. It is not added to the observed rainfall history.
+Tell LocalSky what a rain sensor counts. Rain in the last minute is not the rain of the day. For the WeatherFlow sensor in Home Assistant that counts the last minute, choose **Rain last minute (accumulate today)**.
 
 ### A gauge that resets at a set time
 
 LocalSky counts rain by calendar day, from midnight to midnight. Some gauges start their daily total over at another time, such as 09:00, the convention in Australia. Tell LocalSky the time and it rebuilds the calendar-day total from the gauge:
 
-1. Open **Settings → Devices**. Under **Your devices**, the source's row says when its total resets, for example "Rain total resets at midnight". The line is there for MQTT, HTTP webhook, REST poll, and Home Assistant sources that have a mapping for **Rain today**.
+1. Open <kbd>Settings</kbd>, **Devices**. Under **Your devices**, the source's row says when its total resets, for example "Rain total resets at midnight". The line is there for MQTT, HTTP webhook, REST poll, and Home Assistant sources that have a mapping for **Rain today**.
 2. Choose **Change** beside it. The source opens at **Daily rain total**; set **Resets at** to **Another time**.
 3. Enter the **Reset time** on this installation's clock, for example `09:00`, and save.
 

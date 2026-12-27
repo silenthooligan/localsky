@@ -1,5 +1,7 @@
 // What moves, and what can be taken back (#221, #183).
+import visualDemo from './fixtures/visual-demo.json';
 import { test, expect, Page } from '@playwright/test';
+import { live, startEmpty } from './fixtures/live';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -25,6 +27,7 @@ test.describe('a deleted rule', () => {
     test(`goes at once and Undo puts all of it back in its place (${motion})`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: motion });
       const errors = failures(page);
+      await startEmpty(page);
       let config: any = { conditions: { rules: rules() }, untouched: 'kept' };
       await page.route(/\/api\/(v1\/)?config$/, async route => {
         if (route.request().method() !== 'PUT') return route.fulfill({ json: config });
@@ -53,6 +56,7 @@ test.describe('a deleted rule', () => {
 });
 
 test('a notice with Undo stays while the pointer is on it', async ({ page }) => {
+  await startEmpty(page);
   let config: any = { conditions: { rules: [{ id: 'wind', name: 'Wind guard', enabled: true, scope: 'all_zones', condition: compare('wind_now_mph', 12), action: 'skip' }] } };
   await page.route(/\/api\/(v1\/)?config$/, async route => {
     if (route.request().method() !== 'PUT') return route.fulfill({ json: config });
@@ -193,6 +197,7 @@ test.describe('a deleted settings row', () => {
       const server = await serve(page);
       server.config.conditions = { rules: [{ id: 'wind', name: 'Wind guard', enabled: true, scope: 'all_zones', condition: compare('wind_now_mph', 12), action: 'skip' }] };
       const before = structuredClone(list(server.config));
+      await startEmpty(page);
       await open(page, path);
       if (path === '/rules') await page.locator('.cond-row--rule').getByRole('button', { name: 'Delete', exact: true }).click();
       else await remove(page, name);
@@ -203,6 +208,147 @@ test.describe('a deleted settings row', () => {
       await said.getByRole('button', { name: 'Undo', exact: true }).click();
       await expect(notice(page, `${name} is back.`)).toBeVisible();
       expect(list(server.config)).toEqual(before);
+      expect(errors).toEqual([]);
+    });
+  }
+});
+
+// A source, a Home Assistant bridge and a zone go the same way. A page never
+// sees their passwords, so Undo only names what to put back and the server,
+// played here, does it.
+test.describe('what was removed', () => {
+  const reason = 'Weather source connections changed.';
+  const stored = () => ({
+    deployment: { location: { lat: 51.5, lon: -0.1 } },
+    sources: [
+      { id: 'gw', kind: 'ecowitt_gw_poll', enabled: true, priority: 90, config: { host: '192.0.2.10', password: '***redacted***' } },
+      { id: 'ha_shed', kind: 'ha_passthrough', enabled: true, priority: 40, config: { base_url: 'http://192.0.2.30:8123', bearer_token: '***redacted***', field_map: {} } },
+    ],
+    field_source_overrides: { wind_mph: 'gw' },
+    controllers: [],
+    zones: {
+      back: { display_name: 'Back lawn', species: 'fescue', area_sqft: 800 },
+      front: { display_name: 'Front lawn', species: 'fescue', area_sqft: 1200, soil_probes: [{ sensor_id: 'source:gw:soilmoisture_1' }] },
+    },
+    untouched: 'kept',
+  });
+  const names: Record<string, string> = { gw: 'Garden gateway', ha_shed: 'Shed bridge' };
+
+  // A page may still be asking when its test ends.
+  test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
+  // `refuse` makes every save fail; a save waits for `hold`.
+  const serve = async (page: Page) => {
+    const server = { config: stored() as any, kept: [] as any[], asked: [] as any[], refuse: '', hold: Promise.resolve() };
+    const irrigation = { ...(visualDemo.responses as Record<string, any>)['/api/irrigation/snapshot'], restart_required: false, restart_reasons: [] };
+    await startEmpty(page);
+    await page.route('**/api/**', async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.replace('/api/v1/', '/api/');
+      const saved = { saved: 1, restart_required: true, restart_reasons: [reason] };
+      if (path === '/api/config' && request.method() === 'PUT') {
+        await server.hold;
+        if (server.refuse) {
+          return route.fulfill({ status: 422, json: { error: 'config_invalid', detail: server.refuse, validation: { errors: [{ code: 'refused', detail: server.refuse }], warnings: [] } } });
+        }
+        server.kept.unshift(server.config);
+        server.config = request.postDataJSON();
+        return route.fulfill({ json: saved });
+      }
+      if (path === '/api/config/put_back') {
+        server.asked.push(request.postDataJSON());
+        server.config = server.kept.shift();
+        return route.fulfill({ json: saved });
+      }
+      const answers: Record<string, unknown> = {
+        '/api/config': server.config,
+        '/api/config/source_catalog': { lat: 51.5, lon: -0.1, cloud_sources: [] },
+        '/api/devices': server.config.sources.map((s: any) => ({
+          id: `source:${s.id}`, source_id: s.id, source_kind: s.kind, name: names[s.id], kind: 'weather_gateway',
+          origin: 'native', online: true, enabled: true, children: [],
+        })),
+        '/api/health': { status: 'ok', sources: [], ha: {
+          env_configured: false, reachable: false, hacs_streaming: false, snapshot_source: 'standalone', mqtt_discovery: false,
+          passthrough_sources: server.config.sources.filter((s: any) => s.kind === 'ha_passthrough').map((s: any) => [s.id, 0]),
+          service_call_controllers: [],
+        } },
+        '/api/irrigation/snapshot': irrigation,
+      };
+      if (path === '/api/live/stream') return route.fulfill(live({ irrigation }));
+      return path in answers ? route.fulfill({ json: answers[path] }) : route.continue();
+    });
+    return server;
+  };
+  const notice = (page: Page, said: string) => page.locator('.ui-toast').filter({ hasText: said });
+
+  const removals = [
+    { what: 'a source', path: '/settings?section=devices', list: '.device-row', name: 'Garden gateway', button: 'Remove Garden gateway', asked: { kind: 'source', id: 'gw' } },
+    { what: 'a bridge', path: '/settings?section=home-assistant', list: '.ha-card', name: 'ha_shed', button: 'Remove', asked: { kind: 'source', id: 'ha_shed' } },
+    { what: 'a zone', path: '/settings?section=zones', list: '.settings-card-list__item', name: 'Front lawn', button: 'Delete zone front', asked: { kind: 'zone', id: 'front' } },
+  ];
+  type Removal = (typeof removals)[number];
+  const row = (page: Page, it: Removal) => page.locator(it.list).filter({ hasText: it.name });
+  const remove = async (page: Page, it: Removal) => {
+    await expect(row(page, it)).toHaveCount(1);
+    await row(page, it).getByRole('button', { name: it.button, exact: true }).click();
+  };
+
+  for (const it of removals) {
+    test(`${it.what} goes at once and Undo puts it back`, async ({ page }) => {
+      const errors = failures(page);
+      const server = await serve(page);
+      await open(page, it.path);
+      let answer = () => {};
+      server.hold = new Promise(done => { answer = done; });
+      await remove(page, it);
+      // Gone, with no question, before the server has answered.
+      await expect(row(page, it)).toHaveCount(0);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(server.config).toEqual(stored());
+      answer();
+
+      const said = notice(page, `${it.name} removed. Restart LocalSky to finish applying this change.`);
+      await expect(said).toBeVisible();
+      await expect(page.getByText(reason, { exact: true })).toBeVisible();
+      await expect(row(page, it)).toHaveCount(0);
+      expect(JSON.stringify(server.config)).not.toContain(`"${it.asked.id}"`);
+      expect(server.config.untouched).toBe('kept');
+
+      await said.getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect(notice(page, `${it.name} is back.`)).toBeVisible();
+      await expect(row(page, it)).toHaveCount(1);
+      await expect(page.getByText(reason, { exact: true })).toBeVisible();
+      expect(server.asked).toEqual([it.asked]);
+      expect(server.config).toEqual(stored());
+      expect(errors).toEqual([]);
+    });
+
+    test(`${it.what} comes back by itself when the save is refused`, async ({ page }) => {
+      const server = await serve(page);
+      server.refuse = 'The morning schedule still waters it.';
+      await open(page, it.path);
+      await remove(page, it);
+      await expect(page.locator('.setup-result, .ui-toast--error').filter({ hasText: server.refuse })).toBeVisible();
+      await expect(row(page, it)).toHaveCount(1);
+      await expect(page.locator('.ui-toast__undo')).toHaveCount(0);
+      expect(server.config).toEqual(stored());
+    });
+  }
+
+  for (const it of [removals[0], removals[2]]) {
+    test(`${it.what} comes back from another page`, async ({ page }) => {
+      const errors = failures(page);
+      const server = await serve(page);
+      await open(page, it.path);
+      await remove(page, it);
+      const said = notice(page, `${it.name} removed.`);
+      await expect(said).toBeVisible();
+      await page.getByRole('link', { name: 'Weather', exact: true }).first().click();
+      await expect(page).toHaveURL(/\/$/);
+      await said.getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect(notice(page, `${it.name} is back.`)).toBeVisible();
+      expect(server.asked).toEqual([it.asked]);
+      expect(server.config).toEqual(stored());
       expect(errors).toEqual([]);
     });
   }

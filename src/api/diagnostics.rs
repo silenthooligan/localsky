@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use axum::{extract::State, response::Json, routing::get, Router};
 
-use crate::config::FileConfigStore;
+use crate::config_files::FileConfigStore;
 use crate::net::address::login_end;
 use crate::refresher::IrrigationStore;
 
@@ -295,6 +295,7 @@ mod tests {
                 source_last_seen: None,
                 source_reachable: None,
                 active_runs: None,
+                tasks: None,
             },
         });
         let ask = |method: Method, uri: &str| {
@@ -377,6 +378,7 @@ token = "tk_ntfy-SECRET-9012"
                 source_last_seen: None,
                 source_reachable: None,
                 active_runs: None,
+                tasks: None,
             },
         };
         let logs = vec![
@@ -446,6 +448,7 @@ bearer_token = \"broken-SECRET-4321\"
                 source_last_seen: None,
                 source_reachable: None,
                 active_runs: None,
+                tasks: None,
             },
         };
         let bundle =
@@ -471,6 +474,7 @@ bearer_token = \"broken-SECRET-4321\"
                 source_last_seen: None,
                 source_reachable: None,
                 active_runs: None,
+                tasks: None,
             },
         }
     }

@@ -22,6 +22,7 @@ export const PAGES = [
   "/settings?section=devices&view=services", "/settings?section=devices&view=priority",
   "/settings?section=data-sources", ...LINKED.map((s) => `/settings/${s}`),
   ...SETUP.map((s) => `/setup/${s}`), "/login", "/about",
+  "/parts", // every shared part; in no menu, and only the demo has it
 ];
 
 export async function open(page: Page, path: string, base: string) {

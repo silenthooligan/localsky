@@ -8,7 +8,7 @@
 //   GET /cm?pw=<md5>&sid=N&en=1&t=S  start station N for S seconds
 //   GET /cm?pw=<md5>&sid=N&en=0      stop station N
 //   GET /cv?pw=<md5>&rsn=1            stop all
-//   GET /jl?pw=<md5>&hist=N           log history (last N entries)
+//   GET /jl?pw=<md5>&hist=N           the board's log, N days back (not read)
 //
 // Password is md5(plaintext) lowercased and passed as `pw=` query.
 // Zone -> station mapping comes from config.zones[*].controller_station
@@ -32,8 +32,8 @@ pub struct OpenSprinklerDirect {
     config: OpenSprinklerDirectConfig,
     /// Zone slug -> station number (1-based). Populated from
     /// config.zones[*].controller_station before adapter construction.
-    /// Commands look up the station for a slug; status() and
-    /// run_history() walk it the other way (station -> slug).
+    /// Commands look up the station for a slug; status() walks it the
+    /// other way (station -> slug).
     zones: ZoneMap<u32>,
 }
 
@@ -60,8 +60,8 @@ impl OpenSprinklerDirect {
     }
 
     /// The zone bound to a station, or the `station_N` placeholder for a
-    /// station the config never bound (status() and run_history() report
-    /// every station the board knows, not only the mapped ones).
+    /// station the config never bound (status() reports every station the
+    /// board knows, not only the mapped ones).
     fn slug_for_station(&self, station: u32) -> String {
         self.zones
             .slug_for(&station)
@@ -286,7 +286,8 @@ impl IrrigationController for OpenSprinklerDirect {
             rain_sensor: true,
             master_valve: true,
             multi_zone_parallel: false,
-            history_query: true,
+            // The board keeps a log (`/jl`), but nothing here reads it yet.
+            history_query: false,
             remote_program_upload: false,
             water_level: true,
             per_zone_stop: true,
@@ -467,34 +468,12 @@ impl IrrigationController for OpenSprinklerDirect {
         })
     }
 
-    async fn run_history(&self, since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
-        // OS /jl returns a JSON object with "log":[[pid,sid,dur,start], ...]
-        // Each entry is one zone run. We filter by start >= since_epoch.
-        #[derive(Deserialize)]
-        struct Jl {
-            #[serde(default)]
-            log: Vec<Vec<i64>>,
-        }
-        let r: Jl = self.get_json("/jl", &[("hist", "0".to_string())]).await?;
-        let mut out = Vec::new();
-        for entry in r.log {
-            if entry.len() < 4 {
-                continue;
-            }
-            let (_pid, sid, dur, start) = (entry[0], entry[1] as u32, entry[2] as u32, entry[3]);
-            if start < since_epoch {
-                continue;
-            }
-            let slug = self.slug_for_station(sid);
-            out.push(RunRecord {
-                zone_slug: slug,
-                start_epoch: start,
-                end_epoch: Some(start + dur as i64),
-                duration_s: Some(dur),
-                source: "controller_external".to_string(),
-            });
-        }
-        Ok(out)
+    async fn run_history(&self, _since_epoch: i64) -> ControllerResult<Vec<RunRecord>> {
+        // The reader that stood here was never called and did not fit the
+        // firmware: `/jl` answers with a bare list of [program, station counted
+        // from 0, seconds, END time], in the board's local time, with sensor
+        // events between the runs.
+        Ok(Vec::new())
     }
 
     async fn discover_zones(
@@ -562,8 +541,8 @@ mod tests {
         .unwrap();
         assert_eq!(c.zones.station_for("back_yard").unwrap(), 1);
         assert_eq!(c.zones.station_for("front_yard").unwrap(), 2);
-        // status() and run_history() resolve stations back to slugs
-        // through the same map; an unbound station keeps its placeholder.
+        // status() resolves stations back to slugs through the same map;
+        // an unbound station keeps its placeholder.
         assert_eq!(c.slug_for_station(1), "back_yard");
         assert_eq!(c.slug_for_station(2), "front_yard");
         assert_eq!(c.slug_for_station(9), "station_9");
@@ -711,6 +690,24 @@ mod tests {
             );
             assert!(!jo.flow_connected(None));
         }
+    }
+
+    /// What the conformance rule asks of an adapter without the capability.
+    #[tokio::test]
+    async fn no_history_is_claimed_and_none_is_asked_for() {
+        let c = OpenSprinklerDirect::new(
+            "os1",
+            OpenSprinklerDirectConfig {
+                host: "192.0.2.5".into(),
+                port: 80,
+                password_md5: "abc".into(),
+                poll_interval_s: 10,
+            },
+            HashMap::new(),
+        )
+        .unwrap();
+        assert!(!c.supports().history_query);
+        assert!(c.run_history(0).await.unwrap().is_empty());
     }
 
     #[test]

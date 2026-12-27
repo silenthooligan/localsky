@@ -252,7 +252,6 @@ pub fn paths_for(name: &str) -> &'static str {
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::paths_for;
-    use std::path::Path;
 
     fn exists(name: &str) -> bool {
         paths_for(name) != paths_for("no such icon")
@@ -281,23 +280,6 @@ mod tests {
         found
     }
 
-    fn check(dir: &Path, missing: &mut Vec<String>, seen: &mut usize) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                check(&path, missing, seen);
-            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("ui/icon.rs") {
-                let source = std::fs::read_to_string(&path).unwrap();
-                for name in names(&source) {
-                    *seen += 1;
-                    if !exists(name) {
-                        missing.push(format!("{}: {name}", path.display()));
-                    }
-                }
-            }
-        }
-    }
-
     /// A name the set does not have draws an empty square.
     #[test]
     fn every_icon_named_in_the_code_exists() {
@@ -307,8 +289,18 @@ mod tests {
             ["sun", "moon"]
         );
         let (mut missing, mut seen) = (Vec::new(), 0);
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        check(&src, &mut missing, &mut seen);
+        for path in crate::engine::clock::program_sources("") {
+            if path.ends_with("ui/icon.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for name in names(&source) {
+                seen += 1;
+                if !exists(name) {
+                    missing.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
         assert!(seen > 100, "only {seen} names found");
         assert!(missing.is_empty(), "no such icon: {missing:#?}");
 

@@ -9,7 +9,7 @@ LocalSky publishes complete JSON snapshots as Server-Sent Events. Use them for d
 | `/api/v1/irrigation/stream` | Irrigation snapshot |
 | `/api/v1/forecast/stream` | Selected forecast snapshot |
 
-On the last three the event name is **snapshot**. These are state feeds, not a durable event log.
+The fields of each payload are under [Weather routes](api-routes-weather.md) and [Watering routes](api-routes-watering.md). On the last three the event name is **snapshot**. These are state feeds, not a durable event log.
 
 ## All three on one connection
 

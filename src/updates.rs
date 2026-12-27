@@ -17,6 +17,7 @@ use tokio::sync::RwLock;
 
 use crate::metrics::{upstream_cache as count_kept, UpstreamCacheResult};
 use crate::persistence::upstream_cache::{now_epoch, UpstreamCacheStore, UPDATE_MANIFEST};
+use crate::tasks::{Tasks, STALE_AFTER};
 
 const RELEASES_URL: &str = "https://localsky.io/latest.json";
 
@@ -30,6 +31,7 @@ const USER_AGENT: &str = concat!("localsky/", env!("CARGO_PKG_VERSION"));
 const KEPT_KEY: &str = "latest";
 
 #[derive(Debug, Clone, Serialize, Default)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct UpdateStatus {
     pub current: String,
     pub latest: Option<String>,
@@ -218,9 +220,10 @@ async fn run_daily(
 
 /// Start the daily check. Only called when `[updates].check_enabled`;
 /// the handle answers "check disabled" until then.
-pub fn spawn(updates: &Updates, kept: Option<UpstreamCacheStore>) {
-    let cache = updates.cache.clone();
-    tokio::spawn(async move {
+pub fn spawn(tasks: &Tasks, updates: &Updates, kept: Option<UpstreamCacheStore>) {
+    let own = (updates.cache.clone(), kept);
+    tasks.supervise("update_check", STALE_AFTER, own, |beat, own| async move {
+        let (cache, kept) = own;
         {
             cache.write().await.check_enabled = true;
         }
@@ -228,7 +231,9 @@ pub fn spawn(updates: &Updates, kept: Option<UpstreamCacheStore>) {
         // instance id to the manifest host (see USER_AGENT).
         let client = crate::net::client_with(Duration::from_secs(15), USER_AGENT);
         let startup_delay = Duration::from_secs(60);
-        run_daily(&cache, kept.as_ref(), &client, RELEASES_URL, startup_delay).await;
+        // Nearly all of it is the wait for the next day.
+        let daily = run_daily(&cache, kept.as_ref(), &client, RELEASES_URL, startup_delay);
+        beat.while_waiting(daily).await;
     });
 }
 

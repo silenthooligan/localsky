@@ -4,6 +4,7 @@
 
 pub mod account;
 pub mod advanced;
+mod backups;
 pub mod cloud_weather;
 mod config_history;
 pub mod data_sources;

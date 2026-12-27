@@ -2,7 +2,7 @@
 
 An assistant can explain current conditions, compare forecasts, and summarize watering history using LocalSky's API. Start with a small set of read operations and keep the evidence attached to each answer.
 
-The built-in [AI advisor](llm.md) is separate. LocalSky does not ship a native MCP server or a general chat-control interface.
+The built-in [AI explanations](llm.md) are separate. LocalSky does not ship a native MCP server or a general chat-control interface.
 
 ## Connect an OpenAPI client
 

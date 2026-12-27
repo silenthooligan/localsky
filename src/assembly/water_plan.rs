@@ -348,6 +348,10 @@ pub(super) fn project(
     result
 }
 
+/// Why a day ahead waters nothing although no rule holds it.
+pub(crate) const NOTHING_PLANNED: &str =
+    "No watering planned that day. Watering decisions has the reason for each zone.";
+
 pub(super) fn align_strip(snapshot: &mut IrrigationSnapshot) {
     for cell in snapshot
         .seven_day_verdicts
@@ -367,11 +371,11 @@ pub(super) fn align_strip(snapshot: &mut IrrigationSnapshot) {
         cell.mixed_hold = seconds > 0 && day.zones.iter().any(|z| z.planned_seconds == 0);
         cell.reason = if seconds > 0 {
             format!(
-                "{:.0} min projected from the rolling root-zone and weather balance",
+                "{:.0} min planned, by how dry the soil should be by then",
                 f64::from(seconds) / 60.0
             )
         } else {
-            "No watering planned from the rolling water balance and current forecast; see the daily plan for zone reasons".into()
+            NOTHING_PLANNED.into()
         };
     }
 }

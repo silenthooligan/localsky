@@ -10,10 +10,11 @@
 
 use std::sync::Arc;
 
-use crate::forecast::ForecastStore;
+use crate::forecast_feed::ForecastStore;
+use crate::live_weather::TempestStore;
 use crate::push::{self, PushDispatcher};
 use crate::refresher::IrrigationStore;
-use crate::tempest::state::TempestStore;
+use crate::tasks::Tasks;
 
 use super::config::BootConfig;
 use super::storage::Storage;
@@ -24,6 +25,9 @@ pub struct Stores {
     pub forecast: Arc<ForecastStore>,
     pub irrigation: Arc<IrrigationStore>,
     pub push: PushDispatcher,
+    /// Every background task of this start, for health, `/metrics` and the
+    /// shutdown.
+    pub tasks: Tasks,
 }
 
 pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
@@ -52,9 +56,11 @@ pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
         )
     };
 
-    // Non-fatal if the VAPID env is missing: the dispatcher logs once and
-    // drops every event, and the rest of the app keeps running.
-    let push = push::spawn_dispatcher(storage.history_conn.clone());
+    // Never stops a start: with a push key that cannot be read or made, the
+    // dispatcher says so in the log and drops its events, and the rest of
+    // the app keeps running.
+    let tasks = Tasks::new();
+    let push = push::spawn_dispatcher(&tasks, storage.history_conn.clone());
 
     // Current-conditions arbitration: each source's `priority`, staleness
     // window, per-field pin and per-field chain, installed through the
@@ -62,39 +68,10 @@ pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
     // re-applies them with no restart. An empty config installs empty
     // maps and the merge is byte-identical to no overrides.
     if let Some(cfg) = config.cfg.as_ref() {
-        // Kind changes require a restart; keep nature tied to the booted adapters.
-        tempest.set_rain_natures(
-            cfg.sources
-                .iter()
-                .filter_map(|source| {
-                    use crate::sources::cloud_catalog::{cloud_meta, CloudDataNature};
-                    let meta = cloud_meta(&source.source)?;
-                    let nature = match meta.rain_nature {
-                        CloudDataNature::Observation => crate::model::RainNature::Measured,
-                        CloudDataNature::RadarQpe => crate::model::RainNature::RadarQpe,
-                        _ => crate::model::RainNature::Model,
-                    };
-                    Some((source.id.clone(), nature))
-                })
-                .collect(),
-        );
+        crate::runtime::tell_source_natures(&tempest, cfg);
         tempest.set_priorities(crate::runtime::source_priority_map(cfg));
         tempest.set_site(crate::runtime::site_location(cfg));
         tempest.set_station_configured(crate::runtime::station_configured(cfg));
-        tempest.set_observed_condition_fields(
-            cfg.sources
-                .iter()
-                .filter_map(|source| {
-                    use crate::sources::cloud_catalog::{cloud_meta, CloudDataNature};
-                    let meta = cloud_meta(&source.source)?;
-                    Some((
-                        source.id.clone(),
-                        ["air_temp_f", "wind_mph", "rh_pct"]
-                            .map(|field| meta.field_nature(field) == CloudDataNature::Observation),
-                    ))
-                })
-                .collect(),
-        );
         tempest.set_max_ages(crate::runtime::source_max_age_map(cfg));
         tempest.set_field_overrides(crate::runtime::field_override_map(cfg));
         tempest.set_field_chains(crate::runtime::field_chain_map(cfg));
@@ -103,7 +80,8 @@ pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
         if !storage.demo_mode && !gauges.is_empty() {
             if let Some(hc) = storage.history_conn.clone() {
                 let now = chrono::Utc::now().timestamp();
-                crate::weather::rain_replay::replay_gauge_days(hc, &tempest, &gauges, now).await;
+                crate::live_weather::rain_replay::replay_gauge_days(hc, &tempest, &gauges, now)
+                    .await;
             }
         }
     }
@@ -118,6 +96,7 @@ pub async fn build(storage: &Storage, config: &BootConfig) -> Stores {
         forecast,
         irrigation: Arc::new(IrrigationStore::new()),
         push,
+        tasks,
     }
 }
 
