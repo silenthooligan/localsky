@@ -1,5 +1,4 @@
-<p align="center"><img src="public/brand-mark.svg" alt="" width="88" height="88"></p>
-<h1 align="center">LocalSky</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/wordmark-dark.svg"><img src="docs/assets/brand/wordmark-light.svg" alt="LocalSky" width="380"></picture></h1>
 <p align="center"><strong>Weather-aware irrigation. On your hardware.</strong></p>
 <p align="center">
 <a href="https://demo.localsky.io">Try the demo</a> ·
