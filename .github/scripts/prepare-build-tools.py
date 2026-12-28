@@ -94,8 +94,8 @@ def validate_lock(manifest, lock):
 CACHE_MOUNTS = {
     '--mount=type=cache,target=/usr/local/cargo/registry ':
         '--mount=type=bind,from=dependencies,source=/usr/local/cargo/registry,target=/usr/local/cargo/registry,rw ',
-    '--mount=type=cache,target=/build/target,sharing=locked ':
-        '--mount=type=bind,from=dependencies,source=/build/target,target=/build/target,rw ',
+    '--mount=type=cache,target=/build/app/target,sharing=locked ':
+        '--mount=type=bind,from=dependencies,source=/build/app/target,target=/build/app/target,rw ',
 }
 
 
@@ -140,7 +140,7 @@ def main():
     if platform.system() != 'Linux' or arch not in ('x86_64', 'aarch64'):
         raise RuntimeError(f'Unsupported build runner: {platform.system()} / {arch}')
     manifest = json.loads((ROOT / '.github/build-tools.json').read_text(encoding='utf-8'))
-    validate_lock(manifest, tomllib.loads((ROOT / 'Cargo.lock').read_text(encoding='utf-8')))
+    validate_lock(manifest, tomllib.loads((ROOT / 'app/Cargo.lock').read_text(encoding='utf-8')))
     cache = Path.home() / '.cache/localsky-build-tools'
     cache.mkdir(parents=True, exist_ok=True)
     destination = ROOT / '.ci-tools'
@@ -167,7 +167,7 @@ def main():
     (ROOT / 'build-tools-proof.json').write_text(json.dumps(proof, indent=2), encoding='utf-8')
     if args.dockerfile:
         (ROOT / '.ci-Dockerfile').write_text(docker_recipe(
-            (ROOT / 'Dockerfile').read_text(encoding='utf-8'), manifest), encoding='utf-8')
+            (ROOT / 'app/Dockerfile').read_text(encoding='utf-8'), manifest), encoding='utf-8')
 
 
 if __name__ == '__main__':

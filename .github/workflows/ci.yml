@@ -32,9 +32,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
       - name: cargo fmt
+        working-directory: app
         run: cargo fmt --all -- --check
       - name: cargo clippy
+        working-directory: app
         run: cargo clippy --workspace --no-default-features --features ssr --all-targets -- -D warnings
 
   test:
@@ -52,7 +56,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
       - name: cargo test
+        working-directory: app
         # Every test binary runs even after one fails, so a platform's failures
         # all show in one run.
         run: cargo test --workspace --locked --no-default-features --features ssr --tests --no-fail-fast -j 1
@@ -68,11 +75,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
       - name: install cargo-leptos
         run: |
           version=$(python3 -c 'import json; print(json.load(open(".github/build-tools.json"))["cargo_leptos"])')
           cargo install --locked cargo-leptos --version "=$version"
       - name: build
+        working-directory: app
         run: cargo leptos build --release --split
 
   markdown-lint:
@@ -82,7 +92,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: detect em dashes in user-facing prose
         run: |
-          if grep -nP '[\x{2014}\x{2013}]' README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md CODE_OF_CONDUCT.md 2>/dev/null; then
+          if grep -nP '[\x{2014}\x{2013}]' README.md CHANGELOG.md .github/*.md docs/*.md 2>/dev/null; then
             echo "Em or en dash detected; replace with commas, periods, or parens."
             exit 1
           fi
@@ -90,7 +100,7 @@ jobs:
   # SC-06: scan the locked dependency tree against the RustSec advisory DB
   # and fail on any advisory. cargo-audit is installed as a prebuilt binary
   # via cargo-binstall (no compile, ~seconds) so this stays fast and never
-  # gates on the rest of the matrix. It reads Cargo.lock directly, so no
+  # gates on the rest of the matrix. It reads app/Cargo.lock directly, so no
   # project build is needed.
   cargo-audit:
     name: cargo-audit (RustSec)
@@ -103,4 +113,4 @@ jobs:
         uses: cargo-bins/cargo-binstall@e00d2c94cc0067b77737821097a62d91c0301baa # v1.21.1
       - run: cargo binstall --no-confirm cargo-audit
       - name: cargo audit
-        run: sh scripts/audit-dependencies.sh
+        run: sh app/scripts/audit-dependencies.sh

@@ -1,0 +1,24 @@
+# Keep the Docker build context lean. The Dockerfile copies app/ and docs/
+# (docs/src is rendered by mdbook inside the builder). Everything below is a build/runtime artifact or local
+# state that the image build does not need.
+
+# Rust build output (rebuilt fresh in the builder stage).
+app/target/
+
+# Locally rendered mdBook output (regenerated in the builder; shipping the
+# stale copy bloats the context and could mask local-vs-CI drift).
+docs/book/
+
+# Runtime state and local data, never part of the image build.
+data/
+keys/
+app/data/
+app/keys/
+
+# VCS metadata (CI workflow dirs are tiny and never COPYd by the Dockerfile).
+.git/
+
+# Editor / OS cruft.
+.vscode/
+.idea/
+.DS_Store

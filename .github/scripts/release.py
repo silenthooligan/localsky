@@ -39,11 +39,11 @@ def validate(root=Path('.'), *, verify_only=False):
     ref = os.environ['GITHUB_REF']
     if not verify_only and not ref.startswith('refs/tags/'):
         raise ValueError('Release requires a version tag; dispatch with --ref vX.Y.Z')
-    package = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
+    package = tomllib.loads((root / 'app/Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
     tag = 'v' + package if verify_only else ref.removeprefix('refs/tags/')
     version_key(tag)
     if tag != 'v' + package:
-        raise ValueError(f'Release tag {tag} differs from Cargo.toml version {package}')
+        raise ValueError(f'Release tag {tag} differs from app/Cargo.toml version {package}')
     sha = os.environ['GITHUB_SHA'] if verify_only else subprocess.check_output(
         ['git', 'rev-parse', f'{tag}^{{commit}}'], text=True).strip()
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
@@ -141,11 +141,10 @@ def publish():
         return
     latest = api(f'repos/{repo}/releases/latest', missing_ok=True)
     tags = promotion_tags(tag, latest['tag_name'] if latest else None)
-    body = (f'## Run it\n\n```bash\ndocker run -d -p 8090:8090 -v localsky-data:/data '
-            f'ghcr.io/{repo}:{tag[1:]}\n```\n\n'
-            'Multi-arch image (amd64 + arm64). Quick start: https://localsky.io/docs/getting-started\n\n'
-            + notes + f'\n\nBuild, native startup and image scan results: '
-            f'https://github.com/{repo}/actions/runs/{os.environ["GITHUB_RUN_ID"]}\n')
+    body = notes + '\n\n[How to update](https://localsky.io/docs/upgrading)'
+    if latest and version_key(latest['tag_name']) < version_key(tag):
+        body += f' · [Code changes](https://github.com/{repo}/compare/{latest["tag_name"]}...{tag})'
+    body += '\n'
     path = Path('release-notes.md')
     path.write_text(body, encoding='utf-8')
     command = ['gh', 'release', 'create', tag, '--repo', repo, '--verify-tag',

@@ -1,224 +1,132 @@
-#!/usr/bin/env python3
-"""LocalSky logomark / icon pipeline (v3, real vector trace).
+"""Draws the LocalSky mark and every picture made from it.
 
-Pipeline:
-1. logomark-master.png  =  reference artwork cropped from the brand
-                           reference jpg, transparent background.
-2. Split master into TWO bitmaps by color:
-     - ink_bmp  = pixels near #2a3139 (cloud outline + pin V)
-     - blue_bmp = pixels near #1490dc (wifi + infinity + water drop)
-3. Vector-trace each bitmap with pure-Python potrace, producing real
-   cubic-Bezier SVG paths.
-4. Compose those paths into:
-     - logomark-art.svg          (transparent bg, ink + blue, canonical)
-     - logomark-art-dark.svg     (teal recolor of ink for dark backdrops)
-     - favicon.svg / favicon-light.svg / apple-touch-icon.svg
-       (rounded-square backgrounds + the appropriate art layer)
-     - icons/maskable-source.svg (safe-zone inset for Android adaptive)
-5. Rasterize PNGs at the PWA-required sizes via Inkscape.
+The mark is circles and lines after reference.jpg. Run this after a change to it, then
+render_png.cjs for the icons that have to be PNG:
 
-The v2 attempt embedded the master PNG as a base64 data URI inside the
-SVG, which wasn't an honest mirror. v3 is real vector geometry.
+    python docs/assets/brand/build_logo.py
+    node docs/assets/brand/render_png.cjs
 
-Requires:
-  pip install --user --break-system-packages potrace numpy pillow
-  pacman/xbps/apt install inkscape    (for raster export)
+The wordmark needs fontTools; its letters are DM Sans Bold as outlines, so it needs no font.
 """
-
-import subprocess
+from math import cos, radians, sin, sqrt
 from pathlib import Path
-
-import numpy as np
-import potrace
-from PIL import Image
-
-# ─────────────────────────────────────────────────────────────────────
-# Brand palette (extracted in v1 via PIL color histograms)
-# ─────────────────────────────────────────────────────────────────────
-INK_HEX  = "#2a3139"
-BLUE_HEX = "#1490dc"
-TEAL_HEX = "#149c92"
-WHITE_HEX = "#ffffff"
-NAVY_BG_HEX = "#0b1220"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-PUBLIC = REPO / "public"
-MASTER = HERE / "logomark-master.png"
+PUBLIC = REPO / 'app/public'
+TEAL, BLUE, NIGHT, WHITE = '#149c92', '#1490dc', '#0b1220', '#ffffff'
+FRAME = 512
+
+CLOUD, WATER = 24.3, 23.5  # line widths
+LEFT, TOP, RIGHT, BOTTOM = -232.3, 19.5, 232.3, 466.0  # its edges; the origin is the middle, above the cloud
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Color-bucketed bitmaps from the master raster
-# ─────────────────────────────────────────────────────────────────────
-def _bucket_bitmap(master_arr: np.ndarray, target_rgb: tuple[int, int, int],
-                   alpha_min: int = 80, max_distance: int = 90) -> np.ndarray:
-    """Return a boolean bitmap of pixels within `max_distance` (cheap
-    Manhattan in RGB) of `target_rgb` AND opaque enough."""
-    R = master_arr[..., 0].astype(int)
-    G = master_arr[..., 1].astype(int)
-    B = master_arr[..., 2].astype(int)
-    A = master_arr[..., 3]
-    tR, tG, tB = target_rgb
-    d = np.abs(R - tR) + np.abs(G - tG) + np.abs(B - tB)
-    return (A > alpha_min) & (d < max_distance)
+def n(*values):
+    return ' '.join(f'{round(v, 1) + 0:.1f}'.removesuffix('.0') for v in values)
 
 
-def _is_image_boundary(curve, W: int, H: int, slack: float = 2.0) -> bool:
-    """Detect the bounding-box subpath potrace emits as the negative
-    container around any traced region. Heuristic: every segment
-    endpoint sits on the image perimeter (within `slack` px)."""
-    points = [curve.start_point] + [s.end_point for s in curve]
-    on_edge = sum(
-        1 for p in points
-        if p.x <= slack or p.x >= W - slack or p.y <= slack or p.y >= H - slack
-    )
-    return on_edge == len(points)
+def arc(cy, r, half):
+    """An arch around (0, cy), `half` degrees to each side of the top."""
+    x, y = r * sin(radians(half)), cy - r * cos(radians(half))
+    return f'M{n(-x, y)}A{n(r, r)} 0 0 1 {n(x, y)}'
 
 
-def _trace_bitmap_to_svg_d(bmp: np.ndarray, W: int, H: int) -> str:
-    """Run potrace over the bool bitmap, drop image-boundary subpaths,
-    and emit a single SVG path `d` attribute string."""
-    bitmap = potrace.Bitmap(bmp)
-    path = bitmap.trace(turdsize=4, alphamax=1.0, opttolerance=0.4)
-    out_chunks: list[str] = []
-    for curve in path:
-        if _is_image_boundary(curve, W, H):
-            continue
-        sp = curve.start_point
-        chunks = [f"M{sp.x:.1f},{sp.y:.1f}"]
-        for seg in curve:
-            ep = seg.end_point
-            if seg.is_corner:
-                c = seg.c
-                chunks.append(f"L{c.x:.1f},{c.y:.1f}L{ep.x:.1f},{ep.y:.1f}")
-            else:
-                c1, c2 = seg.c1, seg.c2
-                chunks.append(
-                    f"C{c1.x:.1f},{c1.y:.1f} "
-                    f"{c2.x:.1f},{c2.y:.1f} "
-                    f"{ep.x:.1f},{ep.y:.1f}"
-                )
-        chunks.append("Z")
-        out_chunks.append("".join(chunks))
-    return " ".join(out_chunks)
+def both(path):
+    """The left side's path, and its mirror image."""
+    return path(-1) + path(1)
 
 
-# ─────────────────────────────────────────────────────────────────────
-# SVG assembly
-# ─────────────────────────────────────────────────────────────────────
-def _svg_art(W: int, H: int, ink_d: str, blue_d: str, *, ink_fill: str) -> str:
-    """Transparent-background SVG with the two-layer logomark.
-    `ink_fill` swaps between INK (#2a3139, light variant) and TEAL
-    (#149c92, dark variant); the blue layer stays blue either way."""
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
-        f'role="img" aria-label="LocalSky">'
-        f'<title>LocalSky</title>'
-        f'<path fill="{ink_fill}" fill-rule="evenodd" d="{ink_d}"/>'
-        f'<path fill="{BLUE_HEX}" fill-rule="evenodd" d="{blue_d}"/>'
-        f'</svg>'
-    )
+def cloud_side(s):
+    sweep = 0 if s < 0 else 1
+    return (f'M{n(s * 46.4, 175.7)}L{n(s * 56.4, 165.8)}A113.6 113.6 0 0 {sweep} {n(s * 136.8, 132.5)}'
+            f'A83.3 83.3 0 0 {sweep} {n(s * 136.8, 299.1)}H{n(s * 134)}')
 
 
-def _svg_with_bg(W: int, H: int, ink_d: str, blue_d: str, *,
-                 ink_fill: str, bg: str, bg_radius: int,
-                 safe_margin: float = 0.0) -> str:
-    """Same art but composited onto a rounded-square background. The
-    art scales into a centered (1 - 2*safe_margin) box so the Android
-    maskable variant can leave the platform a margin to crop."""
-    art_size = W * (1 - 2 * safe_margin)
-    art_offset = W * safe_margin
-    # We re-use the trace coordinates directly; scaling happens via
-    # an outer <g transform>.
-    scale = art_size / W
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
-        f'role="img" aria-label="LocalSky">'
-        f'<title>LocalSky</title>'
-        f'<rect width="{W}" height="{H}" rx="{bg_radius}" ry="{bg_radius}" fill="{bg}"/>'
-        f'<g transform="translate({art_offset:.1f} {art_offset:.1f}) scale({scale:.4f})">'
-        f'<path fill="{ink_fill}" fill-rule="evenodd" d="{ink_d}"/>'
-        f'<path fill="{BLUE_HEX}" fill-rule="evenodd" d="{blue_d}"/>'
-        f'</g></svg>'
-    )
+def cloud_foot(s):
+    return f'M{n(s * 138, 286.95)}H{n(s * 50.5)}A69 69 0 0 {0 if s < 0 else 1} {n(s * 63.8, 311.25)}H{n(s * 138)}Z'
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Raster export via Inkscape (already cached locally)
-# ─────────────────────────────────────────────────────────────────────
-def _rasterize(src_svg: Path, dest_png: Path, size: int):
-    subprocess.run(
-        [
-            "inkscape",
-            "--export-type=png",
-            f"--export-filename={dest_png}",
-            f"--export-width={size}",
-            f"--export-height={size}",
-            str(src_svg),
-        ],
-        check=False,
-        capture_output=True,
-    )
+def pin():
+    inner, middle = BOTTOM - CLOUD * sqrt(2), 334.8
+    r = (inner - middle) / sqrt(2)  # the clear space around the drop touches the pin's inner edge
+    d = r / sqrt(2)
+    return (f'M-131 335H{n(-r)}A{n(r, r)} 0 0 0 {n(-d, middle + d)}L{n(0, inner)}L{n(d, middle + d)}'
+            f'A{n(r, r)} 0 0 0 {n(r, 335)}H131L{n(0, BOTTOM)}Z')
 
 
-# ─────────────────────────────────────────────────────────────────────
+def water_band():
+    end = radians(47)
+    ex, ey = 136.8 - 55.3 * sin(end), 180.85 + 55.3 * (1 - cos(end))
+    return (f'M{n(-ex, ey)}A55.3 55.3 0 0 0 {n(-136.8, 180.85)}A35.4 35.4 0 0 0 {n(-136.8, 251.65)}H-86.5L{n(-9.2, 174.35)}'
+            f'A13 13 0 0 1 {n(9.2, 174.35)}L{n(86.5, 251.65)}H136.8A35.4 35.4 0 0 0 {n(136.8, 180.85)}A55.3 55.3 0 0 0 {n(ex, ey)}')
+
+
+DROP = 'M0 245C12 272 45.8 306 45.8 334.8A45.8 45.8 0 0 1 -45.8 334.8C-45.8 306 -12 272 0 245Z'
+SHINE = 'M-22 311.5C-34 327 -34 346 -23 357.5C-14 366.5 -2 368 10 365.2C-14 359.5 -27 338 -22 311.5Z'
+BEHIND = 'M-17.7 219.6L14 190L32 207C24 219 4 228.5 -17.7 219.6Z'
+
+
+def mark(cloud, water):
+    """The mark's shapes in two colors, as SVG."""
+    return (f'<g fill="none" stroke="{cloud}" stroke-width="{CLOUD}"><path d="{arc(165.5, 133.85, 74)}"/><path d="{both(cloud_side)}"/></g>'
+            f'<path fill="{cloud}" d="{both(cloud_foot)}{pin()}{BEHIND}"/>'
+            f'<path fill="none" stroke="{water}" stroke-width="{WATER}" d="{arc(171.2, 91.4, 51)}{arc(177, 51, 42)}{water_band()}"/>'
+            f'<path fill="{water}" fill-rule="evenodd" d="{DROP}{SHINE}"/>')
+
+
+def picture(width, height, content):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+            f'role="img" aria-label="LocalSky"><title>LocalSky</title>{content}</svg>\n')
+
+
+def square(part, cloud=TEAL, water=BLUE, background=None, corner=0):
+    """The mark in the middle of a square, `part` of it wide."""
+    scale = FRAME * part / (RIGHT - LEFT)
+    down = (FRAME - (TOP + BOTTOM) * scale) / 2
+    back = f'<rect width="{FRAME}" height="{FRAME}" rx="{corner}" fill="{background}"/>' if background else ''
+    return picture(FRAME, FRAME, f'{back}<g transform="translate({n(FRAME / 2)} {n(down)}) scale({scale:.4f})">{mark(cloud, water)}</g>')
+
+
+def wordmark(local, sky, size=60, spacing=0.1, height=112, gap=26):
+    """The mark and LOCALSKY beside it, as in the app and on localsky.io."""
+    from fontTools.pens.svgPathPen import SVGPathPen
+    from fontTools.pens.transformPen import TransformPen
+    from fontTools.ttLib import TTFont
+    font = TTFont(REPO / 'docs/src/theme/fonts/dm-sans-bold.ttf')
+    glyphs, names, unit = font.getGlyphSet(), font.getBestCmap(), size / font['head'].unitsPerEm
+    scale = height / (BOTTOM - TOP)
+    x = (RIGHT - LEFT) * scale + gap
+    baseline = height / 2 + font['OS/2'].sCapHeight * unit / 2
+    paths = []
+    for text in ('LOCAL', 'SKY'):
+        pen = SVGPathPen(glyphs, ntos=lambda v: f'{v:.2f}'.rstrip('0').rstrip('.'))
+        for letter in text:
+            glyph = glyphs[names[ord(letter)]]
+            glyph.draw(TransformPen(pen, (unit, 0, 0, -unit, x, baseline)))
+            x += glyph.width * unit + size * spacing
+        paths.append(pen.getCommands())
+    return picture(round(x - size * spacing), height,
+                   f'<g transform="scale({scale:.5f}) translate({n(-LEFT)} {n(-TOP)})">{mark(TEAL, BLUE)}</g>'
+                   f'<path fill="{local}" d="{paths[0]}"/><path fill="{sky}" d="{paths[1]}"/>')
+
+
 def main():
-    master = Image.open(MASTER).convert("RGBA")
-    W, H = master.size
-    arr = np.array(master)
-    print(f"loaded master {W}x{H} from {MASTER.relative_to(REPO)}")
-
-    ink_bmp  = _bucket_bitmap(arr, (0x2a, 0x31, 0x39))
-    blue_bmp = _bucket_bitmap(arr, (0x14, 0x90, 0xdc))
-    print(f"ink pixels: {int(ink_bmp.sum())}   blue pixels: {int(blue_bmp.sum())}")
-
-    ink_d  = _trace_bitmap_to_svg_d(ink_bmp, W, H)
-    blue_d = _trace_bitmap_to_svg_d(blue_bmp, W, H)
-    print(f"traced d strings: ink={len(ink_d)} chars, blue={len(blue_d)} chars")
-
-    # Canonical transparent-bg art tiles for README + docs.
-    (HERE / "logomark-art.svg").write_text(
-        _svg_art(W, H, ink_d, blue_d, ink_fill=INK_HEX)
-    )
-    (HERE / "logomark-art-dark.svg").write_text(
-        _svg_art(W, H, ink_d, blue_d, ink_fill=TEAL_HEX)
-    )
-
-    # Favicons + apple-touch + maskable. All sourced from the same
-    # traced d-strings; only the background + art_inset + ink color
-    # change per variant.
-    targets = [
-        # (path, size, bg_radius, ink_fill, bg, safe_margin)
-        (PUBLIC / "favicon.svg",       W, 70, TEAL_HEX, NAVY_BG_HEX, 0.06),
-        (PUBLIC / "favicon-light.svg", W, 70, INK_HEX,  WHITE_HEX,   0.06),
-        (PUBLIC / "apple-touch-icon.svg", W, 70, TEAL_HEX, NAVY_BG_HEX, 0.06),
-        (PUBLIC / "icons" / "maskable-source.svg", W, 0, TEAL_HEX, NAVY_BG_HEX, 0.20),
-    ]
-    for path, _w, radius, ink_fill, bg, inset in targets:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_svg_with_bg(
-            W, H, ink_d, blue_d,
-            ink_fill=ink_fill, bg=bg, bg_radius=radius, safe_margin=inset,
-        ))
-        print(f"  svg  {path.relative_to(REPO)}")
-
-    # Raster PNGs the PWA manifest references. We render from the
-    # composited SVGs (with backgrounds) so they look right against
-    # the install splash / iOS home screen.
-    rasters = [
-        (PUBLIC / "favicon.svg",                  PUBLIC / "icons" / "icon-192.png", 192),
-        (PUBLIC / "favicon.svg",                  PUBLIC / "icons" / "icon-512.png", 512),
-        (PUBLIC / "icons" / "maskable-source.svg", PUBLIC / "icons" / "maskable-512.png", 512),
-        (PUBLIC / "apple-touch-icon.svg",         PUBLIC / "icons" / "apple-touch-180.png", 180),
-        # Side-by-side proof renders for the readme.
-        (HERE / "logomark-art-dark.svg", HERE / "logomark-dark.png", 480),
-        (HERE / "logomark-art.svg",      HERE / "logomark-light.png", 480),
-    ]
-    for src, dst, size in rasters:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        _rasterize(src, dst, size)
-        print(f"  png  {dst.relative_to(REPO)}")
+    files = {
+        PUBLIC / 'brand-mark.svg': square(0.82),
+        REPO / 'docs/theme/favicon.svg': square(0.82),
+        PUBLIC / 'favicon.svg': square(0.76, background=NIGHT, corner=68),
+        PUBLIC / 'apple-touch-icon.svg': square(0.76, background=NIGHT, corner=68),
+        # Android crops this one to its own shape.
+        PUBLIC / 'icons/maskable-source.svg': square(0.56, background=NIGHT),
+        # Android paints this one in a single color.
+        PUBLIC / 'icons/notification-badge.svg': square(0.88, WHITE, WHITE),
+        HERE / 'wordmark-light.svg': wordmark('#182c2b', '#126089'),
+        HERE / 'wordmark-dark.svg': wordmark('#e4e8e1', '#7fbfe6'),
+    }
+    for path, text in files.items():
+        path.write_text(text, encoding='utf-8', newline='\n')
+        print(path.relative_to(REPO).as_posix(), len(text))
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

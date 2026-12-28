@@ -1,4 +1,4 @@
-/target
+/app/target
 /dist
 /node_modules
 /.ci-tools/
@@ -16,6 +16,8 @@ __pycache__/
 # Local SQLite databases and runtime data. These never belong in the repo;
 # the container mounts /data as a volume.
 /data/
+/app/data/
+/examples/data/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
@@ -23,6 +25,8 @@ __pycache__/
 # VAPID and any local keypairs. Keep real secrets outside the repo on the
 # internal deployment; the public repo never sees them.
 /keys/
+/app/keys/
+/examples/keys/
 *.pem
 *.p12
 *.pfx
@@ -34,9 +38,9 @@ docs/book
 # Playwright e2e workspace artifacts. Screenshot baselines are committed
 # ONLY as the CI runner's -linux renders (fonts differ per platform);
 # local-platform renders stay local.
-tests/e2e/node_modules/
-tests/e2e/test-results/
-tests/e2e/playwright-report/
-tests/e2e/look/
-tests/e2e/smoke.spec.ts-snapshots/*-win32.png
-tests/e2e/smoke.spec.ts-snapshots/*-darwin.png
+app/tests/e2e/node_modules/
+app/tests/e2e/test-results/
+app/tests/e2e/playwright-report/
+app/tests/e2e/look/
+app/tests/e2e/smoke.spec.ts-snapshots/*-win32.png
+app/tests/e2e/smoke.spec.ts-snapshots/*-darwin.png

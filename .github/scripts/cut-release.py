@@ -4,8 +4,8 @@
     python3 .github/scripts/cut-release.py 1.2.5          write the changes
     python3 .github/scripts/cut-release.py 1.2.5 --check  say what would change
 
-It changes Cargo.toml, Cargo.lock, CHANGELOG.md, the version sentence of the
-API reference, the readmes and the guide's exports, and prints what is left to
+It changes app/Cargo.toml, app/Cargo.lock, CHANGELOG.md, the version sentence of the
+API reference, the readmes, their version badge and the guide's exports, and prints what is left to
 do by hand. It commits nothing, tags nothing and publishes nothing. All changes
 are worked out before the first file is written, so an error leaves the working
 copy as it was.
@@ -25,8 +25,10 @@ ROOT = Path(__file__).resolve().parents[2]
 VERSION = r'\d+\.\d+\.\d+'
 IMAGE = 'ghcr.io/silenthooligan/localsky:'
 # What the exports are made from, beside docs/src.
-EXPORT_SOURCES = ['Cargo.toml', 'src/api/info.rs', 'crates/localsky-model/src/gates_catalog.rs']
+EXPORT_SOURCES = ['app/Cargo.toml', 'app/src/api/info.rs', 'app/crates/localsky-model/src/gates_catalog.rs']
 EXPORTS = ['docs/src/openapi.json', 'docs/src/llms.txt', 'docs/src/llms-full.txt']
+# The three readmes show this file: ours, so no outside service has to answer for it.
+BADGE = 'docs/assets/badges/release.svg'
 
 
 def read(path):
@@ -50,7 +52,7 @@ def current_version(manifest):
     # One version for every crate of the program. It stands before the first dependency.
     found = re.search(rf'^\[workspace\.package\]\n(?:(?!\[).*\n)*?version = "({VERSION})"$', manifest, re.M)
     if not found:
-        raise ValueError('Cargo.toml: no version in [workspace.package]')
+        raise ValueError('app/Cargo.toml: no version in [workspace.package]')
     return found.group(1)
 
 
@@ -67,8 +69,13 @@ def crates(manifest):
 def cut_lock(text, names, old, new):
     for name in names:
         text = replace_once(text, rf'^name = "{re.escape(name)}"\nversion = "{re.escape(old)}"$',
-                            f'name = "{name}"\nversion = "{new}"', 'Cargo.lock')
+                            f'name = "{name}"\nversion = "{new}"', 'app/Cargo.lock')
     return text
+
+
+# The section becomes the text of the GitHub release. It names what is new, security and
+# fixes in a few short lines; 1.2.5 went out with 3,500 words.
+RELEASE_WORDS = 130
 
 
 def cut_changelog(text, new, today):
@@ -77,6 +84,10 @@ def cut_changelog(text, new, today):
     section = re.search(r'^## \[Unreleased\]\n(.*?)(?=^## \[|\Z)', text, re.M | re.S)
     if not section or not section.group(1).strip():
         raise ValueError('CHANGELOG.md: nothing stands under [Unreleased]')
+    words = len(section.group(1).split())
+    if words > RELEASE_WORDS:
+        raise ValueError(f'CHANGELOG.md: [Unreleased] has {words} words, at most {RELEASE_WORDS}. '
+                         'Name what is new, security and fixes in short lines, without the details.')
     return replace_once(text, r'^## \[Unreleased\]$', f'## [Unreleased]\n\n## [{new}] - {today}', 'CHANGELOG.md')
 
 
@@ -91,6 +102,28 @@ def cut_readme(text, old, new):
     return re.sub(r'^\*\*New in \d+\.\d+\*\*$', f'**New in {new.rpartition(".")[0]}**', text, flags=re.M)
 
 
+def badge(label, value, color):
+    """A readme badge in the size of GitHub's own. A picture cannot bring its font
+    along, so each text is held to a width that is worked out here."""
+    def width(text):
+        return sum(4 if sign in ' .ijl' else 7 for sign in text)
+
+    left, right = width(label) + 12, width(value) + 12
+    texts = ''.join(
+        f'<text x="{x}" y="14" textLength="{width(text)}" lengthAdjust="spacingAndGlyphs">{text}</text>'
+        for x, text in ((6, label), (left + 6, value)))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{left + right}" height="20" role="img" '
+            f'aria-label="{label}: {value}"><title>{label}: {value}</title>'
+            f'<clipPath id="a"><rect width="{left + right}" height="20" rx="3"/></clipPath>'
+            f'<g clip-path="url(#a)"><path fill="#24292e" d="M0 0h{left}v20H0z"/>'
+            f'<path fill="{color}" d="M{left} 0h{right}v20H{left}z"/></g>'
+            f'<g fill="#fff" font-family="DejaVu Sans,Verdana,sans-serif" font-size="11">{texts}</g></svg>\n')
+
+
+def release_badge(version):
+    return badge('release', f'v{version}', '#126089')
+
+
 def exports(root, changed):
     """The guide's exports as they will be once the changed files are written."""
     path = root / '.github/scripts/build-doc-assets.py'
@@ -100,7 +133,7 @@ def exports(root, changed):
     with tempfile.TemporaryDirectory() as temp:
         copy = Path(temp)
         shutil.copytree(root / 'docs/src', copy / 'docs/src')
-        shutil.copytree(root / 'src/persistence/migrations', copy / 'src/persistence/migrations')
+        shutil.copytree(root / 'app/src/persistence/migrations', copy / 'app/src/persistence/migrations')
         for name in EXPORT_SOURCES:
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(root / name, copy / name)
@@ -115,16 +148,17 @@ def plan(root, new, today):
     """The version before, and the new text of every file that changes."""
     if not re.fullmatch(VERSION, new):
         raise ValueError(f'{new} is not a version like 1.2.5')
-    manifest = read(root / 'Cargo.toml')
+    manifest = read(root / 'app/Cargo.toml')
     old = current_version(manifest)
     if tuple(map(int, new.split('.'))) <= tuple(map(int, old.split('.'))):
-        raise ValueError(f'{new} does not come after {old}, the version in Cargo.toml')
-    api = re.search(r'pub const API_VERSION: &str = "([^"]+)"', read(root / 'src/api/info.rs')).group(1)
+        raise ValueError(f'{new} does not come after {old}, the version in app/Cargo.toml')
+    api = re.search(r'pub const API_VERSION: &str = "([^"]+)"', read(root / 'app/src/api/info.rs')).group(1)
     files = {
-        'Cargo.toml': cut_manifest(manifest, old, new),
-        'Cargo.lock': cut_lock(read(root / 'Cargo.lock'), crates(manifest), old, new),
+        'app/Cargo.toml': cut_manifest(manifest, old, new),
+        'app/Cargo.lock': cut_lock(read(root / 'app/Cargo.lock'), crates(manifest), old, new),
         'CHANGELOG.md': cut_changelog(read(root / 'CHANGELOG.md'), new, today),
         'docs/src/api.md': cut_api_reference(read(root / 'docs/src/api.md'), new, api),
+        BADGE: release_badge(new),
     }
     # The public tree has one readme, the source tree two.
     for name in ('README.md', 'README.public.md'):

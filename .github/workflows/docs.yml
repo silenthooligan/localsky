@@ -3,9 +3,9 @@ name: Documentation
 on:
   push:
     branches: [main, docs/product-guide]
-    paths: ['docs/**', '.github/scripts/*doc*', '.github/workflows/docs.yml', 'README.md', 'Cargo.toml', 'src/api/info.rs']
+    paths: ['docs/**', '.github/scripts/*doc*', '.github/workflows/docs.yml', 'README.md', 'app/Cargo.toml', 'app/src/api/info.rs']
   pull_request:
-    paths: ['docs/**', '.github/scripts/*doc*', '.github/workflows/docs.yml', 'README.md', 'Cargo.toml', 'src/api/info.rs']
+    paths: ['docs/**', '.github/scripts/*doc*', '.github/workflows/docs.yml', 'README.md', 'app/Cargo.toml', 'app/src/api/info.rs']
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
       - name: Check links and fragment targets
         run: python3 .github/scripts/check-docs.py
       - name: Install existing browser test dependencies
-        working-directory: tests/e2e
+        working-directory: app/tests/e2e
         run: |
           npm ci
           npx playwright install --with-deps chromium

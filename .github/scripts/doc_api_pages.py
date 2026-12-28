@@ -1,7 +1,7 @@
 """The reference pages of the guide's API part, from docs/src/openapi-full.json.
 
 build-doc-assets.py calls this. The file comes from the program itself
-(src/api/describe), so nothing on these pages is written by hand; what a
+(app/src/api/describe), so nothing on these pages is written by hand; what a
 generator cannot say is on the other API pages.
 """
 import base64

@@ -111,4 +111,4 @@ Never clear the broker's entire discovery tree to remove LocalSky duplicates; it
 
 If HA is unavailable, native LocalSky devices can continue independently. Sources or controllers that rely on HA remain dependent on it, and missing required readings can hold watering.
 
-[Companion repository](https://github.com/silenthooligan/localsky-ha) · [Troubleshooting](troubleshooting.md) · [API guide](developers.md)
+[Companion repository](https://github.com/silenthooligan/localsky-ha#readme) · [Troubleshooting](troubleshooting.md) · [API guide](developers.md)

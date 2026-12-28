@@ -8,7 +8,7 @@ they're picking the right grass.
 
 One image per species slug, JPG, **1200x800** (3:2 landscape), under
 200 KB after optimization. Filename matches the GrassSpecies variant
-in crates/localsky-model/src/config/schema.rs converted to snake_case:
+in app/crates/localsky-model/src/config/schema.rs converted to snake_case:
 
 - st_augustine.jpg
 - bermuda.jpg
@@ -57,6 +57,6 @@ container at `/app/site/grass-species/` (mapped to the URL path
 loads them via standard `<img src="/grass-species/<slug>.jpg">`.
 
 A 200 response means the image is bundled; a 404 triggers the SVG
-fallback in `src/components/settings/zone_species_picker.rs` (planned
+fallback in `app/src/components/settings/zone_species_picker.rs` (planned
 component; placeholder pattern documented here for future
 contribution).

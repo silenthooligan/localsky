@@ -126,7 +126,7 @@ The catalog drives three things:
 
 ## Contributing a species
 
-New species PRs welcome. Open a PR against [crates/localsky-model/src/engine/species_catalog.rs](https://github.com/silenthooligan/localsky/blob/main/crates/localsky-model/src/engine/species_catalog.rs) with:
+New species PRs welcome. Open a PR against [app/crates/localsky-model/src/engine/species_catalog.rs](https://github.com/silenthooligan/localsky/blob/main/app/crates/localsky-model/src/engine/species_catalog.rs) with:
 
 - 12 monthly Kc values (mid-month anchors)
 - Default root zone depth (mm)

@@ -18,8 +18,8 @@ See [Watering did not run](did-not-run.md).
 
 ## Which Home Assistant repository do I install?
 
-- [localsky-apps](https://github.com/silenthooligan/localsky-apps) installs LocalSky itself on Home Assistant OS.
-- [localsky-ha](https://github.com/silenthooligan/localsky-ha) shows a running LocalSky in Home Assistant. It also works with LocalSky in Docker on another computer.
+- [localsky-apps](https://github.com/silenthooligan/localsky-apps#readme) installs LocalSky itself on Home Assistant OS.
+- [localsky-ha](https://github.com/silenthooligan/localsky-ha#readme) shows a running LocalSky in Home Assistant. It also works with LocalSky in Docker on another computer.
 
 ## Can Home Assistant keep its WeatherFlow integration?
 

@@ -33,4 +33,4 @@ Home Assistant backups include the app's persistent data. The app stops briefly 
 
 Update the app and companion integration to matching versions. Review the release notes and verify device health and zone status afterward.
 
-[App repository](https://github.com/silenthooligan/localsky-apps) · [Backup guide](backup-restore.md) · [Troubleshooting](troubleshooting.md)
+[App repository](https://github.com/silenthooligan/localsky-apps#readme) · [Backup guide](backup-restore.md) · [Troubleshooting](troubleshooting.md)

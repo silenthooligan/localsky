@@ -19,7 +19,7 @@ PRs run the same native image builds, startup checks and scans without publishin
 Release candidates are pushed by digest with BuildKit provenance and a list of
 the packages in the image (SBOM); version and Latest tags are created only after
 both architectures pass their checks. The list names the Debian packages; the
-Rust crates are in the tag's `Cargo.lock`. A build that is only loaded locally can hold
+Rust crates are in the tag's `app/Cargo.lock`. A build that is only loaded locally can hold
 neither, so pull requests and rehearsals build without them: the first run that
 shows both is a release.
 No polling script waits for unrelated workflow runs. The release run contains
@@ -43,7 +43,7 @@ bounded retries and falls back to GitHub's asset API if the release URL fails.
 Cached archives are checked against the committed SHA-256 on every use. A hash
 mismatch fails the build. Executables are freshly extracted and version-checked.
 
-The Docker build uses the normal repository Dockerfile with two generated,
+The Docker build uses the normal `app/Dockerfile` with two generated,
 build-only changes: the tool COPY/PATH addition, and the dependency layer below.
 Runtime instructions and application sources are unchanged. The Dockerfile
 installs cargo-leptos and mdBook at the exact versions the manifest names, and
@@ -54,7 +54,7 @@ wasm-bindgen lockfile entry.
 
 ## The compiler
 
-`rust-toolchain.toml` names the one compiler, its components and the WebAssembly
+`app/rust-toolchain.toml` names the one compiler, its components and the WebAssembly
 target. The workflows read it through `.github/actions/rust`; the Dockerfile
 copies it and stops when it differs from the compiler in the builder image. The
 release tool tests compare the file with the image's tag and refuse a version
@@ -64,7 +64,7 @@ written into a workflow. Move the image and the file together.
 
 A build on GitHub starts on an empty machine. The Dockerfile's `dependencies`
 stage compiles the dependencies without the program's sources or version, so its
-layer is valid until `Cargo.toml`, `Cargo.lock`, the compiler or a tool changes.
+layer is valid until `app/Cargo.toml`, `app/Cargo.lock`, the compiler or a tool changes.
 `prepare-build-tools.py` points the builder's cargo folders at that layer. The
 program itself is always compiled, with the same command.
 
@@ -79,10 +79,14 @@ python3 .github/scripts/cut-release.py X.Y.Z --check
 python3 .github/scripts/cut-release.py X.Y.Z
 ```
 
-It sets the version in `Cargo.toml`, `Cargo.lock` and the API reference, gives the
+It sets the version in `app/Cargo.toml`, `app/Cargo.lock` and the API reference, gives the
 changelog's `[Unreleased]` section the version and today's date, updates the
 readmes and the guide's exports, and prints what is left to do by hand. `--check`
 changes nothing. It never commits, tags or publishes.
+
+That section is the text of the GitHub release. Keep it to a few short lines under
+**Added**, **Security** and **Fixed**, without the details; small fixes share one line.
+The script refuses more than 130 words.
 
 ## Recovery
 

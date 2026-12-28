@@ -25,10 +25,10 @@ def main():
         binary = Path(temp)/'mdbook'
         subprocess.run([str(binary), '--version'], check=True)
         tokens = {
-            'LOCALSKY_VERSION': tomllib.loads((ROOT/'Cargo.toml').read_text())['workspace']['package']['version'],
-            'LOCALSKY_API_VERSION': re.search(r'pub const API_VERSION: &str = "([^"]+)"', (ROOT/'src/api/info.rs').read_text()).group(1),
-            'LOCALSKY_DB_MIGRATIONS': str(len(list((ROOT/'src/persistence/migrations').glob('M*.sql')))),
-            'LOCALSKY_SKIP_RULES': str(len(re.findall(r'^ {8}\($', (ROOT/'crates/localsky-model/src/gates_catalog.rs').read_text(), re.M))),
+            'LOCALSKY_VERSION': tomllib.loads((ROOT/'app/Cargo.toml').read_text())['workspace']['package']['version'],
+            'LOCALSKY_API_VERSION': re.search(r'pub const API_VERSION: &str = "([^"]+)"', (ROOT/'app/src/api/info.rs').read_text()).group(1),
+            'LOCALSKY_DB_MIGRATIONS': str(len(list((ROOT/'app/src/persistence/migrations').glob('M*.sql')))),
+            'LOCALSKY_SKIP_RULES': str(len(re.findall(r'^ {8}\($', (ROOT/'app/crates/localsky-model/src/gates_catalog.rs').read_text(), re.M))),
         }
         for page in (ROOT/'docs/src').glob('*.md'):
             text = page.read_text(encoding='utf-8')

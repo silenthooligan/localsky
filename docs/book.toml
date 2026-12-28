@@ -8,7 +8,7 @@ src = "src"
 [output.html]
 default-theme = "light"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/silenthooligan/localsky"
+git-repository-url = "https://github.com/silenthooligan/localsky#readme"
 edit-url-template = "https://github.com/silenthooligan/localsky/edit/main/docs/{path}"
 site-url = "/docs/"
 additional-css = ["theme/css/custom.css", "theme/css/product.css"]

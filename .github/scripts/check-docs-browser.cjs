@@ -1,6 +1,6 @@
 /* Validate guide navigation and layout using the existing browser-test lockfile. */
-const { chromium } = require('../../tests/e2e/node_modules/@playwright/test');
-const { default: AxeBuilder } = require('../../tests/e2e/node_modules/@axe-core/playwright');
+const { chromium } = require('../../app/tests/e2e/node_modules/@playwright/test');
+const { default: AxeBuilder } = require('../../app/tests/e2e/node_modules/@axe-core/playwright');
 const fs = require('node:fs');
 
 async function checkTableValues(page, name, theme, width) {

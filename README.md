@@ -105,6 +105,6 @@ Optional AI explanations describe a watering decision in a sentence. LocalSky's 
 
 ## Help and contribute
 
-[Documentation](https://localsky.io/docs/) · [Troubleshooting](https://localsky.io/docs/troubleshooting) · [Report an issue](https://github.com/silenthooligan/localsky/issues) · [Contributing](CONTRIBUTING.md) · [Release notes](CHANGELOG.md)
+[Documentation](https://localsky.io/docs/) · [Troubleshooting](https://localsky.io/docs/troubleshooting) · [Report an issue](https://github.com/silenthooligan/localsky/issues) · [Contributing](.github/CONTRIBUTING.md) · [Release notes](CHANGELOG.md)
 
 Open source under [Apache 2.0](LICENSE).
