@@ -1479,7 +1479,7 @@ impl LiveWeatherStore {
         let new = Arc::new(Snapshot {
             lightning_strikes_last_hour: count,
             lightning_recent: strikes,
-            last_strike_distance_mi: Some(newest.distance_km * 0.621371),
+            last_strike_distance_mi: Some(crate::units::km_to_mi(newest.distance_km)),
             last_strike_epoch: Some(newest.time_epoch),
             ..(*prev).clone()
         });

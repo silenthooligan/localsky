@@ -40,20 +40,22 @@ for (const width of [1280, 390]) {
       if (!["GET", "HEAD"].includes(request.method())) return route.fulfill({ status: 409, json: { error: "Unexpected fixture write" } });
       return route.continue();
     });
+    const probes = () => page.getByRole("region", { name: "Soil probes", exact: true }).locator(".form-row");
+    const probe = (n: number) => probes().nth(n - 1);
     const openEditor = async () => {
       await page.goto("/settings/zones?edit=bed", { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
       await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Planter boxes");
-      // The advanced settings are on the page, with nothing to open first.
-      await expect(page.getByRole("region", { name: "Advanced", exact: true }).locator(".soil-probe-editor__row").first()).toBeVisible();
+      // The probes are on the form, with nothing to open first.
+      await expect(page.getByRole("region", { name: "Soil probes", exact: true }).locator(".form-row").first()).toBeVisible();
     };
     await openEditor();
-    await expect(page.locator(".soil-probe-editor__row")).toHaveCount(1);
-    for (const id of ids.slice(1)) await page.getByRole("combobox", { name: "Add soil probe", exact: true }).selectOption(id);
-    await expect(page.locator(".soil-probe-editor__row")).toHaveCount(4);
-    await page.getByRole("combobox", { name: "Combine soil readings" }).selectOption("minimum");
-    await page.getByRole("checkbox", { name: "Exclude Probe 1 from decisions", exact: true }).check();
-    await page.getByRole("spinbutton", { name: "Stale timeout for Probe 2", exact: true }).fill("900");
+    await expect(probes()).toHaveCount(1);
+    for (const id of ids.slice(1)) await page.getByRole("combobox", { name: "Add a probe", exact: true }).selectOption(id);
+    await expect(probes()).toHaveCount(4);
+    await page.getByRole("combobox", { name: "Several probes count as", exact: true }).selectOption("minimum");
+    await probe(1).getByRole("switch", { name: "Counts for this zone" }).click();
+    await probe(2).getByRole("combobox", { name: "A reading counts for", exact: true }).selectOption("900");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`soil-probes-${width}.png`), fullPage: true });
     await page.getByRole("button", { name: "Save zone changes", exact: true }).click();
@@ -65,10 +67,10 @@ for (const width of [1280, 390]) {
     expect(zone.soil_probes[0].excluded_from_decisions).toBe(true);
     expect(zone.soil_probes[1].stale_after_s).toBe(900);
     await openEditor();
-    await expect(page.locator(".soil-probe-editor__row")).toHaveCount(4);
-    await expect(page.getByRole("checkbox", { name: "Exclude Probe 1 from decisions", exact: true })).toBeChecked();
-    await expect(page.getByRole("combobox", { name: "Combine soil readings" })).toHaveValue("minimum");
-    await expect(page.getByRole("spinbutton", { name: "Stale timeout for Probe 2", exact: true })).toHaveValue("900");
+    await expect(probes()).toHaveCount(4);
+    await expect(probe(1).getByRole("switch", { name: "Counts for this zone" })).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByRole("combobox", { name: "Several probes count as", exact: true })).toHaveValue("minimum");
+    await expect(probe(2).getByRole("combobox", { name: "A reading counts for", exact: true })).toHaveValue("900");
     expect(errors).toEqual([]);
   });
 }

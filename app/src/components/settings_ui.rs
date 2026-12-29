@@ -280,7 +280,7 @@ fn parse_error_body(status: u16, body: &str) -> Option<ParsedErrorBody> {
     // The API keeps its full diagnostic envelope for clients and logs.
     if status == 403 && err == "demo_read_only" {
         return Some(ParsedErrorBody::Coded(
-            "This demo is read-only. Changes and device probes are disabled.".into(),
+            "This demo is read-only. Changes and device tests are off.".into(),
         ));
     }
     // Nothing went wrong here either: there is no copy left to put back, or
@@ -432,7 +432,7 @@ mod tests {
         let body = r#"{"error":"demo_read_only","diagnostic":{"failure":{"code":"LS_API_REJECTED","message":"LocalSky rejected the API request","operation":"PUT /api/wizard/draft"}},"request":{"id":"request-123"}}"#;
         assert_eq!(
             save_error_message(403, body),
-            "This demo is read-only. Changes and device probes are disabled."
+            "This demo is read-only. Changes and device tests are off."
         );
         assert_eq!(load_error_message(403, body), save_error_message(403, body));
         let actual_failure = body.replace("demo_read_only", "forbidden");

@@ -254,8 +254,8 @@ pub fn SettingsLocation() -> impl IntoView {
             <Panel title="Name and time">
                 <div class="grid settings-field-grid">
                 <FormField
-                    label="Deployment name"
-                    helptext="Used in the dashboard title and for the device Home Assistant finds over MQTT."
+                    label="Name"
+                    helptext="The title of the app, and the name Home Assistant shows for it."
                 >
                     <input
                         type="text"

@@ -5,19 +5,19 @@ LocalSky plans watering by itself. Add a fixed schedule only when a zone must ru
 ## Add a schedule
 
 1. Open <kbd>Settings</kbd>, **Schedules**, and press <kbd>+ Add schedule</kbd>.
-2. Enter an **ID**, such as `back_yard_5am`, and a **Display name**.
-3. Choose the **Zone**, the **Weekdays**, the start time and the **Duration (minutes)**.
-4. Choose the **Mode**: see the table below.
+2. Enter a **Name**, such as Back yard at five.
+3. Choose the **Zone** and the **Days**, and enter **Starts at** and **Runs for (minutes)**.
+4. Choose **LocalSky's own watering on these days**: see the table below.
 5. Press <kbd>Add schedule</kbd>.
 
-The schedule is in the list with **Enabled**. After its first morning, the run or the reason it was skipped is in [History](history.md).
+The schedule is in the list, marked **On**. After its first morning, the run or the reason it was skipped is in [History](history.md).
 
-| Mode | What happens on the days of the schedule |
+| Choice | What happens on the days of the schedule |
 |---|---|
-| **Override (default)** | Only the schedule waters this zone. LocalSky's own plan for the zone is off that day. |
-| **Floor** | The schedule runs, and LocalSky adds what is missing. |
+| **Off for this zone** | Only the schedule waters this zone. This is the usual choice. |
+| **Adds what is still missing** | The schedule runs, and LocalSky waters more when the zone needs it. |
 
-With the weekly model, a schedule in **Floor** that runs often can leave no day for LocalSky to add water, because each run also starts the pause between sessions.
+With the watering method **Weekly**, a schedule that runs often can leave no day for LocalSky to add water, because each run also starts the pause between sessions.
 
 ## Weather checks
 
@@ -30,7 +30,7 @@ When you change a controller or a zone while something waters, a schedule that c
 
 ## Stop a schedule
 
-Press <kbd>Edit</kbd>, switch off **Fire this schedule** and save, or press <kbd>Delete</kbd>. From then on LocalSky plans the zone by itself again.
+Press <kbd>Edit</kbd>, switch off **Switched on** and save, or press <kbd>Delete</kbd>. From then on LocalSky plans the zone by itself again.
 
 ## Good to know
 

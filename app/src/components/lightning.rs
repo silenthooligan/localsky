@@ -3,7 +3,7 @@
 // at distance-scaled radii on concentric range rings (5/10/20/30 mi).
 
 use crate::components::ui::{Fact, StatTile};
-use crate::components::units_fmt::{fmt_distance_mi, use_unit_prefs};
+use crate::components::units_fmt::{fmt_distance_mi, fmt_distances_mi, use_unit_prefs};
 use crate::tempest::packets::STRIKE_SOURCE_BLITZORTUNG;
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
@@ -108,17 +108,17 @@ pub fn LightningPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     }}
                 </svg>
                 <div class="lightning-stats">
-                    <StatTile label="strikes (1h)" value=Signal::derive(move || snap.get().lightning_strikes_last_hour.to_string())/>
+                    <StatTile label="Strikes in the last hour" value=Signal::derive(move || snap.get().lightning_strikes_last_hour.to_string())/>
                     <dl class="facts">
                         <Fact label="Last strike" value=Signal::derive(last_age)/>
-                        <Fact label="Last distance" value=Signal::derive(move || distance(snap.get().last_strike_distance_mi))/>
-                        <Fact label="Avg distance" value=Signal::derive(move || distance(snap.get().lightning_avg_dist_mi))/>
+                        <Fact label="Distance" value=Signal::derive(move || distance(snap.get().last_strike_distance_mi))/>
+                        <Fact label="Average distance" value=Signal::derive(move || distance(snap.get().lightning_avg_dist_mi))/>
                     </dl>
                 </div>
             </div>
             <p class="chart-note">{move || format!(
-                "Dots show strikes in the last hour. Rings: {}, {}, {}. Direction is illustrative; more distant strikes sit at the outer edge.",
-                fmt_distance_mi(10.0, prefs.get()), fmt_distance_mi(20.0, prefs.get()), fmt_distance_mi(30.0, prefs.get())
+                "Rings at {}. The distance is measured, the direction is not.",
+                fmt_distances_mi([10.0, 20.0, 30.0], prefs.get())
             )}</p>
             <Show when=move || has_community.get()>
                 <p class="lightning-attribution">

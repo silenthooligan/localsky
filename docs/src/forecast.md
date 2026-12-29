@@ -5,7 +5,7 @@ LocalSky uses one main forecast for the app and for the watering plan. It is put
 ## Choose the main forecast
 
 1. Open <kbd>Settings</kbd>, **Devices**, and choose **Reading priority**.
-2. Choose the **Forecast provider**, or leave it on **Auto (follow the chain)**.
+2. Choose the **Forecast provider**, or leave it on **Automatic**.
 
 The choice is saved at once. The notice that confirms it has <kbd>Undo</kbd>. If your provider does not answer, another one fills in. If none has a usable forecast, automatic watering is skipped.
 

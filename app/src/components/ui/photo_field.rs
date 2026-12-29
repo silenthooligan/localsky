@@ -10,6 +10,7 @@
 // A URL text input below the drop zone keeps off-site URLs working
 // for users who already host their photos somewhere else.
 
+use crate::components::ui::Button;
 use leptos::prelude::*;
 
 #[component]
@@ -92,31 +93,24 @@ pub fn PhotoField(value: RwSignal<String>) -> impl IntoView {
             >
                 {move || if !value.get().is_empty() {
                     view! {
-                        <img class="photo-field__preview" src=move || value.get() alt="zone photo"/>
-                        <crate::components::ui::Button
-    variant="danger"
-    size="sm"
-    aria_label="Remove photo"
-    on_click=Callback::new(on_clear)
-    class="photo-field__clear">
+                        <img class="photo-field__preview" src=move || value.get() alt="The zone"/>
+                        <Button
+                            variant="danger"
+                            size="sm"
+                            aria_label="Remove photo"
+                            on_click=Callback::new(on_clear)
+                            class="photo-field__clear"
+                        >
                             "×"
-                        </crate::components::ui::Button>
+                        </Button>
                     }.into_any()
                 } else {
                     view! {
                         <div class="photo-field__hint">
-                            <span class="photo-field__hint-icon" aria-hidden="true">"+"</span>
-                            <span class="photo-field__hint-text">
-                                "Drop an image here or "
-                                <crate::components::ui::Button
-    variant="ghost"
-    size="sm"
-    on_click=Callback::new(trigger_browse)
-    class="photo-field__browse-link">
-                                    "browse"
-                                </crate::components::ui::Button>
-                            </span>
-                            <span class="photo-field__hint-meta">"JPG, PNG, GIF, WebP up to 10 MB"</span>
+                            <Button variant="secondary" size="sm" on_click=Callback::new(trigger_browse)>
+                                "Choose a file"
+                            </Button>
+                            <span class="photo-field__hint-meta">"Or drop a picture here, up to 10 MB."</span>
                         </div>
                     }.into_any()
                 }}
@@ -137,7 +131,8 @@ pub fn PhotoField(value: RwSignal<String>) -> impl IntoView {
             <input
                 type="text"
                 class="ui-input photo-field__url"
-                placeholder="…or paste a URL"
+                placeholder="Or the address of a picture"
+                aria-label="Address of a picture"
                 prop:value=move || value.get()
                 on:input=move |ev| value.set(event_target_value(&ev))
             />
@@ -213,16 +208,26 @@ fn upload_one(
                     .unwrap_or_default(),
                 Err(_) => String::new(),
             };
-            return finish_err(format!("upload failed ({status}): {body}"));
+            return finish_err(format!(
+                "The photo could not be uploaded ({status}): {body}"
+            ));
         }
 
         let json_promise = match resp.json() {
             Ok(p) => p,
-            Err(_) => return finish_err("response not JSON".into()),
+            Err(_) => {
+                return finish_err(
+                    "The photo could not be uploaded: LocalSky gave no readable answer.".into(),
+                )
+            }
         };
         let json = match wasm_bindgen_futures::JsFuture::from(json_promise).await {
             Ok(j) => j,
-            Err(_) => return finish_err("could not parse response JSON".into()),
+            Err(_) => {
+                return finish_err(
+                    "The photo could not be uploaded: LocalSky gave no readable answer.".into(),
+                )
+            }
         };
         let url = js_sys::Reflect::get(&json, &"url".into())
             .ok()

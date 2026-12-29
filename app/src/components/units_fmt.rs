@@ -11,45 +11,15 @@
 // inside use_unit_prefs then reads localStorage, the place the choice is
 // kept, and brings the cookie up to date.
 
+use crate::measure::Flow;
+use crate::say;
 pub use crate::units::{
-    c_to_f, f_to_c, in_to_mm, inhg_to_hpa, kph_to_mph, mi_to_km, mm_to_in, mph_to_kph, temp_unit,
-    wind_unit, UnitPrefs,
+    c_to_f, f_to_c, ft_to_m, hpa_to_inhg, in_to_mm, inhg_to_hpa, kph_to_mph, mi_to_km, mm_to_in,
+    mph_to_kph, prefs_from_units, sqft_to_sqm, sqm_to_sqft, temp_unit, wind_unit, UnitPrefs,
+    IMPERIAL, METRIC,
 };
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
-
-/// Imperial baseline. All-false maps every helper to its imperial branch.
-/// Also the `UnitPrefs::default()` and what `Units::Imperial` expands to.
-pub const IMPERIAL: UnitPrefs = UnitPrefs {
-    temp_c: false,
-    rain_mm: false,
-    wind_metric: false,
-    pressure_metric: false,
-    distance_metric: false,
-    area_metric: false,
-    clock_12h: false,
-};
-
-/// Fully-metric preferences. What `Units::Metric` expands to.
-pub const METRIC: UnitPrefs = UnitPrefs {
-    temp_c: true,
-    rain_mm: true,
-    wind_metric: true,
-    pressure_metric: true,
-    distance_metric: true,
-    area_metric: true,
-    clock_12h: false,
-};
-
-/// Expand a household `Units` enum into the per-field `UnitPrefs` the display
-/// helpers consume. `Imperial -> IMPERIAL`, `Metric -> METRIC`. Used by
-/// `use_unit_prefs` when a device has not opted into its own override.
-pub fn prefs_from_units(units: crate::model::Units) -> UnitPrefs {
-    match units {
-        crate::model::Units::Metric => METRIC,
-        crate::model::Units::Imperial => IMPERIAL,
-    }
-}
 
 /// What this device chose for itself in Settings, Units.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -221,14 +191,21 @@ pub fn use_unit_prefs() -> Signal<UnitPrefs> {
 pub enum Dimension {
     Depth,
     Rate,
+    /// What a sprinkler puts down, which the catalog and the engine keep in
+    /// millimeters an hour.
+    SprinklerRate,
     Temp,
     Wind,
+    /// Square feet.
+    Area,
 }
 
 impl Dimension {
     pub fn to_display(self, stored: f64, p: UnitPrefs) -> f64 {
         match self {
             Dimension::Depth | Dimension::Rate if p.rain_mm => in_to_mm(stored),
+            Dimension::SprinklerRate if !p.rain_mm => mm_to_in(stored),
+            Dimension::Area if p.area_metric => sqft_to_sqm(stored),
             Dimension::Temp if p.temp_c => f_to_c(stored),
             Dimension::Wind if p.wind_metric => mph_to_kph(stored),
             _ => stored,
@@ -237,6 +214,8 @@ impl Dimension {
     pub fn to_stored(self, shown: f64, p: UnitPrefs) -> f64 {
         match self {
             Dimension::Depth | Dimension::Rate if p.rain_mm => mm_to_in(shown),
+            Dimension::SprinklerRate if !p.rain_mm => in_to_mm(shown),
+            Dimension::Area if p.area_metric => sqm_to_sqft(shown),
             Dimension::Temp if p.temp_c => c_to_f(shown),
             Dimension::Wind if p.wind_metric => kph_to_mph(shown),
             _ => shown,
@@ -245,7 +224,7 @@ impl Dimension {
     pub fn unit(self, p: UnitPrefs) -> &'static str {
         match self {
             Dimension::Depth => depth_unit(p),
-            Dimension::Rate => {
+            Dimension::Rate | Dimension::SprinklerRate => {
                 if p.rain_mm {
                     "mm/hr"
                 } else {
@@ -254,6 +233,7 @@ impl Dimension {
             }
             Dimension::Temp => temp_unit(p),
             Dimension::Wind => wind_unit(p),
+            Dimension::Area => area_unit(p),
         }
     }
     /// A stored value as the viewer reads it, with its unit. An inch or a
@@ -270,8 +250,8 @@ impl Dimension {
     /// Digits past the point that keep the stored precision visible.
     pub fn precision(self, p: UnitPrefs) -> usize {
         match self {
-            Dimension::Depth | Dimension::Rate if p.rain_mm => 1,
-            Dimension::Depth | Dimension::Rate => 2,
+            Dimension::Depth | Dimension::Rate | Dimension::SprinklerRate if p.rain_mm => 1,
+            Dimension::Depth | Dimension::Rate | Dimension::SprinklerRate => 2,
             _ => 0,
         }
     }
@@ -341,13 +321,13 @@ pub fn temp_value(temp_f: f64, p: UnitPrefs) -> String {
     })
 }
 
-/// Rain rate: "0.02in/h" or "0.5mm/h".
+/// Rain rate: "0.02 in/h" or "0.5 mm/h".
 pub fn fmt_rain_rate(in_per_hr: f64, p: UnitPrefs) -> String {
     known(in_per_hr, || {
         if p.rain_mm {
-            format!("{:.1}mm/h", in_to_mm(in_per_hr))
+            format!("{:.1} mm/h", in_to_mm(in_per_hr))
         } else {
-            format!("{in_per_hr:.2}in/h")
+            format!("{in_per_hr:.2} in/h")
         }
     })
 }
@@ -382,6 +362,17 @@ pub fn fmt_rain_amount_mm(mm: f64, p: UnitPrefs) -> String {
         format!("{mm:.1}mm")
     } else {
         format!("{:.2}\"", mm_to_in(mm))
+    }
+}
+
+/// Two rain amounts as a range: "0.10\" to 0.25\"". One amount when both read
+/// the same.
+pub fn fmt_rain_range_mm(low: f64, high: f64, p: UnitPrefs) -> String {
+    let (low, high) = (fmt_rain_amount_mm(low, p), fmt_rain_amount_mm(high, p));
+    if low == high {
+        low
+    } else {
+        format!("{low} to {high}")
     }
 }
 
@@ -456,12 +447,12 @@ pub fn depth_phrase_in(inches: f64, p: UnitPrefs) -> String {
     }
 }
 
-/// Rain rate from a MILLIMETER/HOUR source: "0.50in/h" or "12.7mm/h".
+/// Rain rate from a MILLIMETER/HOUR source: "0.50 in/h" or "12.7 mm/h".
 pub fn fmt_rain_rate_mm(mm_per_hr: f64, p: UnitPrefs) -> String {
     if p.rain_mm {
-        format!("{mm_per_hr:.1}mm/h")
+        format!("{mm_per_hr:.1} mm/h")
     } else {
-        format!("{:.2}in/h", mm_to_in(mm_per_hr))
+        format!("{:.2} in/h", mm_to_in(mm_per_hr))
     }
 }
 
@@ -530,6 +521,12 @@ pub fn fmt_distance_mi(mi: f64, p: UnitPrefs) -> String {
     }
 }
 
+/// Distances in whole numbers with the unit once: "10, 20 and 30 mi".
+pub fn fmt_distances_mi(mi: [f64; 3], p: UnitPrefs) -> String {
+    let [a, b, c] = mi.map(|mi| if p.distance_metric { mi_to_km(mi) } else { mi });
+    format!("{a:.0}, {b:.0} and {c:.0} {}", distance_unit(p))
+}
+
 /// Bare distance value for value/unit splits.
 pub fn distance_value_mi(mi: f64, p: UnitPrefs) -> String {
     if p.distance_metric {
@@ -545,10 +542,6 @@ pub fn distance_unit(p: UnitPrefs) -> &'static str {
     } else {
         "mi"
     }
-}
-
-pub fn sqft_to_sqm(sqft: f64) -> f64 {
-    sqft * 0.092_903_04
 }
 
 /// Area (source sq ft), whole numbers: "500 sq ft" or "46 m²".
@@ -577,10 +570,147 @@ pub fn area_unit(p: UnitPrefs) -> &'static str {
     }
 }
 
+/// Snow, fallen or on the ground (source inches): "3.1 in" or "7.9 cm".
+pub fn fmt_snow_in(inches: f64, p: UnitPrefs) -> String {
+    if p.rain_mm {
+        format!("{:.1} cm", in_to_mm(inches) / 10.0)
+    } else {
+        format!("{inches:.1} in")
+    }
+}
+
+/// How deep in the ground a model looks (source cm): "6 cm" or "2.4 in".
+pub fn fmt_soil_depth_cm(cm: f64, p: UnitPrefs) -> String {
+    if p.rain_mm {
+        format!("{cm:.0} cm")
+    } else {
+        format!("{:.1} in", mm_to_in(cm * 10.0))
+    }
+}
+
+/// A layer of the ground (source cm): "3 to 9 cm" or "1.2 to 3.5 in".
+pub fn fmt_soil_layer_cm(top: f64, bottom: f64, p: UnitPrefs) -> String {
+    let bottom = fmt_soil_depth_cm(bottom, p);
+    if p.rain_mm {
+        format!("{top:.0} to {bottom}")
+    } else {
+        format!("{:.1} to {bottom}", mm_to_in(top * 10.0))
+    }
+}
+
+/// How deep roots go, a rule of thumb in whole numbers: "12 inches" or
+/// "300 mm".
+pub fn fmt_root_depth_mm(mm: f64, p: UnitPrefs) -> String {
+    if p.rain_mm {
+        format!("{mm:.0} mm")
+    } else {
+        format!("{:.0} inches", mm_to_in(mm))
+    }
+}
+
+/// How high up in the air (source feet): "8.1 kft" or "2.5 km".
+pub fn fmt_altitude_ft(ft: f64, p: UnitPrefs) -> String {
+    if p.distance_metric {
+        format!("{:.1} km", ft_to_m(ft) / 1000.0)
+    } else {
+        format!("{:.1} kft", ft / 1000.0)
+    }
+}
+
+/// How much the pressure rises or falls (source hPa): "-2.0 hPa" or
+/// "-0.06 inHg".
+pub fn fmt_pressure_change_hpa(hpa: f64, p: UnitPrefs) -> String {
+    if p.pressure_metric {
+        format!("{hpa:+.1} hPa")
+    } else {
+        format!("{:+.2} inHg", hpa_to_inhg(hpa))
+    }
+}
+
+/// Water through a meter (source gallons a minute): "3.5 gpm" or "13.2 L/min".
+pub fn fmt_flow(gpm: f64, p: UnitPrefs) -> String {
+    say!("{}", Flow::gallons_per_minute(gpm).tenths()).show(p)
+}
+
+/// The unit of the elevation field: "ft" or "m", and in words.
+pub fn elevation_unit(p: UnitPrefs) -> (&'static str, &'static str) {
+    if p.distance_metric {
+        ("m", "meters")
+    } else {
+        ("ft", "feet")
+    }
+}
+
+/// The scale a screen reader names.
+pub fn temp_word(p: UnitPrefs) -> &'static str {
+    if p.temp_c {
+        "Celsius"
+    } else {
+        "Fahrenheit"
+    }
+}
+
+/// The unit of rain a screen reader names.
+pub fn rain_word(p: UnitPrefs) -> &'static str {
+    if p.rain_mm {
+        "millimeter"
+    } else {
+        "inch"
+    }
+}
+
+/// A limit as an old helper held it: its own digits, or converted where the
+/// reader chose metric. What is not a number stays as it was.
+fn recorded(raw: &str, unit: &str, metric: bool, shown: impl Fn(f64) -> String) -> String {
+    match raw.parse::<f64>() {
+        Ok(v) if metric => shown(v),
+        _ => format!("{raw} {unit}"),
+    }
+}
+
+pub fn fmt_recorded_mph(raw: &str, p: UnitPrefs) -> String {
+    recorded(raw, "mph", p.wind_metric, |v| fmt_wind(v, p))
+}
+
+pub fn fmt_recorded_f(raw: &str, p: UnitPrefs) -> String {
+    recorded(raw, "F", p.temp_c, |v| {
+        format!("{}{}", temp_value(v, p), temp_unit(p))
+    })
+}
+
+pub fn fmt_recorded_in(raw: &str, p: UnitPrefs) -> String {
+    recorded(raw, "in", p.rain_mm, |v| depth_phrase_in(v, p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Units;
+
+    #[test]
+    fn what_only_one_page_shows_follows_the_reader_too() {
+        let both = |say: fn(UnitPrefs) -> String| [say(IMPERIAL), say(METRIC)];
+        assert_eq!(both(|p| fmt_snow_in(3.1, p)), ["3.1 in", "7.9 cm"]);
+        assert_eq!(both(|p| fmt_soil_depth_cm(6.0, p)), ["2.4 in", "6 cm"]);
+        assert_eq!(
+            both(|p| fmt_soil_layer_cm(3.0, 9.0, p)),
+            ["1.2 to 3.5 in", "3 to 9 cm"]
+        );
+        assert_eq!(
+            both(|p| fmt_root_depth_mm(300.0, p)),
+            ["12 inches", "300 mm"]
+        );
+        assert_eq!(both(|p| fmt_altitude_ft(8100.0, p)), ["8.1 kft", "2.5 km"]);
+        assert_eq!(
+            both(|p| fmt_pressure_change_hpa(-2.0, p)),
+            ["-0.06 inHg", "-2.0 hPa"]
+        );
+        assert_eq!(both(|p| fmt_flow(3.5, p)), ["3.5 gpm", "13.2 L/min"]);
+        assert_eq!(both(|p| fmt_recorded_mph("12", p)), ["12 mph", "19 km/h"]);
+        assert_eq!(both(|p| fmt_recorded_f("38", p)), ["38 F", "3°C"]);
+        assert_eq!(both(|p| fmt_recorded_in("0.25", p)), ["0.25 in", "6.3 mm"]);
+        assert_eq!(both(|p| fmt_recorded_in("off", p)), ["off in", "off in"]);
+    }
 
     #[test]
     fn a_device_choice_survives_the_cookie() {
@@ -732,8 +862,8 @@ mod tests {
 
     #[test]
     fn rain_formatting_both_scales() {
-        assert_eq!(fmt_rain_rate(0.5, IMPERIAL), "0.50in/h");
-        assert_eq!(fmt_rain_rate(0.5, METRIC), "12.7mm/h");
+        assert_eq!(fmt_rain_rate(0.5, IMPERIAL), "0.50 in/h");
+        assert_eq!(fmt_rain_rate(0.5, METRIC), "12.7 mm/h");
         assert_eq!(fmt_rain_amount(0.5, IMPERIAL), "0.50\"");
         assert_eq!(fmt_rain_amount(0.5, METRIC), "12.7mm");
         assert_eq!(fmt_optional_rain_amount(None, IMPERIAL), UNKNOWN);
@@ -765,8 +895,8 @@ mod tests {
         assert_eq!(depth_value_mm(6.4, METRIC), "6.4");
 
         // Rate from a mm/hr source.
-        assert_eq!(fmt_rain_rate_mm(12.7, IMPERIAL), "0.50in/h");
-        assert_eq!(fmt_rain_rate_mm(12.7, METRIC), "12.7mm/h");
+        assert_eq!(fmt_rain_rate_mm(12.7, IMPERIAL), "0.50 in/h");
+        assert_eq!(fmt_rain_rate_mm(12.7, METRIC), "12.7 mm/h");
     }
 
     /// The deficit tiles show magnitude (the "Deficit" label carries the
@@ -822,6 +952,11 @@ mod tests {
     fn distance_formatting_both_scales() {
         assert_eq!(fmt_distance_mi(5.0, IMPERIAL), "5.0 mi");
         assert_eq!(fmt_distance_mi(5.0, METRIC), "8.0 km");
+        let rings = [10.0, 20.0, 30.0];
+        assert_eq!(fmt_distances_mi(rings, IMPERIAL), "10, 20 and 30 mi");
+        assert_eq!(fmt_distances_mi(rings, METRIC), "16, 32 and 48 km");
+        assert_eq!(fmt_rain_range_mm(2.0, 6.0, METRIC), "2.0mm to 6.0mm");
+        assert_eq!(fmt_rain_range_mm(6.0, 6.1, IMPERIAL), "0.24\"");
         assert_eq!(distance_value_mi(5.0, IMPERIAL), "5.0");
         assert_eq!(distance_value_mi(5.0, METRIC), "8.0");
         assert_eq!(distance_unit(IMPERIAL), "mi");

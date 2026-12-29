@@ -1,5 +1,5 @@
 // /about. What this installation is and how it is doing, where help is, what
-// happens to your data, and what LocalSky is built on. The facts are in the
+// happens to your data, and whose work LocalSky uses. The facts are in the
 // page when it is loaded, and come from /api/v1/health, /api/v1/updates and
 // /api/v1/info for a reader who gets here from another page. Every row stands
 // from the start with a dash, so nothing moves when its value arrives.
@@ -7,6 +7,7 @@
 use leptos::prelude::*;
 
 use crate::components::ui::{DiagnosticDetails, LinkRow, PageHead, Panel};
+use crate::config::kind_labels::friendly_source_name;
 use crate::docs::{doc_url, ISSUES_URL, README_URL, REPO_URL};
 use crate::first_frame::PageRows;
 use crate::install_facts::InstallFacts;
@@ -37,11 +38,14 @@ impl AboutRows {
         let list = |name: &str| health.get(name).and_then(Json::as_array);
         let sources: Option<Vec<Json>> = list("sources").map(|all| {
             all.iter()
-                .map(|s| serde_json::json!({ "enabled": s.get("enabled") }))
+                .map(|s| serde_json::json!({ "id": s.get("id"), "enabled": s.get("enabled") }))
                 .collect()
         });
-        let controllers: Option<Vec<Json>> =
-            list("controllers").map(|all| vec![serde_json::json!({}); all.len()]);
+        let controllers: Option<Vec<Json>> = list("controllers").map(|all| {
+            all.iter()
+                .map(|c| serde_json::json!({ "id": c.get("id") }))
+                .collect()
+        });
         let shown = serde_json::json!({
             "status": health.get("status"),
             "uptime_s": health.get("uptime_s"),
@@ -66,51 +70,63 @@ fn uptime_label(s: i64) -> String {
     }
 }
 
-fn status_label(health: &Json) -> Option<String> {
-    Some(match health.get("status")?.as_str()? {
-        "ok" => "Working".to_string(),
-        "degraded" => "Needs attention".to_string(),
-        "wizard" => "Setup is not finished".to_string(),
-        other => other.to_string(),
+/// How it is doing, and since when.
+pub(crate) fn status_label(health: &Json) -> Option<String> {
+    let running = health
+        .get("uptime_s")
+        .and_then(Json::as_i64)
+        .map(uptime_label);
+    Some(match (health.get("status")?.as_str()?, running) {
+        ("ok", Some(time)) => format!("Working for {time}"),
+        ("ok", None) => "Working".to_string(),
+        ("degraded", Some(time)) => format!("Needs attention, running for {time}"),
+        ("degraded", None) => "Needs attention".to_string(),
+        ("wizard", _) => "Setup is not finished".to_string(),
+        (other, _) => other.to_string(),
     })
 }
 
-fn running_label(health: &Json) -> Option<String> {
-    Some(uptime_label(health.get("uptime_s")?.as_i64()?))
+/// "Tempest, Open-Meteo and NWS": by name while they fit on a line, else how
+/// many of `what` there are.
+fn named(ids: &[&str], what: &str) -> Option<String> {
+    let names: Vec<String> = ids.iter().map(|id| friendly_source_name(id)).collect();
+    Some(match names.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [first @ .., last] if first.len() < 3 => format!("{} and {last}", first.join(", ")),
+        many => format!("{} {what}", many.len()),
+    })
+}
+
+fn ids(rows: &[Json]) -> Vec<&str> {
+    rows.iter()
+        .filter(|row| row.get("enabled").and_then(Json::as_bool).unwrap_or(true))
+        .filter_map(|row| row.get("id")?.as_str())
+        .collect()
 }
 
 /// The sources that are switched on. One that is listed but off reads nothing.
 fn sources_label(health: &Json) -> Option<String> {
-    let on = health
-        .get("sources")?
-        .as_array()?
-        .iter()
-        .filter(|s| s.get("enabled").and_then(Json::as_bool).unwrap_or(true))
-        .count();
-    Some(match on {
-        0 => "None yet".to_string(),
-        1 => "1 source".to_string(),
-        n => format!("{n} sources"),
-    })
+    let on = ids(health.get("sources")?.as_array()?);
+    Some(named(&on, "sources").unwrap_or_else(|| "No source yet".to_string()))
 }
 
-/// How many controllers there are. LocalSky decides the watering on every
+/// What runs the sprinklers. LocalSky decides the watering on every
 /// installation; one that is still being moved over from Home Assistant reads
 /// its weather and zones out of Home Assistant, and the row says so.
 fn watering_label(health: &Json) -> Option<String> {
-    let count = match health.get("controllers")?.as_array()?.len() {
-        0 => return Some("No controller yet".to_string()),
-        1 => "1 controller".to_string(),
-        n => format!("{n} controllers"),
+    let controllers = ids(health.get("controllers")?.as_array()?);
+    let Some(controllers) = named(&controllers, "controllers") else {
+        return Some("No controller yet".to_string());
     };
     let from_ha = health
         .pointer("/ha/snapshot_source")
         .and_then(Json::as_str)
         .is_some_and(|s| s != "standalone");
     Some(if from_ha {
-        format!("{count}, readings from Home Assistant")
+        format!("{controllers}, readings from Home Assistant")
     } else {
-        count
+        controllers
     })
 }
 
@@ -215,6 +231,7 @@ pub fn AboutPage() -> impl IntoView {
                 </dd>
             }
         };
+    let to = |href: &'static str, name: &'static str| view! { <a href=href target="_blank" rel="noopener">{name}</a> };
 
     let what_it_is = if install.has_irrigation {
         "LocalSky shows the weather at your house and decides from it when your yard needs water. It runs on your own hardware."
@@ -227,26 +244,20 @@ pub fn AboutPage() -> impl IntoView {
             <PageHead title="About" intro=what_it_is/>
 
             <Panel title="This installation">
-                <div class="about-id">
-                    <img src=crate::base::url("/brand-mark.svg") alt="" width="40" height="40"/>
-                    <div>
-                        <p class="about-id__name">"LocalSky"</p>
-                        <p class="about-id__version">{format!("Version {version}")}</p>
-                    </div>
-                </div>
                 <dl class="facts">
-                    <dt>"Updates"</dt>
+                    <dt>"Version"</dt>
                     <dd>
+                        <span class="about-version">{version}</span>
                         {move || match updates.get() {
                             Some(found) => update_state(&found),
                             None => view! { <span>"-"</span> }.into_any(),
                         }}
                     </dd>
                     {fact("Status", health, status_label)}
-                    {fact("Running for", health, running_label)}
                     {fact("Weather from", health, sources_label)}
-                    {install.has_irrigation.then(|| fact("Watering", health, watering_label))}
-                    {fact("Build", info, build_label)}
+                    {install.has_irrigation.then(|| fact("Watering with", health, watering_label))}
+                    // For a report of a problem, and for nobody else.
+                    <div class="nerd-only">{fact("Build", info, build_label)}</div>
                 </dl>
             </Panel>
 
@@ -307,34 +318,37 @@ pub fn AboutPage() -> impl IntoView {
                 </p>
             </Panel>
 
-            <Panel title="Built on">
-                <ul class="setup-source-list">
-                    <li>
-                        "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998) "
-                        "for how much water plants use in a day."
-                    </li>
-                    <li>"ASCE-EWRI Standardized Reference Evapotranspiration Equation (2005)."</li>
-                    <li>
-                        "UF/IFAS Extension turfgrass publications (ENH6, ENH8, ENH11, "
-                        "ENH19, ENH62, ENH1115)."
-                    </li>
-                    <li>
-                        "USDA NRCS National Irrigation Guide (Part 652) for how fast soil "
-                        "takes up water and how much it holds."
-                    </li>
-                    <li>
-                        "Home Assistant's Smart Irrigation and Irrigation Unlimited "
-                        "integrations, which came first and showed the way."
-                    </li>
-                    <li>
-                        "Open-Meteo, RainViewer, Leaflet, Leptos, rumqttc, rusqlite, "
-                        "tokio and reqwest."
-                    </li>
-                </ul>
-                <p class="about-text">
-                    "LocalSky is open source under the Apache-2.0 license. "
-                    <a href=README_URL target="_blank" rel="noopener">"Source code on GitHub"</a>
-                </p>
+            <Panel title="Credits">
+                <dl class="facts">
+                    <dt>"Forecast"</dt>
+                    <dd>{to("https://open-meteo.com/", "Open-Meteo")}", and the weather services you connect"</dd>
+                    <dt>"Radar and map"</dt>
+                    <dd>
+                        {to("https://www.rainviewer.com/", "RainViewer")}", "
+                        {to("https://librewxr.net/", "LibreWXR")}" and "
+                        {to("https://www.openstreetmap.org/copyright", "OpenStreetMap")}
+                    </dd>
+                    {install.has_irrigation.then(|| view! {
+                        <dt>"Water needs"</dt>
+                        <dd>
+                            {to("https://www.fao.org/4/x0490e/x0490e00.htm", "United Nations guide to crop water")}
+                            ", with figures for lawns from the "
+                            <a href=doc_url("grass-species") target="_blank" rel="noopener">"University of Florida"</a>
+                            " and for soils from the US Department of Agriculture"
+                        </dd>
+                        <dt>"Inspired by"</dt>
+                        <dd>
+                            {to("https://github.com/jeroenterheerdt/HAsmartirrigation", "Smart Irrigation")}" and "
+                            {to("https://github.com/rgc99/irrigation_unlimited", "Irrigation Unlimited")}
+                            " for Home Assistant"
+                        </dd>
+                    })}
+                    <dt>"License"</dt>
+                    <dd>
+                        "Open source, Apache 2.0. "
+                        <a href=README_URL target="_blank" rel="noopener">"Source code on GitHub"</a>
+                    </dd>
+                </dl>
             </Panel>
         </div>
     }
@@ -346,29 +360,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_sources_that_are_switched_on_are_counted() {
+    fn only_sources_that_are_switched_on_are_named() {
         let health = json!({ "sources": [
-            { "id": "a", "enabled": true },
-            { "id": "b", "enabled": false },
-            { "id": "c" },
+            { "id": "tempest_lan", "enabled": true },
+            { "id": "nws", "enabled": false },
+            { "id": "roof_station" },
         ] });
-        assert_eq!(sources_label(&health).as_deref(), Some("2 sources"));
+        assert_eq!(
+            sources_label(&health).as_deref(),
+            Some("Tempest and Roof Station")
+        );
         assert_eq!(
             sources_label(&json!({ "sources": [] })).as_deref(),
-            Some("None yet")
+            Some("No source yet")
         );
         assert_eq!(sources_label(&json!({})), None);
+        // A long list is a number, not a paragraph.
+        let many: Vec<Json> = (0..6)
+            .map(|n| json!({ "id": format!("station_{n}") }))
+            .collect();
+        assert_eq!(
+            sources_label(&json!({ "sources": many })).as_deref(),
+            Some("6 sources")
+        );
     }
 
     #[test]
-    fn watering_counts_controllers_and_names_home_assistant_readings() {
-        let own = json!({ "controllers": [{}], "ha": { "snapshot_source": "standalone" } });
-        assert_eq!(watering_label(&own).as_deref(), Some("1 controller"));
-        let moving =
-            json!({ "controllers": [{}, {}], "ha": { "snapshot_source": "home_assistant" } });
+    fn watering_names_controllers_and_home_assistant_readings() {
+        let own = json!({ "controllers": [{ "id": "front_garden" }], "ha": { "snapshot_source": "standalone" } });
+        assert_eq!(watering_label(&own).as_deref(), Some("Front Garden"));
+        let moving = json!({
+            "controllers": [{ "id": "front_garden" }, { "id": "back_garden" }],
+            "ha": { "snapshot_source": "home_assistant" },
+        });
         assert_eq!(
             watering_label(&moving).as_deref(),
-            Some("2 controllers, readings from Home Assistant")
+            Some("Front Garden and Back Garden, readings from Home Assistant")
         );
         assert_eq!(
             watering_label(&json!({ "controllers": [] })).as_deref(),
@@ -377,16 +404,18 @@ mod tests {
     }
 
     #[test]
-    fn status_is_said_in_words() {
+    fn status_is_said_in_words_with_how_long_it_runs() {
+        let said = |v: Json| status_label(&v);
         assert_eq!(
-            status_label(&json!({ "status": "ok" })).as_deref(),
-            Some("Working")
+            said(json!({ "status": "ok", "uptime_s": 57_600 })).as_deref(),
+            Some("Working for 16 hours")
         );
+        assert_eq!(said(json!({ "status": "ok" })).as_deref(), Some("Working"));
         assert_eq!(
-            status_label(&json!({ "status": "degraded" })).as_deref(),
-            Some("Needs attention")
+            said(json!({ "status": "degraded", "uptime_s": 60 })).as_deref(),
+            Some("Needs attention, running for 60 seconds")
         );
-        assert_eq!(status_label(&json!({})), None);
+        assert_eq!(said(json!({})), None);
     }
 
     #[test]

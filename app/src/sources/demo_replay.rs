@@ -44,7 +44,7 @@ impl DemoReplay {
         let solar = (day_phase - std::f64::consts::FRAC_PI_2).sin();
         let solar_w_m2 = if solar > 0.0 { solar * 1000.0 } else { 0.0 };
         let temp_c = 28.0 + 4.0 * (day_phase - 0.4 * std::f64::consts::TAU).sin();
-        let temp_f = temp_c * 9.0 / 5.0 + 32.0;
+        let temp_f = crate::units::c_to_f(temp_c);
         let humidity = 70.0 + 15.0 * (day_phase - 1.0).sin();
         let wind_mph = 5.0 + 2.5 * (day_phase * 3.0).sin().abs();
         let wind_gust_mph = wind_mph + 4.0;

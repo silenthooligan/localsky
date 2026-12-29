@@ -1,27 +1,20 @@
-// Phase 2 sensor-UX: point-and-click forms for the three soil-sensor paths
-// that previously REQUIRED hand-editing localsky.toml. A rookie should never
-// open the JSON/TOML to add a soil sensor.
+// The two forms with soil probes in them: the topics of an MQTT broker, and the
+// calibration of an Ecowitt gateway's soil channels.
 //
-//   1. MqttSoilSubscriptions     - add/edit MqttSourceConfig.subscriptions
-//                                  (topic, json_path, field, zone, scale/offset)
-//   2. EcowittSoilCalibration    - per-channel SoilAdCalibration (ad_dry/ad_wet)
-//
-// Both components are embedded in sources_form::SourceEditorPanel and operate
-// on the SAME `config_text` signal the raw editor uses, so the existing config
-// PUT path persists them unchanged. The zone editor binds an HA / native soil
-// entity through its own consolidated <select> over /sensors/soil; the pure HA
-// soil-filter helpers (filter_ha_soil, SoilEntity, has_ha_passthrough) live
-// here, unit-tested, for reuse by any soil-entity discovery surface.
-//
-// All structured<->JSON round-tripping is pure (testable) and keeps ids and
-// field names byte-identical to what the engine resolves (ha:<entity>,
-// MqttSubscription.field defaults to the soil "rh_pct" the existing template
-// uses, SoilAdCalibration keyed by the channel string).
+// The names stored are the ones the engine reads: ha:<entity>, the soil
+// "rh_pct" with a zone for MQTT, and SoilAdCalibration by channel. The helpers
+// that filter Home Assistant's soil entities (filter_ha_soil, SoilEntity,
+// has_ha_passthrough) are here too.
 
 use leptos::prelude::*;
 
+pub use super::mapping::SOIL_CHOICE;
+use super::mapping::{
+    reading_key, reading_name, readings, soil_name, ProbeZoneField, ReadingField, RowText, Rows,
+    Scale, UnitFields,
+};
 use super::rain_reset::{RainReset, RainResetField};
-use crate::components::ui::{Button, FormField};
+use crate::components::ui::{Button, FormField, FormRow};
 use crate::weather::rain_reset::is_rain_today;
 
 // ===================================================================
@@ -38,30 +31,13 @@ use crate::weather::rain_reset::is_rain_today;
 /// zone-bound soil probe never clobbers the global humidity field.
 pub const DEFAULT_SOIL_FIELD: &str = "rh_pct";
 
-/// The "Reading" value for a soil probe. It exists only in this form: a soil
-/// row is stored as `rh_pct` plus its zone, and the adapter records the zone's
-/// soil channel. "Humidity (%)" is stored as `rh_pct` with no zone, so the
-/// two need separate dropdown values to both be offered.
-pub const SOIL_CHOICE: &str = "soil_moisture";
-
-/// Every (value, label) pair the subscription "Reading" dropdown offers: soil
-/// moisture first (the default), then each weather reading the webhook and
-/// REST forms map, Humidity included. Every value except `SOIL_CHOICE` parses
-/// via mqtt_subscribe::parse_weather_field, so the adapter ingests the topic.
-pub fn subscription_field_options() -> impl Iterator<Item = (&'static str, &'static str)> {
-    std::iter::once((SOIL_CHOICE, "Soil moisture (%)")).chain(
-        super::field_map_forms::WEATHER_FIELD_OPTIONS
-            .iter()
-            .copied(),
-    )
-}
-
-/// The dropdown value a row shows.
-pub fn subscription_choice(row: &MqttSubRow) -> &str {
+/// What the "Reading" list shows for a row. Soil and humidity are both stored
+/// as `rh_pct`; the zone makes the difference.
+pub fn subscription_choice(row: &MqttSubRow) -> String {
     if row.soil {
-        SOIL_CHOICE
+        SOIL_CHOICE.to_string()
     } else {
-        &row.field
+        reading_key(&row.field)
     }
 }
 
@@ -69,6 +45,7 @@ pub fn subscription_choice(row: &MqttSubRow) -> &str {
 /// channel whatever the stored field says, so any other reading drops the
 /// zone rather than turn, say, a temperature topic into a soil probe.
 pub fn choose_subscription_field(row: &mut MqttSubRow, choice: &str) {
+    row.scale = row.scale.moved(&subscription_choice(row), choice);
     if choice == SOIL_CHOICE {
         row.soil = true;
         row.field = DEFAULT_SOIL_FIELD.to_string();
@@ -88,8 +65,7 @@ pub struct MqttSubRow {
     pub field: String,
     pub json_path: String,
     pub zone_slug: String,
-    pub scale: f64,
-    pub offset: f64,
+    pub scale: Scale,
     /// The row is a soil probe. Form state only, never serialized: a stored
     /// row is soil when it is `rh_pct` bound to a zone.
     pub soil: bool,
@@ -102,14 +78,9 @@ impl MqttSubRow {
     /// identity scale/offset, everything else for the user to fill.
     pub fn new_soil() -> Self {
         Self {
-            topic: String::new(),
             field: DEFAULT_SOIL_FIELD.to_string(),
-            json_path: String::new(),
-            zone_slug: String::new(),
-            scale: 1.0,
-            offset: 0.0,
             soil: true,
-            reset: RainReset::default(),
+            ..Self::default()
         }
     }
 }
@@ -146,8 +117,7 @@ pub fn parse_mqtt_subscriptions(config: &serde_json::Value) -> Vec<MqttSubRow> {
                         // its stored field, the same rule the adapter applies.
                         soil: !zone_slug.trim().is_empty(),
                         zone_slug,
-                        scale: s.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
-                        offset: s.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        scale: Scale::read(s),
                         reset: RainReset::from_json(s, "resets_at"),
                     })
                 })
@@ -174,8 +144,8 @@ fn mqtt_sub_to_json(row: &MqttSubRow) -> serde_json::Value {
         "field": row.field.trim(),
         "json_path": opt(&row.json_path),
         "zone_slug": opt(&row.zone_slug),
-        "scale": row.scale,
-        "offset": row.offset,
+        "scale": row.scale.factor,
+        "offset": row.scale.add,
     });
     row.reset.write(
         &mut json,
@@ -221,7 +191,7 @@ pub struct CalRow {
 /// Returns the user-facing message, or None when the pair is usable.
 pub fn calibration_error(ad_dry: f64, ad_wet: f64) -> Option<String> {
     if (ad_dry - ad_wet).abs() < f64::EPSILON {
-        return Some("Dry and Wet AD must differ".to_string());
+        return Some("The two values must differ, or the channel is not saved.".to_string());
     }
     None
 }
@@ -350,390 +320,159 @@ pub fn has_ha_passthrough(config: &serde_json::Value) -> bool {
 // Components
 // ===================================================================
 
-/// MQTT SOIL SUBSCRIPTION FORM. Reads `subscriptions` out of the bound MQTT
-/// `config_text`, renders one editable card per subscription, and writes every
-/// change straight back into `config_text` so the surrounding
-/// SourceEditorPanel save (config PUT) persists it. No TOML required to wire an
-/// ESPHome / Zigbee2MQTT soil probe.
+/// The topics of an MQTT broker, and what each one measures.
 #[component]
 pub fn MqttSoilSubscriptions(
-    /// The MQTT source's raw config JSON text, shared with the raw editor.
+    /// The source's configuration text.
     config_text: RwSignal<String>,
-    /// Zone slugs offered in the per-subscription zone binding dropdown.
+    /// The zones a soil probe can stand in, by id and name.
     zone_slugs: Memo<Vec<(String, String)>>,
 ) -> impl IntoView {
-    // Local row state, seeded from config_text and flushed back on every edit.
-    let rows = RwSignal::new(parse_mqtt_subscriptions(
-        &serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::Value::Null),
-    ));
-
-    // Guard flag: set true by flush() right before it writes config_text, then
-    // checked-and-cleared by the re-seed Effect. It lets the Effect tell apart
-    // a config_text change WE caused (skip re-seed) from an EXTERNAL one (the
-    // raw textarea, re-seed). A value-based guard is NOT enough: flush() drops
-    // blank-topic rows (apply_mqtt_subscriptions skips them), so right after
-    // "+ Add" the textarea legitimately differs from `rows` (which holds the
-    // in-progress blank row) and a value guard would re-seed and delete it.
-    let self_edit = RwSignal::new(false);
-
-    // Flush rows -> config_text, preserving the broker/auth keys already there.
-    let flush = move || {
-        let mut cfg: serde_json::Value =
-            serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::json!({}));
-        apply_mqtt_subscriptions(&mut cfg, &rows.get_untracked());
-        // Mark this write as ours BEFORE setting, so the Effect (which runs
-        // after this reactive cycle) sees the flag and skips re-seeding.
-        self_edit.set(true);
-        config_text.set(serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into()));
-    };
-
-    // Two-way sync: re-seed the structured rows when `subscriptions` is changed
-    // from OUTSIDE this form (the raw "advanced" JSON textarea). We always read
-    // config_text first to stay subscribed, then bail on our own flushes via
-    // the guard flag. This keeps blank in-progress rows alive (flush drops
-    // them from config_text, but we never re-seed off our own write) while an
-    // external textarea edit still re-seeds the cards.
-    Effect::new(move |_| {
-        // Track config_text unconditionally so we re-run on the NEXT change.
-        let text = config_text.get();
-        if self_edit.get_untracked() {
-            self_edit.set(false);
-            return;
-        }
-        let parsed = parse_mqtt_subscriptions(
-            &serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
-        );
-        if parsed != rows.get_untracked() {
-            rows.set(parsed);
-        }
-    });
-
-    let add_row = move |_| {
-        rows.update(|r| r.push(MqttSubRow::new_soil()));
-        flush();
-    };
-
+    let rows = Rows::new(
+        config_text,
+        parse_mqtt_subscriptions,
+        apply_mqtt_subscriptions,
+    );
     view! {
-        <div class="soil-subs">
-            <p class="sensors-section__hint">
-                "Each subscription maps an MQTT topic to a reading. For a soil probe, point it at the "
-                "topic your probe publishes (e.g. "<code>"zigbee2mqtt/garden_soil"</code>" or "
-                <code>"esp/soil/back"</code>"), set the JSON field if the payload is an object, and bind it "
-                "to the zone it measures. Binding to a zone records this topic as that zone's own soil "
-                "channel; then open that zone in the zone editor and pick this source's channel as its "
-                "soil-moisture sensor. Field stays \"soil moisture\" unless you know otherwise."
-            </p>
-            <p class="sensors-section__hint">
-                "A subscription can also feed a weather reading: pick it under Reading. Readings are "
-                "stored in the units shown, so convert with Scale and Offset if your device publishes "
-                "metric units."
-            </p>
-            <p class="sensors-section__hint">
-                "Common factors: °C to °F, scale 1.8 and offset 32; mm to in, 0.03937; "
-                "hPa to inHg, 0.02953; km/h to mph, 0.6214."
-            </p>
-            {move || {
-                let rs = rows.get();
-                rs.into_iter().enumerate().map(|(i, row)| {
-                    let topic = row.topic.clone();
-                    let choice = subscription_choice(&row).to_string();
-                    let json_path = row.json_path.clone();
-                    let zone = row.zone_slug.clone();
-                    let zone_missing = row.soil && zone.trim().is_empty();
-                    let scale = row.scale;
-                    let offset = row.offset;
-                    let topic_for_err = topic.clone();
-
-                    let set_topic = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.topic = v; } });
-                        flush();
-                    };
-                    let set_field = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { choose_subscription_field(row, &v); } });
-                        flush();
-                    };
-                    let soil = row.soil;
-                    let reset = (!soil && is_rain_today(&row.field)).then(|| row.reset.clone());
-                    let set_reset = Callback::new(move |reset: RainReset| {
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.reset = reset; } });
-                        flush();
-                    });
-                    let set_path = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.json_path = v; } });
-                        flush();
-                    };
-                    let set_zone = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.zone_slug = v; } });
-                        flush();
-                    };
-                    let set_scale = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.scale = v; } });
-                            flush();
-                        }
-                    };
-                    let set_offset = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.offset = v; } });
-                            flush();
-                        }
-                    };
-                    let remove = move |_| {
-                        rows.update(|r| { if i < r.len() { r.remove(i); } });
-                        flush();
-                    };
-
-                    view! {
-                        <div class="soil-sub-card">
-                            <FormField
-                                label="MQTT topic".to_string()
-                                helptext="The topic the device publishes to. A soil probe bound to a zone needs its exact topic.".to_string()
-                                error=Signal::derive(move || (topic_for_err.trim().is_empty()).then(|| "Topic is required".to_string()))
-                            >
-                                <input
-                                    type="text"
-                                    class="ui-input"
-                                    placeholder="e.g. zigbee2mqtt/garden_soil"
-                                    prop:value=topic
-                                    on:input=set_topic
-                                />
-                            </FormField>
-                            <FormField
-                                label="Reading".to_string()
-                                helptext="What this topic measures. Defaults to soil moisture.".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <select class="ui-input" on:change=set_field>
-                                    {subscription_field_options().map(|(val, label)| {
-                                        let val = val.to_string();
-                                        let sel = choice == val;
-                                        view! { <option value=val.clone() selected=sel>{label.to_string()}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            {reset.map(|value| view! { <RainResetField value=value on_change=set_reset/> })}
-                            <FormField
-                                label="JSON field (optional)".to_string()
-                                helptext="If the payload is JSON, the field to read (e.g. soil_moisture, 0.value). Leave blank if the payload is a bare number.".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <input
-                                    type="text"
-                                    class="ui-input"
-                                    placeholder="e.g. soil_moisture"
-                                    prop:value=json_path
-                                    on:input=set_path
-                                />
-                            </FormField>
-                            {soil.then(|| view! {
-                            <FormField
-                                label="Zone".to_string()
-                                helptext="The zone this probe measures; its reading becomes that zone's own soil channel. Finish in the zone editor by picking it as the soil sensor.".to_string()
-                                error=Signal::derive(move || zone_missing.then(|| "Pick the zone this probe measures. Without one the reading is saved as air humidity.".to_string()))
-                            >
-                                <select class="ui-input" on:change=set_zone>
-                                    <option value="" selected=zone.is_empty()>
-                                        "Choose a zone"
-                                    </option>
-                                    {crate::components::sources_form::zone_select_options(zone_slugs.get(), &zone).into_iter().map(|(slug, name, sel)| {
-                                        view! { <option value=slug selected=sel>{name}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            })}
-                            <div class="soil-sub-card__row">
-                                <FormField
-                                    label="Scale".to_string()
-                                    helptext="value × scale + offset. 1 = as-published.".to_string()
-                                    error=Signal::derive(|| None::<String>)
-                                >
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=scale.to_string() on:input=set_scale/>
-                                </FormField>
-                                <FormField
-                                    label="Offset".to_string()
-                                    helptext="Added after scaling. 0 = none.".to_string()
-                                    error=Signal::derive(|| None::<String>)
-                                >
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=offset.to_string() on:input=set_offset/>
-                                </FormField>
-                            </div>
-                            <Button variant="danger" on_click=Callback::new(remove)>
-                                "Remove subscription"
-                            </Button>
-                        </div>
-                    }
-                }).collect_view()
-            }}
-            <crate::components::ui::Button
-    variant="ghost"
-    size="md"
-    on_click=Callback::new(add_row)
-    class="setup-footer__btn setup-footer__btn--ghost">
-                "+ Add subscription"
-            </crate::components::ui::Button>
-        </div>
+        <p class="form-part__intro">
+            "One entry for each topic. When its message holds more than the number, name the path to it: "
+            <code>"soil_moisture"</code>
+            ", or "
+            <code>"sensors.0.value"</code>
+            " for the first of a list."
+        </p>
+        <For each=move || rows.numbers() key=|number| *number let:number>
+            {
+                let row = rows.row(number);
+                let set = move |change: fn(&mut MqttSubRow, String)| {
+                    Callback::new(move |v: String| rows.change(number, move |row| change(row, v)))
+                };
+                let reading = Signal::derive(move || row.with(subscription_choice));
+                let soil = Memo::new(move |_| row.with(|r| r.soil));
+                let rain = Memo::new(move |_| row.with(|r| !r.soil && is_rain_today(&r.field)));
+                let name = Signal::derive(move || row.with(|r| match r.soil {
+                    true => zone_slugs.with(|zones| soil_name(&r.zone_slug, zones)),
+                    false => reading_name(&r.field),
+                }));
+                view! {
+                    <FormRow name=name on_remove=Callback::new(move |_| rows.remove(number))>
+                        <ReadingField
+                            value=reading
+                            options=readings(true)
+                            on_change=set(|row, v| choose_subscription_field(row, &v))
+                        />
+                        <Show when=move || soil.get()>
+                            <ProbeZoneField
+                                value=Signal::derive(move || row.with(|r| r.zone_slug.clone()))
+                                zone_slugs=zone_slugs
+                                problem=Signal::derive(move || row.with(|r| {
+                                    (r.zone_slug.trim().is_empty() && !r.topic.trim().is_empty()).then(|| {
+                                        "Choose the zone this probe stands in. Without one it counts as the humidity of the air."
+                                            .to_string()
+                                    })
+                                }))
+                                on_change=set(|row, v| row.zone_slug = v)
+                            />
+                        </Show>
+                        <RowText
+                            label="Topic"
+                            placeholder="zigbee2mqtt/garden_soil"
+                            value=Signal::derive(move || row.with(|r| r.topic.clone()))
+                            needed=Signal::derive(move || row.with(|r| {
+                                !r.zone_slug.trim().is_empty() || !r.json_path.trim().is_empty()
+                            }))
+                            on_input=set(|row, v| row.topic = v)
+                        />
+                        <RowText
+                            label="Path to the number (optional)"
+                            placeholder="soil_moisture"
+                            value=Signal::derive(move || row.with(|r| r.json_path.clone()))
+                            on_input=set(|row, v| row.json_path = v)
+                        />
+                        <UnitFields
+                            reading=reading
+                            scale=Signal::derive(move || row.with(|r| r.scale.clone()))
+                            on_change=Callback::new(move |scale| rows.change(number, move |row| row.scale = scale))
+                        />
+                        <Show when=move || rain.get()>
+                            <RainResetField
+                                value=Signal::derive(move || row.with(|r| r.reset.clone()))
+                                on_change=Callback::new(move |reset| rows.change(number, move |row| row.reset = reset))
+                            />
+                        </Show>
+                    </FormRow>
+                }
+            }
+        </For>
+        <Button variant="secondary" on_click=Callback::new(move |_| rows.add(MqttSubRow::new_soil()))>
+            "+ Add a topic"
+        </Button>
     }
 }
 
-/// ECOWITT PER-CHANNEL CALIBRATION FORM. Reads `soil_calibration` out of the
-/// bound EcowittGwPollConfig `config_text`, edits each channel's raw-AD dry/wet
-/// endpoints, and flushes back so the SourceEditorPanel save persists them. The
-/// poller then computes moisture% from the raw AD instead of trusting the
-/// gateway's own (often unset) %.
+/// What an Ecowitt probe reports in dry air and in water. With both, LocalSky
+/// works out the percentage from the raw value instead of taking the gateway's.
 #[component]
 pub fn EcowittSoilCalibration(config_text: RwSignal<String>) -> impl IntoView {
-    let rows = RwSignal::new(parse_soil_calibration(
-        &serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::Value::Null),
-    ));
-
-    // Guard flag (see MqttSoilSubscriptions for the full rationale): flush()
-    // drops blank-channel AND invalid (equal/zero AD) rows from config_text, so
-    // a value-based guard would re-seed and delete an in-progress "+ Add"
-    // channel (which starts blank/invalid). This flag lets the Effect skip
-    // re-seeding on config_text changes WE caused.
-    let self_edit = RwSignal::new(false);
-
-    let flush = move || {
-        let mut cfg: serde_json::Value =
-            serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::json!({}));
-        apply_soil_calibration(&mut cfg, &rows.get_untracked());
-        self_edit.set(true);
-        config_text.set(serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into()));
-    };
-
-    // Two-way sync: re-seed the structured rows when `soil_calibration` is
-    // edited from OUTSIDE this form (the raw JSON textarea). Read config_text
-    // first to stay subscribed, then bail on our own flushes via the guard so
-    // in-progress (blank/invalid) rows survive; external textarea edits still
-    // re-seed the cards.
-    Effect::new(move |_| {
-        let text = config_text.get();
-        if self_edit.get_untracked() {
-            self_edit.set(false);
-            return;
-        }
-        let parsed =
-            parse_soil_calibration(&serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
-        if parsed != rows.get_untracked() {
-            rows.set(parsed);
-        }
-    });
-
-    let add_row = move |_| {
-        // Default the next channel number to len+1 for convenience.
-        let next = (rows.get_untracked().len() + 1).to_string();
-        rows.update(|r| {
-            r.push(CalRow {
-                channel: next,
-                ad_dry: 0.0,
-                ad_wet: 0.0,
-            })
+    let rows = Rows::new(config_text, parse_soil_calibration, apply_soil_calibration);
+    let add = move |_| {
+        rows.add(CalRow {
+            channel: (rows.how_many() + 1).to_string(),
+            ..CalRow::default()
         });
-        flush();
     };
-
     view! {
-        <div class="soil-cal">
-            <p class="sensors-section__hint">
-                "How to measure: take the probe out of the soil and let it dry in air, read its raw AD "
-                "value (shown as \"Soil raw chN\" on this source's live readings) and enter it as "
-                <strong>"Dry AD"</strong>". Then saturate the probe in water and read it again for "
-                <strong>"Wet AD"</strong>". LocalSky maps everything in between to 0-100% moisture."
-            </p>
-            {move || {
-                let rs = rows.get();
-                rs.into_iter().enumerate().map(|(i, row)| {
-                    let channel = row.channel.clone();
-                    let ad_dry = row.ad_dry;
-                    let ad_wet = row.ad_wet;
-                    let channel_for_err = channel.clone();
-
-                    let set_channel = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.channel = v; } });
-                        flush();
-                    };
-                    let set_dry = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.ad_dry = v; } });
-                            flush();
-                        }
-                    };
-                    let set_wet = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.ad_wet = v; } });
-                            flush();
-                        }
-                    };
-                    let remove = move |_| {
-                        rows.update(|r| { if i < r.len() { r.remove(i); } });
-                        flush();
-                    };
-
+        <p class="form-part__intro">
+            "Only for a probe whose percentage looks wrong. Note its raw value on the Sensors page twice: dry in the air, then standing in water. LocalSky works out the percentage in between."
+        </p>
+        <For each=move || rows.numbers() key=|number| *number let:number>
+            {
+                let row = rows.row(number);
+                let name = Signal::derive(move || row.with(|r| match r.channel.trim() {
+                    "" => "Soil channel".to_string(),
+                    channel => format!("Soil channel {channel}"),
+                }));
+                let raw = move |label: &'static str, read: fn(&CalRow) -> f64, write: fn(&mut CalRow, f64)| {
                     view! {
-                        <div class="soil-cal-card">
-                            <FormField
-                                label="Soil channel".to_string()
-                                helptext="Gateway soil channel number (1, 2, 3...).".to_string()
-                                error=Signal::derive(move || (channel_for_err.trim().is_empty()).then(|| "Channel is required".to_string()))
-                            >
-                                <input
-                                    type="text"
-                                    class="ui-input"
-                                    placeholder="e.g. 1"
-                                    prop:value=channel
-                                    on:input=set_channel
-                                />
-                            </FormField>
-                            <div class="soil-cal-card__row">
-                                <FormField
-                                    label="Dry AD".to_string()
-                                    helptext="Raw AD with the probe dry (in air).".to_string()
-                                    error=Signal::derive(move || calibration_error(ad_dry, ad_wet))
-                                >
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=ad_dry.to_string() on:input=set_dry/>
-                                </FormField>
-                                <FormField
-                                    label="Wet AD".to_string()
-                                    helptext="Raw AD with the probe saturated.".to_string()
-                                    error=Signal::derive(move || calibration_error(ad_dry, ad_wet))
-                                >
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=ad_wet.to_string() on:input=set_wet/>
-                                </FormField>
-                            </div>
-                            <Button variant="danger" on_click=Callback::new(remove)>
-                                "Remove channel"
-                            </Button>
-                        </div>
+                        <FormField
+                            label=label
+                            error=Signal::derive(move || row.with(|r| calibration_error(r.ad_dry, r.ad_wet)
+                                .filter(|_| r.ad_dry != 0.0 || r.ad_wet != 0.0)))
+                        >
+                            <input
+                                type="number"
+                                class="ui-input"
+                                step="any"
+                                prop:value=move || row.with(read).to_string()
+                                on:input=move |ev| {
+                                    if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                                        rows.change(number, move |row| write(row, v));
+                                    }
+                                }
+                            />
+                        </FormField>
                     }
-                }).collect_view()
-            }}
-            <crate::components::ui::Button
-    variant="ghost"
-    size="md"
-    on_click=Callback::new(add_row)
-    class="setup-footer__btn setup-footer__btn--ghost">
-                "+ Add a channel"
-            </crate::components::ui::Button>
-        </div>
+                };
+                view! {
+                    <FormRow name=name on_remove=Callback::new(move |_| rows.remove(number))>
+                        <RowText
+                            label="Channel"
+                            placeholder="1"
+                            value=Signal::derive(move || row.with(|r| r.channel.clone()))
+                            needed=Signal::derive(move || row.with(|r| r.ad_dry != 0.0 || r.ad_wet != 0.0))
+                            on_input=Callback::new(move |v: String| rows.change(number, move |row| row.channel = v))
+                        />
+                        {raw("Raw value, dry", |r| r.ad_dry, |r, v| r.ad_dry = v)}
+                        {raw("Raw value, in water", |r| r.ad_wet, |r, v| r.ad_wet = v)}
+                    </FormRow>
+                }
+            }
+        </For>
+        <Button variant="secondary" on_click=Callback::new(add)>
+            "+ Add a channel"
+        </Button>
     }
 }
-
-// NOTE: the HaSoilEntityPicker Leptos component was removed once the zone
-// editor consolidated onto a single soil-sensor <select> that lists BOTH HA
-// entities (ha:*) and LocalSky native channels (source:*) from
-// /sensors/soil, so a dedicated HA-only picker is no longer mounted anywhere.
-// The pure helpers it used (filter_ha_soil, SoilEntity, has_ha_passthrough)
-// are kept above: they remain unit-tested and are reusable by any future
-// soil-entity UI / discovery surface.
 
 // ===================================================================
 // Tests (pure logic only)
@@ -814,17 +553,19 @@ mod tests {
     fn new_soil_subscription_defaults_to_soil_field_and_identity_transform() {
         let r = MqttSubRow::new_soil();
         assert_eq!(r.field, "rh_pct");
-        assert_eq!(r.scale, 1.0);
-        assert_eq!(r.offset, 0.0);
+        assert_eq!(r.scale, Scale::default());
     }
 
     /// An MQTT weather station can map every reading the webhook and REST
     /// forms offer, and each stored value selects exactly one option.
     #[test]
     fn mqtt_offers_every_weather_reading_once() {
-        let offered: Vec<&str> = subscription_field_options().map(|(v, _)| v).collect();
+        let offered: Vec<String> = readings(true).into_iter().map(|o| o.value).collect();
         for (value, _) in super::super::field_map_forms::WEATHER_FIELD_OPTIONS {
-            assert!(offered.contains(value), "{value} is not offered for MQTT");
+            assert!(
+                offered.iter().any(|v| v == value),
+                "{value} is not offered for MQTT"
+            );
         }
         for value in [
             "air_temp_f",
@@ -834,7 +575,7 @@ mod tests {
             "uv_index",
         ] {
             assert_eq!(
-                offered.iter().filter(|v| **v == value).count(),
+                offered.iter().filter(|v| *v == value).count(),
                 1,
                 "{value} must appear exactly once"
             );
@@ -868,10 +609,7 @@ mod tests {
         let rows = parse_mqtt_subscriptions(&cfg);
         assert_eq!(subscription_choice(&rows[0]), "rh_pct");
         assert_eq!(subscription_choice(&rows[1]), SOIL_CHOICE);
-        let humidity_label = subscription_field_options()
-            .find(|(v, _)| *v == "rh_pct")
-            .map(|(_, l)| l);
-        assert_eq!(humidity_label, Some("Humidity (%)"));
+        assert_eq!(reading_name("rh_pct"), "Humidity");
         // Choosing Humidity on a soil row drops its zone, and the stored
         // field stays the one the adapter reads as humidity.
         let mut row = rows[1].clone();
@@ -921,7 +659,7 @@ mod tests {
         // Default both-zero row is invalid (divide-by-zero).
         assert_eq!(
             calibration_error(0.0, 0.0).as_deref(),
-            Some("Dry and Wet AD must differ")
+            Some("The two values must differ, or the channel is not saved.")
         );
         // Equal nonzero endpoints are also invalid.
         assert!(calibration_error(50.0, 50.0).is_some());

@@ -14,6 +14,7 @@
 use crate::controllers::registry::ControllerRegistry;
 use crate::integrations::home_assistant::rest::HaClient;
 use crate::llm::{AdvisorError, AdvisorState};
+use crate::measure::{Sentences, Text};
 use crate::persistence::runs::RunsStore;
 use crate::persistence::{Database, IrrigationControlStore};
 use crate::ports::irrigation_controller::ControllerError;
@@ -21,7 +22,7 @@ use crate::refresher::{IrrigationStore, SnapshotSource};
 use crate::scheduler::{dispatch_gate, smart_morning};
 use axum::{
     extract::{Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Json,
@@ -60,6 +61,20 @@ pub struct DispatchState {
 struct SimulateState {
     store: Arc<IrrigationStore>,
     policy: Arc<arc_swap::ArcSwap<crate::refresher::WateringPolicy>>,
+}
+
+/// The history database, and the policy for the household's units: the plain
+/// sentences of the history leave in those.
+#[derive(Clone)]
+struct HistoryState {
+    conn: Database,
+    policy: Arc<arc_swap::ArcSwap<crate::refresher::WateringPolicy>>,
+}
+
+impl axum::extract::FromRef<HistoryState> for Database {
+    fn from_ref(state: &HistoryState) -> Self {
+        state.conn.clone()
+    }
 }
 
 pub fn router(
@@ -126,6 +141,10 @@ pub fn router(
         .merge(quick_run_routes);
 
     if let Some(h) = history {
+        let history_state = HistoryState {
+            conn: h.clone(),
+            policy: watering_policy_for_invite.clone(),
+        };
         // The soil opt-in offer exists only where a dismissal can land
         // somewhere durable: with no history database the promise "dismiss
         // and it will not return" cannot be kept, so the routes are simply
@@ -153,7 +172,7 @@ pub fn router(
                 // middleware lists both paths).
                 .route("/tuning/dismiss", post(tuning_dismiss))
                 .route("/tuning/undismiss", post(tuning_undismiss))
-                .with_state(h),
+                .with_state(history_state),
         )
     } else {
         merged
@@ -555,7 +574,7 @@ async fn snapshot(
     State(store): State<Arc<IrrigationStore>>,
 ) -> Json<crate::model::IrrigationSnapshot> {
     let s = store.snapshot();
-    Json((*s).clone())
+    Json((*s).clone().for_the_household())
 }
 
 /// DEPRECATED (0.9.0): shadow-native mode is gone (native is the default
@@ -619,7 +638,8 @@ async fn simulate(
     // The operator's configured skip thresholds, read from the hot policy
     // so the What-If traces match the production ladder as of the last
     // save, not as of boot.
-    let p = st.policy.load().skip_rules.clone();
+    let policy = st.policy.load_full();
+    let p = policy.skip_rules.clone();
     let baseline = decide_traced(&base, &p);
     let mut hypothetical = decide_traced(&hypo, &p);
 
@@ -637,7 +657,8 @@ async fn simulate(
             }]);
             if let Some(us) = scripts.apply_user_skip(&hypo) {
                 hypothetical.verdict = "skip".into();
-                hypothetical.reason = us.reason.clone();
+                (hypothetical.reason, hypothetical.reason_text) =
+                    Text::from(us.reason.as_str()).fields();
                 // P1: this custom test rule decided the hypothetical; mirror its id
                 // into the trace's reason_code. The metric is user-defined, so no
                 // canonical engine operands (value/threshold/unit_kind stay None).
@@ -647,8 +668,13 @@ async fn simulate(
                 for rule in &mut hypothetical.rules {
                     if rule.outcome == "fired" && rule.overridden_by.is_none() {
                         rule.overridden_by = Some(us.id.clone());
-                        rule.overridden_detail = Some(us.reason.clone());
-                        rule.detail.push_str("; watering skipped by test script");
+                        rule.overridden_detail = Some(hypothetical.reason.clone());
+                        rule.overridden_text = hypothetical.reason_text.clone();
+                        Text::add(
+                            &mut rule.detail,
+                            &mut rule.detail_text,
+                            "; watering skipped by test script",
+                        );
                     }
                 }
                 hypothetical.rules.push(crate::model::RuleEval {
@@ -657,23 +683,18 @@ async fn simulate(
                     category: "script".into(),
                     detail: "your test rule".into(),
                     outcome: "fired".into(),
-                    over_line: false,
                     verdict: Some("skip".into()),
-                    margin_label: None,
-                    value: None,
-                    threshold: None,
-                    unit_kind: None,
-                    overridden_by: None,
-                    overridden_detail: None,
+                    ..Default::default()
                 });
             }
         }
     }
 
-    Json(crate::model::SimResult {
+    let result = crate::model::SimResult {
         baseline,
         hypothetical,
-    })
+    };
+    Json(result.for_household(policy.units))
 }
 
 /// Live count of non-browser consumers on the irrigation stream plus
@@ -713,7 +734,8 @@ async fn stream(
     let rx = store.subscribe();
     let s = WatchStream::new(rx).map(move |snap| {
         let _hold = &guard;
-        let payload = serde_json::to_string(&*snap).unwrap_or_else(|_| "{}".into());
+        let payload = serde_json::to_string(&(*snap).clone().for_the_household())
+            .unwrap_or_else(|_| "{}".into());
         Ok(Event::default().event("snapshot").data(payload))
     });
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
@@ -1597,10 +1619,12 @@ pub(super) const DECISIONS_MAX_DAYS: u32 = 365;
 /// and the first frame of the History page is drawn from them. `decisions`
 /// reads the daily decisions as well, which only the daily log shows. Without
 /// a run they are read too: they decide whether anything was ever recorded.
+/// The plain reasons are in the household's `units`.
 pub(crate) async fn read_history(
     conn: Database,
     days: u32,
     decisions: bool,
+    units: crate::model::Units,
 ) -> Result<crate::history::types::HistoryWindow, Box<crate::failure::Failure>> {
     let now = chrono::Utc::now().timestamp();
     let from = if days == 0 {
@@ -1617,10 +1641,11 @@ pub(crate) async fn read_history(
                 "irrigation history window",
             ))
         })?;
-    let daily = if decisions || rows.is_empty() {
-        let daily = crate::persistence::daily_irrigation::DailyIrrigationStore::new(conn.clone())
-            .window(from, now)
-            .await?;
+    let listed = decisions || rows.is_empty();
+    let mut runs: Vec<crate::history::types::RunRecord> =
+        rows.into_iter().map(Into::into).collect();
+    let mut daily = decisions_behind(&conn, &runs, listed, from, now).await?;
+    if listed {
         let verdicts = crate::persistence::VerdictHistoryStore::new(conn)
             .window(from, now)
             .await
@@ -1630,23 +1655,68 @@ pub(crate) async fn read_history(
                     "irrigation history window",
                 ))
             })?;
-        crate::persistence::daily_irrigation::with_legacy_decisions(daily, verdicts)
-    } else {
-        Vec::new()
-    };
+        daily = crate::persistence::daily_irrigation::with_legacy_decisions(daily, verdicts);
+    }
+    take_reasons(&mut runs, &daily);
+    if !listed {
+        daily.clear();
+    }
     Ok(crate::history::types::HistoryWindow {
         from_epoch: from,
         to_epoch: now,
-        runs: rows.into_iter().map(Into::into).collect(),
+        runs,
         daily,
-    })
+    }
+    .for_household(units))
+}
+
+/// The mornings' decisions of a window: all of them where they are listed, and
+/// otherwise only when a skipped run names a value they may know more about.
+async fn decisions_behind(
+    conn: &Database,
+    runs: &[crate::history::types::RunRecord],
+    listed: bool,
+    from: i64,
+    now: i64,
+) -> Result<Vec<crate::history::types::DailyDecision>, Box<crate::failure::Failure>> {
+    let names_a_value = |run: &crate::history::types::RunRecord| {
+        let reason = run.skip_reason.as_deref().unwrap_or_default();
+        !Text::from_record(reason).beside().is_empty()
+    };
+    if !listed && !runs.iter().any(names_a_value) {
+        return Ok(Vec::new());
+    }
+    crate::persistence::daily_irrigation::DailyIrrigationStore::new(conn.clone())
+        .window(from, now)
+        .await
+}
+
+/// A skipped run stores the words of the morning's decision. That decision
+/// knows their values, and whether they are the owner's own.
+fn take_reasons(
+    runs: &mut [crate::history::types::RunRecord],
+    daily: &[crate::history::types::DailyDecision],
+) {
+    let texts: std::collections::HashMap<&str, &Text> = daily
+        .iter()
+        .flat_map(|day| &day.zones)
+        .filter(|zone| !zone.reason_text.is_empty())
+        .map(|zone| (zone.reason.as_str(), &zone.reason_text))
+        .collect();
+    for run in runs {
+        let text = run.skip_reason.as_deref().and_then(|r| texts.get(r));
+        if let Some(text) = text {
+            run.skip_reason_text = (*text).clone();
+        }
+    }
 }
 
 async fn history_window(
-    State(conn): State<Database>,
+    State(state): State<HistoryState>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
-    match read_history(conn, q.days, true).await {
+    let units = state.policy.load().units;
+    match read_history(state.conn, q.days, true, units).await {
         Ok(mut window) => {
             if let Some(before) = q.before {
                 window.to_epoch = window.to_epoch.min(before);
@@ -1668,13 +1738,13 @@ async fn history_window(
 }
 
 async fn decisions_window(
-    State(conn): State<Database>,
+    State(state): State<HistoryState>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
     let days = q.days.clamp(1, DECISIONS_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
-    match crate::persistence::VerdictHistoryStore::new(conn)
+    match crate::persistence::VerdictHistoryStore::new(state.conn)
         .window(from, now)
         .await
     {
@@ -1684,7 +1754,7 @@ async fn decisions_window(
                 serde_json::to_value(crate::history::types::DecisionWindow {
                     from_epoch: from,
                     to_epoch: now,
-                    decisions: rows.into_iter().map(Into::into).collect(),
+                    decisions: household_decisions(rows, state.policy.load().units),
                 })
                 .unwrap_or_default(),
             ),
@@ -1696,21 +1766,34 @@ async fn decisions_window(
     }
 }
 
+/// Stored decisions with their sentences in the household's units.
+pub(crate) fn household_decisions(
+    rows: Vec<crate::persistence::verdict_history::VerdictRow>,
+    units: crate::model::Units,
+) -> Vec<crate::history::types::DecisionRecord> {
+    let records: Vec<crate::history::types::DecisionRecord> =
+        rows.into_iter().map(Into::into).collect();
+    records.for_household(units)
+}
+
 /// The forecast-accuracy scoreboard for the last `?days=N` (default 30,
 /// cap 365). One row per local day pairing the morning verdict with the rain
 /// that actually fell, plus the honest matched/scored tally.
 async fn accuracy(
-    State(conn): State<Database>,
+    State(state): State<HistoryState>,
     Query(q): Query<HistoryQuery>,
 ) -> impl IntoResponse {
     let days = q.days.clamp(1, DECISIONS_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
-    let store = crate::persistence::verdict_history::VerdictHistoryStore::new(conn);
+    let store = crate::persistence::verdict_history::VerdictHistoryStore::new(state.conn);
     match store.accuracy_window(from, now).await {
         Ok(res) => (
             StatusCode::OK,
-            Json(serde_json::to_value(res).unwrap_or_default()),
+            Json(
+                serde_json::to_value(res.for_household(state.policy.load().units))
+                    .unwrap_or_default(),
+            ),
         ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1788,13 +1871,20 @@ fn runs_csv(runs: &[crate::history::types::RunRecord]) -> String {
     out
 }
 
-async fn export(State(conn): State<Database>, Query(q): Query<ExportQuery>) -> impl IntoResponse {
+/// The history as a file. History's download carries the units the device chose
+/// for itself, like the page it is on; any other caller gets the household's.
+async fn export(
+    State(state): State<HistoryState>,
+    headers: HeaderMap,
+    Query(q): Query<ExportQuery>,
+) -> impl IntoResponse {
+    let (conn, units) = (state.conn, state.policy.load().units);
     let days = q.days.clamp(1, crate::history::types::EXPORT_MAX_DAYS);
     let now = chrono::Utc::now().timestamp();
     let from = now - (days as i64) * 86400;
     // JSON error envelope like every other API error path (an integrator's
     // resp.json() error handler must never hit bare text here).
-    let runs: Vec<crate::history::types::RunRecord> =
+    let mut runs: Vec<crate::history::types::RunRecord> =
         match RunsStore::new(conn.clone()).window(from, now).await {
             Ok(rows) => rows.into_iter().map(Into::into).collect(),
             Err(e) => {
@@ -1805,12 +1895,23 @@ async fn export(State(conn): State<Database>, Query(q): Query<ExportQuery>) -> i
                     .into_response();
             }
         };
+    match decisions_behind(&conn, &runs, false, from, now).await {
+        Ok(daily) => take_reasons(&mut runs, &daily),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(operation_error(&e, "irrigation.export")),
+            )
+                .into_response();
+        }
+    }
+    let mut runs = runs.for_household(units);
     let decisions: Vec<crate::history::types::DecisionRecord> =
         match crate::persistence::VerdictHistoryStore::new(conn)
             .window(from, now)
             .await
         {
-            Ok(rows) => rows.into_iter().map(Into::into).collect(),
+            Ok(rows) => household_decisions(rows, units),
             Err(e) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1839,6 +1940,13 @@ async fn export(State(conn): State<Database>, Query(q): Query<ExportQuery>) -> i
 
     // CSV of run/skip events: the portable "what watered when, and what got
     // skipped and why" log.
+    if let Some(own) = crate::page_data::device_units(&headers).own {
+        for run in &mut runs {
+            if let Some(reason) = &mut run.skip_reason {
+                *reason = Text::of(reason, &run.skip_reason_text).show(own);
+            }
+        }
+    }
     let out = runs_csv(&runs);
     (
         StatusCode::OK,
@@ -2334,7 +2442,6 @@ mod tests {
             zone: "front".into(),
             start_epoch: 1_788_600_000,
             duration_s: 900,
-            skip_reason: None,
             source: "smart_morning".into(),
             status: "aborted".into(),
             controller_id: Some("os_main".into()),
@@ -2343,6 +2450,7 @@ mod tests {
             note: Some("ended by restart".into()),
             cycle_index: Some(1),
             cycle_count: Some(3),
+            ..Default::default()
         }];
         let csv = runs_csv(&rows);
         let mut lines = csv.lines();
@@ -2357,6 +2465,35 @@ mod tests {
             ),
             "{row}"
         );
+    }
+
+    /// The owner's own words keep the number they typed; the engine's are read
+    /// in the household's units.
+    #[test]
+    fn a_skipped_run_keeps_the_owners_words() {
+        use crate::history::types::{DailyDecision, DailyZoneDecision, RunRecord};
+        let run = |reason: &str| RunRecord {
+            skip_reason: Some(reason.into()),
+            ..Default::default()
+        };
+        let theirs = "No spray above 85\u{b0}F, town rule";
+        let mut runs = vec![run(theirs), run("Freeze risk now (30\u{b0}F < 38\u{b0}F)")];
+        let daily = [DailyDecision {
+            zones: vec![DailyZoneDecision {
+                reason_code: "restrictions".into(),
+                reason: theirs.into(),
+                reason_text: Text::from(theirs).beside(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        take_reasons(&mut runs, &daily);
+        let said: Vec<_> = runs
+            .for_household(crate::model::Units::Metric)
+            .into_iter()
+            .filter_map(|run| run.skip_reason)
+            .collect();
+        assert_eq!(said, [theirs, "Freeze risk now (-1\u{b0}C < 3\u{b0}C)"]);
     }
 
     /// A save has moved the zone to another controller while it waters on the

@@ -34,24 +34,24 @@ fn rows(
     let deficit = plan
         .and_then(|p| p.depletion_range_mm)
         .filter(|(lo, hi)| (hi - lo).abs() > 0.1)
-        .map(|(lo, hi)| format!("{} to {} (estimated range)", depth(lo), depth(hi)))
+        .map(|(lo, hi)| format!("{} to {}", depth(lo), depth(hi)))
         .or_else(|| m.bucket_mm.map(|v| deficit_amount_mm(v, prefs)))
-        .unwrap_or_else(|| "Not yet resolved".into());
+        .unwrap_or_else(|| "Not known yet".into());
     let storage = plan.and_then(|p| p.capacity_mm).map(depth);
     let trigger = plan.and_then(|p| p.trigger_mm).map(depth);
     [
-        Some(("Estimated water deficit", deficit)),
-        storage.map(|v| ("Root-zone storage", v)),
-        trigger.map(|v| ("Watering trigger", v)),
+        Some(("Soil needs", deficit)),
+        storage.map(|v| ("The soil can hold", v)),
+        trigger.map(|v| ("Watering starts at", v)),
         Some((
-            "Application rate",
+            "Sprinkler rate",
             fmt_rain_rate_mm(m.throughput_mm_hr, prefs),
         )),
         Some((
-            "Water retained",
-            format!("{:.0}% of applied water", m.capture_eff * 100.0),
+            "Stays in the soil",
+            format!("{:.0}%", m.capture_eff * 100.0),
         )),
-        Some(("Crop coefficient", format!("{:.2}", m.kc))),
+        Some(("Plant factor", format!("{:.2}", m.kc))),
     ]
     .into_iter()
     .flatten()
@@ -63,11 +63,11 @@ fn current_plan(zone: &ZoneState) -> (bool, String) {
     zone.math.as_ref().map_or_else(Default::default, |m| {
         let minutes = m.scheduled_seconds as f64 / 60.0;
         let cap = if m.cap_binding {
-            format!(" · limited to {} min", m.max_duration_seconds / 60)
+            ", the longest run allowed"
         } else {
-            String::new()
+            ""
         };
-        (m.cap_binding, format!("{minutes:.1} min{cap}"))
+        (m.cap_binding, format!("{minutes:.0} min{cap}"))
     })
 }
 
@@ -84,12 +84,16 @@ pub(super) fn ZoneMathPanel(
     let soil = zone.memo(soil_governs);
     let numbers = zone.memo(move |s, z| rows(s, z, prefs.get()));
     let current = zone.memo(|_, z| current_plan(z));
-    let water_need = zone.memo(|s, z| plan_today(s, z).map(|p| p.water_need.clone()));
+    let water_need = zone.memo(move |s, z| {
+        plan_today(s, z).map(|p| {
+            crate::reason_render::render_reason(&p.water_need, &p.water_need_text, prefs.get())
+        })
+    });
     move || {
         known.get().then(|| view! {
             <section class="zone-detail__panel">
-                <PanelTitle alone>"Why this duration?"<HelpHint topic="zone-math"/></PanelTitle>
-                <p class="zone-detail__panel-note">{move || if soil.get() { "A soil-water estimate, not a moisture-sensor reading. The model accounts for plant water use, rain, and recorded valve time." } else { "The weekly water budget sets the session depth; application rate converts that depth to minutes." }}</p>
+                <PanelTitle alone>"Why this long?"<HelpHint topic="zone-math"/></PanelTitle>
+                <p class="zone-detail__panel-note">{move || if soil.get() { "Worked out from the weather, your plants and past watering. It is not a sensor reading." } else { "The weekly target sets how much water one run gives. Your sprinkler rate turns that into minutes." }}</p>
                 <dl class="zone-detail__math">
                     {move || numbers.get().into_iter().map(|(name, value)| view! {
                         <div><dt>{name}</dt><dd>{value}</dd></div>
@@ -98,18 +102,19 @@ pub(super) fn ZoneMathPanel(
                         "zone-detail__math-final zone-detail__math-final--capped"
                     } else {
                         "zone-detail__math-final"
-                    }><dt>"Current plan"</dt><dd>{move || current.get().1}</dd></div>
+                    }><dt>"Planned run"</dt><dd>{move || current.get().1}</dd></div>
                 </dl>
-                {move || water_need.get().map(|text| view! { <p class="zone-detail__reason">{text}</p> })}
-                <Disclosure label="How the estimate works">
-                    <p class="zone-detail__panel-note">"Deficit increases with weather-based reference water use × the plant's seasonal crop coefficient. Captured rain and completed watering reduce it. Soil texture and root depth set the storage capacity; the plant's allowed depletion sets the trigger."</p>
+                {move || water_need.get().map(|text| view! { <p class="zone-detail__reason nerd-only">{text}</p> })}
+                <Disclosure label="How the estimate works" quiet=true>
+                    <p class="zone-detail__panel-note">"Plants take water from the soil every day, more in hot, dry or windy weather. Rain and watering put it back."</p>
+                    <p class="zone-detail__panel-note">"The soil type and the depth of the roots set how much the soil can hold. The plants set how dry it may get before watering starts."</p>
                     <p class="zone-detail__panel-note">{move || if soil.get() {
-                        "Run minutes = planned net water depth ÷ (application rate × retained fraction) × 60, subject to run limits. The plan also considers forecast rain and the next allowed watering day, so it may refill only part of the deficit."
+                        "Minutes = water to put back ÷ (sprinkler rate × the share that stays in the soil) × 60, up to your longest run. Rain in the forecast can make a run smaller."
                     } else {
-                        "Run minutes = weekly session depth ÷ application rate × 60, subject to run limits. Soil-water estimates provide context and do not set this mode's duration."
+                        "Minutes = water for one run ÷ sprinkler rate × 60, up to your longest run. The soil figures are for information."
                     }}</p>
-                    <p class="zone-detail__panel-note">"Application rate describes depth across the zone, so area does not multiply runtime. Sun/shade is saved but does not currently adjust demand. A sensor adds moisture checks; this deficit remains a modeled estimate."</p>
-                    <p class="zone-detail__panel-note">"A catalog sprinkler rate is an assumption. A catch-cup measurement can calibrate it; check the soil, plant and root-depth settings too if the modeled need disagrees with the yard."</p>
+                    <p class="zone-detail__panel-note">"The sprinkler rate is a depth, so the size of the zone does not change the minutes. Sun and shade are saved but not counted yet. A soil sensor adds its own checks."</p>
+                    <p class="zone-detail__panel-note">"A rate from the sprinkler list is an assumption. Set out a few cups to measure yours. If the yard still looks too dry or too wet, check soil, plants and root depth."</p>
                 </Disclosure>
             </section>
         })
@@ -145,14 +150,14 @@ mod tests {
         assert_eq!(
             names(&short),
             [
-                "Estimated water deficit",
-                "Application rate",
-                "Water retained",
-                "Crop coefficient"
+                "Soil needs",
+                "Sprinkler rate",
+                "Stays in the soil",
+                "Plant factor"
             ]
         );
-        assert_eq!(short[0].1, "Not yet resolved");
-        assert_eq!(short[2].1, "70% of applied water");
+        assert_eq!(short[0].1, "Not known yet");
+        assert_eq!(short[2].1, "70%");
 
         // Today's row of the plan, however its zone is spelled; not tomorrow's.
         let day = |day_offset, capacity_mm| WaterPlanDay {
@@ -170,9 +175,9 @@ mod tests {
         let full = rows(&snap, &snap.zones[0], p);
         assert_eq!(
             names(&full)[1..3],
-            ["Root-zone storage", "Watering trigger"]
+            ["The soil can hold", "Watering starts at"]
         );
-        assert!(full[0].1.ends_with(" (estimated range)"), "{}", full[0].1);
+        assert!(full[0].1.contains(" to "), "{}", full[0].1);
     }
 
     #[test]
@@ -185,10 +190,10 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(current_plan(&zone), (false, "45.0 min".to_string()));
+        assert_eq!(current_plan(&zone), (false, "45 min".to_string()));
         zone.math.as_mut().unwrap().cap_binding = true;
         let (capped, text) = current_plan(&zone);
         assert!(capped);
-        assert_eq!(text, "45.0 min · limited to 45 min");
+        assert_eq!(text, "45 min, the longest run allowed");
     }
 }

@@ -43,4 +43,4 @@ Do not make LocalSky reachable from outside without a login. Set one up under [A
 
 The bar at the bottom has **Weather**, **Irrigation**, **Zones** and **History**. <kbd>More</kbd> opens **Week**, **Sensors**, **Simulator**, **Rule Lab**, **Settings** and **About**.
 
-The 7-Day Verdict strip is only on a wider screen. On the phone, the days ahead are under **Week**. [Rain delay and Skip](pause-and-skip.md) are on the Irrigation page, as on a wide screen.
+The strip of the next 7 days is only on a wider screen. On the phone, the days ahead are under **Week**. [Rain delay and Skip](pause-and-skip.md) are on the Irrigation page, as on a wide screen.

@@ -51,6 +51,8 @@ use serde::Deserialize;
 
 use crate::components::settings::RestartBanner;
 use crate::components::ui::{Button, FormField, Icon, SecretInput, Sheet, SkeletonRows, Toggle};
+use crate::components::units_fmt::{use_unit_prefs, UnitPrefs};
+use crate::measure::Text;
 
 /// One cloud weather kind as GET /api/config/source_catalog returns it: the
 /// flattened honesty facts (CloudSourceMeta) plus the live per-deployment
@@ -75,6 +77,9 @@ pub struct CloudEntry {
     pub real_time: String,
     /// How close to the user's yard the value resolves (verbatim).
     pub localization: String,
+    /// The same sentence with its distances as values.
+    #[serde(default)]
+    pub localization_text: Text,
     /// The one honest watering-decision risk line (verbatim, rendered italic).
     pub watering_risk: String,
     /// "no_key" | "free_key" | "paid", the cost/friction axis.
@@ -345,8 +350,8 @@ fn rain_badge(rain_nature: &str) -> (&'static str, &'static str, &'static str) {
 
 /// The plain-English hover meaning behind the rain badge, keyed off the same
 /// `rain_nature`. No jargon, no em dashes.
-fn rain_badge_meaning(rain_nature: &str) -> &'static str {
-    match rain_nature {
+fn rain_badge_meaning(rain_nature: &str) -> Text {
+    Text::from_ours(match rain_nature {
         "observation" => {
             "Its rain reading is a real station gauge measurement. It can lag and \
              it is not your exact yard, but rain that registered actually fell."
@@ -365,7 +370,7 @@ fn rain_badge_meaning(rain_nature: &str) -> &'static str {
             "Its rain reading is a model or ML estimate for the current interval, \
              never a direct measurement. Treat it as a prediction, not proof."
         }
-    }
+    })
 }
 
 /// How the live rain reading is known, for the status line, from the snapshot's
@@ -873,9 +878,15 @@ fn region_gated(entry: &CloudEntry) -> bool {
     matches!(entry.kind.as_str(), "nws" | "noaa_mrms") && !entry.recommended_here
 }
 
+/// How close to the yard the readings of a service are.
+fn how_local(entry: &CloudEntry) -> Text {
+    Text::of(&entry.localization, &entry.localization_text)
+}
+
 /// The one line a row carries: the readings a service has, then how close to
 /// the yard they are (the catalog's own words).
-fn adds_line(entry: &CloudEntry) -> String {
+fn adds_line(entry: &CloudEntry, prefs: UnitPrefs) -> String {
+    let local = how_local(entry).show(prefs);
     let readings: Vec<String> = capability_fields()
         .into_iter()
         .filter(|(key, _)| entry.live_current_fields.iter().any(|f| f == key))
@@ -888,10 +899,10 @@ fn adds_line(entry: &CloudEntry) -> String {
     if let Some(first) = line.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    match (line.is_empty(), entry.localization.is_empty()) {
-        (true, _) => entry.localization.clone(),
+    match (line.is_empty(), local.is_empty()) {
+        (true, _) => local,
         (false, true) => format!("{line}."),
-        (false, false) => format!("{line}. {}", entry.localization),
+        (false, false) => format!("{line}. {local}"),
     }
 }
 
@@ -1619,6 +1630,8 @@ fn CloudRow(
     /// what there is to know about a service is in Settings.
     in_setup: bool,
 ) -> impl IntoView {
+    let prefs = use_unit_prefs();
+    let adds = entry.clone();
     let kind = entry.kind.clone();
     let title = cloud_title(&kind);
     let enabled = entry.already_configured;
@@ -1735,7 +1748,7 @@ fn CloudRow(
             <div class="cloud-row__text">
                 <span class="cloud-row__title">{title.clone()}</span>
                 {(!one_line).then(|| view! {
-                    <span class="cloud-row__adds">{adds_line(&entry)}</span>
+                    <span class="cloud-row__adds">{move || adds_line(&adds, prefs.get())}</span>
                 })}
             </div>
             <span class="cloud-row__state">{state}</span>
@@ -1757,6 +1770,9 @@ fn ProviderSheet(
     save_key: Callback<()>,
     on_edit_full: Option<Callback<String>>,
 ) -> impl IntoView {
+    let prefs = use_unit_prefs();
+    let rain = rain_badge_meaning(&entry.rain_nature);
+    let local = how_local(&entry);
     let kind = entry.kind.clone();
     let title = cloud_title(&kind);
     let present = entry.already_configured || entry.configured_present;
@@ -1864,11 +1880,11 @@ fn ProviderSheet(
                 <dt>"Cost"</dt>
                 <dd>{tier}{tier_note.map(|n| format!(". {n}"))}</dd>
                 <dt>"Rain"</dt>
-                <dd>{rain_badge_meaning(&entry.rain_nature)}</dd>
+                <dd>{move || rain.show(prefs.get())}</dd>
                 <dt>"How current"</dt>
                 <dd>{entry.real_time.clone()}</dd>
                 <dt>"How local"</dt>
-                <dd>{entry.localization.clone()}</dd>
+                <dd>{move || local.show(prefs.get())}</dd>
                 <dt>"For watering"</dt>
                 <dd>
                     {entry.watering_risk.clone()}
@@ -2083,6 +2099,7 @@ mod tests {
             rain_nature: rain_nature.to_string(),
             real_time: String::new(),
             localization: String::new(),
+            localization_text: Text::default(),
             watering_risk: String::new(),
             key_tier: "no_key".to_string(),
             emits_current_rain: true,
@@ -2206,11 +2223,19 @@ mod tests {
     fn a_row_says_what_the_service_adds() {
         let mut e = mk("noaa_mrms", "radar_qpe", true, false);
         e.localization = "A 1 km radar grid.".to_string();
-        assert_eq!(adds_line(&e), "A 1 km radar grid.");
+        assert_eq!(adds_line(&e, UnitPrefs::default()), "A 1 km radar grid.");
         e.live_current_fields = ["rain_today_in", "uv_index", "air_temp_f", "pop"]
             .map(String::from)
             .to_vec();
-        assert_eq!(adds_line(&e), "Temp, rain, UV. A 1 km radar grid.");
+        e.localization_text = Text::from_ours("A 1 km radar grid.");
+        assert_eq!(
+            adds_line(&e, crate::units::METRIC),
+            "Temp, rain, UV. A 1 km radar grid."
+        );
+        assert_eq!(
+            adds_line(&e, UnitPrefs::default()),
+            "Temp, rain, UV. A 0.6 mi radar grid."
+        );
     }
 
     #[test]

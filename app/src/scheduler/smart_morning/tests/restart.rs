@@ -676,7 +676,7 @@ async fn an_exempt_zone_goes_on_while_the_yard_holds() {
         .up(1200..4000, |snap| {
             let reason = "No watering on Tuesday".to_string();
             snap.skip_check
-                .decide("skip", reason, "restrictions".into());
+                .decide("skip", reason.into(), "restrictions".into());
             snap.zones[1].verdict = Some(verdict("back", "run", "exempt"));
         })
         .await;
@@ -693,7 +693,7 @@ async fn an_exempt_zone_goes_on_while_the_yard_holds() {
 
 /// The yard is held for a reason with this code.
 fn hold(code: &'static str) -> impl Fn(&mut IrrigationSnapshot) {
-    move |snap| snap.skip_check.decide("skip", String::new(), code.into())
+    move |snap| snap.skip_check.decide("skip", "".into(), code.into())
 }
 
 /// What the refresher reads beside a save that changes a controller.

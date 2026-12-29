@@ -182,7 +182,7 @@ test("watering added later works without a restart", async ({ page, request }) =
 
   // Rules: the two-days-a-week starter.
   await expect(page).toHaveURL(/\/setup\/rules/);
-  await page.getByRole("radio", { name: /Two days a week/ }).click();
+  await page.getByRole("combobox", { name: "Watering rule", exact: true }).selectOption("two_days");
   await next(page);
 
   // The optional steps: nothing to add.
@@ -291,18 +291,18 @@ test("a rule changed on the page that brought it is kept, and no other rule is t
     }).toPass({ timeout: 30_000 });
     await hydrated(page);
     await expect(names).toHaveText(["Wind guard", "Nested rule", "Cold mornings"]);
-    await expect(wind.locator(".cond-row__sum")).toContainText("> 12");
+    await expect(wind.locator(".cond-row__sum")).toHaveText("Skip when the wind is above 12 mph.");
 
     await wind.getByRole("button", { name: "Edit", exact: true }).click();
     const editor = page.locator(".cond-editor");
-    await editor.getByRole("spinbutton", { name: "Threshold", exact: true }).fill("18");
+    await editor.getByRole("spinbutton", { name: "Limit", exact: true }).fill("18");
     await editor.getByRole("button", { name: "Save rule", exact: true }).click();
-    await expect(editor).toHaveCount(0, { timeout: 15_000 });
+    await expect(editor).toBeHidden({ timeout: 15_000 });
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await hydrated(page);
     await expect(names).toHaveText(["Wind guard", "Nested rule", "Cold mornings"]);
-    await expect(wind.locator(".cond-row__sum")).toContainText("> 18");
+    await expect(wind.locator(".cond-row__sum")).toHaveText("Skip when the wind is above 18 mph.");
     const [changed, ...others] = await stored();
     expect(changed).toEqual({ ...before[0], condition: { all: [compare("wind_now_mph", "gt", 18)] } });
     expect(others).toEqual(before.slice(1));

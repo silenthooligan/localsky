@@ -25,7 +25,8 @@ Run it on your own server, NAS, Raspberry Pi, or Home Assistant OS. Use your exi
 - Setup takes a few minutes, with a short way for weather only, and ends on a running dashboard. **Scan my network** finds your devices from inside Docker too.
 - LocalSky says when a sprinkler controller or every weather source has gone silent, since when, and what that means for watering.
 - Pages open with their readings in them and answer the first tap sooner, also on a slow phone.
-- A calmer interface. Every settings page has the same frame, nothing hides in closed sections, and a rule, source or zone you remove comes back with **Undo**.
+- Metric or imperial, everywhere: every reading, reason and notification is in the units you chose, and each phone or computer can have its own.
+- A calmer interface in plain words. Every form looks the same, nothing hides in closed sections, and a rule, source or zone you remove comes back with **Undo**.
 - **Send test notification** for this device, ntfy and Slack, with the result right below the button.
 - Encrypted MQTT, and [your own certificate authority](https://localsky.io/docs/notifications) for every encrypted connection LocalSky opens.
 - Rain gauges that [reset at a set time](https://localsky.io/docs/sources), such as 09:00, count each calendar day right.

@@ -25,7 +25,7 @@ Weather sources, zones, irrigation rules, and accounts are configured inside Loc
 
 The app uses host networking. Port **8090** must be available; the direct address is **http://YOUR_HA_HOST:8090**. The sidebar also provides access through HA ingress.
 
-Tempest broadcasts and mDNS discovery still depend on the network. If HA's WeatherFlow integration already handles Tempest, use [HA passthrough](home-assistant.md#use-home-assistant-weather-sensors) and release LocalSky's UDP listener.
+Tempest broadcasts and mDNS discovery still depend on the network. If HA's WeatherFlow integration already handles Tempest, use [Home Assistant as the source](home-assistant.md#use-home-assistant-weather-sensors) and release LocalSky's UDP listener.
 
 ## Back up and update
 

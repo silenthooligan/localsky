@@ -297,13 +297,13 @@ pub struct Sweep(Vec<u8>);
 /// Read a picture. Any color but the fifteen is no rain. None for anything
 /// that is not a picture of the right size.
 pub fn decode(png: &[u8]) -> Option<Sweep> {
-    let mut decoder = png::Decoder::new(png);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info().ok()?;
     if reader.info().size() != (SIDE as u32, SIDE as u32) {
         return None;
     }
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut pixels = vec![0; reader.output_buffer_size()?];
     let frame = reader.next_frame(&mut pixels).ok()?;
     let samples = match (frame.color_type, frame.bit_depth) {
         (png::ColorType::Rgb, png::BitDepth::Eight) => 3,
@@ -502,7 +502,7 @@ fn encode(size: u32, packed: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
     );
     encoder.set_trns(colors().map(|c| c[3]).collect::<Vec<_>>());
     encoder.set_compression(png::Compression::Fast);
-    encoder.set_filter(png::FilterType::NoFilter);
+    encoder.set_filter(png::Filter::NoFilter);
     let mut writer = encoder.write_header()?;
     writer.write_image_data(packed)?;
     writer.finish()?;
@@ -558,10 +558,10 @@ pub mod samples {
 
     /// A drawn tile's pixels as red, green, blue and alpha.
     pub fn pixels(tile: &[u8]) -> (usize, Vec<[u8; 4]>) {
-        let mut decoder = png::Decoder::new(tile);
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(tile));
         decoder.set_transformations(png::Transformations::EXPAND);
         let mut reader = decoder.read_info().unwrap();
-        let mut out = vec![0; reader.output_buffer_size()];
+        let mut out = vec![0; reader.output_buffer_size().unwrap()];
         let frame = reader.next_frame(&mut out).unwrap();
         assert_eq!(frame.color_type, png::ColorType::Rgba);
         let pixels = out.as_chunks::<4>().0.to_vec();

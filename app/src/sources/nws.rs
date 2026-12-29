@@ -946,7 +946,7 @@ fn map_current_observation(props: &ObservationProperties) -> Vec<(WeatherField, 
         .and_then(|m| m.value)
         .filter(|v| v.is_finite() && *v >= 0.0)
     {
-        fields.push((WeatherField::VisibilityMi, meters * 0.000_621_371));
+        fields.push((WeatherField::VisibilityMi, crate::units::m_to_mi(meters)));
     }
 
     fields
@@ -1310,7 +1310,7 @@ impl Nws {
                         .and_then(|b| grid_value_at(b, mid))
                         .filter(|m| *m > 0.0)
                     {
-                        h.visibility_ft = m * 3.280_84;
+                        h.visibility_ft = crate::units::m_to_ft(m);
                     }
                 }
             }

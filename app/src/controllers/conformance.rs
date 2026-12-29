@@ -26,11 +26,9 @@ pub(super) async fn assert_a_run_says_whether_it_was_sent<C, F>(
     C: IrrigationController,
     F: std::future::Future<Output = C>,
 {
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_held, nobody) = crate::net::nobody_listens();
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let nobody = gone.local_addr().unwrap();
     let silence = silent.local_addr().unwrap();
-    drop(gone);
     for (base, connects, sent) in [
         (format!("http://{nobody}"), false, false),
         (format!("https://{silence}"), true, false),

@@ -10,7 +10,7 @@
 //
 //   row 2 (telemetry strip, single horizontal line of stats)
 //     ────────────────────────────────────────────────────────────
-//     HUM 58%   DEW 56°   WET 64°   WIND 8mph NE   RAIN 0.0in/hr
+//     Humidity 58%   Dew point 56°   Wet bulb 64°   Wind 8 mph NE   Rain 0.00 in/h
 //     PRESS 29.92↗
 //
 // The strip wraps to multiple rows on narrow viewports, but never adds
@@ -22,6 +22,8 @@ use crate::components::units_fmt::{
     fmt_pressure, fmt_rain_rate, fmt_reading, fmt_wind, use_unit_prefs,
 };
 use crate::engine::sky::{SkyBasis, SkyCondition, SkyNow, SunPhase};
+use crate::measure::{Distance, Text};
+use crate::say;
 use crate::tempest::state::Snapshot;
 use leptos::prelude::*;
 
@@ -78,20 +80,27 @@ fn sky_presentation(sky: &SkyNow) -> (&'static str, String, &'static str) {
 
 /// Short provenance at the point of use, with limitations available on tap.
 /// Never label a sunlight or forecast estimate as a measured cloud fraction.
-fn sky_evidence(sky: &SkyNow) -> (&'static str, &'static str) {
+fn sky_evidence(sky: &SkyNow) -> (&'static str, Text) {
     if sky.condition == SkyCondition::Thunderstorm {
-        return ("Lightning detected", "A strike was detected within 10 miles (16 km) in the last 15 minutes. Rain may be elsewhere.");
+        return (
+            "Lightning detected",
+            say!(
+                "A strike was detected within {} in the last 15 minutes. Rain may be elsewhere.",
+                Distance::miles(10.0).whole().spelled()
+            ),
+        );
     }
     if sky.precipitating {
-        return ("Precipitation detected", "Based on a fresh gauge, radar or hail reading. A rain rate alone cannot identify snow or freezing rain.");
+        return ("Precipitation detected", "Based on a fresh gauge, radar or hail reading. A rain rate alone cannot identify snow or freezing rain.".into());
     }
-    match sky.cover_basis {
+    let (label, explanation) = match sky.cover_basis {
         SkyBasis::Observation => ("Reported conditions", "From a fresh sensor or weather-station report. A nearby station can differ from your location; low visibility does not identify its cause."),
         SkyBasis::MeasuredSunlight => ("Estimated from sunlight", "Sunlight is compared with a clear-sky model. Shade, haze and sensor placement can affect this estimate; it is not a cloud-cover measurement."),
         SkyBasis::Model => ("Estimated conditions", "From your weather provider's current model. Conditions at your location may differ."),
         SkyBasis::Forecast => ("From the hourly forecast", "No current sky report is available. This estimate uses the current forecast hour; a rain or storm forecast is not an observation."),
-        SkyBasis::None => ("Sky not reported", "No fresh source reports the sky. Day and night follow the sun at your configured location."),
-    }
+        SkyBasis::None => ("Sky not reported", "No source reports the sky right now. Day and night follow the sun at your location."),
+    };
+    (label, explanation.into())
 }
 
 #[component]
@@ -195,7 +204,7 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
             "-"
         };
         view! {
-            <crate::components::ui::StatTile layout="inline" role="listitem" label="PRESS"
+            <crate::components::ui::StatTile layout="inline" role="listitem" label="Pressure"
                 value=fmt_pressure(s.pressure_inhg, prefs.get()) detail=arrow detail_class="trend"/>
 
         }
@@ -220,8 +229,8 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     {move || snap.get().sky.map(|sky| {
                         let (label, explanation) = sky_evidence(&sky);
                         view! {
-                            <crate::components::ui::Disclosure label=label class="hero-sky-evidence">
-                                <p>{explanation}</p>
+                            <crate::components::ui::Disclosure label=label class="hero-sky-evidence" quiet=true>
+                                <p>{move || explanation.show(prefs.get())}</p>
                             </crate::components::ui::Disclosure>
                         }
                     })}
@@ -238,7 +247,7 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                                    line-height:1;color:var(--text-dim);text-decoration:none;\
                                    margin-top:0.15rem;"
                         >
-                            "Temperature via "{provenance}
+                            "Temperature from "{provenance}
                         </a>
                     </Show>
                 </div>
@@ -258,23 +267,22 @@ fn HeroReadings(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 </div>
             </div>
 
-            // Row 2: the telemetry strip. Six high-density stats
-            // monospace nums + uppercase meta labels. Single horizontal
-            // line on wide screens, wraps to 2-3 rows on phones.
+            // Row 2: the readings people ask for most. One line on a wide
+            // screen, two or three on a phone.
             <div class="hero-strip" role="list" aria-label="Current readings">
-                <crate::components::ui::StatTile layout="inline" role="listitem" label="HUM"
+                <crate::components::ui::StatTile layout="inline" role="listitem" label="Humidity"
                     value=Signal::derive(move || fmt_reading(snap.get().rh_pct, 0, "%"))/>
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="Dew point"
                     temperature_f=Signal::derive(move || snap.get().dew_point_f)/>
                 <crate::components::ui::StatTile layout="inline" role="listitem" label="Wet bulb"
                     temperature_f=Signal::derive(move || snap.get().wet_bulb_f)/>
-                <crate::components::ui::StatTile layout="inline" role="listitem" label="WIND"
+                <crate::components::ui::StatTile layout="inline" role="listitem" label="Wind"
                     value=Signal::derive(move || {
                         let s = snap.get();
                         let speed = fmt_wind(s.wind_avg_mph, prefs.get());
                         format!("{speed} {}", dir_card(s.wind_dir_deg)).trim_end().to_string()
                     })/>
-                <crate::components::ui::StatTile layout="inline" role="listitem" label="RAIN"
+                <crate::components::ui::StatTile layout="inline" role="listitem" label="Rain"
                     value=Signal::derive(move || fmt_rain_rate(snap.get().rain_intensity_in_hr, prefs.get()))/>
                 {pressure_chip}
             </div>

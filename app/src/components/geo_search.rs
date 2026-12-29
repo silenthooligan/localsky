@@ -368,7 +368,7 @@ pub fn GeoSearch(
     view! {
         <FormField
             label="Find by address".to_string()
-            helptext="City, street, or landmark (OpenStreetMap, with a US Census fallback for new streets). Press Enter or Search.".to_string()
+            helptext="City, street or landmark. Press Enter or Search.".to_string()
             error=Signal::derive(|| None::<String>)
         >
             <div class="geo-search">

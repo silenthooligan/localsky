@@ -23,7 +23,7 @@ pub fn builtin_rule_catalog() -> &'static [(&'static str, &'static str, &'static
         (
             "override",
             "Manual override",
-            "Your manual choice to run or skip tomorrow takes priority.",
+            "Your choice to run or skip comes before the weather rules.",
             true,
         ),
         (
@@ -41,124 +41,157 @@ pub fn builtin_rule_catalog() -> &'static [(&'static str, &'static str, &'static
         (
             "restrictions",
             "Watering restrictions",
-            "Watering must follow your configured legal or HOA restrictions.",
+            "Watering keeps to the restrictions you entered for your town or community.",
             true,
         ),
         (
             "live_data",
-            "Live weather availability",
-            "Watering is skipped when both station data and the forecast are unavailable.",
+            "Weather data",
+            "Watering waits when neither a station nor a forecast can say what the weather is.",
             true,
         ),
         (
             "soil_probe",
-            "Soil probe availability",
-            "A zone with an unavailable or unreliable soil probe cannot water until readings recover. Force cannot bypass this check.",
+            "Soil probe readings",
+            "A zone with its own probe waits until the probe gives a usable reading. Force does not change that.",
             true,
         ),
         (
             "planning_forecast",
-            "Watering-plan rain availability",
-            "A zone needs a complete rain forecast for the next 24 hours before automatic watering can start. Force cannot bypass this check.",
+            "Complete rain forecast",
+            "Watering waits until the rain forecast for the next 24 hours is complete. Force does not change that.",
             true,
         ),
         (
             "rain_now",
-            "Currently raining",
-            "Watering can start while it is actively raining.",
+            "Raining now",
+            "Watering can start while it rains.",
             false,
         ),
         (
             "freeze_now",
-            "Freeze risk now",
-            "Watering can start even when the current temperature is below your freeze threshold.",
+            "Too cold now",
+            "Watering can start while it is colder than your limit.",
             false,
         ),
         (
             "overnight_freeze",
             "Overnight freeze",
-            "Watering can run even when the next 24 hours are forecast to dip below your freeze threshold.",
+            "Watering can run even if it gets colder than your limit in the next 24 hours.",
             false,
         ),
         (
             "soil_frost",
             "Soil frost",
-            "Watering can run even when the soil temperature probe reads below the frost threshold.",
+            "Watering can run even if the soil is colder than your limit.",
             false,
         ),
         (
             "wind_now",
-            "Wind too high now",
-            "Watering can run even when the current wind exceeds your maximum, so spray may drift.",
+            "Too windy now",
+            "Watering can run in more wind than your limit, so the spray may drift.",
             false,
         ),
         (
             "wind_forecast",
-            "Windy day forecast",
-            "Watering can run even when the forecast wind during the run exceeds your maximum plus slack. The day's peak is used when no run window is known.",
+            "Wind during the run",
+            "Watering can run even if the forecast has more wind than your limit for that time.",
             false,
         ),
         (
             "already_wet",
-            "Already wet today",
-            "Watering can run even after measurable rain has already fallen today.",
+            "Rain earlier today",
+            "Watering can run even after it has rained today.",
             false,
         ),
         (
             "rain_today_forecast",
-            "Rain forecast today",
-            "Watering can run despite rain expected today. Soil-based schedules already account for this rain in their water balance.",
+            "Rain later today",
+            "Watering can run even if rain is expected today. Zones that water by the soil count that rain anyway.",
             false,
         ),
         (
             "observed_rain",
-            "Observed recent rain",
-            "Watering can run despite heavy rain measured over your configured recent-rain window.",
+            "Recent rain",
+            "Watering can run even after heavy rain in the last days.",
             false,
         ),
         (
             "soil_saturation",
-            "Soil saturation",
-            "Watering can run even when soil moisture is at or above the saturation threshold (yard-wide and per zone).",
+            "Soil already wet",
+            "Watering can run even if a probe reads as wet as its limit.",
             false,
         ),
         (
             "rain_next_4h",
             "Rain within 4 hours",
-            "Watering can run even when meaningful rain is forecast within the next 4 hours. Has no effect on Soil-model zones: they already count forecast rain against their soil deficit.",
+            "Watering can run even if rain is expected within 4 hours. Zones that water by the soil count that rain anyway.",
             false,
         ),
         (
             "tomorrow_rain",
-            "Tomorrow rain",
-            "Watering can run even when confidence-weighted rain tomorrow meets your skip threshold. Has no effect on Soil-model zones: they already count forecast rain against their soil deficit.",
+            "Rain tomorrow",
+            "Watering can run even if enough rain is expected tomorrow. Zones that water by the soil count that rain anyway.",
             false,
         ),
         (
             "rain_3day",
-            "Heavy rain (3 day)",
-            "Watering can run even when the weighted 3 day rain outlook crosses the heavy rain threshold. Has no effect on Soil-model zones: they already count forecast rain against their soil deficit.",
+            "Heavy rain in 3 days",
+            "Watering can run even if heavy rain is expected in the next three days. Zones that water by the soil count that rain anyway.",
             false,
         ),
         (
             "soil_floor",
-            "Dry-soil floor",
-            "A zone measured below its minimum soil moisture waters even when a forecast-rain skip (within 4h, tomorrow, or 3-day) would otherwise apply. Disabling this returns to forecast-only skips.",
+            "Soil too dry",
+            "Rain in the forecast can hold a zone even if its probe reads too dry.",
             false,
         ),
         (
             "dry_run",
             "Skip all watering",
-            "Skips every run while it is on. If you want LocalSky to keep deciding and show you what it would do without watering, set your controller to Watch only instead. This control cannot be disabled.",
+            "Nothing waters while this is on. To see what LocalSky would do without watering, set your controller to Watch only instead.",
             true,
         ),
         (
             "heat_advisory",
             "Heat advisory",
-            "Runs are never extended for hot, humid, dry stretches; planned durations stay unchanged. Has no effect on Soil-model zones: measured water use already charges hot days into their deficits.",
+            "Runs do not get longer on hot, humid, dry days. Zones that water by the soil count the heat anyway.",
             false,
         ),
     ]
+}
+
+/// The name of a built-in check, from its id. Records keep the wording of the
+/// version that made them, so a page names a check through this. None for a
+/// rule the person wrote, which carries its own name.
+pub fn rule_name(id: &str) -> Option<&'static str> {
+    builtin_rule_catalog()
+        .iter()
+        .find(|(key, ..)| *key == id)
+        .map(|(_, name, ..)| *name)
+}
+
+/// Whether the words behind this code are the owner's: a restriction, a rule of
+/// their own, or a script, which goes by its own id. A number in those is not
+/// ours to convert.
+pub fn is_the_owners(reason_code: &str) -> bool {
+    let ours_without_a_check = matches!(
+        reason_code,
+        "" | "run"
+            | "soil_model"
+            | "water_balance"
+            | "water_needed"
+            | "manual_schedule"
+            | "missed_window"
+            | "no_controller"
+            | "unknown"
+    );
+    reason_code == "restrictions" || (rule_name(reason_code).is_none() && !ours_without_a_check)
+}
+
+/// The name of one check in a recorded decision.
+pub fn check_name(rule: &crate::model::RuleEval) -> String {
+    rule_name(&rule.id).map_or_else(|| rule.label.clone(), str::to_string)
 }
 
 /// What FAMILY a skip belongs to, from the gate id that decided it. Two
@@ -416,6 +449,21 @@ mod prose_tests {
 #[cfg(test)]
 mod family_tests {
     use super::*;
+
+    /// Every check of ours is ours, but for the restriction, whose words the
+    /// owner typed. A script goes by its own id.
+    #[test]
+    fn the_owner_wrote_restrictions_rules_and_scripts() {
+        for (code, ..) in builtin_rule_catalog() {
+            assert_eq!(is_the_owners(code), *code == "restrictions", "{code}");
+        }
+        for ours in ["", "run", "soil_model", "water_balance", "missed_window"] {
+            assert!(!is_the_owners(ours), "{ours}");
+        }
+        for theirs in ["condition", "heat_rule", "hold_before_party"] {
+            assert!(is_the_owners(theirs), "{theirs}");
+        }
+    }
 
     /// Every gate the engine can decide on has a family, so no skip can
     /// land in the unclassified bucket and render as a grey "Skipped"

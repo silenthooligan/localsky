@@ -4,18 +4,18 @@ Find the line that matches what you see. In most cases LocalSky held the water o
 
 Start here: open <kbd>Irrigation</kbd> and read the large card, then open **Watering decisions** on it. Each zone has its own reason there.
 
-## It says SKIP, SKIPPING or Not watering
+## It says Skip, Skipping or Not watering
 
 LocalSky chose not to water. The reason is beside the word.
 
 | Reason | What to check |
 |---|---|
 | Rain, or soil has enough water | Nothing, if it did rain. If your yard is dry, compare the rain on the Weather page with your yard. [Choosing sources](sources.md) |
-| Rain forecasted | The amount and the chance under **Week**. You set how much rain is enough under Settings, **Skip rules**. |
+| Rain in the forecast | The amount and the chance under **Week**. You set how much rain is enough under Settings, **Skip rules**. |
 | Wind or cold | Your limits are under Settings, **Skip rules**. |
-| Outside allowed watering days | Settings, **Restrictions**: the days, the hours and **Address parity**. |
+| Outside allowed watering days | Settings, **Restrictions**: the days, the hours and the **House number**. |
 | Weather or sensor data unavailable | Settings, **Devices**: is a source offline? A [soil probe](first-soil-sensor.md) that stopped reporting holds its own zone. |
-| A fixed schedule covers today | Settings, **Schedules**: a schedule set to **Override** replaces the plan on its days. |
+| A fixed schedule covers today | Settings, **Schedules**: a schedule can replace the plan on its days. |
 
 More on each reason: [Why watering is held](skip-breakdown.md)
 
@@ -44,7 +44,7 @@ Try the zone with <kbd>Quick Run</kbd> and look. [Water your first zone](first-z
 ## A zone is missing
 
 - **Not on the Zones page.** It was never added, or it was deleted. Settings, **Zones**, <kbd>+ Add zone</kbd>.
-- **There, with the badge Unbound or No controller.** It has no station. Choose <kbd>Edit</kbd> and set the **Controller station**.
+- **There, with the badge No station or No controller.** Choose <kbd>Edit</kbd> and set the **Controller station**.
 - **There, but it never has minutes.** Its controller may be switched off under Settings, **Devices**.
 
 ## The sprinkler controller has not answered

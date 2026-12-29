@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use crate::config::schema::{AddressParity, SkipRuleParams, WateringRestriction};
 use crate::engine::conditions::{apply_zone_rules, ConditionCtx, ConditionRule};
 use crate::engine::restrictions;
+use crate::measure::{Depth, RainRate, Speed, Temp, TempStep, Text};
 use crate::model::{DecisionTrace, RainNature, RuleEval, ScriptHold, SkipCheck, ZoneVerdict};
+use crate::say;
 use crate::voice::counted;
 
 /// Inputs the engine needs. Caller fills these from HA states +
@@ -657,6 +659,7 @@ pub fn evaluate_with(i: &Inputs, params: &SkipRuleParams) -> SkipCheck {
     let heat_index_3day = i.heat_index_max_3day_f;
 
     let (verdict, reason, reason_code) = decide_with_code(i, params);
+    let (reason, reason_text) = reason.fields();
 
     SkipCheck {
         temp_now_f: i.temp_now_f,
@@ -693,6 +696,7 @@ pub fn evaluate_with(i: &Inputs, params: &SkipRuleParams) -> SkipCheck {
         wind_forecast_slack_mph: params.wind_forecast_slack_mph,
         rain_observed_window_days: params.rain_observed_window_days,
         rain_next_4h_skip_in: params.rain_next_4h_skip_in,
+        rain_3day_skip_in: rain_3day_limit_in(i, params),
 
         // Generalized per-zone soil: one "soil_<slug>_pct" + "saturation_
         // <slug>_pct" entry per configured zone (any slug, any count). The
@@ -721,6 +725,7 @@ pub fn evaluate_with(i: &Inputs, params: &SkipRuleParams) -> SkipCheck {
         will_skip: verdict == "skip",
         verdict: verdict.to_string(),
         reason,
+        reason_text,
         // P1 (units architecture): the firing rule's stable id, additive +
         // invisible. "run" on a clean run; mirrors the verdict/reason above.
         reason_code: reason_code.to_string(),
@@ -734,7 +739,7 @@ pub struct Decisions {
     pub skip_check: SkipCheck,
     pub trace: DecisionTrace,
     pub zones: Vec<ZoneVerdict>,
-    pub force_overrode_guard: Option<String>,
+    pub force_overrode_guard: Option<Text>,
 }
 
 /// The skip rules the owner wrote. The engine asks them and does not run them:
@@ -772,7 +777,7 @@ pub fn evaluate_decisions(
         for zone in &mut answer.zones {
             if runnable(&zone.verdict) {
                 zone.verdict = "skip".into();
-                zone.reason = user_skip.reason.clone();
+                (zone.reason, zone.reason_text) = Text::from(user_skip.reason.as_str()).fields();
                 zone.reason_code = user_skip.id.clone();
                 zone.source = "script".into();
                 zone.multiplier = 1.0;
@@ -783,33 +788,41 @@ pub fn evaluate_decisions(
         let decides_aggregate = runnable(&answer.skip_check.verdict);
         // Copy before updating the aggregate, which also owns the typed hold.
         let hold = user_skip.clone();
+        // The owner's own words: a number in them is not ours to convert.
+        let hold_reason = Text::from(hold.reason.as_str());
         if decides_aggregate {
             answer
                 .skip_check
-                .decide("skip", hold.reason.clone(), hold.id.clone());
+                .decide("skip", hold_reason.clone(), hold.id.clone());
             answer.trace.verdict = "skip".into();
-            answer.trace.reason = hold.reason.clone();
+            (answer.trace.reason, answer.trace.reason_text) = hold_reason.clone().fields();
             answer.trace.reason_code = hold.id.clone();
             for rule in &mut answer.trace.rules {
                 if rule.outcome == "fired" && rule.overridden_by.is_none() {
-                    rule.overridden_by = Some(hold.id.clone());
-                    rule.overridden_detail = Some(hold.reason.clone());
-                    rule.detail.push_str("; watering skipped by user script");
+                    set_aside(
+                        rule,
+                        &hold.id,
+                        &hold_reason,
+                        "; watering skipped by user script",
+                    );
                 }
             }
         }
+        let detail = if decides_aggregate {
+            hold_reason
+        } else {
+            say!(
+                "Additional reason to skip; an earlier rule already prevents watering. {}",
+                hold_reason
+            )
+        };
+        let (detail, detail_text) = detail.fields();
         answer.trace.rules.push(RuleEval {
             id: hold.id,
             label: hold.name,
             category: "script".into(),
-            detail: if decides_aggregate {
-                hold.reason
-            } else {
-                format!(
-                    "Additional reason to skip; an earlier rule already prevents watering. {}",
-                    hold.reason
-                )
-            },
+            detail,
+            detail_text,
             outcome: if decides_aggregate {
                 "fired"
             } else {
@@ -835,13 +848,21 @@ pub fn evaluate_decisions(
             if let Some(zone) = answer.zones.iter().find(|z| z.verdict == "skip") {
                 answer.skip_check.decide(
                     "skip",
-                    format!("All zones are holding. {}", zone.reason),
+                    say!(
+                        "All zones are holding. {}",
+                        Text::of(&zone.reason, &zone.reason_text)
+                    ),
                     zone.reason_code.clone(),
                 );
             }
         } else if running > 0 && (answer.skip_check.will_skip || held > 0) {
             let reason = if held > 0 {
-                format!("{running} of {} zones can water; {held} will be skipped. Check each zone for its reason.", answer.zones.len())
+                say!(
+                    "{} of {} zones can water; {} will be skipped. Check each zone for its reason.",
+                    running,
+                    answer.zones.len(),
+                    held
+                )
             } else {
                 "All zones can water after their own safety checks.".into()
             };
@@ -860,15 +881,20 @@ pub fn evaluate_decisions(
         if answer.trace.verdict != answer.skip_check.verdict
             || answer.trace.reason != answer.skip_check.reason
         {
+            let reason = Text::of(&answer.skip_check.reason, &answer.skip_check.reason_text);
             for rule in &mut answer.trace.rules {
                 if rule.outcome == "fired" && rule.overridden_by.is_none() {
-                    rule.overridden_by = Some(answer.skip_check.reason_code.clone());
-                    rule.overridden_detail = Some(answer.skip_check.reason.clone());
-                    rule.detail.push_str("; applicability resolved per zone");
+                    set_aside(
+                        rule,
+                        &answer.skip_check.reason_code,
+                        &reason,
+                        "; applicability resolved per zone",
+                    );
                 }
             }
             answer.trace.verdict = answer.skip_check.verdict.clone();
             answer.trace.reason = answer.skip_check.reason.clone();
+            answer.trace.reason_text = answer.skip_check.reason_text.clone();
             answer.trace.reason_code = answer.skip_check.reason_code.clone();
             if answer.skip_check.will_skip {
                 // A script that initially sat behind a yard forecast gate may
@@ -882,12 +908,14 @@ pub fn evaluate_decisions(
                 {
                     script_row.outcome = "fired".into();
                     script_row.detail = answer.skip_check.reason.clone();
+                    script_row.detail_text = answer.skip_check.reason_text.clone();
                 } else {
                     answer.trace.rules.push(RuleEval {
                         id: answer.skip_check.reason_code.clone(),
                         label: "All zones are holding".into(),
                         category: "condition".into(),
                         detail: answer.skip_check.reason.clone(),
+                        detail_text: answer.skip_check.reason_text.clone(),
                         outcome: "fired".into(),
                         verdict: Some("skip".into()),
                         ..Default::default()
@@ -897,6 +925,15 @@ pub fn evaluate_decisions(
         }
     }
     answer
+}
+
+/// A row that fired stays "fired" and names the decision that took its place.
+fn set_aside(rule: &mut RuleEval, by: &str, reason: &Text, note: &str) {
+    rule.overridden_by = Some(by.to_string());
+    let (detail, text) = reason.clone().fields();
+    rule.overridden_detail = Some(detail);
+    rule.overridden_text = text;
+    Text::add(&mut rule.detail, &mut rule.detail_text, note);
 }
 
 /// Aggregate rule ladder. Order matters: first matching rule wins. Order
@@ -912,7 +949,7 @@ pub fn evaluate_decisions(
 #[cfg(test)]
 fn decide(i: &Inputs, p: &SkipRuleParams) -> (&'static str, String) {
     let (v, r, _code) = decide_with_code(i, p);
-    (v, r)
+    (v, r.canonical())
 }
 
 /// `decide` + the stable id of the FIRING rule (P1 units architecture). The
@@ -921,7 +958,7 @@ fn decide(i: &Inputs, p: &SkipRuleParams) -> (&'static str, String) {
 /// `RuleEval.id` / the gates catalog). ADDITIVE: byte-identical verdict + reason
 /// to `decide`; the code is the only new output and never affects the decision.
 /// `decide` delegates here so the two can never drift.
-fn decide_with_code(i: &Inputs, p: &SkipRuleParams) -> (&'static str, String, &'static str) {
+fn decide_with_code(i: &Inputs, p: &SkipRuleParams) -> (&'static str, Text, &'static str) {
     let disabled = disabled_set(p);
     let effective = with_effective_soil(i, p);
     decide_ladder(&effective, p, &disabled)
@@ -934,7 +971,7 @@ fn decide_ladder(
     i: &Inputs,
     p: &SkipRuleParams,
     disabled: &HashSet<&str>,
-) -> (&'static str, String, &'static str) {
+) -> (&'static str, Text, &'static str) {
     if let Some(v) = pre_soil(i, p, disabled) {
         return v;
     }
@@ -948,7 +985,7 @@ fn decide_ladder(
     // demotable (soil_floor_demotes is false for them). Code is "soil_floor" (the
     // moat rung), matching the soil_floor gate that fires in decide_traced.
     if soil_floor_demotes(i, p, disabled) {
-        return ("run", String::new(), "soil_floor");
+        return ("run", Text::default(), "soil_floor");
     }
     post_soil(i, p, disabled, false)
 }
@@ -991,6 +1028,7 @@ fn zone_saturation_skip(
         reason_code: source.into(),
         value: Some(pct),
         threshold: Some(eff_z.saturation_pct),
+        ..Default::default()
     })
 }
 
@@ -1047,11 +1085,13 @@ pub fn decide_per_zone(
                 applicable.insert("heat_advisory");
             }
             let (verdict, reason, code) = decide_ladder(&own, p, &applicable);
+            let (reason, reason_text) = reason.fields();
             let mut result = ZoneVerdict {
                 zone_slug: z.slug.clone(),
                 zone_name: z.name.clone(),
                 verdict: verdict.into(),
                 reason,
+                reason_text,
                 source: "global".into(),
                 multiplier: 1.0,
                 reason_code: code.into(),
@@ -1066,7 +1106,8 @@ pub fn decide_per_zone(
                     } else {
                         "force run"
                     };
-                    result.reason = format!("Override: {action} ({override_scope})");
+                    (result.reason, result.reason_text) =
+                        say!("Override: {} ({})", action, override_scope).fields();
                 }
                 return result;
             }
@@ -1080,7 +1121,7 @@ pub fn decide_per_zone(
             if code == "soil_probe" {
                 result.source = "soil_quarantine".into();
                 if let Some(q) = quarantine {
-                    result.reason = quarantine_reason(q);
+                    (result.reason, result.reason_text) = Text::from(quarantine_reason(q)).fields();
                 }
             }
             if verdict == "skip" {
@@ -1090,44 +1131,48 @@ pub fn decide_per_zone(
                 if let Some(pct) = zone_healthy_dry(eff_z) {
                     let soft_id =
                         demotable_soft_skip_id(&own, p, &applicable).unwrap_or("rain_next_4h");
-                    result.reason = format!(
+                    (result.reason, result.reason_text) = say!(
                         "Soil {:.0}% < {:.0}% minimum; {} skip overridden",
                         pct,
                         z.target_min_pct,
                         soft_rain_label(soft_id)
-                    );
+                    )
+                    .fields();
                     result.source = "soil_floor".into();
                     result.value = Some(pct);
                     result.threshold = Some(z.target_min_pct);
                 }
             } else if yard_code == "restrictions" {
-                result.reason = format!("Exempt from the watering restriction. ({yard_reason})");
+                (result.reason, result.reason_text) =
+                    say!("Exempt from the watering restriction. ({})", yard_reason).fields();
                 result.source = "exempt".into();
                 result.reason_code = "restrictions".into();
             } else if z.governed_by_soil_model
                 && original.0 == "skip"
                 && SOIL_MODEL_INERT_GATES.contains(&original.2)
             {
-                result.reason = format!(
+                (result.reason, result.reason_text) = say!(
                     "Waters anyway: soil zones already count this forecast rain \
                      against their deficit. ({})",
                     original.1
-                );
+                )
+                .fields();
                 result.source = "soil_model".into();
                 result.reason_code = original.2.into();
             } else if z.governed_by_soil_model && original.2 == "heat_advisory" {
-                result.reason = format!(
+                (result.reason, result.reason_text) = say!(
                     "Runs normally: measured water use already charges hot days into \
                      the soil deficit. ({})",
                     original.1
-                );
+                )
+                .fields();
                 result.source = "soil_model".into();
                 result.reason_code = "soil_model".into();
             }
             let outcome = apply_zone_rules(rules, &ConditionCtx { i, zone: z });
             if let Some((_, reason)) = outcome.skip {
                 result.verdict = "skip".into();
-                result.reason = reason;
+                (result.reason, result.reason_text) = Text::from(reason).fields();
                 result.source = "condition".into();
                 result.reason_code = "condition".into();
                 result.value = None;
@@ -1179,7 +1224,7 @@ fn force_run_block(
     i: &Inputs,
     p: &SkipRuleParams,
     disabled: &HashSet<&str>,
-) -> Option<(&'static str, String, &'static str)> {
+) -> Option<(&'static str, Text, &'static str)> {
     let probe = without_force_run(i);
     let mut applicable = disabled.clone();
     applicable.extend(FORCE_RUN_BYPASSED_GATES.iter().copied());
@@ -1205,46 +1250,40 @@ fn pre_soil(
     i: &Inputs,
     p: &SkipRuleParams,
     disabled: &HashSet<&str>,
-) -> Option<(&'static str, String, &'static str)> {
+) -> Option<(&'static str, Text, &'static str)> {
     if i.restart_required {
         return Some((
             "skip",
-            crate::gates_catalog::RESTART_REQUIRED_REASON.to_string(),
+            crate::gates_catalog::RESTART_REQUIRED_REASON.into(),
             "restart_required",
         ));
     }
     // Force is a rain/soil convenience override, not an implicit safety waiver.
     // Re-evaluate the same ladder's safety and hold gates before allowing it.
     match i.global_override.as_str() {
-        "skip" => return Some(("skip", "Manual override: skip".to_string(), "override")),
+        "skip" => return Some(("skip", "Manual override: skip".into(), "override")),
         "run" => {
             return force_run_block(i, p, disabled)
-                .or_else(|| Some(("run", "Manual override: force run".to_string(), "override")))
+                .or_else(|| Some(("run", "Manual override: force run".into(), "override")))
         }
         _ => {}
     }
     if i.is_tomorrow {
         match i.override_tomorrow.as_str() {
-            "skip" => {
-                return Some((
-                    "skip",
-                    "Manual override (skip tomorrow)".to_string(),
-                    "override",
-                ))
-            }
+            "skip" => return Some(("skip", "Manual override (skip tomorrow)".into(), "override")),
             "run" => {
                 return force_run_block(i, p, disabled)
-                    .or_else(|| Some(("run", String::new(), "override")))
+                    .or_else(|| Some(("run", Text::default(), "override")))
             }
             _ => {}
         }
     }
     if i.pause_until_epoch > 0 && i.now_epoch() > 0 && i.now_epoch() < i.pause_until_epoch {
         let until = format_pause_until(i.pause_until_epoch, i.calendar);
-        return Some(("skip", paused_until_reason(&until), "pause_until"));
+        return Some(("skip", paused_until_reason(&until).into(), "pause_until"));
     }
     if i.is_paused {
-        return Some(("skip", PAUSED_REASON.to_string(), "paused"));
+        return Some(("skip", PAUSED_REASON.into(), "paused"));
     }
     // Phase C: regulatory / HOA watering restrictions. Evaluated against
     // `now_epoch` interpreted as local time so the DST-vs-EST window math
@@ -1268,7 +1307,8 @@ fn pre_soil(
                 return Some((
                     "skip",
                     v.reason
-                        .unwrap_or_else(|| "Watering restriction".to_string()),
+                        .unwrap_or_else(|| "Watering restriction".to_string())
+                        .into(),
                     "restrictions",
                 ));
             }
@@ -1280,12 +1320,12 @@ fn pre_soil(
     if !disabled.contains("live_data") && i.live_readings == LiveReadings::Unavailable {
         return Some((
             "skip",
-            "Live weather unavailable (no station data or forecast); failing safe".to_string(),
+            "Live weather unavailable (no station data or forecast); failing safe".into(),
             "live_data",
         ));
     }
     if soil_probe_unavailable(i) {
-        return Some(("skip", SOIL_PROBE_HOLD_REASON.to_string(), "soil_probe"));
+        return Some(("skip", SOIL_PROBE_HOLD_REASON.into(), "soil_probe"));
     }
     if planning_forecast_unavailable(i) {
         return Some((
@@ -1306,15 +1346,8 @@ fn pre_soil(
     if rain_now_hard_fires(i, p, disabled) {
         return Some(("skip", rain_now_reason(i), "rain_now"));
     }
-    if !disabled.contains("freeze_now") {
-        let (t, when) = freeze_on_trial(i);
-        if t < i.min_temp_f {
-            return Some((
-                "skip",
-                format!("Freeze risk {when} ({t:.0}°F < {:.0}°F)", i.min_temp_f),
-                "freeze_now",
-            ));
-        }
+    if !disabled.contains("freeze_now") && freeze_on_trial(i).0 < i.min_temp_f {
+        return Some(("skip", freeze_reason(i), "freeze_now"));
     }
     // Applicability is "do we have a forecast low at all" (Option), not a
     // numeric sentinel: a genuine low of 0 °F or colder must still skip.
@@ -1328,14 +1361,7 @@ fn pre_soil(
         .filter(|_| !disabled.contains("overnight_freeze") && overnight_freeze_applies(i))
     {
         if t24 < i.min_temp_f {
-            return Some((
-                "skip",
-                format!(
-                    "Overnight freeze ({:.0}°F low next 24h < {:.0}°F)",
-                    t24, i.min_temp_f
-                ),
-                "overnight_freeze",
-            ));
+            return Some(("skip", overnight_freeze_reason(i, t24), "overnight_freeze"));
         }
     }
     if let Some(t) = i
@@ -1343,25 +1369,11 @@ fn pre_soil(
         .filter(|_| !disabled.contains("soil_frost"))
     {
         if t < i.frost_skip_soil_f {
-            return Some((
-                "skip",
-                format!(
-                    "Soil frost ({:.1}°F < {:.0}°F threshold)",
-                    t, i.frost_skip_soil_f
-                ),
-                "soil_frost",
-            ));
+            return Some(("skip", soil_frost_reason(i, t), "soil_frost"));
         }
     }
     if !disabled.contains("wind_now") && i.wind_now_mph > i.max_wind_mph {
-        return Some((
-            "skip",
-            format!(
-                "Wind too high now ({:.1} mph > {:.0} mph)",
-                i.wind_now_mph, i.max_wind_mph
-            ),
-            "wind_now",
-        ));
+        return Some(("skip", wind_now_reason(i), "wind_now"));
     }
     if !disabled.contains("wind_forecast") {
         let (peak, scope) = wind_on_trial(i);
@@ -1379,11 +1391,7 @@ fn pre_soil(
     // its own rung below so a gaugeless install still skips, but says
     // what kind of number it is skipping on.
     if !disabled.contains("already_wet") && i.rain_today_in >= p.already_wet_in {
-        return Some((
-            "skip",
-            format!("Already wet ({:.2}\" measured today)", i.rain_today_in),
-            "already_wet",
-        ));
+        return Some(("skip", already_wet_reason(i), "already_wet"));
     }
     // The same threshold against the model's own day total, for an
     // install with no gauge. Named and worded as a forecast, and listed
@@ -1401,15 +1409,7 @@ fn pre_soil(
     // run right after it (the soil_floor override only demotes the three
     // forward-looking forecast-rain gates, never this measured one).
     if rain_observed_recent_fires(i, p, disabled) {
-        return Some((
-            "skip",
-            format!(
-                "Already wet ({:.2}\" rain in the last {})",
-                i.rain_observed_recent_in,
-                counted(p.rain_observed_window_days + 1, "day")
-            ),
-            "observed_rain",
-        ));
+        return Some(("skip", observed_rain_reason(i, p), "observed_rain"));
     }
     None
 }
@@ -1422,7 +1422,7 @@ fn pre_soil(
 fn soil_saturation(
     i: &Inputs,
     disabled: &HashSet<&str>,
-) -> Option<(&'static str, String, &'static str)> {
+) -> Option<(&'static str, Text, &'static str)> {
     if disabled.contains("soil_saturation") {
         return None;
     }
@@ -1444,7 +1444,7 @@ fn soil_saturation(
             .unwrap();
         return Some((
             "skip",
-            format!(
+            say!(
                 "All zones soil-saturated (tightest: {} {:.0}% ≥ {:.0}% threshold)",
                 tightest.name,
                 tightest.pct.unwrap(),
@@ -1520,15 +1520,80 @@ fn wind_on_trial(i: &Inputs) -> (f64, WindScope) {
     }
 }
 
-fn wind_forecast_reason(scope: WindScope, peak: f64, max: f64, slack: f64) -> String {
+fn wind_forecast_reason(scope: WindScope, peak: f64, max: f64, slack: f64) -> Text {
+    let peak = Speed::mph(peak).whole();
+    let (max, slack) = (
+        Speed::mph(max).whole().bare(),
+        Speed::mph(slack).whole().bare(),
+    );
     match scope {
-        WindScope::RunWindow => format!(
-            "Windy while the yard waters (peak {peak:.0} mph in the run window > {max:.0} + {slack:.0})"
+        WindScope::RunWindow => say!(
+            "Windy while the yard waters (peak {} in the run window > {} + {})",
+            peak,
+            max,
+            slack
         ),
-        WindScope::Day => {
-            format!("Windy day forecast (peak {peak:.0} mph > {max:.0} + {slack:.0})")
-        }
+        WindScope::Day => say!("Windy day forecast (peak {} > {} + {})", peak, max, slack),
     }
+}
+
+// What each gate says when it holds the yard. The ladder and its trace take
+// the sentence from here, so they cannot say it differently.
+
+fn freeze_reason(i: &Inputs) -> Text {
+    let (t, when) = freeze_on_trial(i);
+    say!(
+        "Freeze risk {} ({} < {})",
+        when,
+        Temp::fahrenheit(t).whole(),
+        Temp::fahrenheit(i.min_temp_f).whole()
+    )
+}
+
+fn overnight_freeze_reason(i: &Inputs, low_f: f64) -> Text {
+    say!(
+        "Overnight freeze ({} low next 24h < {})",
+        Temp::fahrenheit(low_f).whole(),
+        Temp::fahrenheit(i.min_temp_f).whole()
+    )
+}
+
+fn soil_frost_reason(i: &Inputs, soil_f: f64) -> Text {
+    say!(
+        "Soil frost ({} < {} threshold)",
+        Temp::fahrenheit(soil_f).tenths(),
+        Temp::fahrenheit(i.frost_skip_soil_f).whole()
+    )
+}
+
+fn wind_now_reason(i: &Inputs) -> Text {
+    say!(
+        "Wind too high now ({} > {})",
+        Speed::mph(i.wind_now_mph).tenths(),
+        Speed::mph(i.max_wind_mph).whole()
+    )
+}
+
+fn already_wet_reason(i: &Inputs) -> Text {
+    say!(
+        "Already wet ({} measured today)",
+        Depth::inches(i.rain_today_in).hundredths()
+    )
+}
+
+fn observed_rain_reason(i: &Inputs, p: &SkipRuleParams) -> Text {
+    say!(
+        "Already wet ({} rain in the last {})",
+        Depth::inches(i.rain_observed_recent_in).hundredths(),
+        counted(p.rain_observed_window_days + 1, "day")
+    )
+}
+
+fn heat_advisory_reason(i: &Inputs) -> Text {
+    say!(
+        "Heat advisory: running planned + 15% (peak {})",
+        Temp::fahrenheit(i.temp_max_3day_f).whole()
+    )
 }
 
 /// The three forward-looking rain SKIP conditions, factored out so `post_soil`,
@@ -1557,40 +1622,39 @@ fn forecast_rain_fires(amount: Option<f64>, threshold: f64, stale: bool) -> bool
     amount.is_none_or(|amount| !stale && amount >= threshold)
 }
 
-struct RainAmount(Option<f64>);
-impl std::fmt::Display for RainAmount {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(value) => std::fmt::Display::fmt(&value, f),
-            None => f.write_str("unknown"),
-        }
-    }
-}
-fn rain_amount(value: Option<f64>) -> RainAmount {
-    RainAmount(value)
-}
-
-fn rain_now_reason(i: &Inputs) -> String {
+fn rain_now_reason(i: &Inputs) -> Text {
     match i.rain_intensity_now_in_hr {
-        Some(rate) => format!("Currently raining ({rate:.2} in/hr)"),
+        Some(rate) => say!(
+            "Currently raining ({})",
+            RainRate::inches_per_hour(rate).hundredths()
+        ),
         None => "Current rain estimate unavailable; watering skipped".into(),
     }
 }
-fn rain_today_forecast_reason(i: &Inputs) -> String {
+fn rain_today_forecast_reason(i: &Inputs) -> Text {
     match i.rain_today_forecast_in {
-        Some(amount) => format!("Rain forecast today ({amount:.2}\" expected, not measured)"),
+        Some(amount) => say!(
+            "Rain forecast today ({} expected, not measured)",
+            Depth::inches(amount).hundredths()
+        ),
         None => "Today's rain forecast unavailable; watering skipped".into(),
     }
 }
-fn rain_next_4h_reason(i: &Inputs) -> String {
+fn rain_next_4h_reason(i: &Inputs) -> Text {
     match i.rain_next_4h_in {
-        Some(amount) => format!("Rain expected within 4h ({amount:.2}\" forecast)"),
+        Some(amount) => say!(
+            "Rain expected within 4h ({} forecast)",
+            Depth::inches(amount).hundredths()
+        ),
         None => "Rain forecast unavailable for the next 4 hours; watering skipped".into(),
     }
 }
-fn rain_3day_reason(i: &Inputs) -> String {
+fn rain_3day_reason(i: &Inputs) -> Text {
     match i.rain_3day_weighted_in {
-        Some(amount) => format!("Heavy rain in next 3 days ({amount:.2}\" weighted)"),
+        Some(amount) => say!(
+            "Heavy rain in next 3 days ({} weighted)",
+            Depth::inches(amount).hundredths()
+        ),
         None => "Rain forecast unavailable for the next 3 days; watering skipped".into(),
     }
 }
@@ -1614,13 +1678,14 @@ fn tomorrow_prob_weight(i: &Inputs) -> f64 {
 /// The tomorrow-rain skip reason. Quotes a confidence only when the provider
 /// actually reported one; with no probability the string claims only the
 /// forecast amount (which the gate weighted at full value).
-fn tomorrow_rain_reason(i: &Inputs) -> String {
+fn tomorrow_rain_reason(i: &Inputs) -> Text {
     let Some(amount) = i.forecast_in else {
         return "Tomorrow's rain forecast unavailable; watering skipped".into();
     };
+    let amount = Depth::inches(amount).hundredths();
     match i.rain_tomorrow_prob_pct {
-        Some(p) => format!("Tomorrow rain ({amount:.2}\" × {p}% confidence)"),
-        None => format!("Tomorrow rain ({amount:.2}\" forecast)"),
+        Some(p) => say!("Tomorrow rain ({} × {}% confidence)", amount, p),
+        None => say!("Tomorrow rain ({} forecast)", amount),
     }
 }
 
@@ -1629,11 +1694,17 @@ fn tomorrow_rain_fires(i: &Inputs, _p: &SkipRuleParams, disabled: &HashSet<&str>
     !disabled.contains("tomorrow_rain")
         && forecast_rain_fires(weighted, i.rain_skip_in, i.forecast_stale)
 }
+
+/// From how much rain over 3 days, by its chance, the watering is skipped.
+fn rain_3day_limit_in(i: &Inputs, p: &SkipRuleParams) -> f64 {
+    p.rain_3day_factor * i.rain_skip_in
+}
+
 fn rain_3day_fires(i: &Inputs, p: &SkipRuleParams, disabled: &HashSet<&str>) -> bool {
     !disabled.contains("rain_3day")
         && forecast_rain_fires(
             i.rain_3day_weighted_in,
-            p.rain_3day_factor * i.rain_skip_in,
+            rain_3day_limit_in(i, p),
             i.forecast_stale,
         )
 }
@@ -1786,7 +1857,7 @@ fn post_soil(
     p: &SkipRuleParams,
     disabled: &HashSet<&str>,
     floor_active: bool,
-) -> (&'static str, String, &'static str) {
+) -> (&'static str, Text, &'static str) {
     // MODEL-grade "currently raining" (soft tier): the live rain reading is over
     // the threshold but is only a forecast estimate (Model nature), so it is
     // demotable here rather than a hard pre_soil skip. An OBSERVATION-grade
@@ -1835,25 +1906,14 @@ fn post_soil(
     // The rule id stays `dry_run` so the gate catalog and any stored
     // decision traces are unaffected.
     if i.is_dry_run {
-        return (
-            "skip",
-            "Skip all watering is enabled".to_string(),
-            "dry_run",
-        );
+        return ("skip", "Skip all watering is enabled".into(), "dry_run");
     }
 
     if !disabled.contains("heat_advisory") && heat_advisory_applies(i, p) {
-        return (
-            "run_extended",
-            format!(
-                "Heat advisory: running planned + 15% (peak {:.0}°F)",
-                i.temp_max_3day_f
-            ),
-            "heat_advisory",
-        );
+        return ("run_extended", heat_advisory_reason(i), "heat_advisory");
     }
 
-    ("run", String::new(), "run")
+    ("run", Text::default(), "run")
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1874,107 +1934,50 @@ fn post_soil(
 #[allow(clippy::too_many_arguments)]
 fn gate(
     rules: &mut Vec<RuleEval>,
-    decided: &mut Option<(String, String)>,
+    decided: &mut Option<(String, Text)>,
     disabled: &HashSet<&str>,
     id: &str,
     label: &str,
     category: &str,
     applicable: bool,
     cond: bool,
-    detail: String,
+    detail: Text,
     verdict: &str,
-    reason: String,
+    reason: Text,
 ) {
     // Operator-disabled rules stay visible in the trace (transparency)
     // but never decide. Checked before not_reached so the trace always
     // explains WHY the rule is inert. Protected ids never reach here
     // (filtered out of the set by `disabled_set`).
-    if disabled.contains(id) {
-        rules.push(RuleEval {
-            id: id.into(),
-            label: label.into(),
-            category: category.into(),
-            detail: "disabled by operator".into(),
-            outcome: "skipped".into(),
-            over_line: false,
-            verdict: None,
-            margin_label: None,
-            // P1 operands filled in by annotate_margins for evaluated threshold
-            // gates; None here (disabled / not_reached / inapplicable rows).
-            value: None,
-            threshold: None,
-            unit_kind: None,
-            // Override provenance is stamped later, if a better-scoped
-            // resolution sets this row aside; producers never pre-set it.
-            overridden_by: None,
-            overridden_detail: None,
-        });
-        return;
-    }
-    if decided.is_some() {
-        rules.push(RuleEval {
-            id: id.into(),
-            label: label.into(),
-            category: category.into(),
-            detail: "not reached (an earlier rule decided)".into(),
-            outcome: "not_reached".into(),
-            over_line: false,
-            verdict: None,
-            margin_label: None,
-            // P1 operands filled in by annotate_margins for evaluated threshold
-            // gates; None here (disabled / not_reached / inapplicable rows).
-            value: None,
-            threshold: None,
-            unit_kind: None,
-            // Override provenance is stamped later, if a better-scoped
-            // resolution sets this row aside; producers never pre-set it.
-            overridden_by: None,
-            overridden_detail: None,
-        });
-        return;
-    }
-    if !applicable {
-        rules.push(RuleEval {
-            id: id.into(),
-            label: label.into(),
-            category: category.into(),
-            detail,
-            outcome: "skipped".into(),
-            over_line: false,
-            verdict: None,
-            margin_label: None,
-            // P1 operands filled in by annotate_margins for evaluated threshold
-            // gates; None here (disabled / not_reached / inapplicable rows).
-            value: None,
-            threshold: None,
-            unit_kind: None,
-            // Override provenance is stamped later, if a better-scoped
-            // resolution sets this row aside; producers never pre-set it.
-            overridden_by: None,
-            overridden_detail: None,
-        });
-        return;
-    }
+    let (outcome, detail) = if disabled.contains(id) {
+        ("skipped", "disabled by operator".into())
+    } else if decided.is_some() {
+        (
+            "not_reached",
+            "not reached (an earlier rule decided)".into(),
+        )
+    } else if !applicable {
+        ("skipped", detail)
+    } else if cond {
+        ("fired", detail)
+    } else {
+        ("passed", detail)
+    };
+    let fired = outcome == "fired";
+    let (detail, detail_text) = detail.fields();
     rules.push(RuleEval {
         id: id.into(),
         label: label.into(),
         category: category.into(),
         detail,
-        outcome: if cond { "fired" } else { "passed" }.into(),
-        over_line: false,
-        verdict: if cond { Some(verdict.into()) } else { None },
-        margin_label: None,
-        // P1 operands written by annotate_margins after the ladder is built (it
-        // needs the settled fired/passed outcome); seeded None here.
-        value: None,
-        threshold: None,
-        unit_kind: None,
-        // Override provenance is stamped later, if a better-scoped
-        // resolution sets this row aside; producers never pre-set it.
-        overridden_by: None,
-        overridden_detail: None,
+        detail_text,
+        outcome: outcome.into(),
+        verdict: fired.then(|| verdict.into()),
+        // `annotate_margins` writes the margin and its operands once the ladder
+        // is settled, and `set_aside` stamps a row that something overrides.
+        ..Default::default()
     });
-    if cond {
+    if fired {
         *decided = Some((verdict.into(), reason));
     }
 }
@@ -2079,19 +2082,6 @@ pub fn inputs_from_skipcheck(s: &SkipCheck) -> Inputs {
 /// "soil_temp_f","none"). ADDITIVE: the baked `margin_label` is byte-identical;
 /// only the new operand fields are filled in.
 fn annotate_margins(rules: &mut [RuleEval], i: &Inputs, p: &SkipRuleParams) {
-    // "headroom": how far the driving input can move before this gate skips.
-    let head = |dist: f64, unit: &str, prec: usize| -> String {
-        format!(
-            "{:.*}{} of headroom before this skips",
-            prec,
-            dist.max(0.0),
-            unit
-        )
-    };
-    // "past the line": for the gate that actually fired, by how much.
-    let past = |dist: f64, unit: &str, prec: usize| -> String {
-        format!("skipped, {:.*}{} past the line", prec, dist.max(0.0), unit)
-    };
     for r in rules.iter_mut() {
         let fired = r.outcome == "fired";
         // Only applicable, evaluated gates (fired or passed) carry a margin.
@@ -2112,70 +2102,73 @@ fn annotate_margins(rules: &mut [RuleEval], i: &Inputs, p: &SkipRuleParams) {
         let mk = |actual: f64,
                   threshold: f64,
                   fires_raw: bool,
-                  unit: &str,
-                  prec: usize|
-         -> Option<(String, f64, f64, &'static str, bool)> {
-            let dist = (actual - threshold).abs();
+                  of: Margin|
+         -> Option<(Text, f64, f64, &'static str, bool)> {
+            let dist = of.said((actual - threshold).abs());
             let over_line = !fired && fires_raw;
             let label = if fired {
-                past(dist, unit, prec)
+                // "past the line": for the gate that actually fired, by how much.
+                say!("skipped, {} past the line", dist)
             } else if fires_raw {
                 // Passed while its own raw threshold IS met: a stronger rule
                 // overrode the skip. Say so honestly; the overriding gate (e.g.
                 // soil_floor) carries the full why. "Headroom" would be backwards.
-                format!("{:.*}{} past the line, but overridden", prec, dist, unit)
+                say!("{} past the line, but overridden", dist)
             } else {
-                head(dist, unit, prec)
+                // "headroom": how far the driving input can move before this
+                // gate skips.
+                say!("{} of headroom before this skips", dist)
             };
-            Some((label, actual, threshold, unit_kind_for(unit), over_line))
+            Some((label, actual, threshold, of.unit_kind(), over_line))
         };
         let annotated = match r.id.as_str() {
             "rain_now" => i.rain_intensity_now_in_hr.and_then(|a| {
                 let t = p.rain_now_in_hr;
-                mk(a, t, a > t, " in/hr", 2)
+                mk(a, t, a > t, Margin::Rate)
             }),
             "already_wet" => {
                 let (a, t) = (i.rain_today_in, p.already_wet_in);
-                mk(a, t, a >= t, "\"", 2)
+                mk(a, t, a >= t, Margin::Rain)
             }
             "observed_rain" => {
                 let (a, t) = (i.rain_observed_recent_in, i.rain_skip_in);
-                mk(a, t, a >= t, "\"", 2)
+                mk(a, t, a >= t, Margin::Rain)
             }
             "rain_next_4h" => i.rain_next_4h_in.and_then(|a| {
                 let t = p.rain_next_4h_skip_in;
-                mk(a, t, a >= t, "\"", 2)
+                mk(a, t, a >= t, Margin::Rain)
             }),
             "rain_3day" => i.rain_3day_weighted_in.and_then(|a| {
-                let t = p.rain_3day_factor * i.rain_skip_in;
-                mk(a, t, a >= t, "\"", 2)
+                let t = rain_3day_limit_in(i, p);
+                mk(a, t, a >= t, Margin::Rain)
             }),
             "tomorrow_rain" => i.forecast_in.and_then(|amount| {
                 let a = amount * tomorrow_prob_weight(i);
                 let t = i.rain_skip_in;
-                mk(a, t, a >= t, "\"", 2)
+                mk(a, t, a >= t, Margin::Rain)
             }),
             "wind_now" => {
                 let (a, t) = (i.wind_now_mph, i.max_wind_mph);
-                mk(a, t, a > t, " mph", 0)
+                mk(a, t, a > t, Margin::Wind)
             }
             "wind_forecast" => {
                 let (a, _) = wind_on_trial(i);
                 let t = i.max_wind_mph + p.wind_forecast_slack_mph;
-                mk(a, t, a > t, " mph", 0)
+                mk(a, t, a > t, Margin::Wind)
             }
             "freeze_now" => {
                 let (a, _) = freeze_on_trial(i);
                 let t = i.min_temp_f;
-                mk(a, t, a < t, "°F", 0)
+                mk(a, t, a < t, Margin::Air)
             }
             "overnight_freeze" => i
                 .temp_min_24h_f
                 .filter(|_| overnight_freeze_applies(i))
-                .and_then(|a| mk(a, i.min_temp_f, a < i.min_temp_f, "°F", 0)),
-            "soil_frost" => i
-                .soil_temp_yard_min_f
-                .and_then(|a| mk(a, i.frost_skip_soil_f, a < i.frost_skip_soil_f, "°F", 0)),
+                .and_then(|a| mk(a, i.min_temp_f, a < i.min_temp_f, Margin::Air)),
+            "soil_frost" => i.soil_temp_yard_min_f.and_then(|a| {
+                let t = i.frost_skip_soil_f;
+                mk(a, t, a < t, Margin::Soil)
+            }),
             "soil_saturation" => i
                 .soil_zones
                 .iter()
@@ -2187,7 +2180,7 @@ fn annotate_margins(rules: &mut [RuleEval], i: &Inputs, p: &SkipRuleParams) {
                         .partial_cmp(&(b.0 - b.1))
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
-                .and_then(|(pct, sat)| mk(pct, sat, pct >= sat, "%", 0)),
+                .and_then(|(pct, sat)| mk(pct, sat, pct >= sat, Margin::Percent)),
             _ => None,
         };
         // P1: split the single source `(label, value, threshold, unit_kind)` into
@@ -2196,23 +2189,19 @@ fn annotate_margins(rules: &mut [RuleEval], i: &Inputs, p: &SkipRuleParams) {
         // which is correct for the binary control/safety gates.
         match annotated {
             Some((label, value, threshold, unit_kind, over_line)) => {
+                let (label, text) = label.fields();
                 r.margin_label = Some(label);
+                r.margin_text = text;
                 r.value = Some(value);
                 r.threshold = Some(threshold);
                 // The same fact the label phrases, kept as data so a
                 // renderer never has to read the phrasing back.
                 r.over_line = over_line;
-                // soil_frost shares the `°F` display unit with the air-temp gates
-                // but measures SOIL temperature; remap it to the soil dimension so
-                // a client can resolve the correct (and distinct) unit preference.
-                r.unit_kind = Some(if r.id == "soil_frost" {
-                    "soil_temp_f".to_string()
-                } else {
-                    unit_kind.to_string()
-                });
+                r.unit_kind = Some(unit_kind.to_string());
             }
             None => {
                 r.margin_label = None;
+                r.margin_text = Text::default();
                 r.value = None;
                 r.threshold = None;
                 r.unit_kind = None;
@@ -2222,20 +2211,41 @@ fn annotate_margins(rules: &mut [RuleEval], i: &Inputs, p: &SkipRuleParams) {
     }
 }
 
-/// P1 (units architecture): map a gate's display `unit` (as used to PHRASE the
-/// `margin_label`) to a stable `unit_kind`, the dimension a unit-aware client
-/// renderer keys on. The set is the canonical {temp_f, wind_mph, rain_in,
-/// rain_rate_in_hr, pct, soil_temp_f, none}. soil_frost shares the `°F` display
-/// unit with the air-temp gates but is a SOIL temperature, so it is mapped by the
-/// caller (not here); every other `°F` gate is air temp.
-fn unit_kind_for(unit: &str) -> &'static str {
-    match unit {
-        " in/hr" => "rain_rate_in_hr",
-        "\"" => "rain_in",
-        " mph" => "wind_mph",
-        "°F" => "temp_f",
-        "%" => "pct",
-        _ => "none",
+/// What a gate measures its margin in.
+#[derive(Clone, Copy)]
+enum Margin {
+    Rate,
+    Rain,
+    Wind,
+    Air,
+    /// Soil temperature. Not the air's, so it has a `unit_kind` of its own.
+    Soil,
+    Percent,
+}
+
+impl Margin {
+    /// The distance to the gate's line. Between two temperatures it is a
+    /// difference, not a place on the scale.
+    fn said(self, dist: f64) -> Text {
+        match self {
+            Margin::Rate => say!("{}", RainRate::inches_per_hour(dist).hundredths()),
+            Margin::Rain => say!("{}", Depth::inches(dist).hundredths()),
+            Margin::Wind => say!("{}", Speed::mph(dist).whole()),
+            Margin::Air | Margin::Soil => say!("{}", TempStep::fahrenheit(dist).whole()),
+            Margin::Percent => say!("{:.0}%", dist),
+        }
+    }
+
+    /// P1 (units architecture): the stable tag of the dimension on the wire.
+    fn unit_kind(self) -> &'static str {
+        match self {
+            Margin::Rate => "rain_rate_in_hr",
+            Margin::Rain => "rain_in",
+            Margin::Wind => "wind_mph",
+            Margin::Air => "temp_f",
+            Margin::Soil => "soil_temp_f",
+            Margin::Percent => "pct",
+        }
     }
 }
 
@@ -2252,7 +2262,7 @@ fn unit_kind_for(unit: &str) -> &'static str {
 /// skip. Zone-level overrides are intentionally untouched here (this is the
 /// yard-wide force-run warning); per-zone `decide_per_zone` keeps its own
 /// override provenance.
-pub fn force_overrode_guard(i: &Inputs, p: &SkipRuleParams) -> Option<String> {
+pub fn force_overrode_guard(i: &Inputs, p: &SkipRuleParams) -> Option<Text> {
     if i.global_override.as_str() != "run" || decide_with_code(i, p).0 == "skip" {
         return None;
     }
@@ -2294,7 +2304,7 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         return trace;
     }
     let mut rules: Vec<RuleEval> = Vec::with_capacity(18);
-    let mut decided: Option<(String, String)> = None;
+    let mut decided: Option<(String, Text)> = None;
     // Operator-disabled built-in rules (protected ids already filtered
     // out by `disabled_set`). Threaded into every gate() so a disabled
     // rule still surfaces in the trace as "disabled by operator" but can
@@ -2320,17 +2330,17 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
             .iter()
             .find_map(|z| zone_healthy_dry(z).map(|pct| (z, pct)))
         {
-            Some((z, pct)) => format!(
+            Some((z, pct)) => say!(
                 "{} {:.0}% < {:.0}% minimum; {} overridden",
                 z.name,
                 pct,
                 z.target_min_pct,
                 soft_rain_label(sid)
             ),
-            None => format!("measured-dry zone overrides {}", soft_rain_label(sid)),
+            None => say!("measured-dry zone overrides {}", soft_rain_label(sid)),
         }
     } else {
-        "no measured-dry zone; soft forecast-rain skip applies".to_string()
+        "no measured-dry zone; soft forecast-rain skip applies".into()
     };
 
     gate(
@@ -2343,12 +2353,12 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         true,
         i.restart_required,
         if i.restart_required {
-            crate::gates_catalog::RESTART_REQUIRED_REASON.to_string()
+            crate::gates_catalog::RESTART_REQUIRED_REASON.into()
         } else {
-            "startup configuration is active".to_string()
+            "startup configuration is active".into()
         },
         "skip",
-        crate::gates_catalog::RESTART_REQUIRED_REASON.to_string(),
+        crate::gates_catalog::RESTART_REQUIRED_REASON.into(),
     );
 
     // Manual override (sticky global override + the tomorrow cell), one row.
@@ -2367,54 +2377,42 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
     {
         // (applicable, fired-condition, detail, verdict, reason), matching
         // pre_soil's first-wins ladder: global override, then the tomorrow cell.
-        let (applicable, cond, detail, verdict, reason) = match i.global_override.as_str() {
-            "skip" => (
-                true,
-                true,
-                "global override = skip".to_string(),
-                "skip",
-                "Manual override: skip".to_string(),
-            ),
-            "run" => (
-                true,
-                true,
-                "global override = run".to_string(),
-                "run",
-                "Manual override: force run".to_string(),
-            ),
-            // No sticky global override: fall back to the tomorrow-cell override.
-            _ if i.is_tomorrow => match i.override_tomorrow.as_str() {
+        let (applicable, cond, detail, verdict, reason): (bool, bool, &str, &str, &str) =
+            match i.global_override.as_str() {
                 "skip" => (
                     true,
                     true,
-                    "override = skip".to_string(),
+                    "global override = skip",
                     "skip",
-                    "Manual override (skip tomorrow)".to_string(),
+                    "Manual override: skip",
                 ),
                 "run" => (
                     true,
                     true,
-                    "override = run".to_string(),
+                    "global override = run",
                     "run",
-                    String::new(),
+                    "Manual override: force run",
                 ),
+                // No sticky global override: fall back to the tomorrow-cell override.
+                _ if i.is_tomorrow => match i.override_tomorrow.as_str() {
+                    "skip" => (
+                        true,
+                        true,
+                        "override = skip",
+                        "skip",
+                        "Manual override (skip tomorrow)",
+                    ),
+                    "run" => (true, true, "override = run", "run", ""),
+                    _ => (true, false, "no override set", "skip", ""),
+                },
                 _ => (
-                    true,
                     false,
-                    "no override set".to_string(),
+                    false,
+                    "no global override; tomorrow override only applies to the tomorrow cell",
                     "skip",
-                    String::new(),
+                    "",
                 ),
-            },
-            _ => (
-                false,
-                false,
-                "no global override; tomorrow override only applies to the tomorrow cell"
-                    .to_string(),
-                "skip",
-                String::new(),
-            ),
-        };
+            };
         gate(
             &mut rules,
             &mut decided,
@@ -2424,9 +2422,9 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
             "control",
             applicable,
             cond,
-            detail,
+            detail.into(),
             verdict,
-            reason,
+            reason.into(),
         );
     }
 
@@ -2444,15 +2442,15 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         // the live clock into the trace, so the decision_trace mutated every
         // ~10s tick and defeated the SSE change-gate (and read as noise).
         if i.pause_until_epoch > 0 {
-            format!(
+            say!(
                 "until {}",
                 format_pause_until(i.pause_until_epoch, i.calendar)
             )
         } else {
-            "no timed pause set".to_string()
+            "no timed pause set".into()
         },
         "skip",
-        paused_until_reason(&format_pause_until(i.pause_until_epoch, i.calendar)),
+        paused_until_reason(&format_pause_until(i.pause_until_epoch, i.calendar)).into(),
     );
 
     // Pause: until the owner resumes.
@@ -2465,9 +2463,9 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "control",
         true,
         i.is_paused,
-        format!("paused = {}", i.is_paused),
+        say!("paused = {}", i.is_paused),
         "skip",
-        PAUSED_REASON.to_string(),
+        PAUSED_REASON.into(),
     );
 
     // Jurisdictional / HOA watering restrictions.
@@ -2498,12 +2496,12 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
             "safety",
             applicable,
             cond,
-            format!(
+            say!(
                 "{} configured",
                 counted(i.watering_restrictions.len(), "rule")
             ),
             "skip",
-            reason,
+            reason.into(),
         );
     }
 
@@ -2519,12 +2517,12 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         true,
         i.live_readings == LiveReadings::Unavailable,
         match i.live_readings {
-            LiveReadings::Station => "measured current readings".to_string(),
-            LiveReadings::ForecastFallback => "estimated current weather (degraded)".to_string(),
-            LiveReadings::Unavailable => "no station data and no forecast".to_string(),
+            LiveReadings::Station => "measured current readings".into(),
+            LiveReadings::ForecastFallback => "estimated current weather (degraded)".into(),
+            LiveReadings::Unavailable => "no station data and no forecast".into(),
         },
         "skip",
-        "Live weather unavailable (no station data or forecast); failing safe".to_string(),
+        "Live weather unavailable (no station data or forecast); failing safe".into(),
     );
 
     gate(
@@ -2537,12 +2535,12 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         true,
         soil_probe_unavailable(&eff),
         if soil_probe_unavailable(&eff) {
-            SOIL_PROBE_HOLD_REASON.to_string()
+            SOIL_PROBE_HOLD_REASON.into()
         } else {
-            "no probe fault holds every zone in this scope".to_string()
+            "no probe fault holds every zone in this scope".into()
         },
         "skip",
-        SOIL_PROBE_HOLD_REASON.to_string(),
+        SOIL_PROBE_HOLD_REASON.into(),
     );
 
     gate(
@@ -2570,7 +2568,7 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
     // unit-aware renderer rebuilds; that the rain is an estimate is said by
     // `Forecast.rain_nature`.
     let rain_is_estimated = rain_now_model_fires(i, p, &disabled);
-    let rain_now_row = |rules: &mut Vec<RuleEval>, decided: &mut Option<(String, String)>| {
+    let rain_now_row = |rules: &mut Vec<RuleEval>, decided: &mut Option<(String, Text)>| {
         gate(
             rules,
             decided,
@@ -2580,10 +2578,12 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
             "safety",
             true,
             rain_now_hard_fires(i, p, &disabled) || (rain_is_estimated && !demotes),
-            format!(
-                "{:.2} in/hr vs {:.2} threshold",
-                rain_amount(i.rain_intensity_now_in_hr),
-                p.rain_now_in_hr
+            say!(
+                "{} vs {} threshold",
+                RainRate::inches_per_hour(i.rain_intensity_now_in_hr).hundredths(),
+                RainRate::inches_per_hour(p.rain_now_in_hr)
+                    .hundredths()
+                    .bare()
             ),
             "skip",
             rain_now_reason(i),
@@ -2604,21 +2604,19 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         true,
         freeze_on_trial(i).0 < i.min_temp_f,
         {
-            // The pre-dawn detail keeps its exact historical shape; the
-            // renderer reconstructs it byte for byte. A post-sunrise
-            // window names its hours.
+            // The pre-dawn detail keeps its exact historical shape. A
+            // post-sunrise window names its hours.
             let (t, when) = freeze_on_trial(i);
+            let t = Temp::fahrenheit(t).whole();
+            let least = Temp::fahrenheit(i.min_temp_f).whole();
             if when == "now" {
-                format!("{t:.0}°F vs {:.0}°F min", i.min_temp_f)
+                say!("{} vs {} min", t, least)
             } else {
-                format!("{t:.0}°F {when} vs {:.0}°F min", i.min_temp_f)
+                say!("{} {} vs {} min", t, when, least)
             }
         },
         "skip",
-        {
-            let (t, when) = freeze_on_trial(i);
-            format!("Freeze risk {when} ({t:.0}°F < {:.0}°F)", i.min_temp_f)
-        },
+        freeze_reason(i),
     );
 
     // Overnight freeze look-ahead. Applicable only when a 24h forecast
@@ -2636,16 +2634,16 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
             t24.is_some() && applies,
             applies && t24.map(|t| t < i.min_temp_f).unwrap_or(false),
             match (applies, t24) {
-                (false, _) => "post-sunrise window; judged by its own hours".to_string(),
-                (true, Some(t)) => format!("24h low {:.0}°F vs {:.0}°F min", t, i.min_temp_f),
-                (true, None) => "no 24h forecast low".to_string(),
+                (false, _) => "post-sunrise window; judged by its own hours".into(),
+                (true, Some(t)) => say!(
+                    "24h low {} vs {} min",
+                    Temp::fahrenheit(t).whole(),
+                    Temp::fahrenheit(i.min_temp_f).whole()
+                ),
+                (true, None) => "no 24h forecast low".into(),
             },
             "skip",
-            format!(
-                "Overnight freeze ({:.0}°F low next 24h < {:.0}°F)",
-                t24.unwrap_or(0.0),
-                i.min_temp_f
-            ),
+            overnight_freeze_reason(i, t24.unwrap_or(f64::NAN)),
         );
     }
 
@@ -2662,15 +2660,15 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
             t.is_some(),
             t.map(|t| t < i.frost_skip_soil_f).unwrap_or(false),
             match t {
-                Some(t) => format!("soil {:.1}°F vs {:.0}°F", t, i.frost_skip_soil_f),
+                Some(t) => say!(
+                    "soil {} vs {}",
+                    Temp::fahrenheit(t).tenths(),
+                    Temp::fahrenheit(i.frost_skip_soil_f).whole()
+                ),
                 None => "no soil-temp sensor".into(),
             },
             "skip",
-            format!(
-                "Soil frost ({:.1}°F < {:.0}°F threshold)",
-                t.unwrap_or(0.0),
-                i.frost_skip_soil_f
-            ),
+            soil_frost_reason(i, t.unwrap_or(f64::NAN)),
         );
     }
 
@@ -2684,12 +2682,13 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "safety",
         true,
         i.wind_now_mph > i.max_wind_mph,
-        format!("{:.1} mph vs {:.0} mph max", i.wind_now_mph, i.max_wind_mph),
-        "skip",
-        format!(
-            "Wind too high now ({:.1} mph > {:.0} mph)",
-            i.wind_now_mph, i.max_wind_mph
+        say!(
+            "{} vs {} max",
+            Speed::mph(i.wind_now_mph).tenths(),
+            Speed::mph(i.max_wind_mph).whole()
         ),
+        "skip",
+        wind_now_reason(i),
     );
 
     // Windy-day forecast.
@@ -2704,13 +2703,13 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         wind_on_trial(i).0 > i.max_wind_mph + p.wind_forecast_slack_mph,
         {
             let (peak, scope) = wind_on_trial(i);
-            format!(
-                "peak {:.0} mph {} vs {:.0}+{:.0} (day peak {:.0})",
-                peak,
+            say!(
+                "peak {} {} vs {}+{} (day peak {})",
+                Speed::mph(peak).whole(),
                 scope.detail(),
-                i.max_wind_mph,
-                p.wind_forecast_slack_mph,
-                i.wind_max_today_mph
+                Speed::mph(i.max_wind_mph).whole().bare(),
+                Speed::mph(p.wind_forecast_slack_mph).whole().bare(),
+                Speed::mph(i.wind_max_today_mph).whole().bare()
             )
         },
         "skip",
@@ -2730,12 +2729,13 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "weather",
         true,
         i.rain_today_in >= p.already_wet_in,
-        format!(
-            "{:.2}\" measured today vs {:.2}\" floor",
-            i.rain_today_in, p.already_wet_in
+        say!(
+            "{} measured today vs {} floor",
+            Depth::inches(i.rain_today_in).hundredths(),
+            Depth::inches(p.already_wet_in).hundredths()
         ),
         "skip",
-        format!("Already wet ({:.2}\" measured today)", i.rain_today_in),
+        already_wet_reason(i),
     );
 
     // The modelled twin, so the trace shows WHICH of the two rain numbers
@@ -2750,10 +2750,10 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "weather",
         true,
         forecast_rain_fires(i.rain_today_forecast_in, p.already_wet_in, false),
-        format!(
-            "{:.2}\" expected today vs {:.2}\" floor",
-            rain_amount(i.rain_today_forecast_in),
-            p.already_wet_in
+        say!(
+            "{} expected today vs {} floor",
+            Depth::inches(i.rain_today_forecast_in).hundredths(),
+            Depth::inches(p.already_wet_in).hundredths()
         ),
         "skip",
         rain_today_forecast_reason(i),
@@ -2771,18 +2771,14 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "weather",
         true,
         rain_observed_recent_fires(i, p, &disabled),
-        format!(
-            "{:.2}\" last {} vs {:.2}\" skip",
-            i.rain_observed_recent_in,
+        say!(
+            "{} last {} vs {} skip",
+            Depth::inches(i.rain_observed_recent_in).hundredths(),
             counted(p.rain_observed_window_days + 1, "day"),
-            i.rain_skip_in
+            Depth::inches(i.rain_skip_in).hundredths()
         ),
         "skip",
-        format!(
-            "Already wet ({:.2}\" rain in the last {})",
-            i.rain_observed_recent_in,
-            counted(p.rain_observed_window_days + 1, "day")
-        ),
+        observed_rain_reason(i, p),
     );
 
     // Yard-wide soil saturation. Generalized to iterate the configured
@@ -2810,13 +2806,13 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
                 })
                 .unwrap();
             (
-                format!(
+                say!(
                     "tightest {} {:.0}% vs {:.0}%",
                     tightest.name,
                     tightest.pct.unwrap(),
                     tightest.saturation_pct
                 ),
-                format!(
+                say!(
                     "All zones soil-saturated (tightest: {} {:.0}% ≥ {:.0}% threshold)",
                     tightest.name,
                     tightest.pct.unwrap(),
@@ -2824,7 +2820,7 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
                 ),
             )
         } else if eff.soil_zones.is_empty() {
-            ("no soil zones configured".to_string(), String::new())
+            ("no soil zones configured".into(), Text::default())
         } else {
             // Name the zones holding the gate inapplicable: a flatlined
             // probe resolves to None upstream, and the old generic "not
@@ -2838,8 +2834,8 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
                 .map(|z| z.slug.as_str())
                 .collect();
             (
-                format!("no soil reading: {}", missing.join(", ")),
-                String::new(),
+                say!("no soil reading: {}", missing.join(", ")),
+                Text::default(),
             )
         };
         gate(
@@ -2871,10 +2867,10 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "weather",
         true,
         !demotes && rain_next_4h_fires(i, p, &disabled),
-        format!(
-            "{:.2}\" next 4h vs {:.2}\" skip",
-            rain_amount(i.rain_next_4h_in),
-            p.rain_next_4h_skip_in
+        say!(
+            "{} next 4h vs {} skip",
+            Depth::inches(i.rain_next_4h_in).hundredths(),
+            Depth::inches(p.rain_next_4h_skip_in).hundredths()
         ),
         "skip",
         rain_next_4h_reason(i),
@@ -2885,17 +2881,21 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         let detail = match i.forecast_in {
             None => "Tomorrow's rain amount is unavailable".into(),
             Some(amount) => match i.rain_tomorrow_prob_pct {
-                Some(0) if amount > 0.0 => {
-                    format!("{amount:.2}\" forecast at a reported 0% probability (does not skip)")
-                }
-                Some(prob) => format!(
-                    "{amount:.2}\" × {prob}% = {:.2}\" vs {:.2}\"",
-                    amount * tomorrow_prob_weight(i),
-                    i.rain_skip_in
+                Some(0) if amount > 0.0 => say!(
+                    "{} forecast at a reported 0% probability (does not skip)",
+                    Depth::inches(amount).hundredths()
                 ),
-                None => format!(
-                    "{amount:.2}\" at full weight (no probability reported) vs {:.2}\"",
-                    i.rain_skip_in
+                Some(prob) => say!(
+                    "{} × {}% = {} vs {}",
+                    Depth::inches(amount).hundredths(),
+                    prob,
+                    Depth::inches(amount * tomorrow_prob_weight(i)).hundredths(),
+                    Depth::inches(i.rain_skip_in).hundredths()
+                ),
+                None => say!(
+                    "{} at full weight (no probability reported) vs {}",
+                    Depth::inches(amount).hundredths(),
+                    Depth::inches(i.rain_skip_in).hundredths()
                 ),
             },
         };
@@ -2924,10 +2924,10 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "weather",
         true,
         !demotes && rain_3day_fires(i, p, &disabled),
-        format!(
-            "{:.2}\" weighted vs {:.2}\"",
-            rain_amount(i.rain_3day_weighted_in),
-            p.rain_3day_factor * i.rain_skip_in
+        say!(
+            "{} weighted vs {}",
+            Depth::inches(i.rain_3day_weighted_in).hundredths(),
+            Depth::inches(rain_3day_limit_in(i, p)).hundredths()
         ),
         "skip",
         rain_3day_reason(i),
@@ -2949,7 +2949,7 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         demotes,
         soil_floor_detail,
         "run",
-        String::new(),
+        Text::default(),
     );
 
     // Dry-run mode.
@@ -2962,9 +2962,9 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "control",
         true,
         i.is_dry_run,
-        format!("dry_run = {}", i.is_dry_run),
+        say!("dry_run = {}", i.is_dry_run),
         "skip",
-        "Skip all watering is enabled".to_string(),
+        "Skip all watering is enabled".into(),
     );
 
     // Heat advisory -> extend the run.
@@ -2977,15 +2977,14 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
         "heat",
         true,
         heat_advisory_applies(i, p),
-        format!(
-            "peak {:.0}°F, RH {:.0}%, {} dry days",
-            i.temp_max_3day_f, i.humidity_now_pct, i.days_since_significant_rain
+        say!(
+            "peak {}, RH {:.0}%, {} dry days",
+            Temp::fahrenheit(i.temp_max_3day_f).whole(),
+            i.humidity_now_pct,
+            i.days_since_significant_rain
         ),
         "run_extended",
-        format!(
-            "Heat advisory: running planned + 15% (peak {:.0}°F)",
-            i.temp_max_3day_f
-        ),
+        heat_advisory_reason(i),
     );
 
     // Fill in each threshold gate's distance-to-flip now that the full
@@ -2995,7 +2994,8 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
     // to match the gate it annotates.
     annotate_margins(&mut rules, &eff, p);
 
-    let (verdict, reason) = decided.unwrap_or_else(|| ("run".to_string(), String::new()));
+    let (verdict, reason) = decided.unwrap_or_else(|| ("run".to_string(), Text::default()));
+    let (reason, reason_text) = reason.fields();
     // P1 (units architecture): the trace's reason_code mirrors the DECIDING
     // RuleEval.id (the single "fired" rule, first-match-wins like decide()); when
     // nothing fired it is "run", matching SkipCheck/decide_with_code on a clean
@@ -3009,6 +3009,7 @@ pub fn decide_traced(i: &Inputs, p: &SkipRuleParams) -> DecisionTrace {
     DecisionTrace {
         verdict,
         reason,
+        reason_text,
         // "Degraded" means the decision ran on genuinely poor inputs: either
         // the live conditions are UNAVAILABLE (no live station AND no forecast,
         // so the engine fell back to fabricated defaults) or the forecast itself
@@ -4209,6 +4210,24 @@ mod tests {
         i.rain_tomorrow_prob_pct = Some(0);
         let s = evaluate(&i);
         assert_eq!(s.verdict, "run");
+    }
+
+    /// The page draws its line from this field, so it has to be the amount
+    /// the rule fires at, also where the household set its own factor.
+    #[test]
+    fn the_three_day_limit_a_page_reads_is_the_one_the_rule_fires_at() {
+        let p = SkipRuleParams {
+            rain_3day_factor: 2.0,
+            ..Default::default()
+        };
+        let mut i = base();
+        i.rain_skip_in = 0.25;
+        let limit = evaluate_with(&i, &p).rain_3day_skip_in;
+        assert!((limit - 0.5).abs() < 1e-9);
+        for (amount, verdict) in [(limit - 0.01, "run"), (limit, "skip")] {
+            i.rain_3day_weighted_in = Some(amount);
+            assert_eq!(evaluate_with(&i, &p).verdict, verdict, "at {amount}");
+        }
     }
 
     #[test]
@@ -5441,6 +5460,7 @@ mod tests {
             let i = raining_with_dry_zone(nature);
 
             let (verdict, reason, code) = decide_with_code(&i, &p);
+            let reason = reason.canonical();
             assert_eq!(verdict, "skip", "{nature:?} must hard-skip");
             assert_eq!(code, "rain_now", "{nature:?} fires the rain_now gate");
             assert!(
@@ -5512,6 +5532,7 @@ mod tests {
         i.rain_today_forecast_in = Some(0.40);
         i.rain_today_in = 0.0;
         let (verdict, reason, code) = decide_with_code(&i, &p);
+        let reason = reason.canonical();
         assert_eq!(verdict, "skip", "an expected storm still holds the yard");
         assert_eq!(
             code, "rain_today_forecast",
@@ -5526,6 +5547,7 @@ mod tests {
         let mut i = Inputs::default();
         i.rain_today_in = 0.40;
         let (verdict, reason, code) = decide_with_code(&i, &p);
+        let reason = reason.canonical();
         assert_eq!(verdict, "skip");
         assert_eq!(
             code, "already_wet",
@@ -6285,6 +6307,7 @@ mod tests {
         assert_eq!(decide(&i, &p).0, "run");
         assert!(force_overrode_guard(&i, &p)
             .unwrap()
+            .canonical()
             .contains("Already wet"));
 
         // A force-SKIP is not a force-run: no overridden-guard signal.

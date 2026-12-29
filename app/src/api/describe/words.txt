@@ -494,6 +494,7 @@ min_temp_f: The setting: skip below this temperature.
 rain_skip_in: The setting: skip from this much rain.
 already_wet_in: The setting: from this much rain the yard counts as wet.
 rain_next_4h_skip_in: The setting: skip when this much rain comes within 4 hours.
+rain_3day_skip_in: Skip when this much rain comes within 3 days, each day times its chance.
 wind_forecast_slack_mph: The setting: how far above the limit the forecast wind may be.
 rain_observed_window_days: The setting: how many days back rain counts.
 soil_probe_configured: Which zones have a soil probe.

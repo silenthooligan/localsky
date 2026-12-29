@@ -20,9 +20,13 @@ use crate::components::ui::{Button, ConfirmSheet, Disclosure, PageHead, Switch, 
 use crate::components::units_fmt::{use_unit_prefs, UnitPrefs};
 use crate::components::verdict::{verdict_label, verdict_token};
 use crate::first_frame::PageRows;
+use crate::gates_catalog::{check_name, rule_name};
 use crate::history::types::DecisionRecord;
+use crate::measure::Text;
 use crate::model::{DecisionTrace, IrrigationSnapshot, RuleEval};
-use crate::reason_render::{plain_watering_reason, render_rule_detail, render_trace_reason};
+use crate::reason_render::{
+    plain_watering_reason, render_reason, render_rule_detail, render_trace_reason,
+};
 use crate::timefmt::{day_key_in_tz, format_md, format_wday_short};
 use serde::{Deserialize, Serialize};
 
@@ -49,10 +53,21 @@ impl RuleRows {
     pub fn of_config(config: &serde_json::Value) -> Self {
         let rules = config.pointer("/conditions/rules");
         let off = config.pointer("/engine/skip_rules/disabled_rules");
+        // A rule can be for some zones, and says and asks for them by name.
+        let zones = config.get("zones").and_then(serde_json::Value::as_object);
+        let zones: serde_json::Map<_, _> = zones
+            .into_iter()
+            .flatten()
+            .map(|(slug, zone)| {
+                let name = serde_json::json!({ "display_name": zone.get("display_name") });
+                (slug.clone(), name)
+            })
+            .collect();
         Self {
             config: Some(serde_json::json!({
                 "conditions": { "rules": rules },
                 "engine": { "skip_rules": { "disabled_rules": off } },
+                "zones": zones,
             })),
             days: None,
         }
@@ -106,6 +121,7 @@ fn group_by_day(decisions: &[DecisionRecord], tz: &str) -> Vec<(DecisionRecord, 
                 epoch: d.epoch,
                 verdict: d.verdict.clone(),
                 reason: d.reason.clone(),
+                reason_text: d.reason_text.clone(),
                 trace: None,
             };
             out.push((shown, n));
@@ -239,12 +255,13 @@ pub fn RuleLabPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             </Show>
                             {move || {
                                 let tz = timezone.get();
+                                let p = prefs.get();
                                 days.get().into_iter().map(|(d, n)| {
                                     let ep = d.epoch;
                                     let tok = verdict_token(&d.verdict);
                                     let lab = verdict_label(&d.verdict);
                                     let day = fmt_day(d.epoch, &tz);
-                                    let reason = if d.reason.is_empty() { "No reason recorded".to_string() } else { plain_watering_reason(&d.reason) };
+                                    let reason = if d.reason.is_empty() { "No reason recorded".to_string() } else { render_reason(&d.reason, &d.reason_text, p) };
                                     view! {
                                         <button
                                             type="button"
@@ -313,7 +330,7 @@ fn SafetyGates() -> impl IntoView {
                     "Each skips watering when its weather or soil says so. Open Decisions to see which checks affected watering."
                 </p>
                 <Button variant="secondary" href="/settings/skip-rules" class="rulelab-gates__cta">
-                    "Edit weather thresholds"
+                    "Change these limits"
                 </Button>
                 <BuiltinGateManager/>
         </Disclosure>
@@ -334,13 +351,7 @@ fn TraceView(trace: DecisionTrace, prefs: Signal<UnitPrefs>, heading: String) ->
         .iter()
         .enumerate()
         .find(|(_, r)| r.decided())
-        .map(|(i, r)| {
-            format!(
-                "Check {} · {}",
-                i + 1,
-                r.label.replace("Hold all watering", "Skip all watering")
-            )
-        });
+        .map(|(i, r)| format!("Check {} · {}", i + 1, check_name(r)));
     let (checked, unchecked): (Vec<_>, Vec<_>) = trace
         .rules
         .iter()
@@ -348,9 +359,6 @@ fn TraceView(trace: DecisionTrace, prefs: Signal<UnitPrefs>, heading: String) ->
         .enumerate()
         .partition(|(_, r)| r.outcome != "not_reached");
     let unchecked_count = unchecked.len();
-    // P2 units architecture: re-render the trace's top-level reason unit-aware
-    // from the deciding rule's structured operands; fall back to the baked reason
-    // for codes whose operands aren't carried (control gates, etc.).
     let reason_trace = trace.clone();
     view! {
         <div class="rulelab">
@@ -369,13 +377,13 @@ fn TraceView(trace: DecisionTrace, prefs: Signal<UnitPrefs>, heading: String) ->
                     if matches!(reason_trace.verdict.as_str(), "run" | "run_extended") {
                         "No rule blocks watering.".to_string()
                     } else { "No reason was recorded.".to_string() }
-                } else { plain_watering_reason(&render_trace_reason(&reason_trace, prefs.get())) }}</span>
+                } else { render_trace_reason(&reason_trace, prefs.get()) }}</span>
                 {deciding.map(|label| view! { <span class="rulelab-verdict__source">{label}</span> })}
             </div>
             <section class="rulelab-path" aria-label="Decision path">
                 <header class="rulelab-path__head">
-                    <h2>"Decision path"</h2>
-                    <p>"Checks in order. Green passed; the highlighted rule decided."</p>
+                    <h2>"How it was decided"</h2>
+                    <p>"The checks in their order. The highlighted one decided."</p>
                 </header>
                 <ol class="rulelab-ladder">
                     {checked.into_iter().map(|(i, r)| view! { <RuleRow r prefs step={i+1}/> }).collect_view()}
@@ -383,9 +391,9 @@ fn TraceView(trace: DecisionTrace, prefs: Signal<UnitPrefs>, heading: String) ->
                 { (unchecked_count > 0).then(|| view! {
                     <Disclosure
                         class="rulelab-unchecked"
-                        label=format!("Not evaluated · {unchecked_count} {}", if unchecked_count == 1 { "check" } else { "checks" })
+                        label=format!("Not checked · {unchecked_count} {}", if unchecked_count == 1 { "check" } else { "checks" })
                     >
-                        <p>"These checks did not run. They did not affect this decision."</p>
+                        <p>"An earlier check had already decided."</p>
                         <ol class="rulelab-ladder">
                             {unchecked.into_iter().map(|(i, r)| view! { <RuleRow r prefs step={i+1}/> }).collect_view()}
                         </ol>
@@ -412,13 +420,13 @@ fn RuleRow(r: RuleEval, prefs: Signal<UnitPrefs>, step: usize) -> impl IntoView 
             "fired" => {
                 let v = r.verdict.clone().unwrap_or_default();
                 (
-                    "Deciding rule".to_string(),
+                    "Decided".to_string(),
                     "rule-row__badge rule-row__badge--fired",
                     verdict_token(&v),
                 )
             }
             "passed" => (
-                "Passed".to_string(),
+                "Clear".to_string(),
                 "rule-row__badge rule-row__badge--passed",
                 "var(--accent-good)",
             ),
@@ -433,7 +441,7 @@ fn RuleRow(r: RuleEval, prefs: Signal<UnitPrefs>, step: usize) -> impl IntoView 
                 "var(--text-faint)",
             ),
             "not_reached" => (
-                "Not evaluated".to_string(),
+                "Not checked".to_string(),
                 "rule-row__badge rule-row__badge--skipped",
                 "var(--text-faint)",
             ),
@@ -456,20 +464,21 @@ fn RuleRow(r: RuleEval, prefs: Signal<UnitPrefs>, step: usize) -> impl IntoView 
     // Keep numeric evidence unit-aware and clarify older control-rule wording.
     let show_detail =
         r.outcome != "not_reached" && !r.detail.is_empty() && r.detail != "disabled by operator";
+    let name = check_name(&r);
     let r_detail = r.clone();
     // Name what set this gate aside, so the row explains itself without the
     // reader having to compare value against threshold by hand.
-    let overridden_note = r.overridden_detail.clone().or_else(|| {
-        r.overridden_by
-            .clone()
-            .map(|by| format!("set aside by {by}"))
-    });
+    let overridden_note = match (&r.overridden_detail, &r.overridden_by) {
+        (Some(detail), _) => Some(Text::of(detail, &r.overridden_text)),
+        (None, Some(by)) => Some(format!("set aside by {}", rule_name(by).unwrap_or(by)).into()),
+        (None, None) => None,
+    };
     view! {
         <li class=row_class value=step style=format!("--accent-row:{accent}")>
             <span class="rule-row__step" aria-label=format!("Check {step}")>{step}</span>
             <div class="rule-row__body">
                 <div class="rule-row__head">
-                    <span class="rule-row__label">{r.label.replace("Hold all watering", "Skip all watering")}</span>
+                    <span class="rule-row__label">{name}</span>
                     <span class=badge_class>{badge_label}</span>
                 </div>
                 {show_detail.then(|| view! {
@@ -478,8 +487,8 @@ fn RuleRow(r: RuleEval, prefs: Signal<UnitPrefs>, step: usize) -> impl IntoView 
                     </span>
                 })}
                 {overridden_note.map(|note| view! {
-                    <span class="rule-row__overridden" aria-label="overridden">
-                        {"Did not decide: "}{plain_watering_reason(&note)}
+                    <span class="rule-row__overridden" aria-label="Overridden">
+                        {"Did not decide: "}{move || render_reason("", &note, prefs.get())}
                     </span>
                 })}
             </div>
@@ -499,7 +508,7 @@ fn readable_rule_detail(rule: &RuleEval, prefs: UnitPrefs) -> String {
         ("override", "no global override; tomorrow override only applies to the tomorrow cell") => {
             "No manual override applies to this decision".into()
         }
-        _ => plain_watering_reason(&detail),
+        _ => plain_watering_reason(&detail, prefs),
     }
 }
 
@@ -667,7 +676,7 @@ fn BuiltinGateManager() -> impl IntoView {
                     </div>
                 }
             }).collect_view()}
-            <Disclosure label="What each of these does when it is off">
+            <Disclosure label="What each of these does when it is off" quiet=true>
                 <GateMeanings protected=false/>
             </Disclosure>
             </section>
@@ -683,8 +692,8 @@ fn BuiltinGateManager() -> impl IntoView {
                 visible=confirm_open
                 title=Signal::derive(move || match pending_gate.get() {
                     Some((id, _)) => {
-                        let label = crate::gates_catalog::builtin_rule_catalog().iter().find(|(key, _, _, _)| *key == id).map(|(_, label, _, _)| *label).unwrap_or("watering");
-                        format!("Turn off {label}?")
+                        let name = crate::gates_catalog::rule_name(&id).unwrap_or("this rule");
+                        format!("Turn off \u{201c}{name}\u{201d}?")
                     },
                     None => "Turn off this rule?".to_string(),
                 })

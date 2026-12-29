@@ -89,7 +89,7 @@ pub fn PressurePanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 <Show when=has_station>
                     <div class={move || format!("trend trend-{}", trend_arrow().1)}>
                         <span class="trend-arrow">{move || trend_arrow().0}</span>
-                        <span class="trend-label">{move || trend_arrow().1}</span>
+                        <span class="trend-label">{move || match trend_arrow().1 { "rising" => "Rising", "falling" => "Falling", "collecting" => "Not known yet", _ => "Steady" }}</span>
                     </div>
                 </Show>
             </div>

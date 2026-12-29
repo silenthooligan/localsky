@@ -5,8 +5,9 @@
 
 use leptos::prelude::*;
 
+use crate::components::setup::fields::StepFields;
 use crate::components::setup::shell::SetupFooter;
-use crate::components::ui::{Button, FormField, HelpHint, Panel, SecretInput, SegmentedControl};
+use crate::components::ui::{Button, Choice, FormField, HelpHint, Panel, SecretInput};
 
 /// Assemble the draft's `config.llm` value from the picker state.
 /// `None` means "no LLM" (config.llm = null).
@@ -139,7 +140,7 @@ pub fn LlmStep() -> impl IntoView {
         let _ = candidate;
     };
 
-    // Provider switches persist immediately (segmented control).
+    // Another provider is saved at once.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         let _ = provider.get();
@@ -159,7 +160,7 @@ pub fn LlmStep() -> impl IntoView {
         );
         let Some(llm) = llm else {
             test_ok.set(true);
-            test_msg.set("No LLM selected; nothing to test.".into());
+            test_msg.set("Nothing to test.".into());
             return;
         };
         testing.set(true);
@@ -193,7 +194,7 @@ pub fn LlmStep() -> impl IntoView {
                     Err(v
                         .get("detail")
                         .and_then(|d| d.as_str())
-                        .unwrap_or("provider unreachable")
+                        .unwrap_or("no answer")
                         .to_string())
                 }
             }
@@ -233,20 +234,15 @@ pub fn LlmStep() -> impl IntoView {
         <div class="setup-step">
             <h2 class="setup-step__title">"AI explanations "<span class="setup-step__optional">"optional"</span><HelpHint topic="llm"/></h2>
             <p class="setup-step__body">
-                "A language model can put your weather and watering into plain words. It never controls watering. Auto looks for a local AI service when LocalSky starts."
+                "A language model can put your weather and watering into plain words. It never controls the watering."
             </p>
 
+            <StepFields loaded>
             <Panel title="Provider".to_string()>
-                <SegmentedControl
+                <Choice
                     value=provider
-                    options=vec![
-                        ("auto".into(), "Auto".into()),
-                        ("ollama".into(), "Ollama".into()),
-                        ("llamacpp".into(), "llama.cpp".into()),
-                        ("openai_compat".into(), "OpenAI-compatible".into()),
-                        ("none".into(), "None".into()),
-                    ]
-                    aria_label="AI provider".to_string()
+                    options=crate::components::settings::llm::providers()
+                    name="Provider"
                 />
             </Panel>
 
@@ -285,7 +281,7 @@ pub fn LlmStep() -> impl IntoView {
             <Show when=show_key>
                 <FormField
                     label="API key".to_string()
-                    helptext="Required by OpenAI; leave blank for local Ollama / LM Studio.".to_string()
+                    helptext="Only if the service asks for one.".to_string()
                     error=Signal::derive(|| None::<String>)
                 >
                     <SecretInput
@@ -303,7 +299,7 @@ pub fn LlmStep() -> impl IntoView {
                         disabled=Signal::derive(move || testing.get())
                         on_click=Callback::new(on_test)
                     >
-                        {move || if testing.get() { "Testing…" } else { "Test provider" }}
+                        {move || if testing.get() { "Testing…" } else { "Test it" }}
                     </Button>
                 </div>
             </Show>
@@ -314,6 +310,7 @@ pub fn LlmStep() -> impl IntoView {
                     view! { <p class=cls class:u-pl0=true>{m}</p> }
                 })
             }}
+            </StepFields>
 
             <SetupFooter step="llm"/>
         </div>

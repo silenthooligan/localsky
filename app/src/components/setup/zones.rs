@@ -6,9 +6,11 @@
 
 use leptos::prelude::*;
 
-use crate::components::settings::zones::ZoneForm;
+use crate::components::settings::zones::{plant_facts, pretty_species, ZoneForm};
+use crate::components::setup::fields::StepFields;
 use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{Button, Disclosure, Panel, SegmentedControl, Sheet, SheetVariant};
+use crate::components::units_fmt::use_unit_prefs;
 
 #[component]
 pub fn ZonesStep() -> impl IntoView {
@@ -176,6 +178,7 @@ pub fn ZonesStep() -> impl IntoView {
                 "Each zone is an area watered by one valve. Add its grass, soil and sprinkler details to help LocalSky estimate how much water it needs."
             </p>
 
+            <StepFields loaded>
             // The actual zone-creation surface (reuses the settings form).
             <Panel title="Your zones".to_string()>
                 {move || {
@@ -197,9 +200,7 @@ pub fn ZonesStep() -> impl IntoView {
                                         // the key it is stored under; a zone without one
                                         // shows its name alone.
                                         let kind = (!species.is_empty()).then(|| {
-                                            crate::components::settings::zones::pretty_species(
-                                                &species,
-                                            )
+                                            pretty_species(&species)
                                         });
                                         view! {
                                             <li>
@@ -262,7 +263,6 @@ pub fn ZonesStep() -> impl IntoView {
                 variant=SheetVariant::Drawer
             >
                 <ZoneForm
-                    panel_title=String::new()
                     config_json=config_json
                     new_slug=new_slug
                     new_display_name=new_display_name
@@ -337,10 +337,11 @@ pub fn ZonesStep() -> impl IntoView {
                     }}
                 </p>
             </Panel>
+            </StepFields>
 
-            <Disclosure label="Grass and ground-cover guide" class="setup-reference">
+            <Disclosure label="Which grass do I have?" class="setup-reference" quiet=true>
                 <p class="setup-step__body" class:u-mb3-only=true>
-                    "Compare species to find the closest match for your yard. You can adjust root depth and soil thresholds in Settings."
+                    "Choose the one closest to what grows in your yard."
                 </p>
                 {species_groups().into_iter().map(|(title, hint, cards)| view! {
                     <section>
@@ -355,23 +356,23 @@ pub fn ZonesStep() -> impl IntoView {
                 }.into_any()).collect::<Vec<_>>()}
             </Disclosure>
 
-            <Disclosure label="Help with zone details" class="setup-reference">
+            <Disclosure label="Help with zone details" class="setup-reference" quiet=true>
                 <ul class="setup-source-list">
                     <li>
-                        <strong>"Soil texture"</strong>
+                        <strong>"Soil"</strong>
                         ": how much water the soil holds and how quickly it absorbs it."
                     </li>
                     <li>
-                        <strong>"Precipitation rate"</strong>
-                        ": how quickly your sprinklers apply water. A catch-cup measurement is more accurate than a sprinkler-type estimate."
+                        <strong>"Measured rate"</strong>
+                        ": how much water your sprinklers put down in an hour. Cups on the lawn tell it better than the usual rate for the type."
                     </li>
                     <li>
                         <strong>"Controller station"</strong>
-                        ": the valve this zone controls. Select a station when your controller supports listing, or enter its station identifier."
+                        ": the valve that waters this zone. Pick it from the list, or enter its number or name."
                     </li>
                     <li>
-                        <strong>"Photo (optional)"</strong>
-                        ": add an image to make the zone easier to recognize."
+                        <strong>"Photo"</strong>
+                        ": makes the zone easier to recognize."
                     </li>
                 </ul>
             </Disclosure>
@@ -387,20 +388,22 @@ pub fn ZonesStep() -> impl IntoView {
 #[component]
 fn SpeciesCard(species: SpeciesCardData) -> impl IntoView {
     let img = crate::base::url(&format!("/grass-species/{}.jpg", species.slug));
+    let name = pretty_species(species.slug);
+    let prefs = use_unit_prefs();
     view! {
         <article class="species-card">
             <div class="species-card__photo-wrap">
                 <img
                     class="species-card__photo"
                     src=img
-                    alt=species.name
+                    alt=name
                     loading="lazy"
                     onerror="this.style.display='none'"
                 />
             </div>
             <div class="species-card__body">
-                <h4 class="species-card__name">{species.name}</h4>
-                <p class="species-card__meta">{species_meta(species.slug)}</p>
+                <h4 class="species-card__name">{name}</h4>
+                <p class="species-card__meta">{move || plant_facts(species.slug, prefs.get())}</p>
                 <p class="species-card__desc">{species.note}</p>
             </div>
         </article>
@@ -410,26 +413,7 @@ fn SpeciesCard(species: SpeciesCardData) -> impl IntoView {
 #[derive(Clone)]
 struct SpeciesCardData {
     slug: &'static str,
-    name: &'static str,
     note: &'static str,
-}
-
-/// The agronomy line under a species card, read from the shared FAO-56
-/// catalog the engine waters on. The cards used to carry their own Kc
-/// range, root depth and MAD, hand-typed, and had drifted from the
-/// catalog on most species: a gallery that sells the pick has to state
-/// the numbers the pick actually produces.
-fn species_meta(slug: &str) -> String {
-    let p = crate::agronomy::species_profile_by_slug(slug);
-    let (kc_low, kc_high) = crate::agronomy::kc_range(&p);
-    format!(
-        "Kc {:.2}-{:.2} · root {:.0}\" ({:.0} cm) · MAD {:.0}%",
-        kc_low,
-        kc_high,
-        crate::units::mm_to_in(p.root_depth_mm),
-        p.root_depth_mm / 10.0,
-        p.mad_pct * 100.0
-    )
 }
 
 /// Gallery sections: (title, climate hint, cards). Grouped by climate
@@ -438,85 +422,72 @@ fn species_meta(slug: &str) -> String {
 fn species_groups() -> Vec<(&'static str, &'static str, Vec<SpeciesCardData>)> {
     vec![
         (
-            "Warm-season turf",
-            "Hot summers, mild winters: subtropical and Mediterranean climates.",
+            "Lawns for warm climates",
+            "Hot summers and mild winters.",
             vec![
                 SpeciesCardData {
                     slug: "bahia",
-                    name: "Bahia",
-                    note: "Low-input warm-season turfgrass. Tolerates poor sandy soils.",
+                    note: "Needs little care and copes with poor, sandy soil.",
                 },
                 SpeciesCardData {
                     slug: "bermuda",
-                    name: "Bermuda",
-                    note: "Aggressive warm-season turfgrass (Couch in AU/NZ). High wear tolerance, full sun.",
+                    note: "Spreads fast, stands up to heavy use and wants full sun. Called couch in Australia and New Zealand.",
                 },
                 SpeciesCardData {
                     slug: "centipede",
-                    name: "Centipede",
-                    note: "Acidic-soil warm-season turfgrass. Low fertilizer requirement.",
+                    note: "Likes acidic soil and needs little fertilizer.",
                 },
                 SpeciesCardData {
                     slug: "kikuyu",
-                    name: "Kikuyu",
-                    note: "Vigorous warm-season runner; a staple in AU / NZ / ZA.",
+                    note: "Grows and spreads strongly. Common in Australia, New Zealand and South Africa.",
                 },
                 SpeciesCardData {
                     slug: "st_augustine",
-                    name: "St. Augustine",
-                    note: "Dominant warm-season turfgrass of the US Southeast; sold as Buffalo grass in Australia/NZ. Coarse-textured, good shade tolerance.",
+                    note: "The usual lawn of the southeastern US, coarse and good in shade. Sold as buffalo grass in Australia and New Zealand.",
                 },
                 SpeciesCardData {
                     slug: "zoysia",
-                    name: "Zoysia",
-                    note: "Fine-textured warm-season turfgrass. Slow to establish, drought tolerant.",
+                    note: "Fine and dense. Slow to grow in, then stands up to drought.",
                 },
             ],
         ),
         (
-            "Cool-season turf",
-            "Cool-temperate climates: cold winters, moderate summers.",
+            "Lawns for cool climates",
+            "Cold winters and mild summers.",
             vec![
                 SpeciesCardData {
                     slug: "kentucky_bluegrass",
-                    name: "Kentucky Bluegrass",
-                    note: "Cool-season turfgrass. Best fit for cool-temperate climates (northern US and Canada, northern Europe, NZ South Island).",
+                    note: "For cool summers: the northern US, Canada, northern Europe, New Zealand\u{2019}s South Island.",
                 },
                 SpeciesCardData {
                     slug: "perennial_ryegrass",
-                    name: "Perennial Ryegrass",
-                    note: "Cool-season turfgrass. Fast-establishing; often overseeded into warm-season for winter color.",
+                    note: "Comes up fast. Often sown into other lawns for a green winter.",
                 },
                 SpeciesCardData {
                     slug: "tall_fescue",
-                    name: "Tall Fescue",
-                    note: "Cool-season turfgrass. Deep-rooted, drought-tolerant relative to other cool-season.",
+                    note: "Deep roots, so it stands up to drought better than the other two.",
                 },
             ],
         ),
         (
-            "Non-turf zones",
-            "Beds, gardens, and low-water plantings in any climate.",
+            "Beds",
+            "Shrubs, vegetables and dry gardens, in any climate.",
             vec![
                 SpeciesCardData {
                     slug: "ornamental_shrubs",
-                    name: "Ornamental Shrubs",
-                    note: "Mixed shrub bed. Drip or low-precip rotor preferred; less frequent, deeper waterings.",
+                    note: "A mixed bed of shrubs. Best watered seldom and deeply, by drip or slow rotors.",
                 },
                 SpeciesCardData {
                     slug: "vegetable_garden",
-                    name: "Vegetable Garden",
-                    note: "Mixed vegetable bed. High demand at fruiting; consider seasonal Kc override.",
+                    note: "A mixed vegetable bed. Drinks most while the plants bear fruit.",
                 },
                 SpeciesCardData {
                     slug: "drip_xeriscape",
-                    name: "Drip / Xeriscape",
-                    note: "Native + xeriscape plantings. Minimal supplemental irrigation; long soak cycles.",
+                    note: "Native and dry-climate plants that need little water beyond rain.",
                 },
                 SpeciesCardData {
                     slug: "other",
-                    name: "Other (custom Kc)",
-                    note: "Generic placeholder. Override per zone with measured values.",
+                    note: "For anything not listed. Water it by a weekly amount you set.",
                 },
             ],
         ),

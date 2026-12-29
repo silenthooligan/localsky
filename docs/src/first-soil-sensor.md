@@ -11,17 +11,17 @@ A soil probe measures how wet the soil of one zone is. LocalSky then skips the z
 | MQTT | An MQTT source with **Soil moisture** for the exact topic |
 | HTTP | A webhook or REST source with **Soil moisture** |
 
-For MQTT and HTTP, also set **Bind to zone** in the source.
+For MQTT and HTTP, also set the **Zone** beside the reading.
 
 ## 2. Wait for a reading
 
 Open <kbd>Sensors</kbd>. The probe is in the list with a percentage and the time of its reading. Go on only when the reading is new.
 
-## Binding a probe to a zone
+## Say which zone it is in
 
 1. Open <kbd>Settings</kbd>, **Zones**, and press <kbd>Edit</kbd> on the zone.
-2. Open **Advanced** and find **Soil probes**.
-3. Press <kbd>Add soil probe</kbd> and choose the probe.
+2. Find **Soil probes**.
+3. Under **Add a probe**, choose the probe.
 4. Press <kbd>Save zone changes</kbd>.
 
 The zone's page now shows **Moisture**. You can also choose the zone on the probe's card on the Sensors page; that takes the probe away from the zone it had.
@@ -37,7 +37,7 @@ Put the probe at the depth of the roots, in a spot that gets the usual amount of
 
 | Problem | Check |
 |---|---|
-| The probe is not in the list | Is its source added? Is **Bind to zone** set for MQTT or HTTP? |
+| The probe is not in the list | Is its source added? Is its **Zone** set for MQTT or HTTP? |
 | The percentage never changes | The battery, the place in the ground, the gateway |
 | No temperature or conductivity | Some probes, such as the WH51, do not measure them |
 | The wrong zone reacts | Which zone the probe is chosen in, and where it really is |

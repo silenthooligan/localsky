@@ -12,6 +12,7 @@
 
 use leptos::prelude::*;
 
+use crate::components::config_rows::entry_ids;
 use crate::components::controllers_form::{
     controller_kind_pretty, zone_slug, ControllerEditorPanel,
 };
@@ -206,10 +207,14 @@ pub fn ControllersStep() -> impl IntoView {
 
             {move || if adding.get() {
                 view! {
-                    <ControllerEditorPanel
-                        on_commit=persist
-                        on_cancel=Callback::new(move |()| adding.set(false))
-                    />
+                    <section class="panel">
+                        <ControllerEditorPanel
+                            sibling_ids=draft.with_untracked(|d| entry_ids(&d["config"], "controllers", ""))
+                            zones=draft.with_untracked(|d| crate::components::sources_form::zone_choices(&d["config"]))
+                            on_commit=persist
+                            on_cancel=Callback::new(move |()| adding.set(false))
+                        />
+                    </section>
                 }.into_any()
             } else {
                 view! {

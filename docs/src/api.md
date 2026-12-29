@@ -1,6 +1,6 @@
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.5** uses response contract **2.10.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.6** uses response contract **2.11.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md). Every route, with its parameters, fields and refusals, is under [All routes](api-routes.md). Those pages are built from the description the server gives of itself, so they say what this version answers.
 

@@ -7,7 +7,7 @@
 use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_navigate};
 
-use crate::components::config_rows::{use_came_back, Removed};
+use crate::components::config_rows::{entry_ids, use_came_back, Removed};
 use crate::components::sources_form::{
     friendly_source_name, kind_caps, kind_pretty, SourceEditorPanel,
 };
@@ -105,15 +105,6 @@ fn parse_sel(search: &str) -> Sel {
         Sel::Soil(slug)
     } else {
         Sel::Tempest
-    }
-}
-
-fn dot_color(status: &str) -> &'static str {
-    match status {
-        "active" | "watching" | "fresh" => "var(--status-online)",
-        "stale" => "var(--accent-warn)",
-        "offline" => "var(--accent-danger)",
-        _ => "var(--verdict-off)",
     }
 }
 
@@ -430,7 +421,11 @@ pub fn SensorsPage(
             match crate::components::config_client::save_change(&before, &candidate).await {
                 Ok((stored, _)) => {
                     config.try_set(stored);
-                    toast.success(if want { "Enabled." } else { "Disabled." });
+                    toast.success(if want {
+                        "Switched on."
+                    } else {
+                        "Switched off."
+                    });
                     load_health(sources, conditions).await;
                 }
                 Err(e) => toast.error(format!("Save failed: {e}")),
@@ -451,15 +446,11 @@ pub fn SensorsPage(
             <div class="sensors-shell">
                 <aside class="sensors-list" aria-label="Sensors">
                     // The station, or without one the weather services' readings.
-                    // The sub line carries readings, so the state gets its own
-                    // dot+text chip: the leading dot's color never carries health
-                    // alone.
                     <p class="sensors-list__group">{move || if weather.with(Snapshot::has_station) { "Weather station" } else { "Right now" }}</p>
                     {move || view! {
                     <SensorRow
                         active=Signal::derive(move || selected.get() == Sel::Tempest)
                         on_pick=Callback::new(move |()| nav_to.run(Sel::Tempest))
-                        dot=Signal::derive(move || weather.with(|w| if conditions_chip(w).0 == "status-chip--online" { "var(--status-online)" } else { "var(--verdict-off)" }))
                         title=station_title(has_tempest.get()).to_string()
                         sub=Signal::derive(move || {
                             let p = prefs.get();
@@ -486,7 +477,6 @@ pub fn SensorsPage(
                                     <SensorRow
                                         active=Signal::derive(move || selected.get() == Sel::Soil(s_for_active.clone()))
                                         on_pick=Callback::new(move |()| nav_to.run(Sel::Soil(s_for_pick.clone())))
-                                        dot=Signal::derive(move || if cur.is_some() { "var(--status-online)" } else { "var(--verdict-off)" })
                                         title=name
                                         sub=Signal::derive(move || match cur { Some(c) => format!("{c:.0}% moisture"), None => "probe offline".into() })
                                     />
@@ -532,7 +522,6 @@ pub fn SensorsPage(
                             let id_p = id.clone();
                             let title = friendly_source_name(&id);
                             let sub = source_sub(&title, &r.kind);
-                            let dotc = dot_color(&r.status);
                             // Health as dot + WORD (status-chip), never color
                             // alone, so a stale or offline source reads off the
                             // rail without opening its detail card.
@@ -541,7 +530,6 @@ pub fn SensorsPage(
                                 <SensorRow
                                     active=Signal::derive(move || selected.get() == Sel::Source(id_a.clone()))
                                     on_pick=Callback::new(move |()| nav_to.run(Sel::Source(id_p.clone())))
-                                    dot=Signal::derive(move || dotc)
                                     title=title
                                     sub=Signal::derive(move || sub.clone())
                                     status=Signal::derive(move || chip)
@@ -551,11 +539,11 @@ pub fn SensorsPage(
                         let r2 = render;
                         view! {
                             {(!local.is_empty()).then(|| view! {
-                                <p class="sensors-list__group">"Local sensors"</p>
+                                <p class="sensors-list__group">"At home"</p>
                                 {local.into_iter().map(render).collect_view()}
                             })}
                             {(!cloud.is_empty()).then(|| view! {
-                                <p class="sensors-list__group">"Cloud data"</p>
+                                <p class="sensors-list__group">"Weather services"</p>
                                 {cloud.into_iter().map(r2).collect_view()}
                             })}
                         }.into_any()
@@ -650,6 +638,7 @@ pub fn SensorsPage(
                         Sel::AddSource => view! {
                             <div class="sensors-detail__editor">
                                 <SourceEditorPanel
+                                    sibling_ids=entry_ids(&config.get_untracked(), "sources", "")
                                     on_commit=persist_entry
                                     on_cancel=Callback::new(move |()| nav_to.run(Sel::Tempest))
                                     zone_slugs=zone_slugs
@@ -665,6 +654,7 @@ pub fn SensorsPage(
                                 <div class="sensors-detail__editor">
                                     <SourceEditorPanel
                                         existing=existing
+                                        sibling_ids=entry_ids(&config.get_untracked(), "sources", &id)
                                         on_commit=persist_entry
                                         on_cancel=Callback::new(move |()| nav_to.run(Sel::Source(back.clone())))
                                         zone_slugs=zone_slugs
@@ -700,7 +690,7 @@ pub fn SensorsPage(
             // Everything Home Assistant exposes that LocalSky can use, so
             // nothing is invisible regardless of where it was onboarded.
             <section class="sensors-discovered" aria-labelledby="sensors-ha-title">
-                <h2 id="sensors-ha-title" class="sensors-discovered__title">"Discovered from Home Assistant"</h2>
+                <h2 id="sensors-ha-title" class="sensors-discovered__title">"From Home Assistant"</h2>
                     {move || {
                         let d = discovered.get();
                         let Some(obj) = d.as_object() else {
@@ -710,7 +700,6 @@ pub fn SensorsPage(
                             return view! { <p class="empty-note">"Nothing from Home Assistant. If you use it, connect it under "<a href="/settings?section=home-assistant">"Settings, Home Assistant"</a>"."</p> }.into_any();
                         }
                         obj.iter().map(|(role, items)| {
-                            let count = items.as_array().map(|a| a.len()).unwrap_or(0);
                             let rows = items.as_array().cloned().unwrap_or_default().into_iter().map(|s| {
                                 let label = s.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
                                 let unit = s.get("unit").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -719,23 +708,36 @@ pub fn SensorsPage(
                             }).collect_view();
                             view! {
                                 <div class="sensors-discovered__group">
-                                    <h3 class="sensors-discovered__role">{role.clone()}" ("{count}")"</h3>
+                                    <h3 class="sensors-discovered__role">{role_name(role)}</h3>
                                     {rows}
                                 </div>
                             }
                         }).collect_view().into_any()
                     }}
                     <Show when=move || discovered.with(|d| d.as_object().is_some_and(|o| !o.is_empty()))>
-                        <p class="sensors-section__hint">"Soil sensors here are assignable to zones in the zone editor. Pair a new probe in its app and it appears here automatically."</p>
+                        <p class="sensors-section__hint">"Say which zone a soil probe is in where you edit the zone. Pair a new probe in its own app and it comes up here by itself."</p>
                     </Show>
                 </section>
 
-            <Disclosure label="Where do sensors come from?" class="sensors-howto">
-                <p><strong>"It doesn't matter where a device lives."</strong>" LocalSky and Home Assistant mirror each other, so a sensor added in either place shows up in both. You don't add probes here one by one."</p>
-                <p><strong>"From Home Assistant:"</strong>" anything HA already sees, Ecowitt soil probes, a Tempest, any weather or moisture entity, is imported automatically and appears here and on the "<a href="/settings?section=devices">"Devices"</a>" page. Pair a new probe in its own app first (for Ecowitt that's the Ecowitt / WS View app); once HA sees it, it shows up with no per-probe setup. Assign soil probes to zones in the "<a href="/settings?section=zones">"zone editor"</a>"."</p>
-                <p><strong>"From LocalSky directly:"</strong>" add a source LocalSky reads itself, with \"Add a data source\" above. A receiver shows its readings here the moment they arrive. Discovered hardware is listed on the "<a href="/settings?section=devices">"Devices"</a>" page."</p>
+            <Disclosure label="How to add a sensor" class="sensors-howto">
+                <p><strong>"From Home Assistant:"</strong>" once you have added Home Assistant as a source, its soil probes and weather sensors are listed here and on the "<a href="/settings?section=devices">"Devices"</a>" page. Pair a new probe in its own app first, for Ecowitt the WS View app. Say which zone it is in under "<a href="/settings?section=zones">"Zones"</a>"."</p>
+                <p><strong>"From a device of its own:"</strong>" choose Add a data source above. Its readings are here as soon as they arrive. Devices found on your network are listed on the "<a href="/settings?section=devices">"Devices"</a>" page."</p>
             </Disclosure>
         </div>
+    }
+}
+
+/// What Home Assistant's sensors are for, as a heading.
+fn role_name(role: &str) -> String {
+    match role {
+        "soil" => "Soil moisture".into(),
+        "temperature" => "Temperature".into(),
+        "humidity" => "Humidity".into(),
+        "rain" => "Rain".into(),
+        "wind" => "Wind".into(),
+        "pressure" => "Pressure".into(),
+        "light" => "Light".into(),
+        other => other.into(),
     }
 }
 
@@ -743,14 +745,10 @@ pub fn SensorsPage(
 fn SensorRow(
     active: Signal<bool>,
     on_pick: Callback<()>,
-    dot: Signal<&'static str>,
     #[prop(into)] title: String,
     sub: Signal<String>,
-    /// Optional (tone modifier, word) rendered after the sub line as a
-    /// `.status-chip` (the dot+text pattern), so health never reads from the
-    /// leading dot's color alone. A Signal so live states (the Tempest row's
-    /// first packet arriving) track without a remount. None keeps the legacy
-    /// two-line row for rows whose sub already carries the state in words
+    /// How it is doing, as a dot and a word after the line. A Signal, so a
+    /// first report changes it in place. None where the line says it already
     /// (soil "probe offline").
     #[prop(optional)]
     status: Option<Signal<(&'static str, &'static str)>>,
@@ -759,7 +757,6 @@ fn SensorRow(
     // .is-interactive (hover lift + ring); nothing else in the rail is.
     view! {
         <button type="button" class="sensor-row is-interactive" class:is-active=move || active.get() on:click=move |_| on_pick.run(())>
-            <span class="sensor-row__dot" style=move || format!("background:{}", dot.get())></span>
             <span class="sensor-row__text">
                 <span class="sensor-row__title">{title}</span>
                 <span class="sensor-row__sub">
@@ -785,15 +782,15 @@ fn conditions_chip(w: &Snapshot) -> (&'static str, &'static str) {
     let now = w.sky.as_ref().map_or(w.last_packet_epoch, |s| s.at_epoch);
     let quiet_for = now - w.last_packet_epoch;
     if w.last_packet_epoch > 0 && quiet_for >= STATION_QUIET_S {
-        ("status-chip--stale", "not reporting")
+        ("status-chip--stale", "Not reporting")
     } else if w.last_packet_epoch > 0 {
-        ("status-chip--online", "live")
+        ("status-chip--online", "Live")
     } else if w.station_configured == Some(true) {
-        ("status-chip--unknown", "waiting for its first report")
+        ("status-chip--unknown", "Waiting for its first report")
     } else if w.has_any_reading() {
-        ("status-chip--online", "from weather services")
+        ("status-chip--online", "From weather services")
     } else {
-        ("status-chip--unknown", "no reading yet")
+        ("status-chip--unknown", "No reading yet")
     }
 }
 
@@ -864,9 +861,9 @@ fn TempestDetail(
             || d.lightning_avg_dist_mi.is_some()
             || d.last_strike_distance_mi.is_some();
         let precip = match d.precip_type {
-            1 => "rain",
-            2 => "hail",
-            _ => "none",
+            1 => Some("Rain"),
+            2 => Some("Hail"),
+            _ => None,
         };
         // Dot + word (status-chip law), never a bare meta word whose state
         // the reader has to infer.
@@ -880,7 +877,6 @@ fn TempestDetail(
                 <div class="sensor-detail-card__head">
                     <div class="sensor-detail-card__title-group">
                         <h2>{if tempest { "Tempest weather station" } else { "Current conditions" }}</h2>
-                        <span class="plain-kind">"Sensor"</span>
                     </div>
                     <span class=format!("status-chip {fresh_tone}")>{fresh_word}</span>
                 </div>
@@ -896,48 +892,48 @@ fn TempestDetail(
                 })}
                 <div class="sensor-groups">
                     <FieldGroup title="Air">
-                        <F k="Temperature" v=format!("{} {}", temp_value(d.air_temp_f, p), temp_unit(p))/>
-                        <F k="Feels like" v=format!("{} {}", temp_value(d.feels_like_f, p), temp_unit(p))/>
-                        <F k="Dew point" v=format!("{} {}", temp_value(d.dew_point_f, p), temp_unit(p))/>
-                        <F k="Wet bulb" v=format!("{} {}", temp_value(d.wet_bulb_f, p), temp_unit(p))/>
-                        <F k="Humidity" v=fmt_reading(d.rh_pct, 0, " %")/>
+                        <F k="Temperature" v=format!("{}{}", temp_value(d.air_temp_f, p), temp_unit(p))/>
+                        <F k="Feels like" v=format!("{}{}", temp_value(d.feels_like_f, p), temp_unit(p))/>
+                        <F k="Dew point" v=format!("{}{}", temp_value(d.dew_point_f, p), temp_unit(p))/>
+                        <F k="Wet bulb" v=format!("{}{}", temp_value(d.wet_bulb_f, p), temp_unit(p))/>
+                        <F k="Humidity" v=fmt_reading(d.rh_pct, 0, "%")/>
                         <F k="Pressure" v=fmt_pressure(d.pressure_inhg, p)/>
                     </FieldGroup>
                     <FieldGroup title="Wind">
                         <F k="Average" v=fmt_wind(d.wind_avg_mph, p)/>
                         <F k="Gust" v=fmt_wind(d.wind_gust_mph, p)/>
-                        {tempest.then(|| view! { <F k="Lull" v=fmt_wind(d.wind_lull_mph, p)/> })}
+                        {tempest.then(|| view! { <F k="Lowest" v=fmt_wind(d.wind_lull_mph, p)/> })}
                         <F k="Direction" v=wind_direction(d.wind_dir_deg)/>
-                        {tempest.then(|| view! { <F k="Rapid" v=fmt_wind(d.rapid_wind_mph, p)/> })}
+                        {tempest.then(|| view! { <F k="Right now" v=fmt_wind(d.rapid_wind_mph, p)/> })}
                     </FieldGroup>
                     <FieldGroup title="Rain">
                         <F k="Today" v=fmt_rain_amount(d.rain_in_today, p)/>
                         <F k="Rate" v=fmt_rain_rate(d.rain_intensity_in_hr, p)/>
                         {station.then(|| view! { <F k="Last minute" v=fmt_rain_amount(d.rain_in_last_min, p)/> })}
-                        {tempest.then(|| view! { <F k="Type" v=precip.to_string()/> })}
+                        {precip.map(|kind| view! { <F k="Falling now" v=kind.to_string()/> })}
                     </FieldGroup>
                     <FieldGroup title="Light">
-                        <F k="Solar" v=fmt_reading(d.solar_w_m2, 0, " W/m²")/>
-                        {station.then(|| view! { <F k="Illuminance" v=fmt_reading(d.illuminance_lx, 0, " lux")/> })}
+                        <F k="Sunlight" v=fmt_reading(d.solar_w_m2, 0, " W/m²")/>
+                        {station.then(|| view! { <F k="Brightness" v=fmt_reading(d.illuminance_lx, 0, " lux")/> })}
                         <F k="UV index" v=fmt_reading(d.uv_index, 1, "")/>
                     </FieldGroup>
                     {lightning.then(|| view! {
                     <FieldGroup title="Lightning">
-                        <F k="Last minute" v=d.lightning_count_last_min.to_string()/>
-                        <F k="Last hour" v=d.lightning_strikes_last_hour.to_string()/>
-                        <F k="Avg distance" v=d.lightning_avg_dist_mi.map(|m| fmt_distance_mi(m, p)).unwrap_or_else(|| "-".into())/>
+                        <F k="Strikes in the last minute" v=d.lightning_count_last_min.to_string()/>
+                        <F k="Strikes in the last hour" v=d.lightning_strikes_last_hour.to_string()/>
+                        <F k="Average distance" v=d.lightning_avg_dist_mi.map(|m| fmt_distance_mi(m, p)).unwrap_or_else(|| "-".into())/>
                         <F k="Last strike" v=d.last_strike_distance_mi.map(|m| fmt_distance_mi(m, p)).unwrap_or_else(|| "-".into())/>
                     </FieldGroup>
                     })}
                     {tempest.then(|| view! {
                     <FieldGroup title="Station">
                         <F k="Battery" v=if d.battery_v.is_finite() {
-                            format!("{:.2} V ({:.0}%)", d.battery_v, d.battery_pct)
+                            format!("{:.0}% ({:.2} V)", d.battery_pct, d.battery_v)
                         } else {
                             UNKNOWN.into()
                         }/>
-                        <F k="Station" v=if d.station_serial.is_empty() { "-".into() } else { d.station_serial.clone() }/>
-                        <F k="Hub" v=if d.hub_serial.is_empty() { "-".into() } else { d.hub_serial.clone() }/>
+                        <F k="Station number" v=if d.station_serial.is_empty() { "-".into() } else { d.station_serial.clone() }/>
+                        <F k="Hub number" v=if d.hub_serial.is_empty() { "-".into() } else { d.hub_serial.clone() }/>
                     </FieldGroup>
                     })}
                 </div>
@@ -964,39 +960,37 @@ fn SoilDetail(
     use crate::model::SoilBand;
     let (cur, status, color) = match (z.current_band(), z.current_pct) {
         (SoilBand::Offline, _) | (_, None) => {
-            ("offline".to_string(), "OFFLINE", "var(--verdict-off)")
+            ("offline".to_string(), "Offline", "var(--verdict-off)")
         }
-        (SoilBand::Saturated, Some(c)) => (format!("{c:.0}%"), "SATURATED", "var(--verdict-skip)"),
-        (SoilBand::Dry, Some(c)) => (format!("{c:.0}%"), "DRY", "var(--accent-warm)"),
-        (SoilBand::Healthy, Some(c)) => (format!("{c:.0}%"), "HEALTHY", "var(--accent-good)"),
+        (SoilBand::Saturated, Some(c)) => (format!("{c:.0}%"), "Saturated", "var(--verdict-skip)"),
+        (SoilBand::Dry, Some(c)) => (format!("{c:.0}%"), "Dry", "var(--accent-warm)"),
+        (SoilBand::Healthy, Some(c)) => (format!("{c:.0}%"), "Healthy", "var(--accent-good)"),
     };
     let proj = z.predicted_pct.clone();
     let uncalibrated = z.status == "uncalibrated";
     // Entity identity + .is-control: the card itself is not clickable but
     // hosts the Remove/manage actions below. The moisture pill keeps its
-    // word (SATURATED/DRY/HEALTHY/OFFLINE), so state never reads from
+    // word (Saturated, Dry, Healthy, Offline), so state never reads from
     // color alone.
     view! {
         <div class="sensor-detail-card entity-stripe entity-stripe--sensor is-control" style=format!("--sc:{color}")>
             <div class="sensor-detail-card__head">
                 <div class="sensor-detail-card__title-group">
                     <h2>{name}" soil probe"</h2>
-                    <span class="plain-kind">"Sensor"</span>
                 </div>
                 <span class="soil-card__pill">{status}</span>
             </div>
             <div class="sensor-detail-card__big">{cur}</div>
             <div class="sensor-groups">
                 <FieldGroup title="Moisture">
-                    <F k="Current" v=z.current_pct.map(|c| format!("{c:.0} %")).unwrap_or_else(|| "-".into())/>
-                    <F k="Healthy band" v=format!("{:.0} to {:.0} %", z.target_min_pct, z.target_max_pct)/>
-                    <F k="Saturation (skip)" v=format!("{:.0} %", z.target_max_pct)/>
+                    <F k="Good range" v=format!("{:.0}% to {:.0}%", z.target_min_pct, z.target_max_pct)/>
+                    <F k="Too wet above" v=format!("{:.0}%", z.target_max_pct)/>
                 </FieldGroup>
             </div>
-            {uncalibrated.then(|| view! { <p class="muted">"This probe reports relative moisture. A water-volume calibration is needed for a percentage forecast."</p> })}
+            {uncalibrated.then(|| view! { <p class="muted">"This probe shows wetter or drier, not an exact share of water, so there is no forecast for it."</p> })}
             {(proj.len() > 1).then(|| view! {
                 <section class="sensor-group">
-                    <h3 class="sensor-group__title">"Soil moisture outlook"</h3>
+                    <h3 class="sensor-group__title">"Soil moisture ahead"</h3>
                     <crate::components::ui::line_chart::SoilProjectionChart points=proj/>
                 </section>
             })}
@@ -1009,7 +1003,7 @@ fn SoilDetail(
                             "Remove probe"
                         </Button>
                         <a href="/settings?section=sensors" class="sensor-detail-card__manage">
-                            "Rebind or manage all probes \u{2192}"
+                            "All soil probes \u{2192}"
                         </a>
                     </div>
                 }
@@ -1027,20 +1021,21 @@ struct LiveReading {
 }
 
 /// Friendly label for an Ecowitt/raw sensor key. Falls back to the raw key
-/// so nothing is hidden if a new field shows up.
+/// so nothing is hidden if a new field shows up. A unit the reader chooses
+/// stands beside the value, never here, so the two cannot disagree.
 fn reading_label(key: &str) -> String {
     let pretty = match key {
-        "tempf" | "tempinf" => "Temperature (°F)",
+        "tempf" | "tempinf" => "Temperature",
         "humidity" | "humidityin" => "Humidity (%)",
-        "baromrelin" => "Pressure, rel (inHg)",
-        "baromabsin" => "Pressure, abs (inHg)",
-        "windspeedmph" => "Wind avg (mph)",
-        "windgustmph" => "Wind gust (mph)",
+        "baromrelin" => "Pressure, rel",
+        "baromabsin" => "Pressure, abs",
+        "windspeedmph" => "Wind avg",
+        "windgustmph" => "Wind gust",
         "winddir" => "Wind dir (°)",
         "solarradiation" => "Solar (W/m²)",
         "uv" => "UV index",
-        "rainratein" => "Rain rate (in/hr)",
-        "dailyrainin" => "Rain today (in)",
+        "rainratein" => "Rain rate",
+        "dailyrainin" => "Rain today",
         _ if key.starts_with("soilmoisture") => {
             // A mapped probe (1.1.0) is keyed by an encoded identity; name it
             // by the topic, entity or query it came from instead.
@@ -1061,9 +1056,6 @@ fn reading_label(key: &str) -> String {
         }
         _ if key.starts_with("soilad") => {
             return format!("Soil raw ch{}", &key[6..]);
-        }
-        _ if key.starts_with("temp") && key.ends_with('f') => {
-            return format!("{key} (°F)");
         }
         _ => return key.to_string(),
     };
@@ -1092,23 +1084,6 @@ fn reading_kind(key: &str) -> ReadingKind {
         "dailyrainin" => ReadingKind::RainDepth,
         _ if key.starts_with("temp") && key.ends_with('f') => ReadingKind::Temp,
         _ => ReadingKind::None,
-    }
-}
-
-/// Field label for a live reading WITHOUT a baked-in unit parenthetical for
-/// convertible kinds (the value string carries the live unit instead, so the
-/// two can never disagree). Non-convertible keys keep `reading_label`'s text.
-fn reading_label_unitless(key: &str) -> String {
-    match key {
-        "tempf" | "tempinf" => "Temperature".to_string(),
-        "baromrelin" => "Pressure, rel".to_string(),
-        "baromabsin" => "Pressure, abs".to_string(),
-        "windspeedmph" => "Wind avg".to_string(),
-        "windgustmph" => "Wind gust".to_string(),
-        "rainratein" => "Rain rate".to_string(),
-        "dailyrainin" => "Rain today".to_string(),
-        _ if key.starts_with("temp") && key.ends_with('f') => key.to_string(),
-        _ => reading_label(key),
     }
 }
 
@@ -1208,7 +1183,6 @@ fn SourceDetail(
             <div class="sensor-detail-card__head">
                 <div class="sensor-detail-card__title-group">
                     <h2>{friendly_source_name(&r.id)}</h2>
-                    <span class="plain-kind">"Sensor"</span>
                 </div>
                 <span class=format!("status-chip {head_tone}")>{head_word}</span>
             </div>
@@ -1217,17 +1191,17 @@ fn SourceDetail(
                     on_click=Callback::new(move |_| nav_to.run(Sel::EditSource(edit_id.clone())))>"Edit"</Button>
                 <Button variant="ghost"
                     on_click=Callback::new(move |_| toggle_enabled.run((toggle_id.clone(), !enabled_now)))>
-                    {if enabled_now { "Disable" } else { "Enable" }}
+                    {if enabled_now { "Switch off" } else { "Switch on" }}
                 </Button>
             </div>
             <div class="sensor-groups">
                 {(!assigned.is_empty() || is_local(&r.kind)).then(|| view! {
-                <FieldGroup title="Zone assignment">
+                <FieldGroup title="Zones that use it">
                     {if assigned.is_empty() {
                         view! {
                             <p class="empty-note">
-                                "Not assigned to any zone. Open a zone's settings and pick "
-                                "this source as its soil sensor to drive per-zone skip rules."
+                                "No zone uses it yet. Choose it where you edit a zone, and that "
+                                "zone is skipped while its soil is wet enough."
                             </p>
                         }.into_any()
                     } else {
@@ -1249,10 +1223,10 @@ fn SourceDetail(
                     }}
                 </FieldGroup>
                 })}
-                <FieldGroup title="Integration">
+                <FieldGroup title="About it">
                     <F k="Type" v=kind_pretty(&r.kind)/>
-                    <F k="Scope" v=if is_local(&r.kind) { "Local network".to_string() } else { "Cloud".to_string() }/>
-                    <F k="Enabled" v=if r.enabled { "yes".to_string() } else { "no".to_string() }/>
+                    <F k="Reached over" v=if is_local(&r.kind) { "Your network".to_string() } else { "The internet".to_string() }/>
+                    <F k="Switched on" v=if r.enabled { "Yes".to_string() } else { "No".to_string() }/>
                     <F k="Last reading" v=seen/>
                     <F k="Status" v=head_word/>
                     <F k="Id" v=r.id.clone()/>
@@ -1272,15 +1246,7 @@ fn SourceDetail(
                             </h3>
                             <dl class="sensor-group__fields">
                                 {rows.into_iter().map(|x| {
-                                    // Convertible kinds carry their unit in the
-                                    // value (via the units_fmt helpers) and use
-                                    // the unitless label so the two agree; other
-                                    // keys keep reading_label's parenthetical.
-                                    let label = if reading_kind(&x.key) == ReadingKind::None {
-                                        reading_label(&x.key)
-                                    } else {
-                                        reading_label_unitless(&x.key)
-                                    };
+                                    let label = reading_label(&x.key);
                                     view! {
                                         <F k=label v=fmt_reading_value(&x.key, x.value, p)/>
                                     }

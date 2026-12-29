@@ -63,7 +63,7 @@ const YARD = { deployment: { location: { lat: 40, lon: -100, elevation_m: 700 },
 test("a refused save keeps what was typed and offers the current settings", async ({ page }) => {
   const server = await settings(page, structuredClone(YARD));
   await open(page, "/settings/location");
-  const name = page.getByLabel("Deployment name", { exact: true });
+  const name = page.getByLabel("Name", { exact: true });
   const zone = page.getByLabel("Timezone", { exact: true });
   await expect(name).toHaveValue("Example garden");
   await name.fill("My garden");
@@ -103,7 +103,7 @@ test("a refused save keeps what was typed and offers the current settings", asyn
 test("changes to two different settings both stay, and nobody is asked", async ({ page }) => {
   const server = await settings(page, structuredClone(YARD));
   await open(page, "/settings/location");
-  const name = page.getByLabel("Deployment name", { exact: true });
+  const name = page.getByLabel("Name", { exact: true });
   await expect(name).toHaveValue("Example garden");
   await name.fill("My garden");
   server.whileSaving((c) => {
@@ -276,8 +276,8 @@ test("a choice made again while the last one is being saved is the one that stay
     return route.fallback();
   });
   await open(page, "/settings/restrictions");
-  const choice = (name: string) => page.getByRole("radiogroup", { name: "Address parity" }).getByRole("radio", { name, exact: true });
-  await expect(choice("N/A")).toHaveAttribute("aria-checked", "true");
+  const choice = (name: string) => page.getByRole("radiogroup", { name: "House number" }).getByRole("radio", { name, exact: true });
+  await expect(choice("Does not matter")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByText("No restrictions yet", { exact: false })).toBeVisible();
   await choice("Odd").click();
   await expect.poll(() => sent).toBe(1);
@@ -301,8 +301,8 @@ test("a list that saves by itself shows the current rows and can still take what
   // A screen reader hears what is put into a line that was there before.
   const announced = await page.locator('.settings-page > p[role="status"]').elementHandle();
   expect(await announced!.textContent()).toBe("");
-  await cards.first().getByRole("button", { name: "Edit restriction noon", exact: true }).click();
-  await page.getByLabel("Display name", { exact: true }).fill("My hours");
+  await cards.first().getByRole("button", { name: "Edit restriction Midday", exact: true }).click();
+  await page.locator(".sheet--open").getByLabel("Name", { exact: true }).fill("My hours");
   server.whileSaving((c) => {
     c.engine.watering_restrictions = [{ ...rule("noon", "Their hours"), forbidden_hour_end: 18 }, rule("summer", "Their summer")];
     return c;

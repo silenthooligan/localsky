@@ -26,7 +26,7 @@ use crate::components::settings_ui::{SettingsLoadError, SettingsResult};
 use crate::components::ui::{use_toast, Button, Panel, SkeletonRows};
 #[cfg(feature = "hydrate")]
 use crate::components::ui::{with_move, Move};
-use crate::components::units_fmt::{temp_unit, temp_value, use_unit_prefs, UnitPrefs};
+use crate::components::units_fmt::{fmt_flow, temp_unit, temp_value, use_unit_prefs, UnitPrefs};
 use crate::config::put_back::Removable;
 use crate::docs::doc_url;
 
@@ -481,7 +481,10 @@ pub fn SettingsSensors() -> impl IntoView {
             }
             .into_any();
         }
-        let rows: Vec<_> = supported.into_iter().map(flow_row).collect();
+        let rows: Vec<_> = supported
+            .into_iter()
+            .map(|f| flow_row(f, prefs.get()))
+            .collect();
         view! { <ul class="device-list__rows">{rows}</ul> }.into_any()
     };
 
@@ -495,7 +498,7 @@ pub fn SettingsSensors() -> impl IntoView {
         <SettingsPage
             title="Sensors"
             help="soil-sensors"
-            intro="Your soil probes and flow meters; a probe steers the zone it is bound to."
+            intro="Your soil probes and flow meters, and the zone each probe steers."
         >
             <Show
                 when=move || load_error.get().is_none()
@@ -655,13 +658,13 @@ fn soil_probe_row(
         .map(|m| format!("{m:.1}%"))
         .unwrap_or_else(|| "No reading".to_string());
     let decision_status = if p.excluded_from_decisions {
-        "Excluded"
+        "Does not count"
     } else if p.bound_zone_slug.is_none() {
-        "Not bound"
+        "No zone"
     } else if p.usable_for_decisions {
-        "Included"
+        "Counts"
     } else {
-        "Unavailable or stale"
+        "No recent reading"
     };
     let bound_slug = p.bound_zone_slug.clone().unwrap_or_default();
 
@@ -682,7 +685,7 @@ fn soil_probe_row(
         facts.push(format!("EC {e:.0}"));
     }
 
-    // Bind dropdown: a "Not bound" sentinel plus every zone. The currently
+    // Bind dropdown: a "No zone" sentinel plus every zone. The currently
     // bound zone is pre-selected. on:change writes through the bind callback.
     let bind_id = probe_id.clone();
     let opts_for_select = zone_opts.clone();
@@ -704,7 +707,7 @@ fn soil_probe_row(
                 }
             >
                 <option value="" selected=selected_slug.is_empty()>
-                    "Not bound"
+                    "No zone"
                 </option>
                 {opts_for_select
                     .into_iter()
@@ -728,7 +731,7 @@ fn soil_probe_row(
 ///   supported && connected && idle   -> "Flow meter connected (idle)"
 ///   supported && !connected          -> "Flow meter supported. None connected." + how-to-wire
 ///   !supported                       -> muted "No flow input" (normally filtered upstream)
-fn flow_row(f: FlowMeter) -> impl IntoView {
+fn flow_row(f: FlowMeter, prefs: UnitPrefs) -> impl IntoView {
     let label = f
         .controller_label
         .clone()
@@ -745,11 +748,11 @@ fn flow_row(f: FlowMeter) -> impl IntoView {
     let (state_label, value, show_age, show_help) = match (supported, connected, flowing) {
         (true, true, true) => {
             let g = f.gpm.unwrap_or(0.0);
-            ("Flow meter".to_string(), format!("{g:.1} gpm"), true, false)
+            ("Flow meter".to_string(), fmt_flow(g, prefs), true, false)
         }
         (true, true, false) => (
             "Flow meter connected (idle)".to_string(),
-            "0.0 gpm".to_string(),
+            fmt_flow(0.0, prefs),
             true,
             false,
         ),
@@ -759,7 +762,7 @@ fn flow_row(f: FlowMeter) -> impl IntoView {
         (true, false, _) => match f.gpm {
             Some(g) => (
                 "Flow meter supported. None connected.".to_string(),
-                format!("{g:.1} gpm"),
+                fmt_flow(g, prefs),
                 false,
                 true,
             ),
@@ -817,23 +820,23 @@ fn empty_state() -> impl IntoView {
     view! {
         <Panel title="No soil probes yet">
                 <p class="settings-note">
-                    "A probe comes to LocalSky in one of three ways, and is then listed here to bind to a zone."
+                    "A probe comes to LocalSky in one of three ways. It is then listed here, and you say which zone it is in."
                 </p>
                 <ul>
                     <li>
                         <strong>"Ecowitt gateway"</strong>
-                        " on the LAN (recommended, cheapest). Adopt it under Devices and "
-                        "LocalSky polls every soil channel natively."
+                        " at home, the cheapest way. Add it under Devices and all its "
+                        "probes come along."
                     </li>
                     <li>
-                        <strong>"Any MQTT-published probe"</strong>
-                        ". Add an MQTT source, point a soil subscription at the topic, and "
-                        "bind it to a zone."
+                        <strong>"A probe that sends over MQTT"</strong>
+                        ". Add an MQTT source and enter the topic of the probe and "
+                        "its zone."
                     </li>
                     <li>
-                        <strong>"A Home Assistant soil entity"</strong>
-                        ". Bridge HA, then pick the probe from the zone editor; it mirrors "
-                        "in automatically."
+                        <strong>"A probe in Home Assistant"</strong>
+                        ". Add Home Assistant as a source; its soil probes are then "
+                        "offered where you edit a zone."
                     </li>
                 </ul>
                 <p class:u-mt3-only=true>

@@ -207,7 +207,7 @@ a { color: var(--accent); }
 .geo-result:hover { border-color: var(--accent); background: var(--elev-3); }
 .geo-result__name { flex: 1 1 12rem; min-width: 0; font-size: var(--text-body-sm); }
 .geo-result__source { flex: none; padding: 1px var(--space-2); border: 1px solid var(--elev-border); border-radius: 999px; font-size: var(--text-micro); color: var(--text-dim); white-space: nowrap; }
-.geo-result__coords { flex: none; font-family: var(--font-mono); font-size: var(--text-meta); color: var(--text-faint); white-space: nowrap; }
+.geo-result__coords { flex: none; font-size: var(--text-meta); color: var(--text-faint); white-space: nowrap; }
 // "Pick on map" (public/geo-picker.js): Leaflet on OSM tiles under the
 // search box. The tile pane borrows the radar's basemap filter so dark
 // themes get the same inverted map; the pin is a CSS dot, no image fetch.
@@ -240,7 +240,7 @@ a { color: var(--accent); }
 .token-list__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding-block: var(--space-2); }
 .token-list__row + .token-list__row { border-top: 1px solid var(--elev-line); }
 .token-list__name { font-weight: 600; color: var(--text); margin-right: auto; }
-.token-list__meta { font-size: var(--text-meta); color: var(--text-faint); font-family: var(--font-mono); }
+.token-list__meta { font-size: var(--text-meta); color: var(--text-faint); }
 
 // Health banner: degraded weather sources, dismissable per incident.
 .health-banner {

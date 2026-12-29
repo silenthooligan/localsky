@@ -617,6 +617,56 @@ pub fn strings_only(src: &str) -> String {
     out
 }
 
+/// The string literals of `src` with the line each starts on, as the program
+/// reads them: an escape stands for its character.
+#[cfg(any(test, feature = "test-support"))]
+pub fn literals(src: &str) -> Vec<(usize, String)> {
+    let b: Vec<char> = src.chars().collect();
+    let parts = parts(&b);
+    let inside = |i: usize| parts.get(i) == Some(&Part::Text);
+    let mut out = Vec::new();
+    let (mut line, mut i) = (1, 0);
+    while i < b.len() {
+        if !inside(i) {
+            line += usize::from(b[i] == '\n');
+            i += 1;
+            continue;
+        }
+        let starts_on = line;
+        let raw = i >= 2 && matches!(b[i - 2], 'r' | '#');
+        let mut text = String::new();
+        while inside(i) {
+            line += usize::from(b[i] == '\n');
+            if raw || b[i] != '\\' || !inside(i + 1) {
+                text.push(b[i]);
+                i += 1;
+                continue;
+            }
+            match b[i + 1] {
+                'n' | 'r' | 't' => text.push(' '),
+                'u' => {
+                    let code: String = b[i + 3..].iter().take_while(|c| **c != '}').collect();
+                    i += code.len() + 2;
+                    let sign = u32::from_str_radix(&code, 16).ok().and_then(char::from_u32);
+                    text.push(sign.unwrap_or(' '));
+                }
+                // The text goes on where the next line does.
+                '\n' => {
+                    while inside(i + 1) && b[i + 1].is_whitespace() {
+                        line += usize::from(b[i + 1] == '\n');
+                        i += 1;
+                    }
+                    i -= 1;
+                }
+                c => text.push(c),
+            }
+            i += 2;
+        }
+        out.push((starts_on, text));
+    }
+    out
+}
+
 /// Every `.rs` file under `dir`, recursively. A folder that is not there is
 /// an error: a guard that reads nothing finds nothing.
 #[cfg(any(test, feature = "test-support"))]
@@ -863,6 +913,16 @@ mod tests {
             assert!(!code.contains(hidden), "{hidden} is not code: {code}");
         }
         assert_eq!(strings_only(src).trim_end(), "http://x \" y say \"hi\"");
+        let src = "a(\"one \\u{b0}F\\n\", r\"\\two\",\n \"it \\\n   goes on\", \"three\");";
+        let read: Vec<(usize, String)> = [
+            (1, "one \u{b0}F "),
+            (1, "\\two"),
+            (2, "it goes on"),
+            (3, "three"),
+        ]
+        .map(|(line, text)| (line, text.to_string()))
+        .into();
+        assert_eq!(literals(src), read);
     }
 
     /// One tick answers every question about its own moment, so the

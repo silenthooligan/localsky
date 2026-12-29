@@ -56,7 +56,7 @@ pub fn PageHeader() -> impl IntoView {
                     class=simple_class
                     on:click=set_simple
                     aria-pressed=move || if !nerd_mode.get() { "true" } else { "false" }
-                    title="Simple mode: show only the verdict and the rules currently blocking, hide engine math"
+                    title="Simple: what LocalSky decided and why"
                 >
                     "Simple"
                 </button>
@@ -65,7 +65,7 @@ pub fn PageHeader() -> impl IntoView {
                     class=nerd_class
                     on:click=set_nerd
                     aria-pressed=move || if nerd_mode.get() { "true" } else { "false" }
-                    title="Nerd mode: show the rain forecast in detail, ET0, the soil model and every rule check"
+                    title="Nerd: also the rain forecast in detail, the soil and every rule it checked"
                 >
                     "Nerd"
                 </button>

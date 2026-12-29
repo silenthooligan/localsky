@@ -1,59 +1,206 @@
-// Condition builder, the no-code half of Rule Lab. Lets you compose your
-// own watering triggers ("if rain_prob > 60 AND soil > 65 -> skip this
-// zone") with dropdowns instead of Rhai. Reads/writes config.conditions
-// .rules via the same read-modify-write PUT every settings surface uses.
+// Rules of your own, the other half of Rule Lab: "skip when the wind now is
+// above 12 mph", put together from lists instead of written as code. Reads and
+// writes config.conditions.rules through the read-modify-write every settings
+// page uses.
 //
-// The backend (engine/conditions.rs) supports an arbitrarily nested
-// AND/OR/NOT tree; this editor emits the common shape, match ALL or ANY
-// of a flat list of metric comparisons, which covers the great majority
-// of real rules. (Hand-authored nested trees still load + run; the editor
-// shows them read-only if it can't represent them.)
+// The engine (engine/conditions.rs) evaluates any tree of all, any and not.
+// This editor makes the usual shape, all or any of a flat list of comparisons.
+// A deeper tree still loads and runs; the list shows it without Edit.
 
 use leptos::prelude::*;
 
 use crate::components::config_rows::{row_name, use_came_back, CameBack, DeletedRow};
-use crate::components::ui::{row_style, Button, Switch, ToastHub, Toggle};
+use crate::components::settings::zones::{zone_name, zone_options};
+use crate::components::ui::{
+    fixed, number_text, row_style, Button, Checks, Choice, FormActions, FormField, FormPart,
+    NumberInput, Opt, Sheet, SheetVariant, Switch, ToastHub, Toggle,
+};
+use crate::components::units_fmt::{use_unit_prefs, Dimension, UnitPrefs};
 use crate::model::IrrigationSnapshot;
 
-/// (value, label, unit) for every metric a comparison can read. `value`
-/// must match the backend `Metric` serde (snake_case) exactly.
-const METRICS: &[(&str, &str, &str)] = &[
-    ("zone_soil_pct", "This zone's soil moisture", "%"),
-    ("rain_prob_tomorrow", "Rain probability tomorrow", "%"),
-    ("rain_next4h_in", "Rain next 4h", "in"),
-    ("rain_today_in", "Rain today", "in"),
-    ("rain3day_weighted_in", "Rain 3-day (weighted)", "in"),
-    ("wind_now_mph", "Wind now", "mph"),
-    ("wind_max_today_mph", "Wind max today", "mph"),
-    ("temp_now_f", "Temperature now", "°F"),
-    ("temp_min24h_f", "Temp min next 24h", "°F"),
-    ("temp_max3day_f", "Temp max 3-day", "°F"),
-    ("humidity_now_pct", "Humidity now", "%"),
-    ("days_since_rain", "Days since rain", "d"),
+/// What a measurement is counted in.
+#[derive(Clone, Copy)]
+enum Count {
+    Percent,
+    Days,
+    In(Dimension),
+}
+
+impl Count {
+    fn dimension(self) -> Option<Dimension> {
+        match self {
+            Count::In(dimension) => Some(dimension),
+            Count::Percent | Count::Days => None,
+        }
+    }
+    fn unit(self, p: UnitPrefs) -> &'static str {
+        match self {
+            Count::Percent => "%",
+            Count::Days => "days",
+            Count::In(dimension) => dimension.unit(p),
+        }
+    }
+    /// A stored limit with its unit, in the viewer's units.
+    fn said(self, stored: f64, p: UnitPrefs) -> String {
+        let (number, unit) = (number_text(Some(stored), self.dimension(), p), self.unit(p));
+        let gap = if unit.starts_with(char::is_alphabetic) {
+            " "
+        } else {
+            ""
+        };
+        format!("{number}{gap}{unit}")
+    }
+}
+
+/// A measurement a comparison can read.
+struct Measurement {
+    /// What is stored, the engine's `Metric`.
+    stored: &'static str,
+    /// Its name in the menu.
+    name: &'static str,
+    /// How a rule's sentence says it, before the limit.
+    said: &'static str,
+    count: Count,
+}
+
+const fn measurement(
+    stored: &'static str,
+    name: &'static str,
+    said: &'static str,
+    count: Count,
+) -> Measurement {
+    Measurement {
+        stored,
+        name,
+        said,
+        count,
+    }
+}
+
+const METRICS: &[Measurement] = &[
+    measurement(
+        "zone_soil_pct",
+        "Soil moisture of the zone",
+        "the zone's soil moisture is",
+        Count::Percent,
+    ),
+    measurement(
+        "rain_today_in",
+        "Rain today",
+        "today's rain is",
+        Count::In(Dimension::Depth),
+    ),
+    measurement(
+        "rain_next4h_in",
+        "Rain in the next 4 hours",
+        "the rain in the next 4 hours is",
+        Count::In(Dimension::Depth),
+    ),
+    measurement(
+        "rain_prob_tomorrow",
+        "Chance of rain tomorrow",
+        "the chance of rain tomorrow is",
+        Count::Percent,
+    ),
+    measurement(
+        "rain3day_weighted_in",
+        "Rain in the next 3 days, by its chance",
+        "the likely rain in the next 3 days is",
+        Count::In(Dimension::Depth),
+    ),
+    measurement(
+        "days_since_rain",
+        "Days since it rained",
+        "it has not rained for",
+        Count::Days,
+    ),
+    measurement(
+        "wind_now_mph",
+        "Wind now",
+        "the wind is",
+        Count::In(Dimension::Wind),
+    ),
+    measurement(
+        "wind_max_today_mph",
+        "Strongest wind today",
+        "today's strongest wind is",
+        Count::In(Dimension::Wind),
+    ),
+    measurement(
+        "temp_now_f",
+        "Temperature now",
+        "the temperature is",
+        Count::In(Dimension::Temp),
+    ),
+    measurement(
+        "temp_min24h_f",
+        "Lowest temperature in the next 24 hours",
+        "the lowest temperature in the next 24 hours is",
+        Count::In(Dimension::Temp),
+    ),
+    measurement(
+        "temp_max3day_f",
+        "Highest temperature in the next 3 days",
+        "the highest temperature in the next 3 days is",
+        Count::In(Dimension::Temp),
+    ),
+    measurement(
+        "humidity_now_pct",
+        "Humidity now",
+        "the humidity is",
+        Count::Percent,
+    ),
 ];
 
-const OPS: &[(&str, &str)] = &[(">", "gt"), ("≥", "gte"), ("<", "lt"), ("≤", "lte")];
+/// What is stored, and what is read between the measurement and its limit.
+const OPS: &[(&str, &str)] = &[
+    ("gt", "is above"),
+    ("gte", "is at least"),
+    ("lt", "is below"),
+    ("lte", "is at most"),
+];
 
-fn metric_label(value: &str) -> &'static str {
-    METRICS
-        .iter()
-        .find(|(v, _, _)| *v == value)
-        .map(|(_, l, _)| *l)
-        .unwrap_or("?")
-}
-fn op_symbol(serde: &str) -> &'static str {
-    OPS.iter()
-        .find(|(_, s)| *s == serde)
-        .map(|(sym, _)| *sym)
-        .unwrap_or("?")
+/// The same comparison inside a rule's sentence. A stretch of days is more
+/// or less than seven, never above or below it.
+fn op_said(stored: &str, count: Count) -> Option<&'static str> {
+    Some(match (stored, count) {
+        ("gt", Count::Days) => "more than",
+        ("lt", Count::Days) => "less than",
+        ("gt", _) => "above",
+        ("lt", _) => "below",
+        ("gte", _) => "at least",
+        ("lte", _) => "at most",
+        _ => return None,
+    })
 }
 
-/// One comparison row in the editor.
-#[derive(Clone, Debug, PartialEq)]
+fn metric(stored: &str) -> Option<&'static Measurement> {
+    METRICS.iter().find(|m| m.stored == stored)
+}
+
+fn metric_count(stored: &str) -> Count {
+    metric(stored).map_or(Count::Percent, |m| m.count)
+}
+
+/// One comparison in the editor.
+#[derive(Clone, Copy)]
 struct Row {
-    metric: String,
-    op: String,
-    value: f64,
+    /// Tells the rows apart while they come and go.
+    key: usize,
+    metric: RwSignal<String>,
+    op: RwSignal<String>,
+    value: RwSignal<Option<f64>>,
+}
+
+impl Row {
+    fn new(key: usize, metric: &str, op: &str, value: Option<f64>) -> Self {
+        Self {
+            key,
+            metric: RwSignal::new(metric.to_string()),
+            op: RwSignal::new(op.to_string()),
+            value: RwSignal::new(value),
+        }
+    }
 }
 
 /// Only represent expressions this editor can round-trip without dropping terms.
@@ -75,10 +222,10 @@ fn simple_conditions(
             };
             !METRICS
                 .iter()
-                .any(|(metric, _, _)| Some(*metric) == c.get("metric").and_then(|v| v.as_str()))
+                .any(|m| Some(m.stored) == c.get("metric").and_then(|v| v.as_str()))
                 || !OPS
                     .iter()
-                    .any(|(_, op)| Some(*op) == c.get("op").and_then(|v| v.as_str()))
+                    .any(|(op, _)| Some(*op) == c.get("op").and_then(|v| v.as_str()))
                 || c.get("value").and_then(|v| v.as_f64()).is_none()
         })
     {
@@ -147,79 +294,96 @@ async fn persist_rules(
     Ok((saved, result))
 }
 
-/// Human one-liner for a stored rule's condition + action (list view).
-fn rule_summary(rule: &serde_json::Value) -> String {
-    let Some((joiner, rows)) = simple_conditions(rule.get("condition")) else {
-        return "Nested condition: edit in the configuration file".to_string();
+/// How much longer or shorter a run gets: "25% longer". None as usual.
+fn stretch(factor: f64) -> Option<String> {
+    let percent = ((factor - 1.0) * 100.0).round();
+    match percent {
+        p if p > 0.0 => Some(format!("{p:.0}% longer")),
+        p if p < 0.0 => Some(format!("{:.0}% shorter", -p)),
+        _ => None,
+    }
+}
+
+/// A stored rule in one sentence, for its row.
+fn rule_summary(rule: &serde_json::Value, config: &serde_json::Value, p: UnitPrefs) -> String {
+    let Some((mode, rows)) = simple_conditions(rule.get("condition")) else {
+        return "Has conditions inside conditions. Change it in the configuration file."
+            .to_string();
     };
-    let joiner = if joiner == "any" { " OR " } else { " AND " };
-    let parts: Vec<String> = rows
+    let said: Vec<String> = rows
         .iter()
-        .filter_map(|r| {
-            let c = r.get("compare")?;
-            Some(format!(
-                "{} {} {}",
-                metric_label(c.get("metric")?.as_str()?),
-                op_symbol(c.get("op")?.as_str()?),
-                c.get("value")?.as_f64()?
-            ))
+        .filter_map(|row| {
+            let compare = row.get("compare")?;
+            let Measurement { said, count, .. } = metric(compare.get("metric")?.as_str()?)?;
+            let op = op_said(compare.get("op")?.as_str()?, *count)?;
+            let limit = count.said(compare.get("value")?.as_f64()?, p);
+            Some(format!("{said} {op} {limit}"))
         })
         .collect();
     let action = match rule.get("action") {
-        Some(serde_json::Value::String(s)) if s == "skip" => "skip".to_string(),
-        Some(serde_json::Value::String(s)) if s == "extend" => "extend".to_string(),
+        Some(serde_json::Value::String(s)) if s == "skip" => "Skip".to_string(),
+        Some(serde_json::Value::String(s)) if s == "extend" => {
+            "Mark the day as extended".to_string()
+        }
         Some(v) if v.get("adjust_multiplier").is_some() => {
-            let f = v
-                .get("adjust_multiplier")
-                .and_then(|a| a.get("factor"))
+            let factor = v
+                .pointer("/adjust_multiplier/factor")
                 .and_then(|x| x.as_f64())
                 .unwrap_or(1.0);
-            format!("×{f:.2}")
+            stretch(factor).map_or("Water as usual".to_string(), |by| format!("Water {by}"))
         }
-        _ => "?".to_string(),
+        _ => "Do nothing".to_string(),
     };
-    format!("if {} → {}", parts.join(joiner), action)
+    let zones = rule
+        .pointer("/scope/zones")
+        .and_then(|v| v.as_array())
+        .map(|zones| {
+            let names: Vec<String> = zones
+                .iter()
+                .filter_map(|slug| Some(zone_name(config, slug.as_str()?)))
+                .collect();
+            match names.is_empty() {
+                true => " For no zone yet.".to_string(),
+                false => format!(" Only {}.", names.join(", ")),
+            }
+        })
+        .unwrap_or_default();
+    let joiner = if mode == "any" { " or " } else { " and " };
+    format!("{action} when {}.{zones}", said.join(joiner))
 }
 
-/// Curated starting points. Each instantiates as a normal editable rule;
-/// values are sensible defaults, not gospel.
+/// Rules to start from. Each is added as a rule like any other, and its row
+/// says in the same words what it does.
 #[derive(Clone, Copy)]
 struct RuleTemplate {
     name: &'static str,
-    desc: &'static str,
     json: &'static str,
 }
 
 const RULE_TEMPLATES: &[RuleTemplate] = &[
     RuleTemplate {
         name: "Skip after heavy rain",
-        desc: "Skip when today's rain exceeds 0.5 inches.",
         json: r#"{"id":"skip_heavy_rain","name":"Skip after heavy rain","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"rain_today_in","op":"gt","value":0.5}},"action":"skip"}"#,
     },
     RuleTemplate {
         name: "Skip cold mornings",
-        desc: "Skip when the current temperature is below 45 °F.",
         json: r#"{"id":"skip_cold_morning","name":"Skip cold mornings","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"temp_now_f","op":"lt","value":45.0}},"action":"skip"}"#,
     },
     RuleTemplate {
-        name: "Windy morning guard",
-        desc: "Skip when current wind exceeds 12 mph.",
-        json: r#"{"id":"skip_windy","name":"Windy morning guard","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"wind_now_mph","op":"gt","value":12.0}},"action":"skip"}"#,
+        name: "Skip in the wind",
+        json: r#"{"id":"skip_windy","name":"Skip in the wind","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"wind_now_mph","op":"gt","value":12.0}},"action":"skip"}"#,
     },
     RuleTemplate {
-        name: "Soil already comfortable",
-        desc: "Skip when the zone's soil probe reads above 70%.",
-        json: r#"{"id":"skip_soil_wet","name":"Soil already comfortable","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"zone_soil_pct","op":"gt","value":70.0}},"action":"skip"}"#,
+        name: "Skip while the soil is moist",
+        json: r#"{"id":"skip_soil_wet","name":"Skip while the soil is moist","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"zone_soil_pct","op":"gt","value":70.0}},"action":"skip"}"#,
     },
     RuleTemplate {
-        name: "Heat wave boost",
-        desc: "Add 25% when the three-day forecast high exceeds 95 °F.",
-        json: r#"{"id":"heat_boost","name":"Heat wave boost","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"temp_max3day_f","op":"gt","value":95.0}},"action":{"adjust_multiplier":{"factor":1.25}}}"#,
+        name: "More in a heat wave",
+        json: r#"{"id":"heat_boost","name":"More in a heat wave","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"temp_max3day_f","op":"gt","value":95.0}},"action":{"adjust_multiplier":{"factor":1.25}}}"#,
     },
     RuleTemplate {
-        name: "Dry spell extend",
-        desc: "Extend watering after more than seven days without meaningful rain.",
-        json: r#"{"id":"dry_spell","name":"Dry spell extend","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"days_since_rain","op":"gt","value":7.0}},"action":"extend"}"#,
+        name: "More in a dry spell",
+        json: r#"{"id":"dry_spell","name":"More in a dry spell","enabled":true,"scope":"all_zones","condition":{"compare":{"metric":"days_since_rain","op":"gt","value":7.0}},"action":{"adjust_multiplier":{"factor":1.25}}}"#,
     },
 ];
 
@@ -354,8 +518,22 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let retry = RwSignal::new(0_u32);
-    // None = list view; Some(idx) = editing rules[idx]; usize::MAX = new.
+    let prefs = use_unit_prefs();
+    // The rule that is open: its place in the list, usize::MAX for a new one.
     let editing: RwSignal<Option<usize>> = RwSignal::new(None);
+    // What the sheet holds. It stays there while the sheet slides out.
+    let shown: RwSignal<Option<usize>> = RwSignal::new(None);
+    let open = RwSignal::new(false);
+    let edit = move |idx: usize| {
+        editing.set(Some(idx));
+        shown.set(Some(idx));
+        open.set(true);
+    };
+    Effect::new(move |_| {
+        if !open.get() {
+            editing.set(None);
+        }
+    });
 
     let came_back = use_came_back();
     #[cfg(feature = "hydrate")]
@@ -403,7 +581,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
             .unwrap_or_default();
         if rules.is_empty() {
             return view! {
-                <li class="empty-note">"No custom rules yet. Add a rule or start with an example below."</li>
+                <li class="empty-note">"No rules of your own yet. Add one, or start from an example below."</li>
             }.into_any();
         }
         let total = rules.len();
@@ -414,7 +592,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                 let name = row_name(&r).to_string();
                 let row = row_style("rule", r.get("id").and_then(|v| v.as_str()).unwrap_or(&idx.to_string()));
                 let enabled = r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                let summary = rule_summary(&r);
+                let summary = rule_summary(&r, &cfg, prefs.get());
                 let editable = simple_conditions(r.get("condition")).is_some();
                 let del = move |_| list.delete(idx);
                 let toggle = move |()| {
@@ -430,8 +608,8 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                 view! {
                     <li class="cond-row cond-row--rule" class:cond-row--off=!enabled style=row>
                         <div class="cond-row__order">
-                            <button type="button" class="cond-row__arrow" aria-label="Move rule earlier" title="Evaluated sooner" on:click=up disabled=move || idx == 0 || busy.get() || editing.get().is_some()>{"\u{25B2}"}</button>
-                            <button type="button" class="cond-row__arrow" aria-label="Move rule later" title="Evaluated later" on:click=down disabled=move || idx + 1 == total || busy.get() || editing.get().is_some()>{"\u{25BC}"}</button>
+                            <button type="button" class="cond-row__arrow" aria-label="Move rule earlier" title="Move up" on:click=up disabled=move || idx == 0 || busy.get() || editing.get().is_some()>{"\u{25B2}"}</button>
+                            <button type="button" class="cond-row__arrow" aria-label="Move rule later" title="Move down" on:click=down disabled=move || idx + 1 == total || busy.get() || editing.get().is_some()>{"\u{25BC}"}</button>
                         </div>
                         <Switch
                             name=format!("{name} rule")
@@ -444,7 +622,7 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                             <span class="cond-row__sum">{summary}</span>
                         </div>
                         <div class="cond-row__actions">
-                        <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some() || !editable) on_click=Callback::new(move |_| editing.set(Some(idx)))>"Edit"</Button>
+                        <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some() || !editable) on_click=Callback::new(move |_| edit(idx))>"Edit"</Button>
                         <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some()) on_click=Callback::new(del)>"Delete"</Button>
                         </div>
                     </li>
@@ -457,20 +635,21 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
     view! {
         <section class="rulelab-conditions">
             <div class="rulelab-conditions__head">
-                <h2 class="rulelab__section-title">"Your watering rules"</h2>
-                <Button variant=Signal::derive(move || if editing.get().is_some() { "secondary" } else { "primary" }.to_string())
+                <h2 class="rulelab__section-title">"Your own rules"</h2>
+                // The open form has the main button, as on every page with one.
+                <Button variant=Signal::derive(move || if open.get() { "secondary" } else { "primary" }.to_string())
                     disabled=Signal::derive(move || busy.get() || loading.get() || config.get().is_null() || editing.get().is_some())
-                    on_click=Callback::new(move |_| editing.set(Some(usize::MAX)))>"+ New rule"</Button>
+                    on_click=Callback::new(move |_| edit(usize::MAX))>"+ New rule"</Button>
             </div>
             <p class="sensors-section__hint">
-                "A rule can add a skip, or extend or scale a run. It can never overrule a safety gate. They run top to bottom and the first skip wins."
+                "A rule can skip a zone or change how long it runs. It never gets past a safety check. Rules are read from top to bottom, and the first one that skips decides."
             </p>
-            <Show when=move || loading.get()><p role="status">"Loading custom rules…"</p></Show>
+            <Show when=move || loading.get()><p role="status">"Loading your rules…"</p></Show>
             <Show when=move || busy.get()><p role="status">"Saving rule…"</p></Show>
             <Show when=move || error.get().is_some()>
                 <div class="rulelab-load-error" role="alert"><p>{move || error.get().unwrap_or_default()}</p>
                     <Button variant="ghost" disabled=Signal::derive(move || busy.get() || editing.get().is_some() || loading.get())
-                        on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Reload custom rules"</Button>
+                        on_click=Callback::new(move |_| retry.update(|n| *n += 1))>"Reload your rules"</Button>
                 </div>
             </Show>
             <Show when=move || !loading.get() && !config.get().is_null()><ul class="cond-list">{rules_view}</ul></Show>
@@ -495,7 +674,11 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                             <div class="rule-template">
                                 <div class="rule-template__text">
                                     <span class="rule-template__name">{t.name}</span>
-                                    <span class="rule-template__desc">{t.desc}</span>
+                                    <span class="rule-template__desc">{move || {
+                                        let rule: serde_json::Value =
+                                            serde_json::from_str(tpl.json).expect("template json");
+                                        rule_summary(&rule, &serde_json::Value::Null, prefs.get())
+                                    }}</span>
                                 </div>
                                 <Button variant="secondary" disabled=Signal::derive(move || busy.get() || loading.get() || config.get().is_null() || editing.get().is_some()) on_click=Callback::new(add)>"Add"</Button>
                             </div>
@@ -504,23 +687,29 @@ pub fn ConditionsSection(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView 
                 </div>
             </section>
 
-            {move || editing.get().map(|idx| {
-                let existing = if idx == usize::MAX {
-                    None
-                } else {
-                    config.get_untracked().get("conditions").and_then(|c| c.get("rules"))
-                        .and_then(|v| v.as_array()).and_then(|a| a.get(idx).cloned())
-                };
-                view! {
-                    <ConditionRuleEditor
-                        snap=snap
-                        config=config
-                        idx=idx
-                        existing=existing
-                        on_done=Callback::new(move |()| editing.set(None))
-                    />
-                }
-            })}
+            <Sheet
+                open=open
+                title=Signal::derive(move || {
+                    let name = shown.get().and_then(|idx| {
+                        config.with(|cfg| cfg.pointer(RULES)?.get(idx).map(|r| row_name(r).to_string()))
+                    });
+                    name.map_or("New rule".to_string(), |name| format!("Edit {name}"))
+                })
+                variant=SheetVariant::Drawer
+            >
+                {move || shown.get().map(|idx| {
+                    let existing = config.get_untracked().pointer(RULES).and_then(|rules| rules.get(idx)).cloned();
+                    view! {
+                        <ConditionRuleEditor
+                            snap=snap
+                            config=config
+                            idx=idx
+                            existing=existing
+                            on_done=Callback::new(move |()| open.set(false))
+                        />
+                    }
+                })}
+            </Sheet>
         </section>
     }
 }
@@ -557,26 +746,22 @@ fn ConditionRuleEditor(
     // Match mode + rows.
     let cond = existing.as_ref().and_then(|r| r.get("condition"));
     let (seed_mode, seed_rows) = simple_conditions(cond).unwrap_or(("all", Vec::new()));
-    let rows_seed: Vec<Row> = seed_rows
+    let mut rows_seed: Vec<Row> = seed_rows
         .iter()
-        .filter_map(|r| {
+        .enumerate()
+        .filter_map(|(key, r)| {
             let c = r.get("compare")?;
-            Some(Row {
-                metric: c.get("metric")?.as_str()?.to_string(),
-                op: c.get("op")?.as_str()?.to_string(),
-                value: c.get("value")?.as_f64()?,
-            })
+            Some(Row::new(
+                key,
+                c.get("metric")?.as_str()?,
+                c.get("op")?.as_str()?,
+                c.get("value")?.as_f64(),
+            ))
         })
         .collect();
-    let rows_seed = if rows_seed.is_empty() {
-        vec![Row {
-            metric: "zone_soil_pct".into(),
-            op: "gte".into(),
-            value: 65.0,
-        }]
-    } else {
-        rows_seed
-    };
+    if rows_seed.is_empty() {
+        rows_seed.push(Row::new(0, "rain_today_in", "gt", Some(0.5)));
+    }
 
     // Action seed.
     let (seed_action, seed_factor) = match existing.as_ref().map(|r| r.get("action")) {
@@ -599,20 +784,32 @@ fn ConditionRuleEditor(
                 .and_then(|z| z.as_array())
                 .map(|a| {
                     a.iter()
-                        .filter_map(|x| x.as_str())
+                        .filter_map(|x| x.as_str().map(str::to_string))
                         .collect::<Vec<_>>()
-                        .join(", ")
                 })
                 .unwrap_or_default(),
         ),
-        _ => ("all_zones", String::new()),
+        _ => ("all_zones", Vec::new()),
     };
 
     let id = RwSignal::new(seed_id);
     let name = RwSignal::new(seed_name);
     let enabled = RwSignal::new(seed_enabled);
     let mode = RwSignal::new(seed_mode.to_string());
+    let next_key = StoredValue::new(rows_seed.len());
     let rows = RwSignal::new(rows_seed);
+    // A row added by a press belongs to the editor, like the first ones.
+    let owner = Owner::current();
+    let add_row = move |_| {
+        let key = next_key.get_value();
+        next_key.set_value(key + 1);
+        let fresh = || Row::new(key, "rain_prob_tomorrow", "gt", Some(60.0));
+        let row = match &owner {
+            Some(owner) => owner.with(fresh),
+            None => fresh(),
+        };
+        rows.update(|rows| rows.push(row));
+    };
     let action = RwSignal::new(seed_action.to_string());
     let factor = RwSignal::new(seed_factor);
     let scope_mode = RwSignal::new(seed_scope.to_string());
@@ -626,7 +823,11 @@ fn ConditionRuleEditor(
             .get_untracked()
             .iter()
             .map(|r| {
-                serde_json::json!({"compare": {"metric": r.metric, "op": r.op, "value": r.value}})
+                serde_json::json!({"compare": {
+                    "metric": r.metric.get_untracked(),
+                    "op": r.op.get_untracked(),
+                    "value": r.value.get_untracked(),
+                }})
             })
             .collect();
         let condition = if mode.get_untracked() == "any" {
@@ -642,13 +843,7 @@ fn ConditionRuleEditor(
             _ => serde_json::json!("skip"),
         };
         let scope_json = if scope_mode.get_untracked() == "zones" {
-            let zs: Vec<String> = scope_zones
-                .get_untracked()
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            serde_json::json!({ "zones": zs })
+            serde_json::json!({ "zones": scope_zones.get_untracked() })
         } else {
             serde_json::json!("all_zones")
         };
@@ -670,6 +865,18 @@ fn ConditionRuleEditor(
             return;
         }
         error.set(String::new());
+        if rows.with_untracked(|rows| rows.iter().any(|r| r.value.get_untracked().is_none())) {
+            error.set("Give every condition a number.".into());
+            return;
+        }
+        if scope_mode.get_untracked() == "zones" && scope_zones.with_untracked(Vec::is_empty) {
+            error.set("Choose at least one zone, or all of them.".into());
+            return;
+        }
+        if action.get_untracked() == "adjust" && !(0.5..=1.5).contains(&factor.get_untracked()) {
+            error.set("A run can be 50 to 150% of its usual length.".into());
+            return;
+        }
         let mut rid = id.get().trim().to_string();
         if rid.is_empty() {
             // Derive a slug from the name for new rules.
@@ -753,9 +960,9 @@ fn ConditionRuleEditor(
             .iter()
             .filter_map(|r| {
                 Some(ConditionExpr::Compare {
-                    metric: serde_json::from_value(serde_json::json!(r.metric)).ok()?,
-                    op: serde_json::from_value(serde_json::json!(r.op)).ok()?,
-                    value: r.value,
+                    metric: serde_json::from_value(serde_json::json!(r.metric.get())).ok()?,
+                    op: serde_json::from_value(serde_json::json!(r.op.get())).ok()?,
+                    value: r.value.get()?,
                 })
             })
             .collect();
@@ -787,117 +994,178 @@ fn ConditionRuleEditor(
         preview_expr(&expr, &ctx)
     };
 
+    let prefs = use_unit_prefs();
+    let condition = move |row: Row| {
+        let count = Signal::derive(move || row.metric.with(|m| metric_count(m)));
+        view! {
+            <div class="cond-rows__row">
+                <Choice
+                    value=row.metric
+                    options=Signal::stored(METRICS.iter().map(|m| Opt::new(m.stored, m.name)).collect::<Vec<_>>())
+                    name="Measurement"
+                />
+                <Choice value=row.op options=fixed(OPS) name="Comparison"/>
+                <div class="cond-rows__limit">
+                    // The field reads and writes in the unit of what is measured,
+                    // so it is a new one when that changes.
+                    {move || {
+                        let on_input = Callback::new(move |v| row.value.set(v));
+                        match count.get().dimension() {
+                            Some(dim) => view! { <NumberInput value=row.value on_input=on_input dim=dim name="Limit"/> }.into_any(),
+                            None => view! { <NumberInput value=row.value on_input=on_input name="Limit"/> }.into_any(),
+                        }
+                    }}
+                    <span class="cond-rows__unit">{move || count.get().unit(prefs.get())}</span>
+                </div>
+                <Show when=move || rows.with(|rows| rows.len() > 1)>
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        aria_label="Remove this condition"
+                        on_click=Callback::new(move |_| rows.update(|rows| rows.retain(|r| r.key != row.key)))
+                    >
+                        "Remove"
+                    </Button>
+                </Show>
+            </div>
+        }
+    };
+
     view! {
         <div class="cond-editor">
-            <h3 class="source-editor__title">{if idx == usize::MAX { "New rule" } else { "Edit rule" }}</h3>
             <fieldset class="cond-editor__fields" disabled=move || saving.get()>
-            <legend class="sr-only">"Rule settings"</legend>
-            <label class="cond-editor__field">
-                <span>"Name"</span>
-                <input type="text" class="ui-input" placeholder="e.g. Skip soggy front yard"
-                    prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/>
-            </label>
-            <Toggle checked=enabled id="rule-enabled" label="Enabled"/>
+                <legend class="sr-only">"The rule"</legend>
+                <FormField label="Name">
+                    <input
+                        type="text"
+                        class="ui-input"
+                        placeholder="Skip the front yard when it is wet"
+                        prop:value=move || name.get()
+                        on:input=move |ev| name.set(event_target_value(&ev))
+                    />
+                </FormField>
+                <Toggle checked=enabled id="rule-enabled" label="Switched on"/>
 
-            <div class="cond-editor__match">
-                <span>"Match"</span>
-                <select aria-label="Match conditions" class="ui-input ui-input--inline" on:change=move |ev| mode.set(event_target_value(&ev))>
-                    <option value="all" selected=move || mode.get() == "all">"ALL of"</option>
-                    <option value="any" selected=move || mode.get() == "any">"ANY of"</option>
-                </select>
-                <span>"these conditions:"</span>
-            </div>
+                <FormPart title="When">
+                    <Show when=move || rows.with(|rows| rows.len() > 1)>
+                        <FormField label="How the conditions count">
+                            <Choice
+                                value=mode
+                                options=fixed(&[("all", "All of them must hold"), ("any", "One of them is enough")])
+                            />
+                        </FormField>
+                    </Show>
+                    <div class="cond-rows">
+                        <For each=move || rows.get() key=|row| row.key children=condition/>
+                    </div>
+                    <div class="cond-rows__add">
+                        <Button variant="secondary" size="sm" on_click=Callback::new(add_row)>"Add a condition"</Button>
+                    </div>
+                    <p class="form-effect cond-editor__preview" role="status">
+                        {move || match would_fire() {
+                            Some(true) => "True right now, so the rule would act.",
+                            Some(false) => "Not true right now, so the rule would do nothing.",
+                            None => "Not known right now: a reading is missing, or it depends on the zone's own soil.",
+                        }}
+                    </p>
+                </FormPart>
 
-            <div class="cond-rows">
-                {move || {
-                    let rs = rows.get();
-                    rs.into_iter().enumerate().map(|(i, row)| {
-                        let m = row.metric.clone();
-                        let o = row.op.clone();
-                        let v = row.value;
-                        let set_metric = move |ev: leptos::ev::Event| { let nv = event_target_value(&ev); rows.update(|r| if i < r.len() { r[i].metric = nv.clone(); }); };
-                        let set_op = move |ev: leptos::ev::Event| { let nv = event_target_value(&ev); rows.update(|r| if i < r.len() { r[i].op = nv.clone(); }); };
-                        let set_val = move |ev: leptos::ev::Event| { if let Ok(nv) = event_target_value(&ev).parse::<f64>() { rows.update(|r| if i < r.len() { r[i].value = nv; }); } };
-                        let remove = move |_| { rows.update(|r| if r.len() > 1 && i < r.len() { r.remove(i); }); };
-                        view! {
-                            <div class="cond-rows__row">
-                                <select aria-label="Measurement" class="ui-input ui-input--inline" on:change=set_metric>
-                                    {METRICS.iter().map(|(val,label,_)| {
-                                        let val = val.to_string(); let sel = val == m;
-                                        view!{<option value=val.clone() selected=sel>{label.to_string()}</option>}
-                                    }).collect_view()}
-                                </select>
-                                <select aria-label="Comparison" class="ui-input ui-input--inline cond-rows__op" on:change=set_op>
-                                    {OPS.iter().map(|(sym,serde)| {
-                                        let serde = serde.to_string(); let sel = serde == o;
-                                        view!{<option value=serde.clone() selected=sel>{sym.to_string()}</option>}
-                                    }).collect_view()}
-                                </select>
-                                <input aria-label="Threshold" type="number" class="ui-input ui-input--inline cond-rows__val" step="0.1"
-                                    prop:value=move || v.to_string() on:input=set_val/>
-                                <button type="button" class="cond-rows__del" on:click=remove aria-label="Remove condition">"×"</button>
-                            </div>
-                        }
-                    }).collect_view()
-                }}
-                <crate::components::ui::Button
-    variant="ghost"
-    size="md"
-    on_click=Callback::new(move |_| rows.update(|r| r.push(Row{metric:"rain_prob_tomorrow".into(), op:"gt".into(), value:60.0})))
-    class="setup-footer__btn setup-footer__btn--ghost">
-                    "+ Add condition"
-                </crate::components::ui::Button>
-            </div>
-
-            <div class="cond-editor__match">
-                <span>"Then"</span>
-                <select aria-label="Watering action" class="ui-input ui-input--inline" on:change=move |ev| action.set(event_target_value(&ev))>
-                    <option value="skip" selected=move || action.get() == "skip">"skip the zone"</option>
-                    <option value="extend" selected=move || action.get() == "extend">"extend the run"</option>
-                    <option value="adjust" selected=move || action.get() == "adjust">"scale the run"</option>
-                </select>
-                {move || (action.get() == "adjust").then(|| view! {
-                    <input aria-label="Run multiplier" type="number" class="ui-input ui-input--inline cond-rows__val" min="0.5" max="1.5" step="0.05"
-                        prop:value=move || factor.get().to_string()
-                        on:input=move |ev| { if let Ok(v) = event_target_value(&ev).parse::<f64>() { factor.set(v); } }/>
-                })}
-            </div>
-
-            <div class="cond-editor__match">
-                <span>"Applies to"</span>
-                <select aria-label="Rule scope" class="ui-input ui-input--inline" on:change=move |ev| scope_mode.set(event_target_value(&ev))>
-                    <option value="all_zones" selected=move || scope_mode.get() == "all_zones">"all zones"</option>
-                    <option value="zones" selected=move || scope_mode.get() == "zones">"specific zones"</option>
-                </select>
-                {move || (scope_mode.get() == "zones").then(|| view! {
-                    <input aria-label="Zone IDs" type="text" class="ui-input ui-input--inline" placeholder="front_yard, side_yard"
-                        prop:value=move || scope_zones.get() on:input=move |ev| scope_zones.set(event_target_value(&ev))/>
-                })}
-            </div>
-
-            <div class="cond-editor__preview">
-                {move || match would_fire() {
-                    Some(true) => view! { <span class="cond-fire cond-fire--yes">"Would fire now"</span> }.into_any(),
-                    Some(false) => view! { <span class="cond-fire cond-fire--no">"Would not fire now"</span> }.into_any(),
-                    None => view! { <span class="cond-fire">"Needs a zone reading or missing weather data"</span> }.into_any(),
-                }}
-            </div>
-
+                <FormPart title="Then">
+                    <FormField label="What happens">
+                        <Choice
+                            value=action
+                            options=fixed(&[
+                                ("skip", "Skip the watering"),
+                                ("adjust", "Water longer or shorter"),
+                                ("extend", "Only mark the day as extended"),
+                            ])
+                        />
+                    </FormField>
+                    <Show when=move || action.with(|a| a == "adjust")>
+                        <FormField label="Length of the run (% of usual)">
+                            <NumberInput
+                                value=Signal::derive(move || Some((factor.get() * 100.0).round()))
+                                on_input=Callback::new(move |v: Option<f64>| if let Some(v) = v { factor.set(v / 100.0) })
+                                min=50.0
+                                max=150.0
+                                step=5.0
+                            />
+                        </FormField>
+                        <p class="form-effect">
+                            {move || stretch(factor.get()).map_or("As long as usual.".to_string(), |by| format!("The run gets {by}."))}
+                        </p>
+                    </Show>
+                    <FormField label="Zones">
+                        <Choice value=scope_mode options=fixed(&[("all_zones", "All zones"), ("zones", "Only some zones")])/>
+                    </FormField>
+                    <Show when=move || scope_mode.with(|s| s == "zones")>
+                        <Checks
+                            value=scope_zones
+                            options=Signal::derive(move || config.with(zone_options))
+                            name="Zones of this rule"
+                        />
+                    </Show>
+                </FormPart>
             </fieldset>
-            {move || { let e = error.get(); (!e.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{e}</p> }) }}
-
-            <div class="settings-form-actions">
-                <Button variant="ghost" disabled=Signal::derive(move || saving.get()) on_click=Callback::new(move |_| on_done.run(()))>"Cancel"</Button>
+            <FormActions why=error>
+                <Button variant="secondary" disabled=Signal::derive(move || saving.get()) on_click=Callback::new(move |_| on_done.run(()))>"Cancel"</Button>
                 <Button variant="primary" loading=Signal::derive(move || saving.get()) on_click=Callback::new(on_save)>"Save rule"</Button>
-            </div>
+            </FormActions>
         </div>
     }
 }
 
 #[cfg(test)]
 mod template_tests {
-    use super::{simple_conditions, with_typed, RULE_TEMPLATES};
+    use super::{rule_summary, simple_conditions, with_typed, RULE_TEMPLATES};
+    use crate::components::units_fmt::{IMPERIAL, METRIC};
     use crate::engine::conditions::ConditionRule;
+
+    #[test]
+    fn a_rule_reads_as_a_sentence_in_the_viewers_units() {
+        let config = serde_json::json!({ "zones": {
+            "front": { "display_name": "Front Lawn" }, "back_yard": {},
+        } });
+        let compare = |metric: &str, op: &str, value: f64| serde_json::json!({ "compare": { "metric": metric, "op": op, "value": value } });
+        let wind = compare("wind_now_mph", "gt", 12.0);
+        let mut rule = serde_json::json!({ "condition": wind, "action": "skip" });
+        assert_eq!(
+            rule_summary(&rule, &config, IMPERIAL),
+            "Skip when the wind is above 12 mph."
+        );
+        assert_eq!(
+            rule_summary(&rule, &config, METRIC),
+            "Skip when the wind is above 19.3 km/h."
+        );
+        rule["condition"] = serde_json::json!({ "any": [
+            compare("temp_max3day_f", "gte", 95.0), compare("zone_soil_pct", "lt", 40.0),
+        ] });
+        rule["action"] = serde_json::json!({ "adjust_multiplier": { "factor": 1.25 } });
+        rule["scope"] = serde_json::json!({ "zones": ["front", "back_yard"] });
+        assert_eq!(
+            rule_summary(&rule, &config, IMPERIAL),
+            "Water 25% longer when the highest temperature in the next 3 days is at least 95°F \
+             or the zone's soil moisture is below 40%. Only Front Lawn, Back Yard."
+        );
+        rule["action"]["adjust_multiplier"]["factor"] = serde_json::json!(0.8);
+        assert!(rule_summary(&rule, &config, IMPERIAL).starts_with("Water 20% shorter when"));
+        rule["condition"] = serde_json::json!({ "not": compare("zone_soil_pct", "lt", 40.0) });
+        assert!(rule_summary(&rule, &config, IMPERIAL).contains("configuration file"));
+        rule["scope"] = serde_json::json!("all_zones");
+        rule["action"] = serde_json::json!("skip");
+        for (op, said) in [
+            ("gt", "more than"),
+            ("gte", "at least"),
+            ("lt", "less than"),
+            ("lte", "at most"),
+        ] {
+            rule["condition"] = compare("days_since_rain", op, 7.0);
+            assert_eq!(
+                rule_summary(&rule, &config, IMPERIAL),
+                format!("Skip when it has not rained for {said} 7 days.")
+            );
+        }
+    }
 
     /// A rule turned off and scoped by somebody else, with its condition
     /// changed here: saving it must not turn it on again.
@@ -971,18 +1239,23 @@ mod editor_vocabulary_tests {
     /// evaluate at all.
     #[test]
     fn every_offered_metric_and_operator_is_one_the_engine_knows() {
-        for (slug, label, _unit) in METRICS {
+        for super::Measurement {
+            stored: slug,
+            name: label,
+            ..
+        } in METRICS
+        {
             let parsed: Result<Metric, _> = serde_json::from_value(serde_json::json!(slug));
             assert!(
                 parsed.is_ok(),
                 "the editor offers {slug} ({label}) but the engine has no such metric"
             );
         }
-        for (symbol, slug) in OPS {
+        for (slug, words) in OPS {
             let parsed: Result<CmpOp, _> = serde_json::from_value(serde_json::json!(slug));
             assert!(
                 parsed.is_ok(),
-                "the editor offers {symbol} as {slug} but the engine has no such operator"
+                "the editor offers \"{words}\" as {slug} but the engine has no such operator"
             );
         }
     }
@@ -1009,7 +1282,7 @@ mod editor_vocabulary_tests {
             let slug = serde_json::to_value(m).unwrap();
             let slug = slug.as_str().unwrap();
             assert!(
-                METRICS.iter().any(|(s, _, _)| *s == slug),
+                METRICS.iter().any(|m| m.stored == slug),
                 "the engine evaluates {slug} but the rule editor offers no way to pick it"
             );
         }

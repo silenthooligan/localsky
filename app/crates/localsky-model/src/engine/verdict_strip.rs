@@ -46,6 +46,7 @@ pub fn compute(
                 precip_probability_max: d.precip_probability_max,
                 verdict: s.verdict,
                 reason: s.reason,
+                reason_text: s.reason_text,
                 reason_code: s.reason_code,
                 mixed_hold: false,
             }

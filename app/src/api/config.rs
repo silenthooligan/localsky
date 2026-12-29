@@ -515,6 +515,10 @@ struct CloudCatalogEntry {
     /// `emits_current_rain`, `pop_is_synthetic`, `honesty_rank`.
     #[serde(flatten)]
     meta: crate::sources::cloud_catalog::CloudSourceMeta,
+    /// `localization` with its distances as values, for a page that shows them
+    /// in the reader's units. Left out where it names none.
+    #[serde(skip_serializing_if = "crate::measure::Text::is_empty")]
+    localization_text: crate::measure::Text,
     /// Canonical WeatherField names (snake_case) this kind emits as LIVE current
     /// scalars into the merge, via `runtime::source_field_names`. Empty only for
     /// a kind that emits no overrideable current scalar; every cloud kind here
@@ -869,6 +873,7 @@ async fn get_source_catalog(
                 .as_str();
 
             Some(CloudCatalogEntry {
+                localization_text: crate::measure::Text::from_ours(meta.localization).beside(),
                 meta,
                 live_current_fields,
                 field_natures,
@@ -4933,8 +4938,8 @@ auth_token = "LEAK-token"
             suggested_value: serde_json::json!("loam"),
             companion_fields: vec![],
             headline: "try loam".into(),
-            evidence: vec![],
             confidence: "medium".into(),
+            ..Default::default()
         };
         let report = TuningReport {
             generated_epoch: 0,

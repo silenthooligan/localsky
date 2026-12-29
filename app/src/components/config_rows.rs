@@ -210,6 +210,31 @@ pub fn row_name(row: &Value) -> &str {
         .unwrap_or("Row")
 }
 
+/// An id for a new row, made from its name. A name that gives the id of another
+/// row gets a number, so an added row never takes the place of one that is
+/// there. `list` is the path of the rows in the configuration.
+pub fn new_row_id(cfg: &Value, list: &str, name: &str, fallback: &str) -> String {
+    let base = match crate::text::slugify(name) {
+        base if base.is_empty() => fallback.to_string(),
+        base => base,
+    };
+    let taken = |id: &str| {
+        cfg.pointer(list)
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.get("id").and_then(Value::as_str) == Some(id))
+            })
+    };
+    if !taken(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|id| !taken(id))
+        .unwrap_or(base)
+}
+
 /// Names written before the encoding was fixed carry long dashes, whole or
 /// broken into Latin-1. Each becomes a plain hyphen. A clean name stays as it
 /// is.
@@ -496,6 +521,19 @@ impl ConfigRows {
     }
 }
 
+/// The ids a list of the configuration has, without the one that is being
+/// edited: a second entry of the same id would take the first one's place.
+pub fn entry_ids(config: &serde_json::Value, list: &str, except: &str) -> Vec<String> {
+    let entries = config.get(list).and_then(|v| v.as_array());
+    entries
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("id")?.as_str())
+        .filter(|id| *id != except)
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,6 +548,25 @@ mod tests {
             ] },
             "manual_schedules": [{ "id": "b", "zone_slug": "lawn" }]
         })
+    }
+
+    #[test]
+    fn a_new_row_gets_an_id_of_its_own() {
+        let id = |name| new_row_id(&config(), LIST, name, "rule");
+        assert_eq!(id("No midday watering"), "no_midday_watering");
+        assert_eq!(id("A"), "a_2");
+        assert_eq!(id("  "), "rule");
+        // Another list may use the same id.
+        let elsewhere = new_row_id(&config(), "/manual_schedules", "A", "schedule");
+        assert_eq!(elsewhere, "a");
+    }
+
+    #[test]
+    fn the_ids_of_a_list_leave_out_the_entry_that_is_open() {
+        let config = json!({ "sources": [{ "id": "mqtt" }, { "id": "tempest" }, {}] });
+        assert_eq!(entry_ids(&config, "sources", "mqtt"), ["tempest"]);
+        assert_eq!(entry_ids(&config, "sources", ""), ["mqtt", "tempest"]);
+        assert!(entry_ids(&config, "controllers", "").is_empty());
     }
 
     #[test]

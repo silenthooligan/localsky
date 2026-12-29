@@ -117,18 +117,19 @@ fn every_field_option_is_a_real_weather_field() {
 fn every_subscription_field_option_is_a_real_weather_field() {
     // The Reading dropdown must only offer values the MQTT adapter can
     // resolve; otherwise the subscription is silently dropped at ingest.
-    use crate::components::sources_form::soil_forms::{
-        subscription_field_options, DEFAULT_SOIL_FIELD, SOIL_CHOICE,
-    };
+    use crate::components::sources_form::mapping::{readings, SOIL_CHOICE};
+    use crate::components::sources_form::soil_forms::DEFAULT_SOIL_FIELD;
     use crate::sources::mqtt_subscribe::parse_weather_field;
-    for (val, _label) in subscription_field_options().filter(|(v, _)| *v != SOIL_CHOICE) {
+    let offered = readings(true);
+    for option in offered.iter().filter(|o| o.value != SOIL_CHOICE) {
         assert!(
-            parse_weather_field(val).is_some(),
-            "subscription field option {val} is not a parseable WeatherField"
+            parse_weather_field(&option.value).is_some(),
+            "{} is offered as a reading and is no WeatherField",
+            option.value
         );
     }
     // Soil is first and stores the field the adapter reads for a zone.
-    assert_eq!(subscription_field_options().next().unwrap().0, SOIL_CHOICE);
+    assert_eq!(offered[0].value, SOIL_CHOICE);
     assert!(parse_weather_field(DEFAULT_SOIL_FIELD).is_some());
 }
 

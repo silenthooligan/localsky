@@ -369,8 +369,8 @@ test('rule loading failures retry; failed/slow saves preserve state and prevent 
   await expect(page.getByRole('button', { name: 'Reload rules', exact: true })).toBeVisible();
   failLoad = false;
   await page.getByRole('button', { name: 'Reload rules', exact: true }).click();
-  await page.getByRole('button', { name: 'Reload custom rules', exact: true }).click();
-  const wind = page.getByRole('switch', { name: 'Wind too high now rule', exact: true });
+  await page.getByRole('button', { name: 'Reload your rules', exact: true }).click();
+  const wind = page.getByRole('switch', { name: 'Too windy now rule', exact: true });
   await expect(wind).toHaveAttribute('aria-checked', 'true');
   await wind.click();
   await page.getByRole('button', { name: 'Turn off rule', exact: true }).click();
@@ -414,17 +414,17 @@ test('custom editor keeps template operands, unknown evidence, failed edits and 
   await page.locator('.cond-row').filter({ hasText: 'Wind guard' }).getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.locator('.cond-editor');
   await expect(editor.getByLabel('Measurement', { exact: true })).toHaveValue('wind_now_mph');
-  await expect(editor.getByLabel('Threshold', { exact: true })).toHaveValue('12');
+  await expect(editor.getByLabel('Limit', { exact: true })).toHaveValue('12');
   await editor.getByLabel('Name', { exact: true }).fill('Edited wind guard');
-  await editor.getByLabel('Threshold', { exact: true }).fill('-1'); // Known true wind test.
-  await editor.getByRole('button', { name: '+ Add condition' }).click();
+  await editor.getByLabel('Limit', { exact: true }).fill('-1'); // Known true wind test.
+  await editor.getByRole('button', { name: 'Add a condition', exact: true }).click();
   await editor.getByLabel('Measurement', { exact: true }).nth(1).selectOption('zone_soil_pct');
-  await expect(editor.locator('.cond-editor__preview')).toContainText('Needs a zone reading');
-  await editor.getByLabel('Match conditions', { exact: true }).selectOption('any');
-  await expect(editor.locator('.cond-editor__preview')).toHaveText('Would fire now');
-  await editor.getByLabel('Match conditions', { exact: true }).selectOption('all');
-  await editor.getByLabel('Threshold', { exact: true }).first().fill('100000');
-  await expect(editor.locator('.cond-editor__preview')).toHaveText('Would not fire now');
+  await expect(editor.locator('.cond-editor__preview')).toContainText('Not known right now');
+  await editor.getByLabel('How the conditions count', { exact: true }).selectOption('any');
+  await expect(editor.locator('.cond-editor__preview')).toHaveText('True right now, so the rule would act.');
+  await editor.getByLabel('How the conditions count', { exact: true }).selectOption('all');
+  await editor.getByLabel('Limit', { exact: true }).first().fill('100000');
+  await expect(editor.locator('.cond-editor__preview')).toHaveText('Not true right now, so the rule would do nothing.');
   await editor.getByRole('button', { name: 'Save rule' }).click();
   await expect(editor.getByRole('alert')).toContainText('not confirmed saved');
   await expect(editor.getByLabel('Name', { exact: true })).toHaveValue('Edited wind guard');
@@ -440,7 +440,7 @@ test('custom editor keeps template operands, unknown evidence, failed edits and 
   await page.locator('.cond-row').filter({ hasText: 'Wind guard' }).getByRole('button', { name: 'Edit', exact: true }).click();
   await editor.getByLabel('Name', { exact: true }).fill('Saved wind guard');
   await editor.getByRole('button', { name: 'Save rule' }).click();
-  await expect(editor).toHaveCount(0);
+  await expect(editor).toBeHidden();
   expect(config.conditions.rules.find(r => r.id === 'wind').name).toBe('Saved wind guard');
   expect(config.conditions.rules.find(r => r.id === 'nested').condition).toEqual({ not: compare('zone_soil_pct', 70) });
   await page.getByText('Example rules', { exact: true }).click();
@@ -448,7 +448,7 @@ test('custom editor keeps template operands, unknown evidence, failed edits and 
   const template = page.locator('.cond-row').filter({ hasText: 'Skip cold mornings' });
   await template.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(editor.getByLabel('Measurement', { exact: true })).toHaveValue('temp_now_f');
-  await expect(editor.getByLabel('Threshold', { exact: true })).toHaveValue('45');
+  await expect(editor.getByLabel('Limit', { exact: true })).toHaveValue('45');
 });
 
 const trace = {
@@ -498,8 +498,8 @@ test('decision path preserves unknown evidence, historical wording and the actua
   ] };
   await openRecord();
   await expect(page.locator('.rulelab-verdict__pill')).toHaveText('Watering allowed');
-  await expect(page.locator('.rulelab-verdict__source')).toHaveText('Check 2 · Soil water balance');
-  await expect(page.locator('.rule-row__badge')).toHaveText(['Overridden', 'Deciding rule']);
+  await expect(page.locator('.rulelab-verdict__source')).toHaveText('Check 2 · Soil too dry');
+  await expect(page.locator('.rule-row__badge')).toHaveText(['Overridden', 'Decided']);
   selected = { verdict: 'unknown', reason: '', degraded: false, rules: [] };
   await openRecord();
   await expect(page.locator('.rulelab-verdict__pill')).toHaveText('Decision unavailable');
@@ -535,11 +535,11 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
         await page.locator('.rulelab-history__item').nth(1).click();
         await expect(page.locator('.rulelab-verdict__eyebrow')).toContainText('Recorded decision');
         await expect(page.locator('.rulelab-verdict__pill')).toHaveText('Watering skipped');
-        await expect(page.locator('.rulelab-verdict__source')).toHaveText('Check 4 · Wind too high now');
-        await expect(page.locator('.rule-row__badge:visible')).toHaveText(['Passed', 'Off', 'Not applicable', 'Deciding rule', 'Overridden']);
+        await expect(page.locator('.rulelab-verdict__source')).toHaveText('Check 4 · Too windy now');
+        await expect(page.locator('.rule-row__badge:visible')).toHaveText(['Clear', 'Off', 'Not applicable', 'Decided', 'Overridden']);
         await expect(page.locator('.rule-row.is-muted')).not.toBeVisible();
         const unchecked = page.locator('.rulelab-unchecked summary');
-        await expect(unchecked).toHaveText('Not evaluated · 1 check');
+        await expect(unchecked).toHaveText('Not checked · 1 check');
         await unchecked.focus(); await page.keyboard.press('Enter');
         await expect(page.locator('.rule-row.is-muted')).toBeVisible();
         await expect(page.locator('.rule-row.is-muted')).toHaveAttribute('value', '5');
@@ -615,12 +615,12 @@ for (const style of ['field', 'slate', 'classic']) for (const theme of ['light',
     }
     await ready(page, '/simulator');
     await expect(page.locator('.sim-verdict')).toBeVisible();
-    await expect(page.getByRole('spinbutton', { name: 'Humidity', exact: true })).toBeVisible();
+    await expect(page.getByRole('spinbutton', { name: 'Humidity now', exact: true })).toBeVisible();
     await readable(page);
     await page.route(/\/api\/(v1\/)?config$/, route => route.fulfill({ json: { conditions: { rules: [] } } }));
     await startEmpty(page);
     await ready(page, '/rules');
-    await expect(page.getByText('No custom rules yet. Add a rule or start with an example below.')).toBeVisible();
+    await expect(page.getByText('No rules of your own yet. Add one, or start from an example below.')).toBeVisible();
     await readable(page);
   });
 }

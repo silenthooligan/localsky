@@ -1181,8 +1181,10 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     fn narrowed(picture: &[u8]) -> Vec<u8> {
-        let mut reader = png::Decoder::new(picture).read_info().unwrap();
-        let mut wide = vec![0; reader.output_buffer_size()];
+        let mut reader = png::Decoder::new(std::io::Cursor::new(picture))
+            .read_info()
+            .unwrap();
+        let mut wide = vec![0; reader.output_buffer_size().unwrap()];
         let size = reader.next_frame(&mut wide).unwrap();
         let narrow: Vec<u8> = wide
             .as_chunks::<2>()

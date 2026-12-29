@@ -4,7 +4,7 @@ This page takes you from a finished setup to water coming out of one zone. It ta
 
 ## Before you start
 
-Open <kbd>Settings</kbd>, **Zones**. Your zone is in the list, without the badge **Unbound** or **No controller**. With one of those badges no water can come: choose <kbd>Edit</kbd> and set the **Controller** and the **Controller station**.
+Open <kbd>Settings</kbd>, **Zones**. Your zone is in the list, without the badge **No station** or **No controller**. With one of those badges no water can come: choose <kbd>Edit</kbd> and set the **Controller** and the **Controller station**.
 
 ## Turn on the water
 
@@ -43,7 +43,7 @@ Look at **TOMORROW** on the Irrigation page:
 - **Watering expected** gives the number of zones, the minutes and the start time.
 - **Not watering** gives the reason, for example that the soil has enough water.
 
-You do not need to do anything. LocalSky decides in the morning and finishes 15 minutes before sunrise. Afterwards **TODAY** and [History](history.md) show what was watered.
+You do not need to do anything. LocalSky decides in the morning and finishes 15 minutes before sunrise. Afterwards **Today** and [History](history.md) show what was watered.
 
 In the first days LocalSky knows little about your soil, so its plan is a careful estimate. Zones that stay dry or run too long can be corrected under [Zones](zones.md).
 

@@ -1,7 +1,15 @@
 //! Shared browser notification choices. Persisted per subscription, not in
 //! localStorage, so the server applies them while the PWA is closed.
+use crate::measure::{Distance, Speed, Temp, Text};
+use crate::say;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// The limits of the weather alerts, in the units the readings are kept in.
+pub const HIGH_WIND_MPH: f64 = 25.0;
+pub const FREEZE_F: f64 = 32.0;
+pub const HEAT_F: f64 = 95.0;
+pub const LIGHTNING_MI: f64 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(schemars::JsonSchema))]
@@ -69,8 +77,9 @@ impl EventKind {
         }
     }
 
-    pub fn trigger(self) -> &'static str {
-        match self {
+    /// What sets this alert off, its limit included.
+    pub fn trigger(self) -> Text {
+        let words = match self {
             Self::WateringStarted => "When a zone starts. Includes Stop on supported devices.",
             Self::WateringFinished => "When a zone finishes, with its run time.",
             Self::WateringProblem => {
@@ -82,15 +91,36 @@ impl EventKind {
             Self::SoilSensor => "When a probe stops reporting or its readings become unreliable.",
             Self::WeatherSource => "When the forecast feed stops updating.",
             Self::Rain => "When fresh station readings detect rain.",
-            Self::Wind => "When measured sustained wind reaches 25 mph (40 km/h).",
-            Self::Freeze => "When measured air temperature drops to 32°F (0°C).",
-            Self::Heat => "When measured air temperature reaches 95°F (35°C).",
-            Self::Lightning => "When a detector reports lightning within 10 miles (16 km).",
+            Self::Wind => {
+                return say!(
+                    "When measured sustained wind reaches {}.",
+                    Speed::mph(HIGH_WIND_MPH).whole()
+                )
+            }
+            Self::Freeze => {
+                return say!(
+                    "When measured air temperature drops to {}.",
+                    Temp::fahrenheit(FREEZE_F).whole()
+                )
+            }
+            Self::Heat => {
+                return say!(
+                    "When measured air temperature reaches {}.",
+                    Temp::fahrenheit(HEAT_F).whole()
+                )
+            }
+            Self::Lightning => {
+                return say!(
+                    "When a detector reports lightning within {}.",
+                    Distance::miles(LIGHTNING_MI).whole().spelled()
+                )
+            }
             Self::Tuning => "When the weekly report has suggestions to review.",
             Self::Configuration => {
                 "When a run limit increases or inferred watering targets are first used."
             }
-        }
+        };
+        words.into()
     }
 }
 

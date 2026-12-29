@@ -23,6 +23,7 @@ use crate::config::schema::{Config, SourceKind};
 use crate::config_files::FileConfigStore;
 use crate::forecast::model_catalog::DEFAULT_MODEL;
 use crate::forecast::snapshot::{DailyEntry, ForecastSnapshot, HourlyEntry};
+use crate::measure::{Depth, Distance, Speed, Temp};
 use crate::ports::config_store::ConfigStore;
 use crate::ports::weather_source::{SourceEvent, WeatherField};
 use crate::tasks::Tasks;
@@ -880,15 +881,16 @@ fn unit_is_celsius(u: Option<&str>) -> bool {
     matches!(u, Some(s) if s.contains('C') && !s.contains('F'))
 }
 
-/// True when an Open-Meteo speed unit string denotes a non-mph unit we must
-/// convert from. We request mph; metric responses come back as `"km/h"` or
-/// `"m/s"`. `"mph"`/absent -> no conversion.
-fn speed_to_mph_factor(u: Option<&str>) -> f64 {
+/// An Open-Meteo speed in mph. We request mph; metric responses come back as
+/// `"km/h"` or `"m/s"`. `"mph"`/absent -> no conversion.
+fn speed_in_mph(speed: f64, u: Option<&str>) -> f64 {
     match u {
-        Some(s) if s.contains("km/h") || s.contains("kmh") => 0.621_371,
-        Some(s) if s.contains("m/s") || s.contains("ms") => 2.236_94,
+        Some(s) if s.contains("km/h") || s.contains("kmh") => Speed::kph(speed).as_mph(),
+        Some(s) if s.contains("m/s") || s.contains("ms") => {
+            Speed::meters_per_second(speed).as_mph()
+        }
         // "mph" or unknown/absent: assume the requested mph (no scaling).
-        _ => 1.0,
+        _ => speed,
     }
 }
 
@@ -944,7 +946,7 @@ impl Raw {
         // Temperature (F). Convert only if the server declared Celsius.
         if let Some(t) = cur.temperature_2m {
             let t = if unit_is_celsius(units.and_then(|u| u.temperature_2m.as_deref())) {
-                t * 9.0 / 5.0 + 32.0
+                Temp::celsius(t).as_f()
             } else {
                 t
             };
@@ -954,7 +956,7 @@ impl Raw {
         // exactly like temperature_2m (the dew_point unit echoes alongside it).
         if let Some(dp) = cur.dew_point_2m {
             let dp = if unit_is_celsius(units.and_then(|u| u.dew_point_2m.as_deref())) {
-                dp * 9.0 / 5.0 + 32.0
+                Temp::celsius(dp).as_f()
             } else {
                 dp
             };
@@ -969,12 +971,12 @@ impl Raw {
         // with the forecast hourly apparent_temperature, but not merged.)
         let _ = cur.apparent_temperature;
         if let Some(w) = cur.wind_speed_10m {
-            let f = speed_to_mph_factor(units.and_then(|u| u.wind_speed_10m.as_deref()));
-            fields.push((WeatherField::WindMph, w * f));
+            let mph = speed_in_mph(w, units.and_then(|u| u.wind_speed_10m.as_deref()));
+            fields.push((WeatherField::WindMph, mph));
         }
         if let Some(g) = cur.wind_gusts_10m {
-            let f = speed_to_mph_factor(units.and_then(|u| u.wind_gusts_10m.as_deref()));
-            fields.push((WeatherField::WindGustMph, g * f));
+            let mph = speed_in_mph(g, units.and_then(|u| u.wind_gusts_10m.as_deref()));
+            fields.push((WeatherField::WindGustMph, mph));
         }
         if let Some(d) = cur.wind_direction_10m {
             fields.push((WeatherField::WindBearingDeg, d));
@@ -1061,7 +1063,7 @@ impl Raw {
             .et0_fao_evapotranspiration
             .get(self.today_daily_index())
         {
-            fields.push((WeatherField::Et0Today, *et0_in * 25.4));
+            fields.push((WeatherField::Et0Today, Depth::inches(*et0_in).as_mm()));
         }
         // The model's current analysis of the sky. The sky judges it below an
         // observation, by this source's model nature.
@@ -1069,7 +1071,7 @@ impl Raw {
             fields.push((WeatherField::CloudCoverPct, c));
         }
         if let Some(ft) = cur.visibility.filter(|v| *v > 0.0) {
-            fields.push((WeatherField::VisibilityMi, ft / 5280.0));
+            fields.push((WeatherField::VisibilityMi, Distance::feet(ft).as_miles()));
         }
 
         // Invariant (the list-collapse contract): every field emitted here is a

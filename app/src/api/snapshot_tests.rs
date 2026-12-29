@@ -114,6 +114,39 @@ mod tests {
         assert!(!legacy.overridden());
     }
 
+    /// A sentence leaves in the household's units, and beside it goes the same
+    /// sentence with its values, only when it has any. The numbers beside both
+    /// stay as they are.
+    #[test]
+    fn a_reason_carries_its_values_beside_it() {
+        use crate::measure::{Temp, Text};
+        use crate::model::Units;
+        let sent = |reason: Text, units: Units| {
+            let mut snap = IrrigationSnapshot {
+                units,
+                ..Default::default()
+            };
+            snap.skip_check.temp_now_f = 28.0;
+            (snap.skip_check.reason, snap.skip_check.reason_text) = reason.fields();
+            serde_json::to_value(snap.for_the_household()).unwrap()["skip_check"].take()
+        };
+        let freeze = || crate::say!("Freezing now ({})", Temp::fahrenheit(28.0).whole());
+
+        let imperial = sent(freeze(), Units::Imperial);
+        assert_eq!(imperial["reason"], "Freezing now (28\u{b0}F)");
+        let metric = sent(freeze(), Units::Metric);
+        assert_eq!(metric["reason"], "Freezing now (-2\u{b0}C)");
+        for check in [&imperial, &metric] {
+            assert_eq!(check["temp_now_f"], 28.0);
+            let beside: Text = serde_json::from_value(check["reason_text"].clone()).unwrap();
+            assert_eq!(beside.canonical(), "Freezing now (28\u{b0}F)");
+        }
+
+        let plain = sent(crate::say!("Paused by you"), Units::Metric);
+        assert_eq!(plain["reason"], "Paused by you");
+        assert!(plain.get("reason_text").is_none(), "{plain}");
+    }
+
     /// The per-zone shape inside `zones[]`, which `irrigation_v1` cannot
     /// reach: `IrrigationSnapshot::default()` carries an empty `zones`, so
     /// the wire gate locked nothing about a zone until this test. Entry one
@@ -221,6 +254,7 @@ mod tests {
                 soil_evidence_days: 0,
                 soil_fallback_days: 0,
                 soil_hold_is_forecast_rain: false,
+                ..Default::default()
             },
             // Entry three pins the soil-GOVERNED hold shapes the entry
             // above cannot reach: the "soil" model tag, a populated
@@ -582,6 +616,7 @@ mod tests {
                                         mm/hr vs the configured 38.0 mm/hr (53% apart)."
                             .into()],
                         confidence: "medium".into(),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },

@@ -146,39 +146,39 @@ test.describe("beside the list", () => {
     await more.click();
     await expect(minutes).toHaveText("11 min");
     await runNow.click();
-    await expect(status).toHaveText("STARTING\u2026");
+    await expect(status).toHaveText("Starting\u2026");
 
     // The next zone starts from its own minutes, and says nothing of a start.
     await choose("Front Yard");
     await expect(minutes).toHaveText("10 min");
-    await expect(status).not.toHaveText("STARTING\u2026");
+    await expect(status).not.toHaveText("Starting\u2026");
     await more.click();
     await more.click();
     await runNow.click();
-    await expect(status).toHaveText("STARTING\u2026");
+    await expect(status).toHaveText("Starting\u2026");
     await expect.poll(() => runs.map(({ zone, seconds }) => [zone, seconds]))
       .toEqual([["back_yard", 660], ["front_yard", 720]]);
 
     // The first zone still waits for its own answer. When that is a no, it is
     // the first zone that stops waiting, and the second goes on.
     await choose("Back Yard");
-    await expect(status).toHaveText("STARTING\u2026");
+    await expect(status).toHaveText("Starting\u2026");
     await expect(minutes).toHaveText("11 min");
     runs[0].answer(502);
     await expect(page.locator(".ui-toast").filter({ hasText: "Zone command failed" })).toBeVisible();
-    await expect(status).not.toHaveText("STARTING\u2026");
+    await expect(status).not.toHaveText("Starting\u2026");
     await expect(runNow).toBeEnabled();
     await choose("Front Yard");
-    await expect(status).toHaveText("STARTING\u2026");
+    await expect(status).toHaveText("Starting\u2026");
     await expect(minutes).toHaveText("12 min");
 
     // "Running" is what the controller reports.
     runs[1].answer(200);
     front.running = true;
     front.running_known = true;
-    await expect(status).toHaveText("RUNNING", { timeout: 15_000 });
+    await expect(status).toHaveText("Running", { timeout: 15_000 });
     await choose("Back Yard");
-    await expect(status).not.toHaveText(/STARTING|RUNNING/);
+    await expect(status).not.toHaveText(/Starting|Running/);
   });
 });
 

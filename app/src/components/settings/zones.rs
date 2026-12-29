@@ -19,12 +19,13 @@ use crate::components::settings_ui::{
     BadgeTone, SettingsBadge, SettingsCard, SettingsKv, SettingsLoadError, SettingsResult,
 };
 use crate::components::ui::{
-    row_style, use_toast, with_move, Button, ConfirmSheet, FormField, Move, Panel, PhotoField,
-    SegmentedControl, Sheet, SheetVariant, SkeletonRows,
+    fixed, row_style, text_number, use_toast, with_move, Button, Choice, ConfirmSheet, FormActions,
+    FormField, FormPart, Move, NumberInput, Opt, Panel, PhotoField, Sheet, SheetVariant,
+    SkeletonRows,
 };
 use crate::components::units_fmt::{
-    area_unit, depth_unit, depth_value_mm, fmt_area_sqft, fmt_rain_amount, fmt_rain_rate_mm,
-    use_unit_prefs, UnitPrefs,
+    fmt_area_sqft, fmt_rain_amount, fmt_rain_rate_mm, fmt_root_depth_mm, use_unit_prefs, Dimension,
+    UnitPrefs,
 };
 use crate::config::put_back::Removable;
 use crate::docs::doc_url;
@@ -560,25 +561,6 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
             }
             count
         });
-        // Scroll the form panel into view whenever it opens, including
-        // when the user clicks Edit on a card that's far down the page
-        // (and tracks editing_slug so re-clicking Edit on a different
-        // card also scrolls).
-        Effect::new(move |_| {
-            let open = add_open.get();
-            let _ = editing_slug.get();
-            if !open {
-                return;
-            }
-            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                if let Some(elt) = doc.get_element_by_id("zone-form-panel") {
-                    let opts = web_sys::ScrollIntoViewOptions::new();
-                    opts.set_behavior(web_sys::ScrollBehavior::Smooth);
-                    opts.set_block(web_sys::ScrollLogicalPosition::Start);
-                    elt.scroll_into_view_with_scroll_into_view_options(&opts);
-                }
-            }
-        });
     }
 
     // The ADD form is an overlay, not a panel at the end of the list.
@@ -680,29 +662,17 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
             <Show when=move || show_list>
-            <Panel title="Configured zones" badge=view! {
+            <Panel title="Your zones" badge=view! {
                 <Button
                     variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string())
                     size="sm"
                     on_click=Callback::new(move |_| {
-                        // Toggle: open the (blank) add form, or close what's
-                        // open. The seeding Effect blanks the draft on ?add=1, so
-                        // the next open is fresh even after an edit + cancel.
-                        let next = if add_open.get() {
-                            FormState::Closed
-                        } else {
-                            FormState::Add
-                        };
-                        nav_form.run(next);
+                        // The seeding Effect blanks the draft on ?add=1, so the
+                        // form is fresh even after an edit that was given up.
+                        nav_form.run(FormState::Add);
                     })
                 >
-                    {move || {
-                        if add_open.get() && editing_slug.get().is_none() {
-                            "Cancel add"
-                        } else {
-                            "+ Add zone"
-                        }
-                    }}
+                    "+ Add zone"
                 </Button>
             }.into_any()>
                 <ul class="settings-card-list">{zones_view}</ul>
@@ -723,7 +693,6 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
                 on_dismiss_request=ask_discard
             >
                 <ZoneForm
-                    panel_title=String::new()
                     config_json=config_json
                     new_slug=new_slug
                     new_display_name=new_display_name
@@ -791,7 +760,7 @@ pub fn ZoneEditorHost(#[prop(default = false)] show_list: bool) -> impl IntoView
 
 /// Add/edit form for a single zone, extracted out of the page component
 /// so the page is a thin shell (header + list + save bar) and this whole
-/// `<Panel>` view tree compiles inside its own monomorphization boundary
+/// view tree compiles inside its own monomorphization boundary
 /// instead of nesting into the page. Owns the "add to in-memory config"
 /// handler; the page still owns the load (Effect) and the persist (Save
 /// all changes -> PUT).
@@ -821,10 +790,6 @@ pub fn ZoneForm(
     new_soil_min: RwSignal<f64>,
     new_soil_sat: RwSignal<f64>,
     soil_sensor_opts: RwSignal<Vec<(String, String, Option<f64>, String)>>,
-    /// Heading for the panel. An inline edit names the zone it belongs to,
-    /// so an open editor sitting between two zone rows is unmistakably
-    /// attached to one of them.
-    panel_title: String,
     editing_slug: RwSignal<Option<String>>,
     add_open: RwSignal<bool>,
     /// Optional close handler. The settings page passes one that navigates
@@ -930,7 +895,7 @@ pub fn ZoneForm(
         let slug = crate::text::slugify(&new_slug.get());
         if slug.is_empty() {
             result_ok.set(false);
-            result_msg.set("Zone slug is required".into());
+            result_msg.set("Give the zone a name.".into());
             return;
         }
         // An add is a CREATE, and `commit_zone` inserts by key, which
@@ -946,21 +911,24 @@ pub fn ZoneForm(
             if let Some(taken) = existing {
                 result_ok.set(false);
                 result_msg.set(format!(
-                    "A zone already uses the id \"{taken}\". Edit that zone instead of adding \
-                     a second one with the same name; adding would replace it."
+                    "There is a zone \"{taken}\" already. Give this one another name, or edit \
+                     the one you have."
                 ));
                 return;
             }
         }
         if new_controller.get().is_empty() {
             result_ok.set(false);
-            result_msg.set("Controller is required; add one on the Devices page first".into());
+            result_msg.set(
+                "Choose a controller. With none in the list, add one under Settings, Devices."
+                    .into(),
+            );
             return;
         }
         let area = new_area.get();
         if area <= 0.0 {
             result_ok.set(false);
-            result_msg.set("Area must be > 0".into());
+            result_msg.set("Enter the area of the zone.".into());
             return;
         }
         let precip_value = new_precip.get();
@@ -971,7 +939,12 @@ pub fn ZoneForm(
                 Ok(v) if v > 0.0 && v < 200.0 => serde_json::json!(v),
                 _ => {
                     result_ok.set(false);
-                    result_msg.set("Precip rate must be a number 0..200 mm/hr (or blank)".into());
+                    let p = prefs.get_untracked();
+                    result_msg.set(format!(
+                        "The measured rate must be above 0 and below {}. Leave it empty for the \
+                         usual rate.",
+                        Dimension::SprinklerRate.shown(200.0, p)
+                    ));
                     return;
                 }
             }
@@ -985,8 +958,8 @@ pub fn ZoneForm(
                 _ => {
                     result_ok.set(false);
                     result_msg.set(
-                        "Max run time must be whole minutes between 5 and 360 (or blank for \
-                         the default 60)"
+                        "The max run time must be whole minutes from 5 to 360, or empty for the \
+                         automatic 60."
                             .into(),
                     );
                     return;
@@ -1009,11 +982,11 @@ pub fn ZoneForm(
                 Ok(v) if v > 0.0 && v <= 10.0 => serde_json::json!(v),
                 _ => {
                     result_ok.set(false);
-                    result_msg.set(
-                        "Weekly target must be a number above 0 and at most 10 inches (or \
-                         blank for the default)"
-                            .into(),
-                    );
+                    let p = prefs.get_untracked();
+                    result_msg.set(format!(
+                        "The weekly amount must be above 0 and at most {}, or empty.",
+                        Dimension::Depth.shown(10.0, p)
+                    ));
                     return;
                 }
             }
@@ -1027,9 +1000,7 @@ pub fn ZoneForm(
                 _ => {
                     result_ok.set(false);
                     result_msg.set(
-                        "Sessions per week must be a whole number from 1 to 7 (or blank for \
-                         the default)"
-                            .into(),
+                        "Sessions per week must be a whole number from 1 to 7, or empty.".into(),
                     );
                     return;
                 }
@@ -1048,11 +1019,13 @@ pub fn ZoneForm(
                 Ok(v) if (0.05..=5.0).contains(&v) => serde_json::json!(v),
                 _ => {
                     result_ok.set(false);
-                    result_msg.set(
-                        "Rain the soil can bank per day must be between 0.05 and 5 inches \
-                         (or blank for the value derived from the soil)"
-                            .into(),
-                    );
+                    let p = prefs.get_untracked();
+                    result_msg.set(format!(
+                        "The rain the soil can bank per day must be from {} to {}, or empty for \
+                         the amount that follows from the soil.",
+                        Dimension::Depth.shown(0.05, p),
+                        Dimension::Depth.shown(5.0, p)
+                    ));
                     return;
                 }
             }
@@ -1096,6 +1069,14 @@ pub fn ZoneForm(
         let soil_aggregation_json = serde_json::json!(new_soil_aggregation.get());
         let soil_min = new_soil_min.get();
         let soil_sat = new_soil_sat.get();
+        if soil_min >= soil_sat {
+            result_ok.set(false);
+            result_msg.set(
+                "\u{201c}Dry below\u{201d} must be lower than \u{201c}Wet enough at\u{201d}."
+                    .into(),
+            );
+            return;
+        }
 
         // If editing an existing zone, start from its current JSON so
         // fields not present in this form (root_depth_mm, mad_pct_override,
@@ -1249,7 +1230,7 @@ pub fn ZoneForm(
         commit_zone(slug, entry);
     };
 
-    // Pull configured controller ids for the picker.
+    // The configured controllers, by name.
     let controller_options = move || {
         let cfg = config_json.get();
         let arr = cfg
@@ -1261,6 +1242,7 @@ pub fn ZoneForm(
             .filter_map(|c| controller_option(&c))
             .collect::<Vec<_>>()
     };
+    let scanning = move || station_scan.with(|sc| sc.state == StationScanState::Scanning);
 
     // Ask the selected controller for its own zone list.
     //
@@ -1391,35 +1373,14 @@ pub fn ZoneForm(
         }
     };
 
-    // Presets show their work. The chosen species' FAO-56 params and the
-    // sprinkler-derived precip estimate render inline, so the three expert knobs
-    // (species / sprinkler / precip) become one confident click with the numbers
-    // visible. Reads the shared, slug-keyed agronomy catalog (the same source the
-    // engine uses), so it is a pure client-side lookup with no round-trip.
-    let species_facts = move || {
-        let up = prefs.get();
+    // What the choice of plants stands for, in words, and the numbers behind it
+    // for who has them switched on. Both read the slug-keyed catalog the engine
+    // waters by, so nothing is asked of the server.
+    let species_facts = move || plant_facts(&new_species.get(), prefs.get());
+    let species_numbers = move || {
         let p = crate::agronomy::species_profile_by_slug(&new_species.get());
         let (kc_min, kc_max) = crate::agronomy::kc_range(&p);
-        // root_depth_mm is a stored depth in mm; render in the viewer's
-        // depth unit at the display boundary.
-        format!(
-            "Kc {kc_min:.2}-{kc_max:.2} · root {}{} · MAD {:.0}% (agronomy reference)",
-            depth_value_mm(p.root_depth_mm, up),
-            depth_unit(up),
-            p.mad_pct * 100.0
-        )
-    };
-    let precip_estimate = move || {
-        if !new_precip.get().trim().is_empty() {
-            return None;
-        }
-        let up = prefs.get();
-        // Catalog estimate is mm/hr; show it in the viewer's rate unit.
-        let rate = crate::agronomy::sprinkler_precip_mm_hr(&new_sprinkler.get());
-        Some(format!(
-            "Using the catalog default ~{} for this sprinkler. Enter a catch-cup measurement above to override.",
-            fmt_rain_rate_mm(rate, up)
-        ))
+        format!("Crop coefficient {kc_min:.2} to {kc_max:.2} over the year.")
     };
 
     // The target the zone waters on while the two budget fields are
@@ -1449,15 +1410,57 @@ pub fn ZoneForm(
         derived_rain_cap_in(&new_soil.get(), root)
     };
 
+    // The depth fields: inches in the configuration, the viewer's unit on the
+    // page.
+    let depth = Dimension::Depth;
+    let depth_label = move |name: &str| format!("{name} ({})", depth.unit(prefs.get()));
+    let automatic = move |stored: f64, dim: Dimension| {
+        let p = prefs.get();
+        format!(
+            "Automatic: {:.*}",
+            dim.precision(p),
+            dim.to_display(stored, p)
+        )
+    };
+
+    // Which method governs THIS zone once its own choice and the setting for
+    // the yard are resolved. The two weekly-only knobs follow it: by soil
+    // moisture the target is a ceiling and sessions do not exist.
+    let yard_method = move || {
+        config_json.with(|cfg| {
+            cfg.pointer("/engine/scheduling_model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("soil")
+                .to_string()
+        })
+    };
+    let soil_governed = Memo::new(move |_| {
+        let own = new_sched_model.get();
+        (if own.is_empty() { yard_method() } else { own }) == "soil"
+    });
+    let method_options = Signal::derive(move || {
+        let yard = match yard_method().as_str() {
+            "weekly" => "Like the rest of the yard (weekly amount)",
+            _ => "Like the rest of the yard (soil moisture)",
+        };
+        vec![
+            Opt::new("", yard),
+            Opt::new("soil", "Soil moisture"),
+            Opt::new("weekly", "Weekly amount"),
+        ]
+    });
+
+    let (rate, set_rate) = text_number(new_precip);
+    let (weekly, set_weekly) = text_number(new_weekly_budget);
+    let (sessions, set_sessions) = text_number(new_sessions);
+    let (rain_cap, set_rain_cap) = text_number(new_rain_cap);
+    let (max_run, set_max_run) = text_number(new_max_run);
+
     view! {
-        <div id="zone-form-panel"><Panel title=panel_title>
-            // Name leads and auto-derives the internal slug, so a beginner
-            // never has to know what snake_case is. (When editing, the slug is
-            // fixed; only the display name changes.)
-            <FormField
-                label="Name".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
+        <div>
+            // The name leads, and the id is made from it, so nobody has to
+            // think of one. (When editing, the id stays; the name changes.)
+            <FormField label="Name">
                 <input
                     type="text"
                     class="ui-input"
@@ -1473,595 +1476,325 @@ pub fn ZoneForm(
                 />
             </FormField>
 
-            <FormField
-                label="Grass species".to_string()
-                helptext="Decides how much water the planting uses, how deep it roots and how dry it may get.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <SegmentedControl
-                    value=new_species
-                    // Warm-season, then cool-season, then non-turf;
-                    // alphabetical within each group so no single
-                    // region's turf leads the control.
-                    options=vec![
-                        ("bahia".into(), "Bahia".into()),
-                        ("bermuda".into(), "Bermuda".into()),
-                        ("centipede".into(), "Centipede".into()),
-                        ("kikuyu".into(), "Kikuyu".into()),
-                        ("st_augustine".into(), "St. Augustine".into()),
-                        ("zoysia".into(), "Zoysia".into()),
-                        ("kentucky_bluegrass".into(), "KBG".into()),
-                        ("perennial_ryegrass".into(), "PRG".into()),
-                        ("tall_fescue".into(), "Tall Fescue".into()),
-                        ("ornamental_shrubs".into(), "Shrubs".into()),
-                        ("vegetable_garden".into(), "Vegetables".into()),
-                        ("drip_xeriscape".into(), "Drip / xeri".into()),
-                        ("other".into(), "Other".into()),
-                    ]
-                    aria_label="Grass species".to_string()
-                />
-            </FormField>
-            <p class="zone-form__facts">
-                {move || species_facts()} " "
-                <a href=doc_url("grass-species") target="_blank" rel="noopener noreferrer">
-                    "The species catalog"
-                </a>
-            </p>
+            <FormPart title="What grows here">
+                <FormField label="Plants">
+                    <Choice value=new_species options=plant_options()/>
+                    <p class="form-effect">
+                        {move || species_facts()} " "
+                        <span class="nerd-only">{move || species_numbers()} " "</span>
+                        <a href=doc_url("grass-species") target="_blank" rel="noopener noreferrer">
+                            "About the plants"
+                        </a>
+                    </p>
+                </FormField>
 
-            <FormField
-                label="Soil texture".to_string()
-                helptext="Decides how much water the soil holds and how fast it takes it in.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <SegmentedControl
-                    value=new_soil
-                    options=vec![
-                        ("sand".into(), "Sand".into()),
-                        ("loamy_sand".into(), "Loamy sand".into()),
-                        ("sandy_loam".into(), "Sandy loam".into()),
-                        ("loam".into(), "Loam".into()),
-                        ("silt_loam".into(), "Silt loam".into()),
-                        ("clay_loam".into(), "Clay loam".into()),
-                        ("clay".into(), "Clay".into()),
-                    ]
-                    aria_label="Soil texture".to_string()
-                />
-            </FormField>
-            <p class="zone-form__facts">
-                <a href=doc_url("soil-textures") target="_blank" rel="noopener noreferrer">
-                    "How to tell your soil texture"
-                </a>
-            </p>
+                <FormField label="Soil">
+                    <Choice value=new_soil options=fixed(SOILS)/>
+                    <p class="form-effect">
+                        "It decides how much water the ground holds and how fast it takes it in. "
+                        <a href=doc_url("soil-textures") target="_blank" rel="noopener noreferrer">
+                            "How to tell which one you have"
+                        </a>
+                    </p>
+                </FormField>
 
-            <FormField
-                // Editable input bound to the stored sq ft value (round-trips
-                // into engine math as `area_sqft`), so the field stays imperial:
-                // the value is NOT display-converted, hence the label is the
-                // imperial unit sourced from the helper (always "sq ft"), not a
-                // pref-reactive label that would desync from the stored value.
-                label=format!("Area ({})", area_unit(UnitPrefs::default()))
-                helptext="Rough is fine: it is used to check a flow meter.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <input
-                    type="number"
-                    class="ui-input"
-                    min="1"
-                    step="50"
-                    prop:value=move || format!("{:.0}", new_area.get())
-                    on:input=move |ev| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            new_area.set(v);
-                        }
-                    }
-                />
-            </FormField>
-
-            <FormField
-                label="Controller".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                {move || view! { <SegmentedControl
-                    value=new_controller
-                    options=controller_options()
-                    aria_label="Controller id".to_string()
-                    // A station id only means anything to the controller it
-                    // came from. Carried across a switch it persists an id
-                    // the new controller has never heard of, and because the
-                    // string is non-empty both the Unbound badge and the
-                    // zone_unbound warning read it as bound, so the zone goes
-                    // dark with nothing reporting it (or, between two
-                    // numeric-station kinds, fires the wrong valve). Fires
-                    // only on real interaction, so seeding the form and
-                    // reopening it for another zone are unaffected. Dropping
-                    // the cached scan with it keeps `enumerated` from briefly
-                    // gating the picker on the previous controller's list.
-                    on_change=Callback::new(move |_| {
-                        new_station.set(String::new());
-                        station_scan.set(StationScan::default());
-                    })
-                /> }}
-            </FormField>
-
-            <FormField
-                label="Controller station".to_string()
-                helptext="The zone on that controller that waters this one.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                // The picker, only once a real list is in hand. It shows the
-                // controller's NAME for each zone and stores the id, so the
-                // names on either side are free to differ.
-                <Show when=move || enumerated.get()>
-                    <select
-                        class="ui-input"
-                        on:change=move |ev| new_station.set(event_target_value(&ev))
+                {move || view! {
+                    <FormField
+                        label=format!("Area ({})", Dimension::Area.unit(prefs.get()))
+                        helptext="A rough figure will do."
                     >
-                        <option value="" selected=move || new_station.get().trim().is_empty()>
-                            "(not bound)"
-                        </option>
-                        {move || {
-                            let cur = new_station.get();
-                            station_scan.with(|sc| {
-                                sc.zones
-                                    .iter()
-                                    .map(|(id, name)| {
-                                        let sel = cur.trim() == id.trim();
-                                        let label = format!("{name} ({id})");
-                                        view! {
-                                            <option value=id.clone() selected=sel>{label}</option>
-                                        }
-                                    })
-                                    .collect_view()
-                            })
-                        }}
-                        // A stored id the controller did not report (a zone
-                        // that was removed on the vendor's side, or a value
-                        // typed before the picker existed) keeps its own
-                        // option, so opening the form can never silently
-                        // blank a working binding.
-                        {move || {
-                            let cur = new_station.get();
-                            let known = station_scan
-                                .with(|sc| sc.zones.iter().any(|(id, _)| id.trim() == cur.trim()));
-                            (!cur.trim().is_empty() && !known).then(|| {
-                                let label = format!("{cur} (not in this controller's list)");
-                                view! { <option value=cur.clone() selected=true>{label}</option> }
-                            })
-                        }}
-                    </select>
-                </Show>
-                // The free-text field, unchanged and always present. It is the
-                // escape hatch for the six kinds that cannot enumerate, for a
-                // controller that is offline right now, and for an id the scan
-                // did not report. Nothing about the picker gates the save.
-                <input
-                    type="text"
-                    class="ui-input"
-                    style=move || if enumerated.get() { "margin-top: 0.4rem" } else { "" }
-                    placeholder=move || station_placeholder(&selected_kind.get()).to_string()
-                    prop:value=move || new_station.get()
-                    on:input=move |ev| new_station.set(event_target_value(&ev))
-                    // Lazy first touch: a scan is a live vendor request, so it
-                    // waits for the user to actually reach for this field
-                    // instead of firing on every editor open.
-                    on:focus=move |_| run_station_scan(false)
-                />
-                <p class="ui-form-field__helptext">
-                    {move || station_help(&selected_kind.get())}
-                </p>
-                {move || {
-                    let kind = selected_kind.get();
-                    can_scan_zones(&kind).then(|| {
-                        let scanning = station_scan
-                            .with(|sc| sc.state == StationScanState::Scanning);
-                        view! {
+                        <NumberInput
+                            dim=Dimension::Area
+                            value=Signal::derive(move || Some(new_area.get()).filter(|v| *v > 0.0))
+                            on_input=Callback::new(move |v: Option<f64>| new_area.set(v.unwrap_or(0.0)))
+                            min=1.0
+                        />
+                    </FormField>
+                }}
+            </FormPart>
+
+            <FormPart title="Sprinklers">
+                <FormField label="Controller">
+                    <Choice
+                        value=new_controller
+                        options=Signal::derive(controller_options)
+                        // A station id only means anything to the controller it
+                        // came from. Carried across a switch it persists an id
+                        // the new controller has never heard of, and because the
+                        // string is non-empty both the Unbound badge and the
+                        // zone_unbound warning read it as bound, so the zone goes
+                        // dark with nothing reporting it (or, between two
+                        // numeric-station kinds, fires the wrong valve). Fires
+                        // only on real interaction, so seeding the form and
+                        // reopening it for another zone are unaffected. Dropping
+                        // the cached scan with it keeps `enumerated` from briefly
+                        // gating the picker on the previous controller's list.
+                        on_change=Callback::new(move |_| {
+                            new_station.set(String::new());
+                            station_scan.set(StationScan::default());
+                        })
+                    />
+                </FormField>
+
+                <FormField label="Controller station">
+                    // The list, only once a real one is in hand. It shows the
+                    // controller's NAME for each zone and stores the id, so the
+                    // names on either side are free to differ. A stored id the
+                    // controller did not report (a zone that was removed on the
+                    // vendor's side, or a value typed before the list existed)
+                    // keeps its own line, so opening the form can never silently
+                    // blank a working binding.
+                    <Show when=move || enumerated.get()>
+                        <Choice
+                            value=new_station
+                            options=Signal::derive(move || station_scan.with(|sc| {
+                                std::iter::once(Opt::new("", "None yet"))
+                                    .chain(sc.zones.iter().map(|(id, name)| {
+                                        Opt::new(id.trim(), format!("{name} ({})", id.trim()))
+                                    }))
+                                    .collect()
+                            }))
+                        />
+                    </Show>
+                    // The free-text field, always present. It is the escape hatch
+                    // for the kinds that cannot enumerate, for a controller that
+                    // is offline right now, and for an id the scan did not
+                    // report. Nothing about the list gates the save.
+                    <div class="station-by-hand">
+                        <input
+                            type="text"
+                            class="ui-input"
+                            placeholder=move || station_placeholder(&selected_kind.get()).to_string()
+                            prop:value=move || new_station.get()
+                            on:input=move |ev| new_station.set(event_target_value(&ev))
+                            // Lazy first touch: a scan is a live vendor request, so it
+                            // waits for the user to actually reach for this field
+                            // instead of firing on every editor open.
+                            on:focus=move |_| run_station_scan(false)
+                        />
+                        <Show when=move || can_scan_zones(&selected_kind.get())>
                             <Button
-                                variant="ghost"
-                                disabled=Signal::derive(move || {
-                                    station_scan
-                                        .with(|sc| sc.state == StationScanState::Scanning)
-                                })
+                                variant="secondary"
+                                loading=Signal::derive(scanning)
                                 aria_label="List this controller's zones and their ids".to_string()
                                 on_click=Callback::new(move |_| run_station_scan(true))
                             >
-                                {if scanning {
-                                    "Listing zones\u{2026}"
-                                } else if enumerated.get() {
-                                    "Rescan zones"
-                                } else {
-                                    "List the controller's zones"
-                                }}
+                                {move || if enumerated.get() { "List again" } else { "List zones" }}
                             </Button>
-                        }
-                    })
-                }}
-                // Why there is no list, in plain words. Never blocks anything.
-                {move || {
-                    station_scan.with(|sc| match &sc.state {
-                        StationScanState::Unavailable(why) if sc.controller_id == new_controller.get() => {
-                            Some(view! { <p class="zone-form__facts">{why.clone()}</p> })
-                        }
-                        _ => None,
-                    })
-                }}
-                // The binding as an identity fact: which of the controller's
-                // zones this one is wired to.
-                {move || {
-                    let ctrl = new_controller.get();
-                    let station = new_station.get();
-                    // Same controller guard as the save path: a cached list
-                    // from a DIFFERENT controller must never name this zone.
-                    let name = enumerated.get().then(|| {
-                        station_scan.with(|sc| {
-                            sc.zones
-                                .iter()
-                                .find(|(id, _)| id.trim() == station.trim())
-                                .map(|(_, n)| n.clone())
+                        </Show>
+                    </div>
+                    <p class="form-effect">{move || station_help(&selected_kind.get())}</p>
+                    // Why there is no list, in plain words. Never blocks anything.
+                    {move || {
+                        station_scan.with(|sc| match &sc.state {
+                            StationScanState::Unavailable(why) if sc.controller_id == new_controller.get() => {
+                                Some(view! { <p class="form-effect">{why.clone()}</p> })
+                            }
+                            _ => None,
                         })
-                    }).flatten();
-                    (!ctrl.is_empty() && !station.trim().is_empty()).then(|| {
-                        let text = binding_display(&ctrl, &station, name.as_deref());
-                        view! { <p class="zone-form__facts">"Fires " {text}</p> }
-                    })
-                }}
-                // The unbound warning: no station here AND no entry under this
-                // zone's slug in the controller's own zone map, which means
-                // every run answers zone_unknown and the zone never waters.
-                {move || {
-                    let ctrl = new_controller.get();
-                    if ctrl.is_empty() {
-                        return None;
-                    }
-                    let slug = new_slug.get();
-                    let controllers = config_json.with(|cfg| {
-                        cfg.get("controllers")
-                            .and_then(|v| v.as_array())
-                            .cloned()
-                            .unwrap_or_default()
-                    });
-                    let probe = serde_json::json!({
-                        "controller_id": ctrl,
-                        "controller_station": new_station.get(),
-                    });
-                    (!slug.is_empty() && !zone_is_bound(&probe, &slug, &controllers)).then(|| {
-                        // Two reasons a zone reads unbound, and they need
-                        // different words: nothing entered, or something
-                        // entered that this controller cannot use.
-                        let station = new_station.get();
-                        let kind = selected_kind.get();
-                        let bad_shape = !station.trim().is_empty()
-                            && crate::station_id::station_is_dispatchable(&kind, station.trim())
-                                == Some(false);
-                        let text = if bad_shape {
-                            let expects = crate::station_id::station_expectation(&kind)
-                                .unwrap_or("an id of its own");
-                            format!(
-                                "This controller cannot use \"{}\". It expects {expects}, so \
-                                 nothing will water this zone until you change it.",
-                                station.trim()
-                            )
-                        } else {
-                            "This zone is not bound to anything on that controller yet, so \
-                             nothing will water it. Pick or enter the controller's id for it \
-                             above."
-                                .to_string()
-                        };
-                        view! { <p class="zone-form__facts">{text}</p> }
-                    })
-                }}
-            </FormField>
-
-            // The model pin leads the three fields whose meaning it
-            // changes (Weekly target, Sessions per week, the rain cap),
-            // so their helptexts read as refinements of a visible choice
-            // instead of three conditionals about a knob two fields
-            // further down. The "Same as Settings" option resolves what it
-            // means TODAY from the already-loaded config, so the choice
-            // reads as a fact instead of a pointer to another page.
-            <FormField
-                label="Watering method".to_string()
-                helptext="Weekly waters toward the weekly target. Soil waters when the soil has dried enough.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                {move || {
-                    let engine_model = config_json.with(|cfg| {
-                        if cfg.is_null() {
+                    }}
+                    // The unbound warning: no station here AND no entry under this
+                    // zone's slug in the controller's own zone map, which means
+                    // every run answers zone_unknown and the zone never waters.
+                    {move || {
+                        let ctrl = new_controller.get();
+                        if ctrl.is_empty() {
                             return None;
                         }
-                        Some(
-                            cfg.get("engine")
-                                .and_then(|e| e.get("scheduling_model"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("soil")
-                                .to_string(),
-                        )
-                    });
-                    let default_label = match engine_model.as_deref() {
-                        Some("weekly") => "Same as Settings (Weekly)",
-                        Some(_) => "Same as Settings (Soil)",
-                        // Before the config loads, the plain label; the
-                        // resolved one takes over on load.
-                        None => "Same as Settings",
-                    };
-                    view! {
-                        <SegmentedControl
-                            value=new_sched_model
-                            options=vec![
-                                ("".into(), default_label.into()),
-                                ("soil".into(), "Soil".into()),
-                                ("weekly".into(), "Weekly".into()),
-                            ]
-                            aria_label="Watering method".to_string()
-                        />
-                    }
-                }}
-            </FormField>
+                        let slug = new_slug.get();
+                        let controllers = config_json.with(|cfg| {
+                            cfg.get("controllers")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default()
+                        });
+                        let probe = serde_json::json!({
+                            "controller_id": ctrl,
+                            "controller_station": new_station.get(),
+                        });
+                        (!slug.is_empty() && !zone_is_bound(&probe, &slug, &controllers)).then(|| {
+                            // Two reasons a zone reads unbound, and they need
+                            // different words: nothing entered, or something
+                            // entered that this controller cannot use.
+                            let station = new_station.get();
+                            let kind = selected_kind.get();
+                            let bad_shape = !station.trim().is_empty()
+                                && crate::station_id::station_is_dispatchable(&kind, station.trim())
+                                    == Some(false);
+                            let text = if bad_shape {
+                                let expects = crate::station_id::station_expectation(&kind)
+                                    .unwrap_or("an id of its own");
+                                format!(
+                                    "This controller cannot use \"{}\". It expects {expects}, so \
+                                     nothing will water this zone until you change it.",
+                                    station.trim()
+                                )
+                            } else {
+                                "Nothing will water this zone until it has a station.".to_string()
+                            };
+                            view! { <p class="form-effect form-effect--warn">{text}</p> }
+                        })
+                    }}
+                </FormField>
 
-            // Which model governs THIS zone once the pin and the engine
-            // default are resolved. The two weekly-only knobs follow it:
-            // under soil the target is a ceiling and sessions do not
-            // exist, so the page shows the one and not the other rather
-            // than two conditionals in a helptext.
-            {
-                let soil_governed = move || {
-                    let pin = new_sched_model.get();
-                    if !pin.is_empty() {
-                        return pin == "soil";
-                    }
-                    config_json.with(|cfg| {
-                        cfg.get("engine")
-                            .and_then(|e| e.get("scheduling_model"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("soil")
-                            == "soil"
-                    })
-                };
-                let target_field = move || {
-                    // The stored string is inches, the engine's unit; a metric
-                    // viewer sees and types millimeters at this edge.
-                    let p = prefs.get();
-                    let dim = crate::components::units_fmt::Dimension::Depth;
-                    let unit = dim.unit(p);
-                    let (label, help, hint) = if soil_governed() {
-                        (
-                            format!("Weekly delivery ceiling ({unit} a week, optional)"),
-                            "The most sprinkler water in any 7 days. The soil still decides \
-                             when and how much; rain does not count against it.",
-                            "(blank for no ceiling)".to_string(),
-                        )
-                    } else {
-                        (
-                            format!("Weekly target ({unit} a week)"),
-                            "Water from the sprinklers and the rain together.",
-                            format!(
-                                "(blank for the default {:.*})",
-                                dim.precision(p),
-                                dim.to_display(inferred_target().0, p)
-                            ),
-                        )
-                    };
-                    let shown = move || {
-                        new_weekly_budget
-                            .get()
-                            .trim()
-                            .parse::<f64>()
-                            .map(|v| format!("{:.*}", dim.precision(p), dim.to_display(v, p)))
-                            .unwrap_or_default()
-                    };
-                    view! {
-                        <FormField
-                            label=label
-                            helptext=help.to_string()
-                            error=Signal::derive(|| None::<String>)
-                        >
-                            <input
-                                type="number"
-                                class="ui-input"
-                                min=format!("{:.*}", dim.precision(p), dim.to_display(0.05, p))
-                                max=format!("{:.*}", dim.precision(p), dim.to_display(10.0, p))
-                                step=format!("{:.*}", dim.precision(p), dim.to_display(0.05, p))
-                                placeholder=hint
-                                prop:value=shown
-                                on:input=move |ev| {
-                                    let raw = event_target_value(&ev);
-                                    new_weekly_budget.set(match raw.trim().parse::<f64>() {
-                                        Ok(v) => format!("{:.2}", dim.to_stored(v, p)),
-                                        Err(_) => raw,
-                                    })
-                                }
-                            />
-                        </FormField>
-                    }
-                };
-                view! {
-                    {target_field}
+                <FormField label="Sprinkler type">
+                    <Choice value=new_sprinkler options=fixed(SPRINKLERS)/>
+                </FormField>
 
-                    <Show when=move || !soil_governed()>
-                        <FormField
-                            label="Sessions per week".to_string()
-                            helptext="How many mornings a week share the target.".to_string()
-                            error=Signal::derive(|| None::<String>)
-                        >
-                            <input
-                                type="number"
-                                class="ui-input"
-                                min="1"
-                                max="7"
-                                step="1"
-                                placeholder=move || format!("(blank for the default {})", inferred_target().1)
-                                prop:value=move || new_sessions.get()
-                                on:input=move |ev| new_sessions.set(event_target_value(&ev))
-                            />
-                        </FormField>
-                    </Show>
-                }
-            }
-
-            {move || {
-                let p = prefs.get();
-                let dim = crate::components::units_fmt::Dimension::Depth;
-                let prec = dim.precision(p);
-                let shown = move || {
-                    new_rain_cap
-                        .get()
-                        .trim()
-                        .parse::<f64>()
-                        .map(|v| format!("{:.*}", prec, dim.to_display(v, p)))
-                        .unwrap_or_default()
-                };
-                view! {
+                {move || view! {
                     <FormField
-                        label=format!("Rain the soil can bank per day ({})", dim.unit(p))
-                        helptext="The most rain one day can count; the rest drains past the roots.".to_string()
-                        error=Signal::derive(|| None::<String>)
+                        label=format!("Measured rate ({})", Dimension::SprinklerRate.unit(prefs.get()))
+                        helptext="From a test with cups on the lawn. Empty uses the usual rate of the type."
                     >
-                        <input
-                            type="number"
-                            class="ui-input"
-                            min=format!("{:.*}", prec, dim.to_display(0.05, p))
-                            max=format!("{:.*}", prec, dim.to_display(5.0, p))
-                            step=format!("{:.*}", prec, dim.to_display(0.05, p))
-                            placeholder=move || format!("(blank for the derived {:.*})", prec, dim.to_display(derived_rain_cap(), p))
-                            prop:value=shown
-                            on:input=move |ev| {
-                                let raw = event_target_value(&ev);
-                                new_rain_cap.set(match raw.trim().parse::<f64>() {
-                                    Ok(v) => format!("{:.2}", dim.to_stored(v, p)),
-                                    Err(_) => raw,
-                                })
-                            }
+                        <NumberInput
+                            dim=Dimension::SprinklerRate
+                            value=rate
+                            on_input=set_rate
+                            min=0.0
+                            placeholder=Signal::derive(move || automatic(
+                                crate::agronomy::sprinkler_precip_mm_hr(&new_sprinkler.get()),
+                                Dimension::SprinklerRate,
+                            ))
                         />
                     </FormField>
-                }
-            }}
-
-            // Everything below is fine-tuning with a sensible default; a
-            // beginner can add a working zone with just the fields above.
-            <section class="zone-form__advanced" aria-labelledby="zone-form-advanced-title">
-                <h3 id="zone-form-advanced-title">"Advanced"</h3>
-                <p>"The defaults work for most zones. Change these once you have measured the sprinklers, or when a soil probe is in the ground."</p>
-
-                <FormField
-                    label="Internal id (slug)".to_string()
-                    helptext="Made from the name and permanent: history, probes and entity ids are stored under it.".to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
-                    <input
-                        type="text"
-                        class="ui-input field-readonly"
-                        prop:value=move || new_slug.get()
-                        prop:disabled=true
-                        readonly=true
-                    />
-                </FormField>
-
-                <FormField
-                    label="Sprinkler type".to_string()
-                    helptext="Sets the rate below unless you measure it.".to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
-                    <SegmentedControl
-                        value=new_sprinkler
-                        options=vec![
-                            ("rotor".into(), "Rotor".into()),
-                            ("spray".into(), "Spray".into()),
-                            ("mp_rotator".into(), "MP rotator".into()),
-                            ("drip".into(), "Drip".into()),
-                            ("bubbler".into(), "Bubbler".into()),
-                            ("other".into(), "Other".into()),
-                        ]
-                        aria_label="Sprinkler type".to_string()
-                    />
-                </FormField>
-
-                <FormField
-                    label="Measured precip rate (mm/hr)".to_string()
-                    helptext="From a catch-cup test.".to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
-                    <input
-                        type="number"
-                        class="ui-input"
-                        min="0"
-                        step="0.5"
-                        placeholder="(blank for catalog default)"
-                        prop:value=move || new_precip.get()
-                        on:input=move |ev| new_precip.set(event_target_value(&ev))
-                    />
-                </FormField>
-                {move || {
-                    precip_estimate().map(|f| view! { <p class="zone-form__facts">{f}</p> })
                 }}
 
                 <FormField
-                    label="Max run time (minutes)".to_string()
-                    helptext="One run; a long one is still split to soak in. More than 60 asks you to confirm.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="Max run time (minutes)"
+                    helptext="The longest single run. It is still split so the water can soak in."
                 >
-                    <input
-                        type="number"
-                        class="ui-input"
-                        min="5"
-                        max="360"
-                        step="5"
-                        placeholder="(blank for the default 60)"
-                        prop:value=move || new_max_run.get()
-                        on:input=move |ev| new_max_run.set(event_target_value(&ev))
+                    <NumberInput
+                        value=max_run
+                        on_input=set_max_run
+                        min=5.0
+                        max=360.0
+                        step=5.0
+                        placeholder=format!("Automatic: {}", crate::config::schema::DEFAULT_MAX_RUN_MINUTES)
                     />
                 </FormField>
+            </FormPart>
 
-            <FormField
-                label="Photo (optional)".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <PhotoField value=new_photo_url/>
-            </FormField>
+            <FormPart title="How much water">
+                // The method leads the fields whose meaning it changes. Its
+                // first line says what the yard's setting is today, so the
+                // choice reads as a fact and not as a pointer to another page.
+                <FormField label="Watering method">
+                    <Choice value=new_sched_model options=method_options/>
+                    <p class="form-effect">
+                        {move || if soil_governed.get() {
+                            "Waters when the soil has dried enough."
+                        } else {
+                            "Waters toward an amount a week, rain included."
+                        }}
+                    </p>
+                </FormField>
 
-            <FormField label="Soil probes".to_string() error=Signal::derive(|| None::<String>)>
+                {move || {
+                    let (name, help) = if soil_governed.get() {
+                        (
+                            "Weekly delivery ceiling",
+                            "The most the sprinklers may put down in any 7 days. Rain does not count.",
+                        )
+                    } else {
+                        ("Weekly target", "Water from the sprinklers and the rain together.")
+                    };
+                    view! {
+                        <FormField label=depth_label(name) helptext=help>
+                            <NumberInput
+                                dim=depth
+                                value=weekly
+                                on_input=set_weekly
+                                min=0.05
+                                max=10.0
+                                step=0.05
+                                placeholder=Signal::derive(move || if soil_governed.get() {
+                                    "No ceiling".to_string()
+                                } else {
+                                    automatic(inferred_target().0, depth)
+                                })
+                            />
+                        </FormField>
+                    }
+                }}
+
+                <Show when=move || !soil_governed.get()>
+                    <FormField
+                        label="Sessions per week"
+                        helptext="How many mornings share the target."
+                    >
+                        <NumberInput
+                            value=sessions
+                            on_input=set_sessions
+                            min=1.0
+                            max=7.0
+                            step=1.0
+                            placeholder=Signal::derive(move || format!("Automatic: {}", inferred_target().1))
+                        />
+                    </FormField>
+                </Show>
+
+                {move || view! {
+                    <FormField
+                        label=depth_label("Rain the soil can bank per day")
+                        helptext="The most rain one day can count. The rest drains past the roots."
+                    >
+                        <NumberInput
+                            dim=depth
+                            value=rain_cap
+                            on_input=set_rain_cap
+                            min=0.05
+                            max=5.0
+                            step=0.05
+                            placeholder=Signal::derive(move || automatic(derived_rain_cap(), depth))
+                        />
+                    </FormField>
+                }}
+            </FormPart>
+
+            <FormPart title="Soil probes">
                 <super::soil_probes::SoilProbeEditor probes=new_soil_probes aggregation=new_soil_aggregation options=soil_sensor_opts/>
-            </FormField>
+                // The two readings the probes are held against. Without a probe
+                // they decide nothing.
+                <Show when=move || !new_soil_probes.with(Vec::is_empty)>
+                    <div class="u-grid-two">
+                        <FormField label="Dry below (%)" helptext="Under it the zone reads dry.">
+                            <NumberInput
+                                value=Signal::derive(move || Some(new_soil_min.get()))
+                                on_input=Callback::new(move |v: Option<f64>| if let Some(v) = v { new_soil_min.set(v) })
+                                min=0.0
+                                max=100.0
+                                step=1.0
+                            />
+                        </FormField>
+                        <FormField label="Wet enough at (%)" helptext="From here up it is not watered.">
+                            <NumberInput
+                                value=Signal::derive(move || Some(new_soil_sat.get()))
+                                on_input=Callback::new(move |v: Option<f64>| if let Some(v) = v { new_soil_sat.set(v) })
+                                min=0.0
+                                max=100.0
+                                step=1.0
+                            />
+                        </FormField>
+                    </div>
+                </Show>
+            </FormPart>
 
-            <FormField
-                label="Healthy band low %".to_string()
-                helptext="Below this, the zone reads 'dry' on the Sensors page.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <input
-                    type="number"
-                    class="ui-input"
-                    min="0"
-                    max="100"
-                    step="1"
-                    prop:value=move || new_soil_min.get().to_string()
-                    on:input=move |ev| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            new_soil_min.set(v);
-                        }
-                    }
-                />
-            </FormField>
+            <FormPart title="Photo">
+                <PhotoField value=new_photo_url/>
+            </FormPart>
 
-            <FormField
-                label="Saturation % (skip at/above)".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <input
-                    type="number"
-                    class="ui-input"
-                    min="0"
-                    max="100"
-                    step="1"
-                    prop:value=move || new_soil_sat.get().to_string()
-                    on:input=move |ev| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            new_soil_sat.set(v);
-                        }
-                    }
-                />
-            </FormField>
-            </section>
+            // Its history, its probes and its entities are stored under the id,
+            // so it is shown and never changes.
+            <Show when=move || !new_slug.with(String::is_empty)>
+                <p class="form-effect">
+                    "Stored as " <code>{move || new_slug.get()}</code>
+                    ". Its history and Home Assistant use this name, so it stays when you rename the zone."
+                </p>
+            </Show>
 
-            <div class="settings-form-actions">
+            <FormActions why=Signal::derive(move || {
+                if result_ok.get() { String::new() } else { result_msg.get() }
+            })>
                 <Button variant="secondary" disabled=saving on_click=Callback::new(move |_| {
                     match on_cancel {
                         Some(cancel) => cancel.run(()),
@@ -2079,10 +1812,7 @@ pub fn ZoneForm(
                         "Add zone"
                     }}
                 </Button>
-            </div>
-            <Show when=move || !result_ok.get() && !result_msg.get().is_empty()>
-                <p role="alert" class="settings-form-error">{move || result_msg.get()}</p>
-            </Show>
+            </FormActions>
 
             // Override-style confirmation for a run limit raised past 60:
             // the save is staged in pending_commit and lands only on
@@ -2107,51 +1837,35 @@ pub fn ZoneForm(
                     }
                 })
             />
-        </Panel></div>
+        </div>
     }
 }
 
-/// The one line under the station field, per controller kind. The picker
-/// carries the explanation now, so this says only what the kind's id LOOKS
-/// like and, where it matters, that this field is not the binding at all.
+/// The one line under the station field, per controller kind: what the kind's
+/// id looks like and, where it matters, that this field is not the binding.
 pub(crate) fn station_help(kind: &str) -> &'static str {
     match kind {
-        "opensprinkler_direct" => {
-            "OpenSprinkler numbers its stations from 1. The list above comes \
-             straight off the box."
-        }
-        "http_generic" => {
-            "Your board's own zone id, whatever string it uses. The list above \
-             comes from the board's /zones response."
-        }
+        "opensprinkler_direct" => "The number of the station on OpenSprinkler, counting from 1.",
+        "http_generic" => "The id your board gives the zone.",
         "rachio" => {
-            "Rachio addresses zones by UUID, never by station number. Pick from \
-             the list rather than typing one; a number here is ignored."
+            "Rachio knows a zone by a long id, never by its number. List the zones and pick one."
         }
         "hydrawise" => {
-            "Hydrawise addresses zones by relay id, a number. This controller \
-             cannot list its zones, so read the relay id off Hydrawise and \
-             enter it."
+            "The relay id of the zone, a number the Hydrawise app shows. This controller cannot \
+             list its zones here."
         }
         "bhyve" | "rainbird" => {
-            "This controller addresses zones by station number, counting from \
-             1. It cannot list its zones, so enter the number yourself."
+            "The number of the station, counting from 1. This controller cannot list its zones \
+             here."
         }
         "ha_service_call" => {
-            "The entity_id of the valve in Home Assistant, for example \
-             switch.back_yard_zone. Home Assistant cannot be scanned from \
-             here, so copy it from your HA entity list."
+            "The switch or valve in Home Assistant, for example switch.back_yard_zone."
         }
         "mqtt_command" => {
-            "MQTT zones do not bind here. Each one needs a command topic and \
-             its payloads, which live in the controller's zone_command_map \
-             under Settings, then Devices, then Advanced."
+            "An MQTT zone gets its topic and commands on the controller: Settings, Devices, Edit."
         }
-        "esphome_native" => {
-            "The device's switch or valve, such as switch.front_lawn. Pick it \
-             from the list above, which comes from the device."
-        }
-        "dry_run" => "Simulated hardware accepts any zone, bound or not.",
+        "esphome_native" => "The switch or valve on the device, for example switch.front_lawn.",
+        "dry_run" => "A simulated controller takes any zone.",
         _ => "The id the controller uses for this zone.",
     }
 }
@@ -2164,7 +1878,7 @@ pub(crate) fn station_placeholder(kind: &str) -> &'static str {
         "http_generic" => "board zone id",
         "ha_service_call" => "switch.back_yard_zone",
         "esphome_native" => "switch.back_yard",
-        "mqtt_command" => "(bound in the controller's zone_command_map)",
+        "mqtt_command" => "Set on the controller",
         _ => "1",
     }
 }
@@ -2232,7 +1946,7 @@ pub(crate) fn zone_key_taken(cfg: &serde_json::Value, slug: &str) -> Option<Stri
 /// working binding just because the picker could not enumerate the
 /// controller's zones (scan failed, rate limited, demo instance, or a kind
 /// that cannot scan at all). When the picker DID enumerate, a blank is a
-/// deliberate "(not bound)" choice and is honored.
+/// deliberate "None yet" choice and is honored.
 ///
 /// A non-empty draft always wins: that is the user typing or picking.
 pub(crate) fn station_to_persist(draft: &str, stored: &str, enumerated: bool) -> String {
@@ -2459,47 +2173,93 @@ pub(crate) fn cap_raise_needs_confirm(
     new_eff > 60 && new_eff > prior_eff
 }
 
-/// One Controller picker entry: (value, label). A turned-off controller keeps
-/// its place but says so, because a zone bound to it does not water until it
-/// is switched back on under Devices.
-fn controller_option(c: &serde_json::Value) -> Option<(String, String)> {
-    let id = c.get("id").and_then(|v| v.as_str())?;
-    let off = c.get("enabled").and_then(|v| v.as_bool()) == Some(false);
-    let label = if off {
-        format!("{id} (off)")
-    } else {
-        id.to_string()
+/// One line of the Controller list: its name and what it is. A turned-off
+/// controller keeps its place but says so, because a zone bound to it does not
+/// water until it is switched back on under Devices.
+fn controller_option(c: &serde_json::Value) -> Option<Opt> {
+    let text = |key: &str| c.get(key).and_then(|v| v.as_str());
+    let id = text("id")?;
+    let name = controller_name(id);
+    let kind = text("kind").map(crate::components::controllers_form::controller_kind_pretty);
+    let label = match kind.filter(|kind| !kind.is_empty() && *kind != name) {
+        Some(kind) => format!("{name} ({kind})"),
+        None => name,
     };
-    Some((id.to_string(), label))
+    let off = c.get("enabled").and_then(|v| v.as_bool()) == Some(false);
+    Some(Opt::new(
+        id,
+        if off {
+            format!("{label}, turned off")
+        } else {
+            label
+        },
+    ))
+}
+
+/// A controller as the Devices page calls it.
+pub(crate) fn controller_name(id: &str) -> String {
+    crate::config::kind_labels::friendly_source_name(id)
 }
 
 #[cfg(test)]
 mod tests {
-    /// A turned-off controller is still offered but labeled, since its zones
-    /// do not water until it is switched back on.
+    use super::*;
+
+    /// A controller is offered by its name and what it is, never by its id. A
+    /// turned-off one is still offered but says so, since its zones do not
+    /// water until it is switched back on.
     #[test]
-    fn a_turned_off_controller_is_labeled_in_the_picker() {
-        let on = serde_json::json!({"id": "os1", "enabled": true});
-        let off = serde_json::json!({"id": "OpenSprinkler", "enabled": false});
-        let unset = serde_json::json!({"id": "dry"});
+    fn a_controller_is_offered_by_name_and_a_turned_off_one_says_so() {
+        let line = |c: serde_json::Value| {
+            let option = controller_option(&c).unwrap();
+            (option.value, option.label)
+        };
+        let of = |id: &str, label: &str| (id.to_string(), label.to_string());
         assert_eq!(
-            super::controller_option(&on),
-            Some(("os1".to_string(), "os1".to_string()))
+            line(
+                serde_json::json!({"id": "back_shed", "kind": "opensprinkler_direct", "enabled": true})
+            ),
+            of("back_shed", "Back Shed (OpenSprinkler)")
         );
         assert_eq!(
-            super::controller_option(&off),
-            Some((
-                "OpenSprinkler".to_string(),
-                "OpenSprinkler (off)".to_string()
-            ))
+            line(serde_json::json!({"id": "back_shed", "kind": "rachio", "enabled": false})),
+            of("back_shed", "Back Shed (Rachio), turned off")
         );
+        // A name that already says what it is stands alone, and an entry
+        // without a kind still has its name.
         assert_eq!(
-            super::controller_option(&unset),
-            Some(("dry".to_string(), "dry".to_string()))
+            line(serde_json::json!({"id": "opensprinkler", "kind": "opensprinkler_direct"})),
+            of("opensprinkler", "OpenSprinkler")
         );
+        assert_eq!(line(serde_json::json!({"id": "dry"})), of("dry", "Dry"));
+        assert!(controller_option(&serde_json::json!({"kind": "rachio"})).is_none());
     }
 
-    use super::*;
+    /// The form and the cards read one table, and the catalog the engine waters
+    /// by knows every plant, soil and sprinkler that is offered.
+    #[test]
+    fn every_offered_plant_soil_and_sprinkler_is_known_to_the_engine() {
+        for (_, slug, name) in PLANTS {
+            assert_eq!(pretty_species(slug), *name);
+            let as_species: Result<crate::config::schema::GrassSpecies, _> =
+                serde_json::from_value(serde_json::json!(slug));
+            assert!(as_species.is_ok(), "{slug}");
+        }
+        for (slug, name) in SOILS {
+            assert_eq!(pretty_soil(slug), *name);
+            let as_soil: Result<crate::config::schema::SoilTexture, _> =
+                serde_json::from_value(serde_json::json!(slug));
+            assert!(as_soil.is_ok(), "{slug}");
+        }
+        for (slug, name) in SPRINKLERS {
+            assert_eq!(sprinkler_label(slug), *name);
+            let as_head: Result<crate::config::schema::SprinklerType, _> =
+                serde_json::from_value(serde_json::json!(slug));
+            assert!(as_head.is_ok(), "{slug}");
+        }
+        assert_eq!(pretty_species(""), "Not set");
+        assert_eq!(pretty_species("moss"), "Unknown");
+    }
 
     // ---- the picker must never clear a binding it could not enumerate ----
 
@@ -2931,42 +2691,120 @@ mod tests {
     }
 }
 
-/// Lookup table that maps a species slug to its display label.
-/// Mirrors the SegmentedControl options inside the edit form so the
-/// read-only card view shows "St. Augustine" instead of "st_augustine".
-pub(crate) fn pretty_species(slug: &str) -> &'static str {
-    match slug {
-        "st_augustine" => "St. Augustine",
-        "bermuda" => "Bermuda",
-        "zoysia" => "Zoysia",
-        "bahia" => "Bahia",
-        "centipede" => "Centipede",
-        "kentucky_bluegrass" => "Kentucky Bluegrass",
-        "tall_fescue" => "Tall Fescue",
-        "perennial_ryegrass" => "Perennial Ryegrass",
-        "kikuyu" => "Kikuyu",
-        "ornamental_shrubs" => "Ornamental shrubs",
-        "vegetable_garden" => "Vegetable garden",
-        "drip_xeriscape" => "Drip / xeriscape",
-        "other" => "Other",
-        "" => "(unset)",
-        _ => "Unknown",
-    }
+/// What can grow in a zone: the lawns by the season they grow in, then the
+/// beds, by name within each group so no region's lawn leads the list.
+const PLANTS: &[(&str, &str, &str)] = &[
+    (WARM, "bahia", "Bahia"),
+    (WARM, "bermuda", "Bermuda"),
+    (WARM, "centipede", "Centipede"),
+    (WARM, "kikuyu", "Kikuyu"),
+    (WARM, "st_augustine", "St. Augustine"),
+    (WARM, "zoysia", "Zoysia"),
+    (COOL, "kentucky_bluegrass", "Kentucky bluegrass"),
+    (COOL, "perennial_ryegrass", "Perennial ryegrass"),
+    (COOL, "tall_fescue", "Tall fescue"),
+    (BEDS, "ornamental_shrubs", "Shrubs"),
+    (BEDS, "vegetable_garden", "Vegetables"),
+    (BEDS, "drip_xeriscape", "Dry garden"),
+    (BEDS, "other", "Something else"),
+];
+const WARM: &str = "Lawn for warm summers";
+const COOL: &str = "Lawn for cool summers";
+const BEDS: &str = "Beds and gardens";
+
+const SOILS: &[(&str, &str)] = &[
+    ("sand", "Sand"),
+    ("loamy_sand", "Loamy sand"),
+    ("sandy_loam", "Sandy loam"),
+    ("loam", "Loam"),
+    ("silt_loam", "Silt loam"),
+    ("clay_loam", "Clay loam"),
+    ("clay", "Clay"),
+];
+
+pub(crate) const SPRINKLERS: &[(&str, &str)] = &[
+    ("rotor", "Rotor"),
+    ("spray", "Spray"),
+    ("mp_rotator", "MP rotator"),
+    ("drip", "Drip"),
+    ("bubbler", "Bubbler"),
+    ("other", "Something else"),
+];
+
+fn plant_options() -> Signal<Vec<Opt>> {
+    Signal::stored(
+        PLANTS
+            .iter()
+            .map(|(group, slug, name)| Opt::of(group, *slug, *name))
+            .collect(),
+    )
 }
 
-/// Lookup table for soil texture slugs.
-fn pretty_soil(slug: &str) -> &'static str {
-    match slug {
-        "sand" => "Sand",
-        "loamy_sand" => "Loamy sand",
-        "sandy_loam" => "Sandy loam",
-        "loam" => "Loam",
-        "silt_loam" => "Silt loam",
-        "clay_loam" => "Clay loam",
-        "clay" => "Clay",
-        "" => "(unset)",
-        _ => "Unknown",
+/// The zones of a configuration by the name people gave them, for a form that
+/// asks for one.
+pub(crate) fn zone_options(cfg: &serde_json::Value) -> Vec<Opt> {
+    let zones = cfg.get("zones").and_then(|z| z.as_object());
+    zones
+        .into_iter()
+        .flatten()
+        .map(|(slug, zone)| {
+            let name = zone
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .filter(|name| !name.is_empty());
+            Opt::new(
+                slug,
+                name.map_or_else(
+                    || crate::config::kind_labels::humanize_id(slug),
+                    str::to_string,
+                ),
+            )
+        })
+        .collect()
+}
+
+/// What people call the zone with this slug.
+pub(crate) fn zone_name(cfg: &serde_json::Value, slug: &str) -> String {
+    zone_options(cfg)
+        .into_iter()
+        .find(|zone| zone.value == slug)
+        .map_or_else(
+            || crate::config::kind_labels::humanize_id(slug),
+            |zone| zone.label,
+        )
+}
+
+/// The name a table gives a stored word, for the cards and the setup guide.
+fn name_in(table: impl Iterator<Item = (&'static str, &'static str)>, slug: &str) -> &'static str {
+    if slug.is_empty() {
+        return "Not set";
     }
+    table
+        .into_iter()
+        .find(|(known, _)| *known == slug)
+        .map_or("Unknown", |(_, name)| name)
+}
+
+/// What a plant needs, in the viewer's units.
+pub(crate) fn plant_facts(slug: &str, prefs: UnitPrefs) -> String {
+    let p = crate::agronomy::species_profile_by_slug(slug);
+    let depth = fmt_root_depth_mm(p.root_depth_mm, prefs);
+    format!(
+        "Roots about {depth} deep, and does well until {:.0}% of the water down there is used.",
+        p.mad_pct * 100.0
+    )
+}
+
+pub(crate) fn pretty_species(slug: &str) -> &'static str {
+    name_in(PLANTS.iter().map(|(_, slug, name)| (*slug, *name)), slug)
+}
+
+fn pretty_soil(slug: &str) -> &'static str {
+    name_in(SOILS.iter().copied(), slug)
+}
+
+pub(crate) fn sprinkler_label(slug: &str) -> &'static str {
+    name_in(SPRINKLERS.iter().copied(), slug)
 }
 
 /// Single zone row. Extracted into its own component so the
@@ -3057,7 +2895,7 @@ fn ZoneCard(
         let origin = if set_budget.is_some() && set_sessions.is_some() {
             ""
         } else {
-            " (inferred from the species; set it in the editor)"
+            " (automatic, from the plants)"
         };
         format!(
             "{} a week over {sessions} {sessions_word}{origin}",
@@ -3069,35 +2907,37 @@ fn ZoneCard(
     // without opening Edit, and the rain cap had no read-only surface at
     // all.
     let sched_model_display = match zone.get("scheduling_model").and_then(|v| v.as_str()) {
-        Some("soil") => "Soil (pinned)".to_string(),
-        Some("weekly") => "Weekly (pinned)".to_string(),
-        _ => "Same as Settings".to_string(),
+        Some("soil") => "Soil moisture, for this zone".to_string(),
+        Some("weekly") => "Weekly amount, for this zone".to_string(),
+        _ => "Like the rest of the yard".to_string(),
     };
     let rain_cap_display = match zone.get("rain_credit_cap_in").and_then(|v| v.as_f64()) {
         Some(v) => format!("{} a day", fmt_rain_amount(v, prefs)),
-        None => "(derived from soil and roots)".to_string(),
+        None => "Automatic, from the soil and the roots".to_string(),
     };
     let subtitle = format!(
-        "{slug} \u{00b7} {} \u{00b7} {} \u{00b7} {}",
+        "{} \u{00b7} {} \u{00b7} {}",
         pretty_species(&species_slug),
         pretty_soil(&soil_slug),
         fmt_area_sqft(area, prefs)
     );
-    let ctrl_display = if bound {
-        binding_display(&ctrl_id, &station, vendor_name.as_deref())
+    let ctrl_name = controller_name(&ctrl_id);
+    let ctrl_display = if ctrl_id.is_empty() {
+        "None yet".to_string()
+    } else if bound {
+        binding_display(&ctrl_name, &station, vendor_name.as_deref())
     } else {
-        format!("{ctrl_id} \u{00b7} not bound to a zone on this controller")
+        format!("{ctrl_name} \u{00b7} no station yet")
     };
     let precip_display = match precip {
         // Stored mm/hr; render in the viewer's rate unit at the display boundary.
         Some(v) => format!("{} (measured)", fmt_rain_rate_mm(v, prefs)),
-        None => "(catalog default)".to_string(),
+        None => format!(
+            "{} (usual for the type)",
+            fmt_rain_rate_mm(crate::agronomy::sprinkler_precip_mm_hr(&sprinkler), prefs)
+        ),
     };
-    let sprinkler_display = if sprinkler.is_empty() {
-        "(unset)".to_string()
-    } else {
-        sprinkler.clone()
-    };
+    let sprinkler_display = sprinkler_label(&sprinkler).to_string();
     let species_display = pretty_species(&species_slug).to_string();
     let soil_display = pretty_soil(&soil_slug).to_string();
     let area_display = fmt_area_sqft(area, prefs);
@@ -3107,11 +2947,13 @@ fn ZoneCard(
         "None".to_string()
     } else {
         format!(
-            "{included}/{} included, {}",
+            "{included} of {} decide, by the {} reading",
             probes.len(),
-            zone.get("soil_aggregation")
-                .and_then(|v| v.as_str())
-                .unwrap_or("median")
+            match zone.get("soil_aggregation").and_then(|v| v.as_str()) {
+                Some("average") => "average",
+                Some("minimum") => "lowest",
+                _ => "middle",
+            }
         )
     };
     let ctrl_id_for_badges = ctrl_id.clone();
@@ -3141,8 +2983,10 @@ fn ZoneCard(
             move |res: Result<(), crate::components::request_error::RequestError>| {
                 testing.set(false);
                 match res {
-                    Ok(()) => test_msg.set("Running 30s -- check the valve.".to_string()),
-                    Err(e) => test_msg.set(format!("Couldn't start: {e}")),
+                    Ok(()) => {
+                        test_msg.set("Running for 30 seconds. Look at the sprinklers.".to_string())
+                    }
+                    Err(e) => test_msg.set(format!("It did not start: {e}")),
                 }
             },
         );
@@ -3176,24 +3020,24 @@ fn ZoneCard(
                     // is simply not finished. Danger stays reserved for
                     // auth-failed and offline.
                     {(!bound).then(|| view! {
-                        <SettingsBadge label="Unbound".into() tone=BadgeTone::Warm/>
+                        <SettingsBadge label="No station".into() tone=BadgeTone::Warm/>
                     })}
                     {precip.map(|_| view! {
                         <SettingsBadge label="Measured rate".into() tone=BadgeTone::Good/>
                     })}
                 }.into_any())
                 details=Box::new(move || view! {
-                    <SettingsKv label="Slug" value=slug_kv/>
-                    <SettingsKv label="Species" value=species_display/>
-                    <SettingsKv label="Soil texture" value=soil_display/>
+                    <SettingsKv label="Plants" value=species_display/>
+                    <SettingsKv label="Soil" value=soil_display/>
                     <SettingsKv label="Area" value=area_display/>
                     <SettingsKv label="Sprinkler" value=sprinkler_display/>
-                    <SettingsKv label="Precip rate" value=precip_display/>
+                    <SettingsKv label="Sprinkler rate" value=precip_display/>
                     <SettingsKv label="Weekly target" value=weekly_target_display/>
                     <SettingsKv label="Watering method" value=sched_model_display/>
-                    <SettingsKv label="Rain cap / day" value=rain_cap_display/>
+                    <SettingsKv label="Rain counted per day" value=rain_cap_display/>
                     <SettingsKv label="Controller" value=ctrl_display/>
-                    <SettingsKv label="Soil sensor" value=soil_sensor_display/>
+                    <SettingsKv label="Soil probes" value=soil_sensor_display/>
+                    <SettingsKv label="Stored as" value=slug_kv/>
                 }.into_any())
                 actions=Box::new(move || view! {
                     <Button

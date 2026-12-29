@@ -7,7 +7,7 @@ resolver = "2"
 # One version for the program: every crate here takes it from this line, and so
 # do the release tools.
 [workspace.package]
-version = "1.2.5"
+version = "1.2.6"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/silenthooligan/localsky"
@@ -172,6 +172,9 @@ sha2 = { version = "0.11", optional = true }
 hmac = { version = "0.13", optional = true }
 hex = { version = "0.4", optional = true }
 
+# An OpenSprinkler board takes its password as an md5. Same family as sha2.
+md-5 = { version = "0.11", optional = true }
+
 # ES256 (P-256 ECDSA) JWT signing for the Apple WeatherKit source and for Web
 # Push, whose messages are sealed with it too (ecdh). Pure Rust (RustCrypto), so
 # it won't pull a second C crypto backend alongside rustls.
@@ -193,7 +196,7 @@ p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pkcs8", "pem", "getrand
 gribberish = { version = "1", default-features = false, features = ["png"], optional = true }
 # Reads the Bureau of Meteorology's radar pictures and writes the map tiles
 # drawn from them. The same pure-Rust crate, in the version gribberish brings.
-png = { version = "0.17", optional = true }
+png = { version = "0.18", optional = true }
 
 # WASM
 wasm-bindgen = { version = "=0.2.126", optional = true }
@@ -231,6 +234,8 @@ web-sys = { version = "0.3", optional = true, features = [
     "NotificationOptions",
     "NotificationPermission",
     "HtmlInputElement",
+    # components::ui::number_input: a number that is not finished yet.
+    "ValidityState",
     "Event",
     "MessageEvent",
     "MouseEvent",
@@ -360,6 +365,7 @@ ssr = [
     "dep:sha2",
     "dep:hmac",
     "dep:hex",
+    "dep:md-5",
     "dep:p256",
     "dep:gribberish",
     "dep:png",

@@ -244,6 +244,80 @@ fn check(theme: &str, tokens: &[&BTreeMap<String, String>]) -> Vec<String> {
 /// negative decoration, and the radar's chip/drawer pair, which is a
 /// deliberate one-step offset inside a single panel and is also written
 /// from radar.js on its fallback path.
+/// Labels and statuses are written the way they are read: no style turns
+/// them into capitals or spreads their letters.
+#[test]
+fn words_keep_their_case_and_spacing() {
+    let src = scss();
+    let bad: Vec<&str> = src
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("//"))
+        .filter(|l| {
+            let value = |name: &str| l.split(name).nth(1).map(str::trim_start);
+            let spread = |v: &str| {
+                !["-", "0;", "normal", "inherit", "var(--tracking-"]
+                    .iter()
+                    .any(|fine| v.starts_with(fine))
+            };
+            value("text-transform:").is_some_and(|v| v.starts_with("uppercase"))
+                || value("letter-spacing:").is_some_and(spread)
+        })
+        .collect();
+    assert!(bad.is_empty(), "capitals or spread letters: {bad:#?}");
+}
+
+/// Readings, times and units are in the app's font. The typewriter font is for
+/// what a person copies or types as code.
+#[test]
+fn the_typewriter_font_is_for_code() {
+    const CODE: &[&str] = &[
+        ".zone-bind-row__id",
+        ".sim-script",
+        ".rhai-help",
+        ".beta-fb__summary",
+        ".photo-field__url",
+        ".raw-toml-textarea",
+        ".token-reveal__value",
+        ".config-text",
+        "&__code",
+    ];
+    let src = scss();
+    let mut rule = "";
+    let mut bad = Vec::new();
+    for line in src.lines().map(str::trim) {
+        if line.starts_with("//") {
+            continue;
+        }
+        if line.contains('{') {
+            rule = line;
+        }
+        if line.contains("var(--font-mono)") && !CODE.iter().any(|c| rule.contains(c)) {
+            bad.push(rule);
+        }
+    }
+    assert!(bad.is_empty(), "readings in the typewriter font: {bad:#?}");
+
+    // A style written in the markup counts too.
+    let mut bad = Vec::new();
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("var(--font-mono)")
+            {
+                bad.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(bad.is_empty(), "readings in the typewriter font: {bad:#?}");
+}
+
 #[test]
 fn stacking_goes_through_the_ladder() {
     const ALLOWED: &[&str] = &[

@@ -3,7 +3,9 @@
 use super::Database;
 use rusqlite::params;
 
-use crate::history::types::{DailyDecision, DailyZoneDecision};
+use crate::gates_catalog::is_the_owners;
+use crate::history::types::{DailyDecision, DailyZoneDecision, DecisionRecord};
+use crate::measure::Text;
 use crate::model::IrrigationSnapshot;
 
 #[derive(Clone)]
@@ -72,7 +74,7 @@ impl DailyIrrigationStore {
             let mut result: Vec<DailyDecision> = rows.map(|row| {
                 let (json, note) = row.map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
                 let day: DailyDecision = serde_json::from_str(&json).map_err(|e| Box::new(crate::diagnostics::from_error(&e, "daily_irrigation.window")))?;
-                Ok(DailyDecision { note, ..day })
+                Ok(DailyDecision { note, ..keep_the_owners_words(day) })
             }).collect::<Result<_, Box<crate::failure::Failure>>>()?;
             let recorded: std::collections::HashSet<_> = result.iter().map(|d| d.date_local.clone()).collect();
             let mut legacy = std::collections::BTreeMap::<String, DailyDecision>::new();
@@ -105,6 +107,18 @@ impl DailyIrrigationStore {
     }
 }
 
+/// A day from before sentences carried their values. A restriction and a
+/// custom rule speak in the owner's words: a number in those is not ours to
+/// convert.
+fn keep_the_owners_words(mut day: DailyDecision) -> DailyDecision {
+    for zone in &mut day.zones {
+        if is_the_owners(&zone.reason_code) && zone.reason_text.is_empty() {
+            zone.reason_text = Text::from(zone.reason.as_str()).beside();
+        }
+    }
+    day
+}
+
 pub fn from_snapshot(
     snapshot: &IrrigationSnapshot,
     date: chrono::NaiveDate,
@@ -119,11 +133,11 @@ pub fn from_snapshot(
             let budget = snapshot.water_budgets.iter().find(|b| b.zone_slug == zone.slug);
             let verdict = zone.verdict.as_ref();
             let held = verdict.is_none_or(|v| !matches!(v.verdict.as_str(), "run" | "run_extended"));
-            let water_need = budget.map(|b| b.today_reason.clone()).unwrap_or_else(|| "Water need unavailable".into());
-            let (reason_code, reason) = if missed {
+            let water_need = budget.map_or_else(|| "Water need unavailable".into(), |b| Text::of(&b.today_reason, &b.today_reason_text));
+            let (reason_code, reason): (String, Text) = if missed {
                 ("missed_window".into(), "The morning window passed before the scheduler could record its decision. Current conditions cannot establish the earlier outcome.".into())
             } else if held {
-                verdict.map(|v| (v.reason_code.clone(), v.reason.clone()))
+                verdict.map(|v| (v.reason_code.clone(), Text::of(&v.reason, &v.reason_text)))
                     .unwrap_or_else(|| ("unknown".into(), "Decision unavailable; watering skipped".into()))
             } else if zone.smart_suppressed.as_ref().is_some_and(|s| s.active_today) {
                 ("manual_schedule".into(), "An owner schedule replaces automatic irrigation today".into())
@@ -132,10 +146,12 @@ pub fn from_snapshot(
             } else {
                 ("water_needed".into(), water_need.clone())
             };
+            let (reason, reason_text) = reason.fields();
+            let (water_need, water_need_text) = water_need.fields();
             DailyZoneDecision {
                 zone: zone.slug.clone(), name: zone.name.clone(),
                 planned_seconds: if held || missed { 0 } else { zone.planned_run_seconds },
-                reason_code, reason, water_need,
+                reason_code, reason, reason_text, water_need, water_need_text,
             }
         }).collect(),
         note: None,
@@ -158,16 +174,18 @@ pub fn with_legacy_decisions(
         let day = legacy
             .entry(row.date_local.clone())
             .or_insert_with(|| DailyDecision {
-                date_local: row.date_local,
+                date_local: row.date_local.clone(),
                 epoch: row.epoch,
                 kind: "recorded_decision".into(),
                 ..Default::default()
             });
         day.epoch = day.epoch.min(row.epoch);
         if !day.zones.iter().any(|z| z.reason == row.reason) {
+            let record = DecisionRecord::from(row);
             day.zones.push(DailyZoneDecision {
                 name: "Recorded hold".into(),
-                reason: row.reason,
+                reason: record.reason,
+                reason_text: record.reason_text,
                 ..Default::default()
             });
         }

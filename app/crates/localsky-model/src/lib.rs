@@ -18,8 +18,10 @@ pub mod failure;
 pub mod forecast;
 pub mod gates_catalog;
 pub mod history;
+pub mod measure;
 pub mod model;
 pub mod notification_preferences;
+mod plan_words;
 pub mod radar_catalog;
 pub mod reason_render;
 // The controller-station shapes. Ungated on purpose: dispatch (runtime),

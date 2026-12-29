@@ -1,5 +1,7 @@
+use crate::components::units_fmt::{use_unit_prefs, UnitPrefs, IMPERIAL};
 use crate::history::types::{DailyDecision, HistoryWindow, RunRecord};
-use crate::reason_render::plain_watering_reason;
+use crate::measure::Text;
+use crate::reason_render::render_reason;
 use crate::timefmt::day_key_in_tz;
 use leptos::prelude::*;
 
@@ -62,7 +64,7 @@ fn day_title(day: &DayLog, tz: &str) -> String {
     )
 }
 
-fn render_day(day: DayLog, tz: String) -> AnyView {
+fn render_day(day: DayLog, tz: String, p: UnitPrefs) -> AnyView {
     let seconds: i64 = crate::history::rollup::watering_intervals_per_zone(&day.runs)
         .values()
         .flatten()
@@ -74,33 +76,29 @@ fn render_day(day: DayLog, tz: String) -> AnyView {
     });
     let title = day_title(&day, &tz);
     let legacy = day.decisions.iter().any(|d| d.kind == "recorded_decision");
-    let mut reasons: Vec<String> = day
+    // Each reason once. Two are one when their records say the same.
+    let mut reasons: Vec<(String, Text)> = day
         .decisions
         .iter()
         .flat_map(|d| &d.zones)
-        .map(|z| plain_watering_reason(&z.reason))
-        .chain(
-            day.runs
-                .iter()
-                .filter_map(|r| r.skip_reason.as_deref().map(plain_watering_reason)),
-        )
+        .map(|z| Text::of(&z.reason, &z.reason_text))
+        .chain(day.runs.iter().filter_map(super::skip_text))
+        .map(|reason| (render_reason("", &reason, IMPERIAL), reason))
         .collect();
-    reasons.sort();
-    reasons.dedup();
+    reasons.sort_by(|a, b| a.0.cmp(&b.0));
+    reasons.dedup_by(|a, b| a.0 == b.0);
     let headline = if seconds > 0 {
         format!(
-            "{:.1} min watered{}",
-            seconds as f64 / 60.0,
+            "{} watered{}",
+            crate::timefmt::whole_minutes(seconds),
             if automatic {
-                " · includes automatic watering"
+                ""
             } else {
-                " · manual or controller watering"
+                ", started by hand or by the controller"
             }
         )
-    } else if day.decisions.is_empty() {
-        "No watering recorded".into()
     } else {
-        "No watering recorded · daily decisions available".into()
+        "No watering".into()
     };
     view! {
         <crate::components::ui::Disclosure class="daily-log__day" row=view! {
@@ -110,15 +108,15 @@ fn render_day(day: DayLog, tz: String) -> AnyView {
                 {day.decisions.iter().flat_map(|d| &d.zones).map(|z| {
                     let zone_runs: Vec<_> = day.runs.iter().filter(|r| r.zone.replace('-', "_") == z.zone.replace('-', "_")).cloned().collect();
                     let watered: i64 = crate::history::rollup::watering_intervals_per_zone(&zone_runs).values().flatten().map(|r| r.valve_open_s).sum();
-                    let outcome = if watered > 0 { format!("{:.1} min watered", watered as f64 / 60.0) }
-                        else if z.planned_seconds > 0 { "Delivery not confirmed".into() }
+                    let outcome = if watered > 0 { format!("{} watered", crate::timefmt::whole_minutes(watered)) }
+                        else if z.planned_seconds > 0 { "Watering not confirmed".into() }
                         else { "No run planned".into() };
-                    view! { <div class="daily-log__zone"><b>{z.name.clone()}</b><strong>{outcome}</strong><p>{plain_watering_reason(&z.reason)}</p></div> }
+                    view! { <div class="daily-log__zone"><b>{z.name.clone()}</b><strong>{outcome}</strong><p>{render_reason(&z.reason, &z.reason_text, p)}</p></div> }
                 }).collect_view()}
-                {day.decisions.is_empty().then(|| reasons.into_iter().map(|reason| view! { <p>{reason}</p> }).collect_view())}
-                {day.decisions.iter().find(|d| matches!(d.kind.as_str(), "scheduled" | "scheduled_legacy")).map(|d| view! { <small>{format!("Schedule evaluated at {}. Planned amounts and reasons reflect that decision; watered minutes come from completed valve records.", crate::timefmt::format_hm(d.epoch, &tz))}</small> })}
-                {legacy.then(|| view! { <small>"Older records show engine decisions, not whether a scheduled run took place."</small> })}
-                {(!day.runs.is_empty()).then(|| view! { <a class="daily-log__runs-link" href=crate::base::url(&format!("/history?date={}", day.date))>"View this day's sessions →"</a> })}
+                {day.decisions.is_empty().then(|| reasons.into_iter().map(|(_, reason)| view! { <p>{render_reason("", &reason, p)}</p> }).collect_view())}
+                {day.decisions.iter().find(|d| matches!(d.kind.as_str(), "scheduled" | "scheduled_legacy")).map(|d| view! { <small>{format!("Decided at {}. The minutes are how long the valves were open.", crate::timefmt::format_hm(d.epoch, &tz))}</small> })}
+                {legacy.then(|| view! { <small>"Records this old say what LocalSky decided, not whether the watering took place."</small> })}
+                {(!day.runs.is_empty()).then(|| view! { <a class="daily-log__runs-link" href=crate::base::url(&format!("/history?date={}", day.date))>"This day in the run log →"</a> })}
             </div>
         </crate::components::ui::Disclosure>
     }
@@ -138,6 +136,7 @@ pub(super) fn DailyLog(
     place: Signal<String>,
     printing: RwSignal<bool>,
 ) -> impl IntoView {
+    let prefs = use_unit_prefs();
     view! {
         <div class="daily-log">
             {move || {
@@ -146,6 +145,7 @@ pub(super) fn DailyLog(
                 let query = query.get().trim().to_lowercase().replace('_', " ");
                 if let Some(waiting) = super::pages::waits_for_the_rest(&query, rest) { return waiting; }
                 let tz = tz.get();
+                let p = prefs.get();
                 let zone = tz.clone();
                 let month = month.get();
                 // As in the run log: the window is read when `rest` changes.
@@ -154,8 +154,8 @@ pub(super) fn DailyLog(
                     let mut logs = window.with_untracked(|w| days(w, &zone, month));
                     if !query.is_empty() {
                         logs.retain(|d| d.date.contains(&query) || day_title(d, &zone).to_lowercase().contains(&query) || d.runs.iter().any(|r| r.zone.replace('_', " ").to_lowercase().contains(&query)
-                            || r.skip_reason.as_deref().is_some_and(|reason| plain_watering_reason(reason).to_lowercase().contains(&query)))
-                            || d.decisions.iter().flat_map(|d| &d.zones).any(|z| z.name.to_lowercase().contains(&query) || plain_watering_reason(&z.reason).to_lowercase().contains(&query)));
+                            || super::skip_text(r).is_some_and(|reason| super::reason_has(&reason, &query, p)))
+                            || d.decisions.iter().flat_map(|d| &d.zones).any(|z| z.name.to_lowercase().contains(&query) || super::reason_has(&Text::of(&z.reason, &z.reason_text), &query, p)));
                     }
                     logs.truncate(drawable);
                     logs
@@ -164,7 +164,7 @@ pub(super) fn DailyLog(
                 let here = Signal::derive(move || logs.with(Vec::len));
                 let day: super::pages::DrawDay = std::sync::Arc::new(move |i| {
                     match logs.with_untracked(|logs| logs.get(i).cloned()) {
-                        Some(day) => render_day(day, tz.clone()),
+                        Some(day) => render_day(day, tz.clone(), p),
                         None => ().into_any(),
                     }
                 });

@@ -236,7 +236,7 @@ impl Grid {
 /// comes FROM, so a north wind (0 deg) blows southward, u = 0 and
 /// v = -speed. Input km/h (the Open-Meteo default), output m/s.
 fn wind_to_uv(speed_kmh: f64, dir_deg: f64) -> (f64, f64) {
-    let ms = speed_kmh / 3.6;
+    let ms = crate::units::kph_to_ms(speed_kmh);
     let rad = dir_deg.to_radians();
     (-ms * rad.sin(), -ms * rad.cos())
 }

@@ -247,7 +247,7 @@ fn ZoneStats(
     // read remains unknown rather than claiming zero.
     let today = Signal::derive(move || {
         if history_loaded.get() {
-            format!("{:.1} min", watered.with(Watered::today))
+            crate::timefmt::whole_minutes((watered.with(Watered::today) * 60.0) as i64)
         } else {
             "-".to_string()
         }
@@ -281,7 +281,7 @@ fn ZoneStats(
             <dl class="facts facts--columns zone-detail__stats">
                 <Fact label="Planned" value=planned/>
                 <Fact label="Today" value=today/>
-                <Fact label="Deficit" value=deficit/>
+                <Fact label="Soil needs" value=deficit/>
                 <Fact label="Last run" value=last_run/>
             </dl>
         </div>

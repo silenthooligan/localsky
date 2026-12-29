@@ -10,6 +10,8 @@ use tokio::sync::Mutex;
 
 use crate::engine::calendar::Calendar;
 use crate::history::types::{DailyDecision, DailyZoneDecision};
+use crate::measure::{Depth, Speed, Text};
+use crate::say;
 use crate::tasks::Heartbeat;
 
 const ZONES: [(&str, &str, u32); 4] = [
@@ -20,6 +22,38 @@ const ZONES: [(&str, &str, u32); 4] = [
 ];
 
 pub(super) const EVERY: Duration = Duration::from_secs(3600);
+
+/// How long a zone ran on the day with this ordinal; 0 when it did not water.
+/// Every second or third day is a watering day, and once a week the back yard
+/// is wet enough to sit one out.
+fn watered_s(index: i32, slug: &str, duration: u32) -> u32 {
+    let kind = index.rem_euclid(7);
+    if matches!(kind, 1 | 4 | 6) && !(slug == "back_yard" && kind == 4) {
+        (i64::from(duration) + i64::from(index.rem_euclid(90)) - 45).max(300) as u32
+    } else {
+        0
+    }
+}
+
+/// When the zone's last run in this history ended, so that its page and the
+/// run log name the same one.
+pub(super) fn last_run_end(slug: &str, now: i64, calendar: Calendar) -> Option<i64> {
+    let today = calendar.local_date(now)?;
+    (1..=7).find_map(|back| {
+        let date = today.checked_sub_days(Days::new(back))?;
+        let mut cursor = calendar.day_bounds_datetime(date)?.0.timestamp() + 6 * 3600;
+        for (zone, _, duration) in ZONES {
+            let ran = i64::from(watered_s(date.num_days_from_ce(), zone, duration));
+            if zone == slug {
+                return (ran > 0).then_some(cursor + ran);
+            }
+            if ran > 0 {
+                cursor += ran + 300;
+            }
+        }
+        None
+    })
+}
 
 pub(super) async fn maintain(beat: Heartbeat, conn: Arc<Mutex<Connection>>) {
     let mut tick = tokio::time::interval(EVERY);
@@ -92,48 +126,52 @@ fn seed(conn: &mut Connection, now: i64, calendar: Calendar) -> rusqlite::Result
         // turn a former rain day into a watering day.
         let index = date.num_days_from_ce();
         let kind = index.rem_euclid(7);
-        let (verdict, reason_code, reason) = match kind {
+        let (verdict, reason_code, reason): (_, _, Text) = match kind {
             2 => (
                 "skip",
                 "rain_soon",
-                "Rain expected within 4h (0.31 in forecast)",
+                say!(
+                    "Rain expected within 4h ({} forecast)",
+                    Depth::inches(0.31).hundredths().spelled()
+                ),
             ),
             5 => (
                 "skip",
                 "wind_now",
-                "Wind too high now: 14 mph above the 10 mph limit",
+                say!(
+                    "Wind too high now: {} above the {} limit",
+                    Speed::mph(14.0).whole(),
+                    Speed::mph(10.0).whole()
+                ),
             ),
             0 | 3 => (
                 "skip",
                 "soil_not_due",
-                "Soil water is above the watering trigger",
+                "Soil water is above the watering trigger".into(),
             ),
             _ => (
                 "run",
                 "water_needed",
-                "Soil water is below the watering trigger",
+                "Soil water is below the watering trigger".into(),
             ),
         };
+        let (reason, reason_text) = reason.fields();
         let epoch = start + 6 * 3600;
         let mut cursor = epoch;
         let mut zones = Vec::new();
         for (slug, name, duration) in ZONES {
             let capped = slug == "back_yard" && kind == 4;
-            let seconds = if verdict == "run" && !capped {
-                (i64::from(duration) + i64::from(index.rem_euclid(90)) - 45).max(300) as u32
+            let seconds = watered_s(index, slug, duration);
+            let (zone_reason, zone_reason_text) = if capped {
+                ("Soil water is above the watering trigger", Text::default())
             } else {
-                0
-            };
-            let zone_reason = if capped {
-                "Soil water is above the watering trigger"
-            } else {
-                reason
+                (reason.as_str(), reason_text.clone())
             };
             // Match the scheduler's recorded outcome shape. A held zone is
             // explicitly skipped, never a zero-duration completed watering.
             tx.execute(
-                "INSERT INTO runs (zone_slug, start_epoch, end_epoch, duration_s, source, controller_id, status, skip_reason, note)
-                 VALUES (?1, ?2, ?3, ?4, 'smart_morning', 'demo_controller', ?5, ?6, 'Synthetic demo history')",
+                "INSERT INTO runs (zone_slug, start_epoch, end_epoch, duration_s, source, controller_id, status, skip_reason)
+                 VALUES (?1, ?2, ?3, ?4, 'smart_morning', 'demo_controller', ?5, ?6)",
                 params![slug, cursor, cursor + i64::from(seconds), seconds,
                     if seconds > 0 { "completed" } else { "skipped" },
                     if seconds > 0 { None } else { Some(zone_reason) }],
@@ -146,13 +184,9 @@ fn seed(conn: &mut Connection, now: i64, calendar: Calendar) -> rusqlite::Result
                 name: name.into(),
                 planned_seconds: seconds,
                 reason_code: if capped { "soil_not_due" } else { reason_code }.into(),
-                reason: if capped {
-                    "Soil water is above the watering trigger"
-                } else {
-                    reason
-                }
-                .into(),
-                water_need: "Synthetic demo history".into(),
+                reason: zone_reason.into(),
+                reason_text: zone_reason_text,
+                ..Default::default()
             });
         }
         let decision = DailyDecision {
@@ -262,6 +296,28 @@ mod tests {
             )
             .unwrap();
         assert!(months >= 12);
+    }
+
+    #[test]
+    fn a_zones_last_run_is_the_newest_one_in_the_log() {
+        for offset in [-5 * 3600, 0, 12 * 3600] {
+            let calendar = Calendar::fixed_offset(offset).unwrap();
+            for day in 0..7 {
+                let mut conn = database();
+                let now = now() + day * 86_400;
+                seed(&mut conn, now, calendar).unwrap();
+                for (slug, _, _) in ZONES {
+                    let newest: i64 = conn
+                        .query_row(
+                            "SELECT MAX(end_epoch) FROM runs WHERE zone_slug = ?1 AND duration_s > 0",
+                            [slug],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(last_run_end(slug, now, calendar), Some(newest), "{slug}");
+                }
+            }
+        }
     }
 
     #[test]

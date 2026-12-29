@@ -269,9 +269,9 @@ for (const width of [1440, 390]) {
       const wind = page.locator("details.wind-evidence");
       const search = page.getByRole("searchbox", { name: "Find a setting" });
       for (const [path, link, before, key, name] of [
-        ["/", page.getByRole("link", { name: /^Temperature via/ }), null, "priority", "Reading priority"],
+        ["/", page.getByRole("link", { name: /^Temperature from/ }), null, "priority", "Reading priority"],
         ["/", wind.getByRole("link", { name: "Change wind sources" }), () => wind.locator("summary").click(), "priority", "Reading priority"],
-        ["/irrigation", page.getByRole("link", { name: /^Configure rain sources/ }), null, "services", "Weather services"],
+        ["/irrigation", page.getByRole("link", { name: /^Choose where rain comes from/ }), null, "services", "Weather services"],
         ["/settings", page.getByRole("link", { name: /^Source priority/ }), () => search.fill("source priority"), "priority", "Reading priority"],
       ] as const) {
         await open(page, path);
@@ -346,7 +346,7 @@ for (const width of [1440, 390]) {
       const time = page.getByRole("textbox", { name: "Reset time", exact: true });
       await expect(time).toBeFocused();
       await expect(time).toHaveValue("09:00");
-      await expect(page.getByRole("heading", { name: "Daily rain total", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Rain today", exact: true })).toBeVisible();
       await readable(page);
       await shot(page, `editor-${width}-dark`);
       // Nothing in the form is inside a closed section. With a change, Save is
@@ -439,7 +439,7 @@ for (const width of [1440, 390]) {
       const f = await fixture(page);
       await open(page, DEVICES);
       await row(page, "Paddock gauge").getByRole("button", { name: /^Edit/ }).click();
-      const id = page.getByRole("textbox", { name: "ID", exact: true });
+      const id = page.getByRole("textbox", { name: "Name", exact: true });
       const time = page.getByRole("textbox", { name: "Reset time", exact: true });
       const bar = page.getByRole("region", { name: "Unsaved changes" });
       const save = bar.getByRole("button", { name: "Save changes", exact: true });
@@ -478,6 +478,40 @@ for (const width of [1440, 390]) {
   });
 }
 
+test("an MQTT controller gets a topic for each zone, without a line of text to write", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const f = await fixture(page);
+  await open(page, DEVICES);
+  await page.getByRole("button", { name: "Add a device" }).first().click();
+  await page.getByRole("dialog", { name: "Add a device" }).getByRole("button", { name: /^Controller/ }).click();
+  const form = page.locator(".source-editor");
+  await form.getByRole("radio", { name: "DIY board (MQTT)", exact: true }).click();
+  await expect(form.getByRole("textbox", { name: "Configuration as text" })).toBeHidden();
+  const zones = form.getByRole("region", { name: "Its zones", exact: true });
+  await zones.getByRole("button", { name: "+ Add a zone", exact: true }).click();
+  const row = zones.getByRole("group").first();
+  const topic = row.getByRole("textbox", { name: "Topic that starts and stops it", exact: true });
+  await topic.fill("yard/1/set");
+  await expect(row).toContainText("Choose a zone, or this is not saved.");
+  await row.getByRole("combobox", { name: "Zone", exact: true }).selectOption({ label: "Back Yard" });
+  await expect(zones.getByRole("group", { name: "Back Yard", exact: true })).toBeVisible();
+  await topic.fill("");
+  await expect(row).toContainText("Without this the entry is not saved.");
+  await topic.fill("yard/1/set");
+  // The field inside the message is asked for once there is a topic to read.
+  const field = row.getByRole("textbox", { name: "Field that says on or off (optional)", exact: true });
+  await expect(field).toHaveCount(0);
+  await row.getByRole("textbox", { name: "Topic it reports its state on (optional)", exact: true }).fill("yard/1");
+  await field.fill("state");
+  await readable(page);
+  await shot(page, "mqtt-zones-1440-dark");
+  await form.getByRole("button", { name: "Add controller", exact: true }).click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  const made = f.writes[0].controllers.find((c: any) => c.kind === "mqtt_command");
+  expect(made.config.zone_command_map).toEqual({ back_yard: { topic: "yard/1/set", state_topic: "yard/1", state_json_path: "state" } });
+  expect(f.errors).toEqual([]);
+});
+
 test("the controller editor says why a save or a bind was refused", async ({ page }) => {
   const f = await fixture(page, [], { kind: "rachio", config: { api_token: "***redacted***", device_id: "device-0001", zone_uuid_map: {} } });
   await page.route(/\/api\/(v1\/)?wizard\/scan_zones$/, (route) => route.fulfill({ json: { zones: [
@@ -487,14 +521,14 @@ test("the controller editor says why a save or a bind was refused", async ({ pag
   await page.locator("section.panel").filter({ has: page.getByRole("heading", { name: /^Controllers/ }) })
     .getByRole("button", { name: /^Edit/ }).click();
   const reason = page.locator(".source-editor__error");
-  await page.getByRole("button", { name: /^Probe the controller/ }).click();
+  await page.getByRole("button", { name: "Scan zones", exact: true }).click();
   const zone = (station: string) => page.getByRole("combobox", { name: `LocalSky zone for controller zone ${station}`, exact: true });
-  const bind = page.getByRole("button", { name: "Bind the chosen zones to this controller", exact: true });
+  const bind = page.getByRole("button", { name: "Use these zones", exact: true });
   // Two of the controller's zones on one zone: the table says so itself.
   await zone("zone-a").selectOption("front_yard");
   await zone("zone-b").selectOption("front_yard");
   await bind.click();
-  await expect(reason).toContainText(/Front Lawn and Back Lawn are both pointed at "front_yard"/);
+  await expect(reason).toContainText("Front Lawn and Back Lawn both have the zone Front Yard.");
   expect(f.writes).toHaveLength(0);
   // The server refuses: the choices are still there.
   await zone("zone-b").selectOption("back_yard");
@@ -507,12 +541,12 @@ test("the controller editor says why a save or a bind was refused", async ({ pag
   await expect(reason).toHaveCount(0);
   expect(f.writes[0].zones.back_yard.controller_station).toBe("zone-b");
   // The same for the form's own Save.
-  const id = page.getByRole("textbox", { name: "ID", exact: true });
+  const id = page.getByRole("textbox", { name: "Name", exact: true });
   const save = page.getByRole("button", { name: "Save controller changes", exact: true });
   await id.fill("yard_controller");
   f.refuse("The configuration folder is read-only.");
   await save.click();
-  await expect(reason).toContainText("The configuration folder is read-only.");
+  await expect(page.locator(".settings-form-actions__why")).toContainText("The configuration folder is read-only.");
   await expect(id).toHaveValue("yard_controller");
   await save.click();
   await expect.poll(() => f.writes.length).toBe(2);

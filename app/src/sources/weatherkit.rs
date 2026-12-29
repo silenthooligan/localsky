@@ -29,7 +29,7 @@ use crate::ports::weather_source::{
     ShutdownSignal, SourceBus, SourceCaps, SourceEvent, WeatherField, WeatherSource,
 };
 use crate::sources::poll::{run_polling, Poll};
-use crate::units::{c_to_f, kph_to_mph, mm_to_in};
+use crate::units::{c_to_f, hpa_to_inhg, kph_to_mph, m_to_mi, mm_to_in};
 
 const API_BASE: &str = "https://weatherkit.apple.com/api/v1/weather";
 const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60); // 10 min
@@ -46,9 +46,6 @@ pub struct WeatherKit {
 }
 
 // ---- unit helpers ----
-fn mb_to_inhg(mb: f64) -> f64 {
-    mb * 0.029_53
-}
 fn frac_to_pct(f: f64) -> u32 {
     ((f * 100.0).round() as i64).clamp(0, 100) as u32
 }
@@ -341,7 +338,7 @@ fn current_fields(resp: &WkResponse) -> Vec<(WeatherField, f64)> {
         f.push((WeatherField::RhPct, (v * 100.0).clamp(0.0, 100.0)));
     }
     if let Some(v) = c.pressure {
-        f.push((WeatherField::PressureInHg, mb_to_inhg(v)));
+        f.push((WeatherField::PressureInHg, hpa_to_inhg(v)));
     }
     if let Some(v) = c.wind_speed {
         f.push((WeatherField::WindMph, kph_to_mph(v)));
@@ -374,7 +371,7 @@ fn current_fields(resp: &WkResponse) -> Vec<(WeatherField, f64)> {
         f.push((WeatherField::CloudCoverPct, frac_to_pct(v) as f64));
     }
     if let Some(m) = c.visibility.filter(|m| *m > 0.0) {
-        f.push((WeatherField::VisibilityMi, m * 0.000_621_371));
+        f.push((WeatherField::VisibilityMi, m_to_mi(m)));
     }
     let _ = c.temperature_apparent; // apparent temp is recomputed downstream
     f

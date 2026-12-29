@@ -14,14 +14,15 @@ use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::NavigateOptions;
 
 use crate::components::ui::{Button, Fact, LineChart, PageHead, Series, Sparkline, ViewSwitch};
-use crate::components::units_fmt::{fmt_rain_amount, use_unit_prefs};
+use crate::components::units_fmt::{fmt_rain_amount, use_unit_prefs, UnitPrefs, IMPERIAL};
 mod daily;
 mod pages;
 use crate::first_frame::PageRows;
 use crate::history::types::{HistoryWindow, RunRecord, EXPORT_MAX_DAYS};
+use crate::measure::Text;
 #[cfg(feature = "hydrate")]
 use crate::model::IrrigationSnapshot;
-use crate::reason_render::plain_watering_reason;
+use crate::reason_render::render_reason;
 use crate::timefmt::{format_hm, format_md, format_wday_short};
 use serde::{Deserialize, Serialize};
 
@@ -156,9 +157,9 @@ fn skip_breakdown(runs: &[RunRecord], tz: &str) -> Vec<(&'static str, usize, &'s
     let mut v = vec![
         ("Rain", rain, "var(--accent-rain)"),
         ("Wind", wind, "var(--chart-wind)"),
-        ("Restriction", restriction, "var(--accent-warn)"),
-        ("Cold / freeze", cold, "var(--verdict-skip)"),
-        ("Soil / budget", soil, "var(--accent-good)"),
+        ("Watering restriction", restriction, "var(--accent-warn)"),
+        ("Cold", cold, "var(--verdict-skip)"),
+        ("Enough water already", soil, "var(--accent-good)"),
         ("Other", other, "var(--text-faint)"),
     ];
     v.retain(|(_, c, _)| *c > 0);
@@ -316,26 +317,44 @@ fn month_options(tz: &str) -> Vec<(i32, u32, String)> {
     out
 }
 
-/// Who started a run, in the words of the app. None where the row does not
-/// say, or where its note already does ("ended by restart").
+/// Who started a run, in the words of the app. None for the usual ones, the
+/// automatic runs and those the controller reported, and where the row's note
+/// already says it ("ended by restart").
 fn started_by(source: &str) -> Option<&'static str> {
     Some(match source {
-        "smart_morning" => "automatic",
         "manual" => "started by hand",
         "dry_run" => "simulated",
-        "ha_refresher" => "reported by the controller",
         s if s.starts_with("manual:") => "your schedule",
         s if s.starts_with("dry_run:") => "simulated",
         _ => return None,
     })
 }
 
-fn render_run_record(r: RunRecord, tz: &str) -> impl IntoView {
+/// Why a row was skipped, with its values.
+fn skip_text(r: &RunRecord) -> Option<Text> {
+    let reason = r.skip_reason.as_deref()?;
+    Some(Text::of(reason, &r.skip_reason_text))
+}
+
+/// Whether a search (in lower case) finds this reason: as it was recorded, or
+/// as this reader sees it.
+fn reason_has(reason: &Text, query: &str, p: UnitPrefs) -> bool {
+    [IMPERIAL, p]
+        .into_iter()
+        .any(|p| render_reason("", reason, p).to_lowercase().contains(query))
+}
+
+fn render_run_record(r: RunRecord, tz: &str, p: UnitPrefs) -> impl IntoView {
     let skipped = r.skip_reason.is_some();
-    let detail = r
-        .skip_reason
-        .as_deref()
-        .map(plain_watering_reason)
+    let badge = if skipped {
+        "Skipped"
+    } else if crate::history::rollup::is_watering_record(&r) {
+        "Watered"
+    } else {
+        "Recorded"
+    };
+    let detail = skip_text(&r)
+        .map(|reason| render_reason("", &reason, p))
         .unwrap_or_else(|| {
             let duration = fmt_duration(r.duration_s);
             match r.note.as_deref() {
@@ -351,16 +370,26 @@ fn render_run_record(r: RunRecord, tz: &str) -> impl IntoView {
         <div class="runlog-row" class:runlog-row--skip=skipped>
             <span class="runlog-row__time">{fmt_clock(r.start_epoch, tz)}</span>
             <span class="runlog-row__zone">{r.zone.replace('_', " ")}</span>
-            <span class="runlog-row__badge">{if skipped { "skipped" } else { "recorded" }}</span>
+            <span class="runlog-row__badge">{badge}</span>
             <span class="runlog-row__detail">{detail}{started_by(&r.source).map(|by| view! { <small>{format!(" · {by}")}</small> })}</span>
         </div>
     }
 }
 
-fn render_run_group(group: Vec<RunRecord>, tz: &str) -> AnyView {
+fn render_run_group(group: Vec<RunRecord>, tz: &str, p: UnitPrefs) -> AnyView {
     let first = &group[0];
     if first.session_id.is_none() {
-        return render_run_record(first.clone(), tz).into_any();
+        let zones: Vec<&str> = group.iter().map(|r| r.zone.as_str()).collect();
+        let zone = zones.join(", ");
+        return render_run_record(
+            RunRecord {
+                zone,
+                ..first.clone()
+            },
+            tz,
+            p,
+        )
+        .into_any();
     }
     let seconds: i64 = crate::history::rollup::watering_intervals_per_zone(&group)
         .values()
@@ -382,14 +411,14 @@ fn render_run_group(group: Vec<RunRecord>, tz: &str) -> AnyView {
         <span class="runlog-row">
             <span class="runlog-row__time">{fmt_clock(first.start_epoch, tz)}</span>
             <span class="runlog-row__zone">{first.zone.replace('_', " ")}</span>
-            <span class="runlog-row__badge">{if watered { "watered" } else { "recorded" }}</span>
+            <span class="runlog-row__badge">{if watered { "Watered" } else { "Recorded" }}</span>
             <span class="runlog-row__detail">{description}</span>
         </span>
     }
     .into_any();
     let records = group
         .into_iter()
-        .map(|r| render_run_record(r, tz).into_any())
+        .map(|r| render_run_record(r, tz, p).into_any())
         .collect_view();
     view! {
         <crate::components::ui::Disclosure class="runlog-session" row=row>
@@ -397,6 +426,29 @@ fn render_run_group(group: Vec<RunRecord>, tz: &str) -> AnyView {
         </crate::components::ui::Disclosure>
     }
     .into_any()
+}
+
+/// Zones skipped in the same minute for the same reason share one line.
+fn skipped_together(groups: Vec<Vec<RunRecord>>) -> Vec<Vec<RunRecord>> {
+    let mut out: Vec<Vec<RunRecord>> = Vec::new();
+    for group in groups {
+        let joins = out.last().is_some_and(|last| {
+            let (a, b) = (&last[0], &group[0]);
+            [a, b]
+                .iter()
+                .all(|r| r.session_id.is_none() && r.cycle_index.is_none())
+                && a.skip_reason.is_some()
+                && skip_text(a).map(|t| t.canonical()) == skip_text(b).map(|t| t.canonical())
+                && a.source == b.source
+                && a.start_epoch / 60 == b.start_epoch / 60
+        });
+        if !joins {
+            out.push(group);
+        } else if let Some(last) = out.last_mut() {
+            last.extend(group);
+        }
+    }
+    out
 }
 
 /// Draws the whole range, then prints. The dialog opens in a later task: the
@@ -413,7 +465,7 @@ fn print_page(printing: RwSignal<bool>) {
     );
 }
 
-fn render_run_day(rep_epoch: i64, rows: &[RunRecord], tz: &str) -> AnyView {
+fn render_run_day(rep_epoch: i64, rows: &[RunRecord], tz: &str, p: UnitPrefs) -> AnyView {
     // Day-total minutes reduce through the same union clustering as every
     // other minutes surface; the row list below stays the precise record.
     let watered_s: i64 = crate::history::rollup::watering_intervals_per_zone(rows)
@@ -434,8 +486,8 @@ fn render_run_day(rep_epoch: i64, rows: &[RunRecord], tz: &str) -> AnyView {
                 <span class="runlog-day__date">{fmt_day_header(rep_epoch, tz)}</span>
                 <span class="runlog-day__total">{total}</span>
             </div>
-            {crate::history::rollup::group_run_records(rows).into_iter()
-                .map(|group| render_run_group(group, tz)).collect_view()}
+            {skipped_together(crate::history::rollup::group_run_records(rows)).into_iter()
+                .map(|group| render_run_group(group, tz, p)).collect_view()}
         </div>
     }
     .into_any()
@@ -639,6 +691,7 @@ fn run_log(
     q: &str,
     tz: &str,
     now: i64,
+    p: UnitPrefs,
 ) -> Vec<(i64, Vec<RunRecord>)> {
     let (lo, hi) = match ask.month {
         Some((y, m)) => month_bounds(y, m, tz),
@@ -656,9 +709,7 @@ fn run_log(
         .filter(|r| {
             q.is_empty()
                 || r.zone.to_lowercase().replace('_', " ").contains(&zone_q)
-                || r.skip_reason
-                    .as_deref()
-                    .is_some_and(|s| plain_watering_reason(s).to_lowercase().contains(q))
+                || skip_text(r).is_some_and(|reason| reason_has(&reason, q, p))
                 || (r.skip_reason.is_none() && "watered".contains(q))
                 || (r.skip_reason.is_some() && "skipped".contains(q))
         })
@@ -684,7 +735,7 @@ fn epochs_by_day(window: &HistoryWindow, ask: &LogAsk, tz: &str) -> Vec<Vec<i64>
     if ask.daily {
         return daily::epochs(window, tz, ask.month);
     }
-    run_log(&window.runs, ask, "", tz, window.to_epoch)
+    run_log(&window.runs, ask, "", tz, window.to_epoch, IMPERIAL)
         .iter()
         .map(|(_, rows)| rows.iter().map(|r| r.start_epoch).collect())
         .collect()
@@ -1133,7 +1184,7 @@ pub fn HistoryPage() -> impl IntoView {
                 <div class="hist-panel__head-row">
                     <div>
                         <h2 class="hist-panel__title">{move || if daily_view.get() { "Daily log" } else { "Run log" }}</h2>
-                        <p class="hist-panel__sub">{move || if daily_view.get() { "What watered, what was skipped, and why." } else { "Watering sessions and their individual cycles." }}</p>
+                        <p class="hist-panel__sub">{move || if daily_view.get() { "What watered, what was skipped, and why." } else { "Every run and every skip." }}</p>
                     </div>
                     // A month chosen below stands in for the range, so none is marked.
                     <ViewSwitch
@@ -1141,7 +1192,7 @@ pub fn HistoryPage() -> impl IntoView {
                             Some(_) => String::new(),
                             None => runlog_days.get().to_string(),
                         })
-                        options=vec![("7", "7d"), ("30", "30d"), ("90", "90d"), ("0", "All")]
+                        options=vec![("7", "7 days"), ("30", "30 days"), ("90", "90 days"), ("0", "All")]
                         aria_label="Run log range"
                         go=Callback::new(move |days: String| set_runlog_days.run(days.parse().unwrap_or(0)))
                     />
@@ -1193,6 +1244,7 @@ pub fn HistoryPage() -> impl IntoView {
                         return waiting;
                     }
                     let searching = !q.is_empty();
+                    let p = prefs.get();
                     let tzs = tz.get();
                     let zone = tzs.clone();
                     // Not a reader of the window: it changes with `loaded`, or
@@ -1200,7 +1252,7 @@ pub fn HistoryPage() -> impl IntoView {
                     let days = Memo::new(move |_| {
                         let drawable = rest.get().drawable();
                         let mut days = runlog_window.with_untracked(|w| {
-                            run_log(&w.runs, &ask, &q, &zone, crate::timefmt::now_epoch())
+                            run_log(&w.runs, &ask, &q, &zone, crate::timefmt::now_epoch(), p)
                         });
                         days.truncate(drawable);
                         days
@@ -1218,7 +1270,7 @@ pub fn HistoryPage() -> impl IntoView {
                     let here = Signal::derive(move || days.with(Vec::len));
                     let day: pages::DrawDay = std::sync::Arc::new(move |i| {
                         days.with_untracked(|days| match days.get(i) {
-                            Some((rep_epoch, rows)) => render_run_day(*rep_epoch, rows, &tzs),
+                            Some((rep_epoch, rows)) => render_run_day(*rep_epoch, rows, &tzs, p),
                             None => ().into_any(),
                         })
                     });
@@ -1232,18 +1284,18 @@ pub fn HistoryPage() -> impl IntoView {
 
             <div class="hist-insights">
             <div class="hist-insights-heading">
-                <div><h2 class="hist-panel__title">"Watering insights"</h2>
-                <p class="hist-panel__sub">{move || format!("Past {} days · recorded watering and skipped runs", days.get())}</p></div>
+                <div><h2 class="hist-panel__title">"How it adds up"</h2>
+                <p class="hist-panel__sub">{move || format!("The past {} days", days.get())}</p></div>
                 <ViewSwitch
                     shown=Signal::derive(move || days.get().to_string())
-                    options=vec![("30", "30d"), ("90", "90d"), ("365", "1yr")]
-                    aria_label="Insights range"
+                    options=vec![("30", "30 days"), ("90", "90 days"), ("365", "1 year")]
+                    aria_label="Period"
                     go=Callback::new(move |d: String| set_days.run(d.parse().unwrap_or(30)))
                 />
             </div>
 
             <Show when=move || !window_error.get() fallback=|| view! {
-                <p role="alert" class="hist-panel">"Watering insights could not be loaded. Change the insights range or reload to try again."</p>
+                <p role="alert" class="hist-panel">"These numbers could not be loaded. Choose another period or reload the page."</p>
             }>
             // What the period adds up to; dashes hold the lines until it is read.
             {move || {
@@ -1257,8 +1309,8 @@ pub fn HistoryPage() -> impl IntoView {
                         <dl class="facts facts--columns hist-kpis">
                             <Fact label="Watering time" value=time/>
                             <Fact label="Watering sessions" value=sessions/>
-                            <Fact label="Skipped zone mornings" value=skipped/>
-                            <Fact label="Avg / day" value=average/>
+                            <Fact label="Times a zone was skipped" value=skipped/>
+                            <Fact label="Average a day" value=average/>
                         </dl>
                     </div>
                 }
@@ -1299,7 +1351,7 @@ pub fn HistoryPage() -> impl IntoView {
 
             <section class="hist-panel">
                 <h2 class="hist-panel__title">"Watering calendar"</h2>
-                <p class="hist-panel__hint">"Each square is a day. Deeper blue means more recorded watering; an empty square means none recorded."</p>
+                <p class="hist-panel__hint">"Each square is a day. The deeper the blue, the longer it watered."</p>
                 {move || {
                     // Gate on `loaded` like the KPI + line-chart sections. cal_weeks
                     // derives its grid structure (leading blanks + whole-week row
@@ -1324,7 +1376,7 @@ pub fn HistoryPage() -> impl IntoView {
             // Why it skipped, the headline "story" of the period.
             <section class="hist-panel">
                 <h2 class="hist-panel__title">"Why watering was skipped"</h2>
-                <p class="hist-panel__hint">"Final recorded skip reason per zone and day. Zones that later watered are excluded."</p>
+                <p class="hist-panel__hint">"The reason that counted, for each zone and day."</p>
                 {move || {
                     if !loaded.get() {
                         return view! { <crate::components::ui::SkeletonRows count=3/> }.into_any();
@@ -1382,15 +1434,15 @@ pub fn HistoryPage() -> impl IntoView {
                 }}
             </section>
             </Show>
-            <crate::components::ui::Disclosure label="Rain forecast review" class="hist-forecast-review">
+            <crate::components::ui::Disclosure label="Was the rain forecast right?" class="hist-forecast-review">
                 <crate::components::zones::tuning::RainDecisionSummary/>
-                <p class="hist-panel__hint">"How completed-day rain forecasts compared with the gauge. This is forecast feedback, not a record of watering or water saved."</p>
+                <p class="hist-panel__hint">"For each finished day, the forecast rain beside the rain that fell."</p>
                 {move || {
                     if !scoreboard_loaded.get() {
                         return view! { <crate::components::ui::Skeleton variant="chart"/> }.into_any();
                     }
                     if scoreboard_error.get() {
-                        return view! { <p role="alert">"Forecast review could not be loaded. Change the insights range or reload to try again."</p> }.into_any();
+                        return view! { <p role="alert">"The forecasts could not be loaded. Choose another period or reload the page."</p> }.into_any();
                     }
                     let sb = scoreboard.get();
                     let (scored, matched) = (sb.scored, sb.matched);
@@ -1408,7 +1460,7 @@ pub fn HistoryPage() -> impl IntoView {
                         sb.days.into_iter().filter(|d| d.correct.is_some()).collect();
                     let p = prefs.get();
                     view! {
-                        <p>{matched}" / "{scored}" rain calls matched the sky · "{pct}"%"</p>
+                        <p>"The forecast was right on "{matched}" of "{scored}" days ("{pct}"%)."</p>
                         <ul class="scoreboard__list">
                             {rain_days.into_iter().map(|d| {
                                 let ok = d.correct.unwrap_or(false);
@@ -1419,8 +1471,8 @@ pub fn HistoryPage() -> impl IntoView {
                                     <li class="scoreboard__row">
                                         <span class=mark_cls>{if ok { "✓" } else { "✗" }}</span>
                                         <span class="scoreboard__date">{d.date}</span>
-                                        <span class="scoreboard__assess">{d.assessment}</span>
-                                        <span class="scoreboard__rain">"forecast "{pred}" · gauge "{obs}</span>
+                                        <span class="scoreboard__assess">{Text::of(&d.assessment, &d.assessment_text).show(p)}</span>
+                                        <span class="scoreboard__rain">"forecast "{pred}", measured "{obs}</span>
                                     </li>
                                 }
                             }).collect_view()}
@@ -1465,14 +1517,41 @@ fn period_totals(w: &HistoryWindow, days: i64, tz: &str) -> [String; 4] {
 #[cfg(test)]
 mod started_by_tests {
     #[test]
+    fn zones_skipped_together_share_a_line() {
+        let skip = |zone: &str, at: i64, reason: &str| {
+            vec![super::RunRecord {
+                zone: zone.into(),
+                start_epoch: at,
+                skip_reason: (!reason.is_empty()).then(|| reason.into()),
+                ..Default::default()
+            }]
+        };
+        let lines = super::skipped_together(vec![
+            skip("front", 600, "Rain"),
+            skip("back", 610, "Rain"),
+            skip("side", 610, "Wind"),
+            skip("beds", 700, "Wind"),
+            skip("drip", 700, ""),
+            skip("pots", 700, ""),
+        ]);
+        let sizes: Vec<usize> = lines.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [2, 1, 1, 1, 1]);
+    }
+
+    #[test]
     fn a_run_says_who_started_it_in_words() {
         use super::started_by;
-        assert_eq!(started_by("smart_morning"), Some("automatic"));
         assert_eq!(started_by("manual"), Some("started by hand"));
         assert_eq!(started_by("manual:garden"), Some("your schedule"));
         assert_eq!(started_by("dry_run:garden"), Some("simulated"));
         // The last one's note names who recorded it and why LocalSky did not.
-        for silent in ["", "unknown", "restart", "controller_history"] {
+        for silent in [
+            "smart_morning",
+            "",
+            "unknown",
+            "restart",
+            "controller_history",
+        ] {
             assert_eq!(started_by(silent), None, "{silent}");
         }
     }

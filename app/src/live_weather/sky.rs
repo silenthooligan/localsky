@@ -13,8 +13,6 @@ use crate::model::RainNature;
 use super::store::LiveWeatherStore;
 use crate::weather::{RainOwner, Snapshot};
 
-const FEET_PER_MILE: f64 = 5280.0;
-
 /// The sky for `snap`, as of `now`.
 pub fn sky_now(
     store: &LiveWeatherStore,
@@ -41,7 +39,7 @@ pub fn sky_now(
                     cloud_cover_pct: h.cloud_cover_pct.map(f64::from),
                     weather_code: Some(h.weather_code),
                     visibility_mi: (h.visibility_ft > 0.0)
-                        .then_some(h.visibility_ft / FEET_PER_MILE),
+                        .then_some(crate::units::ft_to_mi(h.visibility_ft)),
                 })
         });
     classify(&SkyInputs {

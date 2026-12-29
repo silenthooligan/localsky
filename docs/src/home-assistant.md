@@ -85,13 +85,13 @@ Before an automation uses the result:
 
 LocalSky can also read sensors that are in Home Assistant.
 
-In LocalSky under Settings, **Devices**, add **HA passthrough**, provide the HA connection, and map the desired entities. Select HA in the source chain for those readings. The HAOS app can use its Supervisor connection.
+In LocalSky under Settings, **Devices**, add **Home Assistant** as a weather source. Enter its address and token, then choose the entity behind each reading. Under **Reading priority**, move Home Assistant up for those readings. The HAOS app can use its Supervisor connection.
 
 For an existing HA WeatherFlow setup:
 
-1. Disable or remove LocalSky's **Tempest UDP** source to release its listener.
-2. Map the WeatherFlow sensor entities through HA passthrough.
-3. For preceding-minute precipitation, choose **Rain last minute (accumulate today)**. Use the daily-total mapping only for an actual daily-total sensor.
+1. Disable or remove LocalSky's **Tempest hub** source to release its listener.
+2. Add the WeatherFlow sensors as readings of the source **Home Assistant**.
+3. For preceding-minute precipitation, choose **Rain last minute**. Use **Rain today** only for a sensor with the total of the day.
 4. Keep a forecast provider enabled.
 5. Check the source, values, and original observation times in LocalSky.
 

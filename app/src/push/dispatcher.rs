@@ -131,7 +131,11 @@ pub enum PushEvent {
     /// round for `silent_s`, so a valve left open would stay open.
     ValveCheckStopped { silent_s: u64 },
     /// The flow meter reads water moving while no zone is commanded on.
-    FlowWithoutCommand { gpm: f64 },
+    /// `units` are the household's, for the sentence.
+    FlowWithoutCommand {
+        gpm: f64,
+        units: crate::model::Units,
+    },
     /// A configured weather source has stopped reporting.
     SourceOffline { source_id: String, silent_s: i64 },
 }
@@ -608,11 +612,9 @@ fn render_payload(ev: &PushEvent) -> PushPayload {
             tag: format!("source-{source_id}"),
             url: "/settings/devices".to_string(),
         },
-        PushEvent::FlowWithoutCommand { gpm } => PushPayload {
+        PushEvent::FlowWithoutCommand { gpm, units } => PushPayload {
             title: "Water is flowing with nothing running".to_string(),
-            body: format!(
-                "The flow meter reads {gpm:.1} gal/min while no zone is commanded on. A stuck valve or a leak."
-            ),
+            body: crate::notifications::flow_without_command(*gpm, *units),
             tag: "flow-without-command".to_string(),
             url: "/".to_string(),
         },
@@ -1580,7 +1582,10 @@ mod tests {
         let controller_id = "controller".to_string();
         let urgent = vec![
             may_be_open("Front"),
-            PushEvent::FlowWithoutCommand { gpm: 2.0 },
+            PushEvent::FlowWithoutCommand {
+                gpm: 2.0,
+                units: Default::default(),
+            },
             PushEvent::DispatchFailed {
                 zone_name,
                 zone_slug,
@@ -1767,7 +1772,10 @@ mod tests {
             &sub,
             morning
         ));
-        let urgent = PushEvent::FlowWithoutCommand { gpm: 1.0 };
+        let urgent = PushEvent::FlowWithoutCommand {
+            gpm: 1.0,
+            units: Default::default(),
+        };
         assert!(allowed_for_device(&urgent, &sub, midnight));
         sub.preferences.quiet_hours.allow_urgent = false;
         assert!(!allowed_for_device(&urgent, &sub, midnight));

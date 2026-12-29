@@ -60,6 +60,7 @@ expression: "IrrigationSnapshot::default()"
     "rain_skip_in": 0.0,
     "already_wet_in": 0.0,
     "rain_next_4h_skip_in": 0.0,
+    "rain_3day_skip_in": 0.0,
     "wind_forecast_slack_mph": 0.0,
     "rain_observed_window_days": 0,
     "soil_probe_configured": {},

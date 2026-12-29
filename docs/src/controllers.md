@@ -29,13 +29,13 @@ Water comes for 30 seconds from the right heads. Then switch off the schedule on
 
 These are implemented adapters, not a claim that every hardware or firmware variant has been tested. Check the connection and a supervised zone before using unattended schedules.
 
-## Bind the right zone
+## Choose the right zone
 
 Where the table says Supported, choose the zone from the controller's own list. Otherwise enter the station number, relay ID or Home Assistant entity. Do not go by a similar name; test it. With several controllers, choose the right one in each zone.
 
 ## OpenSprinkler
 
-Use the controller's reachable LAN address and configured password. The Settings editor handles the password hash used by the API. Firmware and network access must support the endpoints LocalSky uses.
+Enter the address of the controller on your network and the password you use in the OpenSprinkler app. A new controller has `opendoor`.
 
 LocalSky reads controller status and starts/stops stations through the local API. Its schedule lives in LocalSky. Disable overlapping programs on the controller when LocalSky owns watering.
 
@@ -43,7 +43,7 @@ Controller state and queued programs matter when confirming a stop; check the re
 
 ## Home Assistant valves
 
-Add a controller of the kind **Home Assistant** when only Home Assistant can reach the valves. Configure the HA connection, start/stop services, and zone entity mapping.
+Add a controller of the kind **Home Assistant** when only Home Assistant can reach the valves. Enter its address and token, the services that start and stop a zone, and the entity of each zone.
 
 The called service must accept the configured payload and enforce an appropriate device-side timer. HA must remain available for this controller path.
 

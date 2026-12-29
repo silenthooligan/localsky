@@ -1,4 +1,4 @@
-// Multi-layer Leaflet bootstrap for the Live Radar panel.
+// Multi-layer Leaflet bootstrap for the radar panel.
 //
 // The layer menu is built DYNAMICALLY from two JSON attributes that the
 // server renders on #radar-map from the Rust radar catalog
@@ -1980,6 +1980,14 @@
       if (spanEl) spanEl.textContent = lightningLegendText(sources);
     }
 
+    // In the unit this device reads distances in, which the page writes on the
+    // map (radar.rs).
+    function strikeDistance(km) {
+      return el.dataset.distanceUnit === 'km'
+        ? km.toFixed(1) + ' km'
+        : (km * 0.621371).toFixed(1) + ' mi';
+    }
+
     function addStrikeRing(s) {
       var miles = s.distance_km * 0.621371;
       var ring = L.circle([lat, lon], {
@@ -2001,10 +2009,13 @@
           ring.setStyle({ opacity: 0.85 - age * 0.3 });
         }
       }, 60);
+      // Asked for each time it opens, so it follows a change of the units.
       ring.bindTooltip(
-        miles.toFixed(1) + ' mi · ' +
-          new Date(s.time_epoch * 1000).toLocaleTimeString() +
-          ' · Tempest station',
+        function () {
+          return strikeDistance(s.distance_km) + ' · ' +
+            new Date(s.time_epoch * 1000).toLocaleTimeString() +
+            ' · Tempest station';
+        },
         { sticky: true }
       );
       return ring;
@@ -2804,7 +2815,7 @@
     if (btn) {
       btn.addEventListener('click', function () {
         radarPlaying = !radarPlaying;
-        (btn.querySelector('.btn__label') || btn).textContent = radarPlaying ? '⏸ pause' : '▶ play';
+        (btn.querySelector('.btn__label') || btn).textContent = radarPlaying ? 'Pause' : 'Play';
         if (radarPlaying) radarTick();
         else if (radarTimer) clearTimeout(radarTimer);
       });

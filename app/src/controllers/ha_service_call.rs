@@ -424,13 +424,12 @@ mod tests {
 
     #[tokio::test]
     async fn stop_all_against_a_dead_home_assistant_counts_every_zone() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_held, address) = crate::net::nobody_listens();
         let mut config = cfg();
-        config.base_url = format!("http://{}", listener.local_addr().unwrap());
+        config.base_url = format!("http://{address}");
         config
             .zone_entity_map
             .insert("front".into(), "switch.front".into());
-        drop(listener);
         let mut c = HaServiceCall::new("ha1", config).unwrap();
         c.fake = true;
         let error = c.stop_all().await.unwrap_err();

@@ -4,7 +4,7 @@ LocalSky compares what it planned with what happened, and suggests better settin
 
 ## Use a suggestion
 
-1. Open <kbd>Zones</kbd>, choose the zone and find **Tuning**.
+1. Open <kbd>Zones</kbd>, choose the zone and find **Suggestions**.
 2. Read **Why this suggestion** and check it against your yard.
 3. Press <kbd>Apply</kbd>, <kbd>Snooze 30 days</kbd>, or <kbd>Do not suggest this again</kbd>.
 

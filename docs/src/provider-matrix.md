@@ -22,7 +22,7 @@ Radar rainfall is an estimate over an area. A forecast value is not evidence tha
 |---|---|---|
 | Tempest, Ecowitt, Davis | Readings from your own weather hardware | Installed sensors, local reception, observation age |
 | Ambient Weather, Netatmo, La Crosse | Your station's observations through its cloud | Hardware modules, credentials, cloud availability |
-| Home Assistant passthrough | Existing HA weather and soil sensors | Entity mapping, units, source timestamp, precipitation interval |
+| Home Assistant | Existing HA weather and soil sensors | Entity mapping, units, source timestamp, precipitation interval |
 | NWS observations | Measured conditions from an official station | Distance and freshness; a fresh temperature does not guarantee fresh wind |
 | Synoptic Data | Observations from another physical station | Selected station, coverage, token, available fields |
 | NOAA radar rain (MRMS) | Radar rainfall estimates in supported US coverage | Product age and accumulation period |
@@ -38,7 +38,7 @@ Inspect the field's source and observation time in LocalSky. A selected primary 
 
 Current rain intensity, rain in the preceding minute, today's total, and forecast rain are different inputs. Do not interchange them based on a similar entity name.
 
-For HA's local WeatherFlow precipitation sensor, choose **Rain last minute (accumulate today)**. LocalSky accumulates received intervals into daily totals; it cannot recover intervals missed while disconnected.
+For HA's local WeatherFlow precipitation sensor, choose **Rain last minute**. LocalSky accumulates received intervals into daily totals; it cannot recover intervals missed while disconnected.
 
 Measured rain history and forecast rain stay distinct in watering explanations and the API.
 

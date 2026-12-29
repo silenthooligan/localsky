@@ -29,7 +29,7 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{FormField, SecretInput};
+use crate::components::ui::{FormField, SecretInput, Toggle};
 use crate::components::units_fmt::{
     distance_unit, distance_value_mi, mi_to_km, use_unit_prefs, UnitPrefs,
 };
@@ -412,16 +412,14 @@ static F_TEMPEST_UDP: &[FieldSpec] = &[
     FieldSpec::text_default(
         "bind_addr",
         "Listen address",
-        "Where LocalSky LISTENS for the Tempest -- not the device's IP. The hub \
-         broadcasts its readings over your LAN on its own; you don't enter an IP. \
-         Leave the default (all interfaces, the Tempest port 50222).",
+        "Leave it as it is. The hub sends its readings to every device on your network.",
         "0.0.0.0:50222",
         "0.0.0.0:50222",
     ),
     FieldSpec::text(
         "hub_serial",
         "Hub serial (optional)",
-        "Filter to one Tempest hub (e.g. HB-00012345). Leave blank to accept any hub on the LAN.",
+        "Only when there is more than one hub.",
         false,
         "e.g. HB-00012345",
     ),
@@ -431,7 +429,7 @@ static F_TEMPEST_WS: &[FieldSpec] = &[
     FieldSpec::secret_doc(
         "access_token",
         "Access token",
-        "Tempest personal-use access token from tempestwx.com (Settings, Data Authorizations).",
+        "On tempestwx.com: Settings, Data Authorizations.",
         true,
         "your Tempest token",
         "https://tempestwx.com/settings/tokens",
@@ -439,7 +437,7 @@ static F_TEMPEST_WS: &[FieldSpec] = &[
     FieldSpec::int_required(
         "station_id",
         "Station ID",
-        "Numeric station id from your Tempest account.",
+        "The number at the end of your station's address on tempestwx.com.",
         "e.g. 12345",
     ),
 ];
@@ -447,15 +445,15 @@ static F_TEMPEST_WS: &[FieldSpec] = &[
 static F_DAVIS_WLL: &[FieldSpec] = &[
     FieldSpec::text(
         "host",
-        "Device IP / host",
-        "The WeatherLink Live device's own IP (or hostname) on your LAN -- find it in your router or the WeatherLink app.",
+        "Address",
+        "The IP address your router gives the WeatherLink Live.",
         true,
         "weatherlinklive.local",
     ),
     FieldSpec::int(
         "txid",
         "Transmitter ID",
-        "ISS transmitter id (txid) to read. Most single-station installs use 1.",
+        "1, unless you have several stations.",
         1.0,
     ),
 ];
@@ -463,15 +461,15 @@ static F_DAVIS_WLL: &[FieldSpec] = &[
 static F_ECOWITT_LOCAL: &[FieldSpec] = &[
     FieldSpec::text_default(
         "path",
-        "Ingest path",
-        "HTTP path LocalSky listens on for the gateway's Customized (Ecowitt protocol) POST.",
+        "Path",
+        "The same path goes into the gateway's app, under Customized.",
         "/ingest/ecowitt",
         "/ingest/ecowitt",
     ),
     FieldSpec::secret(
         "shared_secret",
         "Shared secret (optional)",
-        "Optional ?key=... value the gateway appends to the POST URL. Leave blank for none.",
+        "When set, the path in the gateway's app ends in ?key= and this.",
         false,
         "none",
     ),
@@ -480,17 +478,12 @@ static F_ECOWITT_LOCAL: &[FieldSpec] = &[
 static F_ECOWITT_GW_POLL: &[FieldSpec] = &[
     FieldSpec::text(
         "host",
-        "Gateway IP / host",
-        "The Ecowitt gateway's own IP (or hostname) on your LAN -- find it in the WS View app or your router. LocalSky polls its local API (no cloud).",
+        "Address",
+        "The gateway's IP address, as the WS View app shows it.",
         true,
         "192.0.2.50",
     ),
-    FieldSpec::int(
-        "poll_interval_s",
-        "Poll interval (seconds)",
-        "How often to poll the gateway. 30s is plenty for irrigation and easy on the device.",
-        30.0,
-    ),
+    FieldSpec::int("poll_interval_s", "Read every (seconds)", "", 30.0),
     // Management login, OPTIONAL: polling never needs it (those endpoints are
     // open on the LAN). Setting it unlocks gateway-side writes: "Remove probe"
     // can then unregister the sensor on the gateway itself instead of telling
@@ -498,14 +491,14 @@ static F_ECOWITT_GW_POLL: &[FieldSpec] = &[
     FieldSpec::text(
         "username",
         "Gateway login (optional)",
-        "The gateway web UI's login name. Only used for management actions (removing a sensor from the gateway); polling never needs it.",
+        "Only so that a probe you remove here is removed on the gateway too.",
         false,
         "admin",
     ),
     FieldSpec::secret(
         "password",
         "Gateway password (optional)",
-        "With the login set, removing a probe in LocalSky also unregisters it on the gateway. Leave empty to manage the gateway only from its own UI.",
+        "",
         false,
         "gateway web password",
     ),
@@ -515,7 +508,7 @@ static F_AMBIENT_WEATHER: &[FieldSpec] = &[
     FieldSpec::secret_doc(
         "app_key",
         "Application key",
-        "Ambient Weather application key (ambientweather.net, Account, API Keys).",
+        "On ambientweather.net: Account, API Keys.",
         true,
         "your application key",
         "https://ambientweather.net/account",
@@ -523,14 +516,14 @@ static F_AMBIENT_WEATHER: &[FieldSpec] = &[
     FieldSpec::secret(
         "api_key",
         "API key",
-        "Ambient Weather API key paired with the application key.",
+        "On the same page.",
         true,
         "your API key",
     ),
     FieldSpec::text(
         "mac_address",
-        "Station MAC",
-        "MAC address of your station as shown in the Ambient Weather dashboard.",
+        "MAC address of the station",
+        "On your dashboard at ambientweather.net, in the station's settings.",
         true,
         "AA:BB:CC:DD:EE:FF",
     ),
@@ -541,7 +534,7 @@ static F_NETATMO: &[FieldSpec] = &[
     FieldSpec::text_doc(
         "client_id",
         "Client ID",
-        "Netatmo app client id from dev.netatmo.com.",
+        "Of the app you create at dev.netatmo.com.",
         true,
         "your client id",
         "https://dev.netatmo.com/apps",
@@ -549,21 +542,21 @@ static F_NETATMO: &[FieldSpec] = &[
     FieldSpec::secret(
         "client_secret",
         "Client secret",
-        "Netatmo app client secret. Treat like a password.",
+        "On the same page.",
         true,
         "your client secret",
     ),
     FieldSpec::secret(
         "refresh_token",
         "Refresh token",
-        "OAuth2 refresh token from the one-time browser auth. The adapter rotates access tokens itself.",
+        "On the same page, under Token generator.",
         true,
         "your refresh token",
     ),
     FieldSpec::text(
         "device_id",
-        "Station MAC",
-        "MAC of the main station (e.g. 70:ee:50:00:11:22). The response is filtered to this MAC.",
+        "MAC address of the main station",
+        "",
         true,
         "70:ee:50:00:11:22",
     ),
@@ -574,8 +567,7 @@ static F_YOLINK: &[FieldSpec] = &[
     FieldSpec::text_doc(
         "client_id",
         "UAID",
-        "YoLink UAID + Secret Key come from the YoLink phone app: Account, Advanced \
-         Settings, User Access Credentials, then create a pair.",
+        "In the YoLink app: Account, Advanced Settings, User Access Credentials.",
         true,
         "your UAID",
         "https://www.yosmart.com",
@@ -583,14 +575,14 @@ static F_YOLINK: &[FieldSpec] = &[
     FieldSpec::secret(
         "client_secret",
         "Secret key",
-        "YoLink secret key paired with the UAID. Treat like a password.",
+        "On the same page.",
         true,
         "your secret key",
     ),
     FieldSpec::text_default(
         "base_url",
-        "API base URL",
-        "YoLink API endpoint. The default is correct for nearly everyone.",
+        "Address of the YoLink service",
+        "Change it only when YoLink moves.",
         "https://api.yosmart.com",
         "https://api.yosmart.com",
     ),
@@ -600,21 +592,15 @@ static F_LACROSSE: &[FieldSpec] = &[
     FieldSpec::text(
         "email",
         "Account email",
-        "Email for your La Crosse View account.",
+        "The one you sign in to the La Crosse View app with.",
         true,
         "you@example.com",
     ),
-    FieldSpec::secret(
-        "password",
-        "Password",
-        "Password for your La Crosse View account.",
-        true,
-        "your password",
-    ),
+    FieldSpec::secret("password", "Password", "", true, "your password"),
     FieldSpec::text(
         "device_id",
         "Device ID (optional)",
-        "Specific device (e.g. LTV-WSDTH04). Leave blank to use the first active device on the account.",
+        "Only when the account has more than one device.",
         false,
         "e.g. LTV-WSDTH04",
     ),
@@ -625,7 +611,7 @@ static F_TUYA_CLOUD: &[FieldSpec] = &[
     FieldSpec::text_doc(
         "client_id",
         "Access ID",
-        "Tuya IoT Platform access_id (client_id) from your Cloud project (iot.tuya.com).",
+        "In your cloud project at iot.tuya.com.",
         true,
         "your access id",
         "https://iot.tuya.com",
@@ -633,48 +619,38 @@ static F_TUYA_CLOUD: &[FieldSpec] = &[
     FieldSpec::secret(
         "client_secret",
         "Access secret",
-        "Tuya access_secret paired with the access id. Treat like a password.",
+        "On the same page.",
         true,
         "your access secret",
     ),
     FieldSpec::select(
         "base_url",
         "Region",
-        "Regional Tuya data center. Match the region where your Smart Life / Tuya account lives.",
+        "Where your Smart Life or Tuya account is.",
         TUYA_REGIONS,
         "https://openapi.tuyaus.com",
     ),
 ];
 
 static F_OPEN_METEO: &[FieldSpec] = &[
-    FieldSpec::int(
-        "forecast_days",
-        "Forecast days",
-        "How many days of daily forecast to fetch.",
-        7.0,
-    ),
-    FieldSpec::int(
-        "forecast_hours",
-        "Forecast hours",
-        "How many hours of hourly forecast to fetch.",
-        48.0,
-    ),
+    FieldSpec::int("forecast_days", "Forecast days", "", 7.0),
+    FieldSpec::int("forecast_hours", "Forecast hours", "", 48.0),
     FieldSpec::int(
         "past_days",
         "Past days",
-        "How many days of recent history to backfill (for rain accounting).",
+        "The rain of these days counts when LocalSky starts.",
         1.0,
     ),
     FieldSpec::boolean(
         "include_radar",
-        "Provide radar",
-        "On by default. Lets this Open-Meteo source power the Live Radar map's precipitation overlay. Turn off only if you do not want a radar map from Open-Meteo.",
+        "Use it for the map",
+        "Shows its rain forecast on the Weather map.",
         true,
     ),
     FieldSpec::select(
         "model",
         "Weather model",
-        "Which Open-Meteo model to query. Best match auto-blends the regionally strongest model.",
+        "Best match takes the strongest ones for your region.",
         OPEN_METEO_MODELS,
         "best_match",
     ),
@@ -688,24 +664,24 @@ static F_OPEN_METEO: &[FieldSpec] = &[
 // "you@example.com" to both agencies verbatim.
 static F_NWS: &[FieldSpec] = &[FieldSpec::text(
     "user_agent",
-    "User-Agent",
-    "Sent to api.weather.gov to identify this install (plain ASCII). Leave empty to auto-derive a current LocalSky identity, or supply your own contact string.",
+    "How LocalSky introduces itself",
+    "The service wants a way to reach you. Left empty, LocalSky gives its own name.",
     false,
-    "auto-derived when left empty",
+    "Automatic",
 )];
 
 static F_MET_NORWAY: &[FieldSpec] = &[FieldSpec::text(
     "user_agent",
-    "User-Agent",
-    "Sent to api.met.no to identify this install (their terms require one). Leave empty to auto-derive a current LocalSky identity, or supply your own contact string.",
+    "How LocalSky introduces itself",
+    "The service wants a way to reach you. Left empty, LocalSky gives its own name.",
     false,
-    "auto-derived when left empty",
+    "Automatic",
 )];
 
 static F_OPENWEATHER: &[FieldSpec] = &[FieldSpec::secret_doc(
     "api_key",
     "API key",
-    "OpenWeather API key. LocalSky calls One Call API (endpoint 3.0), which needs the separate One Call API subscription; OpenWeather's checkout lists it as OneCall 4.0. The first 1,000 calls a day are free.",
+    "It needs the One Call subscription, sold as OneCall 4.0. The first 1,000 calls a day are free.",
     true,
     "your OpenWeather key",
     "https://openweathermap.org/api/one-call-3",
@@ -714,7 +690,7 @@ static F_OPENWEATHER: &[FieldSpec] = &[FieldSpec::secret_doc(
 static F_PIRATE_WEATHER: &[FieldSpec] = &[FieldSpec::secret_doc(
     "api_key",
     "API key",
-    "Pirate Weather API key from pirateweather.net (free tier; register for a key).",
+    "Free, after you register at pirateweather.net.",
     true,
     "your Pirate Weather key",
     "https://pirateweather.net",
@@ -724,7 +700,7 @@ static F_SYNOPTIC: &[FieldSpec] = &[
     FieldSpec::secret_doc(
         "token",
         "API token",
-        "Synoptic public API token from synopticdata.com (free tier; create a token in your account).",
+        "Free, in your account at synopticdata.com.",
         true,
         "your Synoptic token",
         "https://synopticdata.com/",
@@ -732,15 +708,16 @@ static F_SYNOPTIC: &[FieldSpec] = &[
     FieldSpec::text(
         "station_id",
         "Station ID (optional)",
-        "Pin a specific station by its STID (e.g. KSLC). Leave blank to use the nearest reporting station to your location.",
+        "Left empty, LocalSky takes the nearest one that reports.",
         false,
         "e.g. KSLC",
     ),
-    FieldSpec::float(
+    FieldSpec::float_unit(
         "radius_mi",
-        "Search radius (miles)",
-        "How far to search for the nearest station when no station id is pinned. 25 miles is a good default.",
+        "Search radius",
+        "How far to look for the nearest station.",
         25.0,
+        DisplayUnit::DistanceMi,
     ),
 ];
 
@@ -748,40 +725,40 @@ static F_MQTT: &[FieldSpec] = &[
     FieldSpec::text(
         "broker_host",
         "Broker host",
-        "MQTT broker hostname or IP (Mosquitto, EMQX, the HA broker, anything MQTT 3.1.1/5.0).",
+        "Its name or address on your network.",
         true,
         "broker.local",
     ),
     FieldSpec::int(
         "broker_port",
         "Broker port",
-        "Default 1883. Brokers usually take encrypted connections on 8883.",
+        "1883, or 8883 for an encrypted connection.",
         1883.0,
     ),
     FieldSpec::boolean(
         "tls",
         "Encrypted connection (TLS)",
-        "For a broker that accepts TLS, usually on port 8883. Its certificate must come from a public authority or your own, set with LOCALSKY_EXTRA_CA_CERTS.",
+        "The broker's certificate has to be from a public authority, or from your own one set with LOCALSKY_EXTRA_CA_CERTS.",
         false,
     ),
     FieldSpec::text(
         "username",
-        "Username (optional)",
-        "Broker username, if your broker requires auth.",
+        "User name (optional)",
+        "",
         false,
         "none",
     ),
     FieldSpec::secret(
         "password",
         "Password (optional)",
-        "Broker password, if your broker requires auth.",
+        "",
         false,
         "none",
     ),
     FieldSpec::text(
         "client_id",
         "Client ID (optional)",
-        "MQTT client id. Leave blank for the auto default (localsky-source-<id>).",
+        "Only when the broker allows certain names.",
         false,
         "localsky-source-<id>",
     ),
@@ -790,15 +767,15 @@ static F_MQTT: &[FieldSpec] = &[
 static F_HTTP_WEBHOOK: &[FieldSpec] = &[
     FieldSpec::text(
         "path",
-        "Ingest path",
-        "Path under /ingest where the device POSTs (must start with /), e.g. /ingest/lawn.",
+        "Path",
+        "The device sends its message to LocalSky's address with this path.",
         true,
         "/ingest/webhook/myhook",
     ),
     FieldSpec::secret(
         "token",
         "Shared token (optional)",
-        "Optional secret devices send via X-LocalSky-Token header or ?token=. Leave blank for open.",
+        "The device sends it as the header X-LocalSky-Token, or as ?token= in the address.",
         false,
         "changeme",
     ),
@@ -809,22 +786,22 @@ static F_REST_METHODS: &[(&str, &str)] = &[("GET", "GET"), ("POST", "POST")];
 static F_REST_POLL: &[FieldSpec] = &[
     FieldSpec::text(
         "url",
-        "API URL",
-        "Full URL to poll (HTTPS recommended). Put query-param API keys here. The field mappings (JSON paths) are edited in Advanced.",
+        "Address",
+        "The whole address, with its key if it needs one.",
         true,
         "https://api.example.com/current?apiKey=...",
     ),
     FieldSpec::select(
         "method",
         "HTTP method",
-        "GET for most weather APIs; POST when the API needs a request body.",
+        "GET for almost every service.",
         F_REST_METHODS,
         "GET",
     ),
     FieldSpec::int(
         "poll_interval_s",
-        "Poll interval (seconds)",
-        "How often to poll. 300s (5 min) is friendly to rate-limited APIs.",
+        "Read every (seconds)",
+        "Many services limit how often you may ask. 300 is 5 minutes.",
         300.0,
     ),
 ];
@@ -832,59 +809,42 @@ static F_REST_POLL: &[FieldSpec] = &[
 static F_PROMETHEUS: &[FieldSpec] = &[
     FieldSpec::text(
         "url",
-        "Prometheus URL",
-        "Base URL of your Prometheus server. The PromQL queries (one per reading) are edited in Advanced.",
+        "Address",
+        "Of the Prometheus server.",
         true,
         "http://prometheus.local:9090",
     ),
-    FieldSpec::int(
-        "poll_interval_s",
-        "Poll interval (seconds)",
-        "How often to evaluate the queries. 60s is typical.",
-        60.0,
-    ),
-    FieldSpec::text(
-        "username",
-        "Basic-auth user (optional)",
-        "Only if your Prometheus is behind HTTP basic-auth (e.g. a reverse proxy). Leave blank otherwise.",
-        false,
-        "",
-    ),
-    FieldSpec::secret(
-        "password",
-        "Basic-auth password (optional)",
-        "Paired with the basic-auth user. Leave blank if Prometheus is unauthenticated.",
-        false,
-        "",
-    ),
+    FieldSpec::int("poll_interval_s", "Read every (seconds)", "", 60.0),
+    FieldSpec::text("username", "User name (optional)", "", false, ""),
+    FieldSpec::secret("password", "Password (optional)", "", false, ""),
 ];
 
 static F_WEATHERKIT: &[FieldSpec] = &[
     FieldSpec::text(
         "key_id",
         "Key ID",
-        "The WeatherKit key's Key ID from the Apple Developer portal.",
+        "In the Apple developer portal, under Keys.",
         true,
         "ABC123KEYID",
     ),
     FieldSpec::text(
         "team_id",
         "Team ID",
-        "Your Apple Developer Team ID.",
+        "In the portal under Membership.",
         true,
         "DEF456TEAM",
     ),
     FieldSpec::text(
         "service_id",
         "Service ID",
-        "The WeatherKit service identifier you registered (e.g. com.example.localsky).",
+        "The identifier you registered for WeatherKit.",
         true,
         "com.example.localsky",
     ),
     FieldSpec::secret_doc(
         "private_key_pem",
         "Private key (.p8)",
-        "Contents of the downloaded .p8 key (PKCS#8 PEM). Treat like a password; LocalSky signs JWTs with it locally. Needs a paid Apple Developer account; expect ~5-10 min to register a WeatherKit key + Service ID.",
+        "The whole text of the file Apple lets you download once.",
         true,
         "-----BEGIN PRIVATE KEY-----",
         "https://developer.apple.com/weatherkit/",
@@ -894,45 +854,40 @@ static F_WEATHERKIT: &[FieldSpec] = &[
 static F_INFLUXDB: &[FieldSpec] = &[
     FieldSpec::text(
         "url",
-        "InfluxDB URL",
-        "Base URL of your InfluxDB server. The InfluxQL queries (one per reading) are edited in Advanced.",
+        "Address",
+        "Of the InfluxDB server.",
         true,
         "http://influxdb.local:8086",
     ),
     FieldSpec::text(
         "database",
-        "Database / bucket",
-        "v1 database name, or the v1-compat bucket mapping for v2 (the `db` query param).",
+        "Database",
+        "For InfluxDB 2, the name its bucket is mapped to.",
         true,
         "weather",
     ),
     FieldSpec::secret(
         "token",
-        "API token (v2, optional)",
-        "InfluxDB 2.x API token (sent as Authorization: Token). Leave blank for v1 with basic-auth or an open instance.",
+        "API token (optional)",
+        "For InfluxDB 2.",
         false,
         "",
     ),
-    FieldSpec::int(
-        "poll_interval_s",
-        "Poll interval (seconds)",
-        "How often to run the queries. 60s is typical.",
-        60.0,
-    ),
+    FieldSpec::int("poll_interval_s", "Read every (seconds)", "", 60.0),
 ];
 
 static F_HA_PASSTHROUGH: &[FieldSpec] = &[
     FieldSpec::text(
         "base_url",
         "Home Assistant URL",
-        "Base URL of your Home Assistant instance.",
+        "",
         true,
         "http://homeassistant.local:8123",
     ),
     FieldSpec::secret(
         "bearer_token",
         "Long-lived token",
-        "HA long-lived access token (Profile, Security, Long-Lived Access Tokens). Treat like a password.",
+        "In Home Assistant: your profile, Security, Long-lived access tokens.",
         true,
         "your HA token",
     ),
@@ -942,7 +897,7 @@ static F_BLITZORTUNG: &[FieldSpec] = &[
     FieldSpec::boolean(
         "enabled",
         "Connect to Blitzortung",
-        "Explicit opt-in (default off). Community CC BY-SA data, display-only; never a safety feature.",
+        "Strikes reported by volunteers. Only to look at, never a warning.",
         false,
     ),
     FieldSpec::float_unit(
@@ -951,7 +906,7 @@ static F_BLITZORTUNG: &[FieldSpec] = &[
         // km preference shows km without changing the wire format.
         "radius_mi",
         "Radius",
-        "Keep only strikes within this distance of the station; the global firehose is filtered locally.",
+        "Strikes farther away are left out.",
         100.0,
         DisplayUnit::DistanceMi,
     ),
@@ -961,13 +916,13 @@ static F_DEMO_REPLAY: &[FieldSpec] = &[
     FieldSpec::float(
         "rate",
         "Replay rate",
-        "Playback speed. 1 = real-time, 10 = 10x, 60 = 1 hour per minute.",
+        "1 is real time, 60 is an hour a minute.",
         10.0,
     ),
     FieldSpec::text(
         "replay_path",
         "Replay file (optional)",
-        "Path to a recorded JSONL packet stream. Leave blank to use the bundled demo replay.",
+        "A recording of your own instead of the one that comes with LocalSky.",
         false,
         "bundled demo",
     ),
@@ -1306,21 +1261,21 @@ pub(crate) fn field_row(
         FieldType::Bool => {
             let spec_for_seed = spec.clone();
             let spec_for_set = spec.clone();
-            view! {
-                <label class:u-touch-row=true>
-                    <input
-                        type="checkbox"
-                        prop:checked=move || field_bool_value(&cfg.get(), &spec_for_seed)
-                        on:input=move |ev| {
-                            let v = event_target_checked(&ev);
-                            cfg.update(|c| apply_bool_value(c, &spec_for_set, v));
-                            flush();
-                        }
-                    />
-                    {label}
-                </label>
+            let read = move || field_bool_value(&cfg.get(), &spec_for_seed);
+            let checked = RwSignal::new(untrack(&read));
+            Effect::new(move |_| checked.set(read()));
+            return view! {
+                <Toggle
+                    checked=checked
+                    label=label
+                    helptext=helptext
+                    on_change=Callback::new(move |v| {
+                        cfg.update(|c| apply_bool_value(c, &spec_for_set, v));
+                        flush();
+                    })
+                />
             }
-            .into_any()
+            .into_any();
         }
         FieldType::Select(options) => {
             let spec_for_seed = spec.clone();
@@ -1353,7 +1308,7 @@ pub(crate) fn field_row(
                         if !current.is_empty()
                             && !options.iter().any(|(v, _)| *v == current)
                         {
-                            let label = format!("Custom (set in JSON): {current}");
+                            let label = format!("Something else: {current}");
                             opts.push(
                                 view! { <option value=current.clone() selected=true>{label}</option> },
                             );
@@ -1449,12 +1404,10 @@ pub(crate) fn field_row(
         }
     };
 
-    // Bool renders its own inline label inside the checkbox <label>; a
-    // display_unit field needs a REACTIVE label (the unit suffix tracks the
-    // pref signal) which FormField's plain-String label can't do. Both pass an
-    // empty FormField label and render their own; everything else uses the
-    // static label.
-    let renders_own_label = matches!(spec.field_type, FieldType::Bool) || display_unit.is_some();
+    // A display_unit field needs a REACTIVE label (the unit suffix tracks the
+    // pref signal), which FormField's plain-String label can't do: it passes an
+    // empty one and renders its own.
+    let renders_own_label = display_unit.is_some();
     let ff_label = if renders_own_label {
         String::new()
     } else {
@@ -1462,8 +1415,7 @@ pub(crate) fn field_row(
     };
     let _ = key;
 
-    // Reactive label rendered inside the slot ONLY for display_unit fields (Bool
-    // already has its inline label in the checkbox). Mirrors the
+    // Reactive label rendered inside the slot ONLY for display_unit fields. Mirrors the
     // ui-form-field__label class so it matches the static-label fields visually.
     let own_label = (display_unit.is_some()).then(move || {
         view! {
@@ -1496,6 +1448,7 @@ pub(crate) fn field_row(
             {doc_link}
         </FormField>
     }
+    .into_any()
 }
 
 #[cfg(test)]

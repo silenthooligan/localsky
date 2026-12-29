@@ -9,9 +9,11 @@ use crate::components::ui::{Icon, LiveTab};
 use crate::components::units_fmt::UnitPrefs;
 use crate::components::verdict::{verdict_label, verdict_token};
 use crate::components::zones::card::{
-    ceiling_note_text, hold_reason_text, override_days_text, soil_hold_body,
+    ceiling_note_text, hold_reason_text, override_days_text, soil_hold_body, today_text,
 };
+use crate::measure::Text;
 use crate::model::{IrrigationSnapshot, RunState, ZoneState};
+use crate::reason_render::render_hold;
 
 /// The status pill.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,51 +26,51 @@ impl Status {
     /// `waiting` is what was asked for on this page and is not confirmed yet:
     /// a run or a stop.
     ///
-    /// A zone the engine will SKIP must not read "SCHEDULED" even when it
+    /// A zone the engine will SKIP must not read "Scheduled" even when it
     /// carries a leftover planned duration: the skip verdict is the truth, so
-    /// it reads "SKIPPING" (after the in-flight/running states, which still
+    /// it reads "Skipping" (after the in-flight/running states, which still
     /// take precedence). (T4) Matches the zone card's status pill.
     fn of(snap: &IrrigationSnapshot, zone: &ZoneState, waiting: Option<bool>) -> Self {
         let running = zone.is_running_or_unconfirmed();
         let (label, class) = match waiting {
             Some(true) if !running => (
-                "STARTING…",
+                "Starting…",
                 "zone-detail__status zone-detail__status--pending",
             ),
             Some(false) if running => (
-                "STOPPING…",
+                "Stopping…",
                 "zone-detail__status zone-detail__status--pending",
             ),
             _ if zone.run_state() == RunState::Unconfirmed => (
-                "RUNNING, UNCONFIRMED",
+                "Running, not confirmed",
                 "zone-detail__status zone-detail__status--running",
             ),
             _ if running => (
-                "RUNNING",
+                "Running",
                 "zone-detail__status zone-detail__status--running",
             ),
             _ if skips(zone) => (
-                "SKIPPING",
+                "Skipping",
                 "zone-detail__status zone-detail__status--skipping",
             ),
             _ if zone.planned_run_seconds > 0 => (
-                "SCHEDULED",
+                "Scheduled",
                 "zone-detail__status zone-detail__status--scheduled",
             ),
             _ if held(snap, zone, waiting) => {
-                ("SKIPPED", "zone-detail__status zone-detail__status--held")
+                ("Skipped", "zone-detail__status zone-detail__status--held")
             }
-            _ => ("IDLE", "zone-detail__status zone-detail__status--idle"),
+            _ => ("Idle", "zone-detail__status zone-detail__status--idle"),
         };
         Self { label, class }
     }
 }
 
 /// Why the allocator planned nothing for this zone, in its own words.
-fn budget_reason<'a>(snap: &'a IrrigationSnapshot, zone: &ZoneState) -> Option<&'a str> {
+fn budget_reason(snap: &IrrigationSnapshot, zone: &ZoneState) -> Option<Text> {
     budget_of(snap, zone)
         .filter(|b| b.today_seconds == 0 && !b.today_reason.is_empty())
-        .map(|b| b.today_reason.as_str())
+        .map(today_text)
 }
 
 fn suppressed_today(zone: &ZoneState) -> bool {
@@ -121,7 +123,8 @@ fn hold_note(
     // composition actually produced the body (a governed-but-starved zone's
     // reason is the weekly allocator's and reads as such).
     let soil = composed.is_some();
-    let body = composed.or_else(|| budget_reason(snap, zone).map(str::to_string));
+    let body = composed
+        .or_else(|| budget_reason(snap, zone).map(|reason| render_hold("", &reason, prefs)));
     Some(hold_reason_text(
         zone.smart_suppressed.as_ref(),
         body.as_deref(),
@@ -163,7 +166,7 @@ fn model_chip(snap: &IrrigationSnapshot, zone: &ZoneState) -> Option<&'static st
     budget_of(snap, zone)
         .map(|b| &b.scheduling_model)
         .filter(|m| !m.is_empty() && !default.is_empty() && *m != default)
-        .map(|m| if m == "soil" { "SOIL" } else { "WEEKLY" })
+        .map(|m| if m == "soil" { "Soil" } else { "Weekly" })
 }
 
 /// One sentence, there only while there is something to say.
@@ -183,15 +186,13 @@ pub(super) fn ZoneHead(
     let name = zone.memo(|_, z| z.name.clone());
     let status = zone.memo(move |s, z| Status::of(s, z, waiting.get()));
     let chip = zone.memo(model_chip);
-    // Per-zone verdict (decide_per_zone): colored pill + reason line.
+    // The status says waters, skipping or idle; this adds a longer run.
     let verdict = zone.memo(|_, z| {
         z.verdict
             .as_ref()
+            .filter(|v| v.verdict == "run_extended")
             .map(|v| (verdict_token(&v.verdict), verdict_label(&v.verdict)))
     });
-    // P2 units architecture: render the reason unit-aware from the structured
-    // ZoneVerdict (soil reasons are percent / unit-invariant; global-bound
-    // reasons fall back to baked).
     let reason = zone.memo(move |_, z| {
         z.verdict
             .as_ref()
@@ -220,7 +221,7 @@ pub(super) fn ZoneHead(
             <a
                 class="zone-detail__edit"
                 href=format!("?edit={}", zone.slug)
-                title="Species, soil, sprinkler, sensor assignment, budgets"
+                title="Plants, soil, sprinkler, sensor and weekly target"
             >
                 <Icon name="settings" size=14/>
                 "Edit zone"
@@ -258,23 +259,23 @@ mod tests {
             running: true,
             ..zone()
         };
-        assert_eq!(label(zone(), None, None), "IDLE");
-        assert_eq!(label(zone(), None, Some(true)), "STARTING…");
-        assert_eq!(label(running(), None, Some(true)), "RUNNING");
-        assert_eq!(label(running(), None, Some(false)), "STOPPING…");
-        assert_eq!(label(zone(), None, Some(false)), "IDLE");
+        assert_eq!(label(zone(), None, None), "Idle");
+        assert_eq!(label(zone(), None, Some(true)), "Starting…");
+        assert_eq!(label(running(), None, Some(true)), "Running");
+        assert_eq!(label(running(), None, Some(false)), "Stopping…");
+        assert_eq!(label(zone(), None, Some(false)), "Idle");
         // Commanded on, on a controller that cannot say.
         let silent = ZoneState {
             running_known: false,
             ledger_running: true,
             ..zone()
         };
-        assert_eq!(label(silent, None, None), "RUNNING, UNCONFIRMED");
+        assert_eq!(label(silent, None, None), "Running, not confirmed");
         let planned = ZoneState {
             planned_run_seconds: 600,
             ..zone()
         };
-        assert_eq!(label(planned.clone(), None, None), "SCHEDULED");
+        assert_eq!(label(planned.clone(), None, None), "Scheduled");
         // A leftover plan does not outrank the skip.
         let skipping = ZoneState {
             verdict: Some(ZoneVerdict {
@@ -283,7 +284,7 @@ mod tests {
             }),
             ..planned
         };
-        assert_eq!(label(skipping, None, None), "SKIPPING");
+        assert_eq!(label(skipping, None, None), "Skipping");
     }
 
     #[test]
@@ -295,7 +296,7 @@ mod tests {
         };
         let snap = yard(zone(), Some(zeroed.clone()));
         let z = &snap.zones[0];
-        assert_eq!(Status::of(&snap, z, None).label, "SKIPPED");
+        assert_eq!(Status::of(&snap, z, None).label, "Skipped");
         assert_eq!(
             hold_note(&snap, z, None, p).as_deref(),
             Some("Not watering today: covered by prior watering")
@@ -322,7 +323,7 @@ mod tests {
         let snap = yard(covered, Some(soil));
         let z = &snap.zones[0];
         let note = hold_note(&snap, z, None, p).unwrap();
-        assert!(note.contains("Override schedule Lawn Days"), "{note}");
+        assert!(note.contains("your schedule Lawn Days"), "{note}");
         assert_eq!(
             override_note(&snap, z, None).as_deref(),
             Some("Automatic watering is off on Mon.")

@@ -129,7 +129,7 @@ pub(super) fn recorded_morning(runs: &[RunRecord], now: i64, tz: &str) -> Option
             format!("{:.0} min", seconds as f64 / 60.0)
         };
         if unfinished {
-            format!("Watered {duration} · check run details")
+            format!("Watered {duration}, not confirmed yet")
         } else {
             format!("Watered {duration}")
         }
@@ -141,9 +141,9 @@ pub(super) fn recorded_morning(runs: &[RunRecord], now: i64, tz: &str) -> Option
     if reasons.is_empty() {
         reasons.push(
             if seconds > 0 {
-                "The automatic schedule ran. Recorded valve-open time excludes soak waits."
+                "The schedule ran. The minutes leave out the soaking pauses."
             } else {
-                "A completed watering outcome has not been recorded yet."
+                "Nothing is recorded as finished yet."
             }
             .into(),
         );
@@ -182,30 +182,26 @@ pub(super) fn morning(history: &HistoryWindow, now: i64, tz: &str) -> MorningSum
             let mut reasons: Vec<_> = day.zones.iter().map(|z| z.reason.clone()).collect();
             reasons.sort();
             reasons.dedup();
-            let headline = match day.kind.as_str() {
-                "scheduled" if day.zones.iter().all(|z| z.planned_seconds == 0) => {
-                    "No automatic watering requested"
-                }
+            const NOTHING_DUE: (&str, MorningState) =
+                ("Nothing to water this morning", MorningState::Held);
+            let (headline, state) = match day.kind.as_str() {
+                "scheduled" if day.zones.iter().all(|z| z.planned_seconds == 0) => NOTHING_DUE,
                 "scheduled_legacy" if day.zones.iter().all(|z| z.reason_code == "soil_not_due") => {
-                    "No automatic watering requested"
+                    NOTHING_DUE
                 }
-                "scheduled" => "Watering planned · completion not confirmed",
-                "missed_window" => "Morning window missed",
-                _ => "Skip decisions recorded · no automatic run on record",
+                "scheduled" => ("Planned, not confirmed yet", MorningState::Unconfirmed),
+                "missed_window" => ("Morning window missed", MorningState::Unconfirmed),
+                _ => ("Skipped this morning", MorningState::Held),
             };
             MorningSummary {
-                state: if headline == "No automatic watering requested" {
-                    MorningState::Held
-                } else {
-                    MorningState::Unconfirmed
-                },
+                state,
                 headline: headline.into(),
                 reasons,
             }
         }
         None => MorningSummary {
             state: MorningState::Unconfirmed,
-            headline: "No morning outcome recorded yet".into(),
+            headline: "Nothing recorded this morning yet".into(),
             reasons: Vec::new(),
         },
     }
@@ -239,7 +235,7 @@ mod tests {
             ..Default::default()
         };
         let summary = morning(&h, now, "America/New_York");
-        assert_eq!(summary.headline, "No automatic watering requested");
+        assert_eq!(summary.headline, "Nothing to water this morning");
         assert_eq!(summary.reasons, vec!["Roots have water"]);
         assert_eq!(summary.state, MorningState::Held);
     }

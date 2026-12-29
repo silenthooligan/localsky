@@ -546,6 +546,7 @@
         "rain_skip_in": 0.25,
         "already_wet_in": 0.05,
         "rain_next_4h_skip_in": 0.1,
+        "rain_3day_skip_in": 0.375,
         "wind_forecast_slack_mph": 5.0,
         "rain_observed_window_days": 1,
         "saturation_back_yard_pct": 70.0,
@@ -643,7 +644,7 @@
           "precip_in": 0.0,
           "precip_probability_max": 15,
           "verdict": "run_extended",
-          "reason": "Heat advisory: running planned + 15% (peak 97\u00c2\u00b0F)",
+          "reason": "Heat advisory: running planned + 15% (peak 97\u00b0F)",
           "reason_code": "heat_advisory",
           "mixed_hold": false
         },
@@ -3138,19 +3139,19 @@
       "conditions": [
         {
           "field": "Air temperature",
-          "source": "Tempest UDP (LAN)"
+          "source": "Tempest"
         },
         {
           "field": "Humidity",
-          "source": "Tempest UDP (LAN)"
+          "source": "Tempest"
         },
         {
           "field": "Wind",
-          "source": "Tempest UDP (LAN)"
+          "source": "Tempest"
         },
         {
           "field": "Pressure",
-          "source": "Ecowitt local POST (push)"
+          "source": "Ecowitt gateway"
         }
       ]
     },

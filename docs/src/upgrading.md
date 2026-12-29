@@ -36,7 +36,7 @@ The app hosts the server. The companion integration connects HA to that server; 
 Open <kbd>About</kbd> in the menu. It shows the new version. Then look at:
 
 - Settings, **Devices**: every device is on and has a new report.
-- Settings, **Zones**: no zone says **Unbound**.
+- Settings, **Zones**: no zone says **No station**.
 - <kbd>Irrigation</kbd>: today and tomorrow are there.
 - Home Assistant, if you use it: the LocalSky entities have values.
 

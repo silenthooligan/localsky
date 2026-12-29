@@ -55,6 +55,8 @@ use crate::engine::species_catalog::{kc_at_doy_lat, lookup as species_lookup};
 use crate::engine::water_balance::{
     refill_runtime_seconds, should_irrigate, step as balance_step, ZoneWaterState,
 };
+use crate::measure::{Depth, Temp, Text};
+use crate::say;
 
 /// Trailing local days replayed to reconstruct a zone's depletion.
 /// The window is bounded for predictable work; its length does not establish
@@ -482,7 +484,7 @@ pub fn defer_by_deficit(
     capture_efficiency: f64,
     expected_next_24h_rain_mm: f64,
     consecutive_defers: u32,
-) -> Option<String> {
+) -> Option<Text> {
     if consecutive_defers >= MAX_CONSECUTIVE_DEFERS {
         return None;
     }
@@ -492,9 +494,10 @@ pub fn defer_by_deficit(
         capture_efficiency,
         expected_next_24h_rain_mm,
     )?;
-    Some(format!(
-        "deferred: forecast rain refills the deficit ({effective:.1} of {depletion_mm:.1} \
-         mm expected)"
+    Some(say!(
+        "deferred: forecast rain refills the deficit ({} of {} expected)",
+        Depth::mm(effective).tenths_mm().bare(),
+        Depth::mm(depletion_mm).tenths_mm()
     ))
 }
 
@@ -531,7 +534,7 @@ pub struct SizedRefill {
     /// The explicit weekly delivery ceiling shorted today's run.
     pub ceiling_binding: bool,
     /// Set exactly when `ceiling_binding`: names delivered-of-target.
-    pub ceiling_reason: Option<String>,
+    pub ceiling_reason: Option<Text>,
 }
 
 /// Size a due zone's run: refill the full depletion back to field
@@ -567,12 +570,14 @@ pub fn size_refill(
             let headroom_s = ((headroom_mm / p.throughput_mm_hr) * 3600.0).round() as i64;
             let headroom_s = headroom_s.clamp(0, u32::MAX as i64) as u32;
             if headroom_s < capped_s {
-                let reason = format!(
-                    "limited by the weekly target: {:.2} in of the {:.2} in target delivered \
-                     in the last 7 days, {:.2} in of headroom left",
-                    crate::units::mm_to_in(delivered_trailing_7d_mm.max(0.0)),
-                    target_in,
-                    crate::units::mm_to_in(headroom_mm)
+                let reason = say!(
+                    "limited by the weekly target: {} of the {} target delivered \
+                     in the last 7 days, {} of headroom left",
+                    Depth::mm(delivered_trailing_7d_mm.max(0.0))
+                        .hundredths()
+                        .spelled(),
+                    Depth::inches(target_in).hundredths().spelled(),
+                    Depth::mm(headroom_mm).hundredths().spelled()
                 );
                 (headroom_s, true, Some(reason))
             } else {
@@ -598,7 +603,7 @@ pub fn size_refill(
 pub struct SoilZonePlan {
     /// Horizon-aware explanation, shared by live dispatch sizing and outlook.
     #[serde(default)]
-    pub planning_reason: Option<String>,
+    pub planning_reason: Option<Text>,
     #[serde(default)]
     pub zone_slug: String,
     /// Reconstructed depletion below field capacity (mm), in [0, TAW].
@@ -614,7 +619,7 @@ pub struct SoilZonePlan {
     /// The hold that zeroed a due zone: defer-by-deficit here, or the
     /// window-admission reason written by the admission pass.
     #[serde(default)]
-    pub deferred_reason: Option<String>,
+    pub deferred_reason: Option<Text>,
     /// WHICH hold it was, as data. The sentence above is written for
     /// logs and external consumers; surfaces that need to know the kind
     /// (to compose their own copy in the viewer's units) read this
@@ -642,7 +647,7 @@ pub struct SoilZonePlan {
     #[serde(default)]
     pub ceiling_binding: bool,
     #[serde(default)]
-    pub ceiling_reason: Option<String>,
+    pub ceiling_reason: Option<Text>,
     /// Trailing days that carried ANY evidence: a resolved ET0 rung, a
     /// nonzero rain row, or nonzero applied valve seconds. The count is
     /// the plan's confidence signal; see `evidence_starved`.
@@ -839,10 +844,10 @@ pub fn plan_zone_with_coverage(
     if let Some(d) = p.dormancy() {
         plan.due = false;
         plan.deferred_kind = Some(SoilDeferKind::Dormant);
-        plan.deferred_reason = Some(format!(
-            "Dormant: soil at {:.0}°F is below the {:.0}°F growth threshold for {}; holding the bucket",
-            d.soil_temp_f,
-            d.threshold_f,
+        plan.deferred_reason = Some(say!(
+            "Dormant: soil at {} is below the {} growth threshold for {}; holding the bucket",
+            Temp::fahrenheit(d.soil_temp_f).whole(),
+            Temp::fahrenheit(d.threshold_f).whole(),
             crate::engine::species_slug(p.species).replace('_', " ")
         ));
         return plan;
@@ -894,17 +899,16 @@ pub fn plan_zone_with_coverage(
 /// `cap_minutes` names the zone's configured run limit in the
 /// shorted-by-cap suffix. The window-admission pass may still zero the
 /// returned seconds afterwards with its own reason.
-pub fn today_row(plan: &SoilZonePlan, cap_minutes: u32) -> (u32, String, bool) {
+pub fn today_row(plan: &SoilZonePlan, cap_minutes: u32) -> (u32, Text, bool) {
     if let Some(reason) = &plan.planning_reason {
         let reason = if plan.ceiling_binding {
-            format!(
-                "{reason}; {}",
-                plan.ceiling_reason
-                    .as_deref()
-                    .unwrap_or("limited by the weekly ceiling")
-            )
+            let limit = plan
+                .ceiling_reason
+                .clone()
+                .unwrap_or_else(|| "limited by the weekly ceiling".into());
+            say!("{}; {}", *reason, limit)
         } else if plan.session_capped {
-            format!("{reason}; limited by the {cap_minutes}-minute cap")
+            say!("{}; limited by the {}-minute cap", *reason, cap_minutes)
         } else {
             reason.clone()
         };
@@ -913,10 +917,12 @@ pub fn today_row(plan: &SoilZonePlan, cap_minutes: u32) -> (u32, String, bool) {
     if !plan.due {
         return (
             0,
-            format!(
-                "No watering needed: {:.1} of {:.1} mm depleted; waters when depletion \
-                 crosses {:.1} mm",
-                plan.depletion_mm, plan.taw_mm, plan.raw_mm
+            say!(
+                "No watering needed: {} of {} depleted; waters when depletion \
+                 crosses {}",
+                Depth::mm(plan.depletion_mm).tenths_mm().bare(),
+                Depth::mm(plan.taw_mm).tenths_mm(),
+                Depth::mm(plan.raw_mm).tenths_mm()
             ),
             plan.session_capped,
         );
@@ -934,32 +940,30 @@ pub fn today_row(plan: &SoilZonePlan, cap_minutes: u32) -> (u32, String, bool) {
             plan.planned_seconds,
             plan.ceiling_reason
                 .clone()
-                .unwrap_or_else(|| "limited by the weekly target".to_string()),
+                .unwrap_or_else(|| "limited by the weekly target".into()),
             plan.session_capped,
         );
     }
-    let mut reason = format!(
-        "soil refill: {:.1} mm deficit over {:.0} min (bucket {:.0}% depleted)",
-        plan.depletion_mm,
+    let mut reason = say!(
+        "soil refill: {} deficit over {:.0} min (bucket {:.0}% depleted)",
+        Depth::mm(plan.depletion_mm).tenths_mm(),
         (plan.planned_seconds as f64 / 60.0).round(),
         (plan.depletion_mm / plan.taw_mm.max(f64::EPSILON) * 100.0).round()
     );
-    use std::fmt::Write;
     if plan.defer_bound_reached {
         // The forecast still shows rain, and the zone waters anyway: it
         // has been held as long as defer-by-deficit may hold one, so the
         // row says that rather than reading like an ordinary refill.
-        let _ = write!(
-            reason,
+        reason.push(say!(
             "; rain deferral limit reached after {} mornings",
             plan.consecutive_defers
-        );
+        ));
     }
     if plan.session_capped {
-        let _ = write!(
-            reason,
-            "; shorted by the {cap_minutes}-min cap, the rest carries to tomorrow"
-        );
+        reason.push(say!(
+            "; shorted by the {}-min cap, the rest carries to tomorrow",
+            cap_minutes
+        ));
     }
     (plan.planned_seconds, reason, plan.session_capped)
 }
@@ -979,7 +983,7 @@ pub struct AdmissionCandidate {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeferredZone {
     pub slug: String,
-    pub reason: String,
+    pub reason: Text,
 }
 
 /// The admission pass result. `admitted` and `deferred` are both in
@@ -1055,7 +1059,7 @@ where
             deferred_slugs.push(cand.slug.clone());
         }
     }
-    let reason = format!(
+    let reason = say!(
         "{}the morning window fits {} of {} zones that need water, most depleted first",
         crate::voice::REASON_WAITS_FOR_TOMORROW,
         admitted_set.len(),
@@ -1393,8 +1397,9 @@ mod tests {
         assert_eq!(plan.deferred_kind, Some(SoilDeferKind::Dormant));
         assert!(
             plan.deferred_reason
-                .as_deref()
+                .as_ref()
                 .unwrap()
+                .canonical()
                 .starts_with("Dormant: soil at 45"),
             "{:?}",
             plan.deferred_reason
@@ -1687,7 +1692,7 @@ mod tests {
         // threshold is the OVERSHOOT past RAW (1.0 mm here), not RAW.
         let held = defer_by_deficit(10.0, 9.0, 0.70, 2.0, 0);
         assert_eq!(
-            held.as_deref(),
+            held.map(|reason| reason.canonical()).as_deref(),
             Some("deferred: forecast rain refills the deficit (1.4 of 10.0 mm expected)")
         );
         // A deeper deficit rides through the same rain.
@@ -1710,8 +1715,8 @@ mod tests {
         assert_eq!(plan.planned_seconds, 0);
         assert!(
             plan.deferred_reason
-                .as_deref()
-                .is_some_and(|r| r.starts_with("deferred: forecast rain refills")),
+                .as_ref()
+                .is_some_and(|r| r.canonical().starts_with("deferred: forecast rain refills")),
             "{:?}",
             plan.deferred_reason
         );
@@ -1797,6 +1802,7 @@ mod tests {
         assert_eq!(plan.deferred_reason, None);
         assert_eq!(plan.planned_seconds, p.max_dur_s);
         let (seconds, reason, _) = today_row(&plan, p.max_dur_s / 60);
+        let reason = reason.canonical();
         assert!(seconds > 0, "the bound waters");
         assert!(
             reason.starts_with("soil refill:")
@@ -1937,8 +1943,9 @@ mod tests {
         );
         assert!(missing
             .deferred_reason
-            .as_deref()
+            .as_ref()
             .unwrap()
+            .canonical()
             .contains("unavailable"));
         assert!(
             !missing.defer_bound_reached,
@@ -1971,7 +1978,7 @@ mod tests {
         assert!(sized.ceiling_binding);
         assert!(!sized.session_capped);
         assert_eq!(
-            sized.ceiling_reason.as_deref(),
+            sized.ceiling_reason.map(|r| r.canonical()).as_deref(),
             Some(
                 "limited by the weekly target: 0.80 in of the 1.00 in target delivered in \
                  the last 7 days, 0.20 in of headroom left"
@@ -2037,7 +2044,7 @@ mod tests {
         assert_eq!(out.admitted, vec!["z0", "z1", "z2"]);
         assert_eq!(out.deferred.len(), 4);
         assert_eq!(
-            out.deferred[0].reason,
+            out.deferred[0].reason.canonical(),
             "waits for tomorrow: the morning window fits 3 of 7 zones that need water, \
              most depleted first"
         );
@@ -2067,7 +2074,7 @@ mod tests {
         assert_eq!(out.admitted, vec!["thirsty"], "overshoot admits anyway");
         assert_eq!(out.deferred.len(), 1);
         assert_eq!(out.deferred[0].slug, "second");
-        assert!(out.deferred[0].reason.contains("fits 1 of 2"));
+        assert!(out.deferred[0].reason.canonical().contains("fits 1 of 2"));
     }
 
     /// Ordering is the stress RATIO, not absolute millimetres: wilting
@@ -2104,7 +2111,7 @@ mod tests {
         assert_eq!(out.admitted, vec!["a", "c"]);
         assert_eq!(out.deferred.len(), 1);
         assert_eq!(out.deferred[0].slug, "b");
-        assert!(out.deferred[0].reason.contains("fits 2 of 3"));
+        assert!(out.deferred[0].reason.canonical().contains("fits 2 of 3"));
     }
 
     /// The plan row is additive-ready on the wire: absent fields

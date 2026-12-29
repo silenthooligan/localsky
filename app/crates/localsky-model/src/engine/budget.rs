@@ -28,8 +28,10 @@
 
 use crate::engine::forecast_bias::BiasModel;
 use crate::forecast::snapshot::ForecastSnapshot;
+use crate::measure::Depth;
 use crate::model::WaterBudget;
-use crate::units::{in_to_mm, mm_to_in};
+use crate::say;
+use crate::units::in_to_mm;
 use crate::voice::counted;
 
 /// Defer today's session when the next-24h forecast rain reaches this
@@ -361,23 +363,23 @@ pub fn compute_zone_for_horizon(
         // When nothing clipped, the wording is byte-identical to every
         // release before the cap, so normal installs see zero churn.
         let reason = if rain_clipped {
-            format!(
-                "covered by rain and prior watering ({:.2}\" fell, {:.2}\" counted: the root \
-                 zone holds about {:.2}\" a day, the rest drains past the roots + {:.2}\" \
-                 applied against the {:.2}\" weekly target)",
-                mm_to_in(g.observed_rain_mm),
-                mm_to_in(observed_credited_mm),
-                mm_to_in(rain_cap_mm),
-                mm_to_in(zone.applied_trailing_mm),
-                zone.weekly_budget_in
+            say!(
+                "covered by rain and prior watering ({} fell, {} counted: the root \
+                 zone holds about {} a day, the rest drains past the roots + {} \
+                 applied against the {} weekly target)",
+                Depth::mm(g.observed_rain_mm).hundredths(),
+                Depth::mm(observed_credited_mm).hundredths(),
+                Depth::mm(rain_cap_mm).hundredths(),
+                Depth::mm(zone.applied_trailing_mm).hundredths(),
+                Depth::inches(zone.weekly_budget_in).hundredths()
             )
         } else {
-            format!(
-                "covered by rain and prior watering ({:.2}\" rain + {:.2}\" applied against \
-                 the {:.2}\" weekly target)",
-                mm_to_in(g.observed_rain_mm),
-                mm_to_in(zone.applied_trailing_mm),
-                zone.weekly_budget_in
+            say!(
+                "covered by rain and prior watering ({} rain + {} applied against \
+                 the {} weekly target)",
+                Depth::mm(g.observed_rain_mm).hundredths(),
+                Depth::mm(zone.applied_trailing_mm).hundredths(),
+                Depth::inches(zone.weekly_budget_in).hundredths()
             )
         };
         (0, reason)
@@ -389,17 +391,17 @@ pub fn compute_zone_for_horizon(
     } else if next_24h_rain_in.is_some_and(|amount| amount >= g.session_rain_defer_in) {
         (
             0,
-            format!(
-                "deferred for forecast rain ({:.2}\" expected in the next 24h weighted by \
-                 probability, threshold {:.2}\")",
-                next_24h_rain_in.expect("known rain above defer threshold"),
-                g.session_rain_defer_in
+            say!(
+                "deferred for forecast rain ({} expected in the next 24h weighted by \
+                 probability, threshold {})",
+                Depth::inches(next_24h_rain_in).hundredths(),
+                Depth::inches(g.session_rain_defer_in).hundredths()
             ),
         )
     } else if days_since_last_run < min_interval_days {
         (
             0,
-            format!(
+            say!(
                 "spaced {} after the last session; sessions run {} apart at {} per week",
                 counted(days_since_last_run, "day"),
                 counted(min_interval_days, "day"),
@@ -410,23 +412,24 @@ pub fn compute_zone_for_horizon(
         (
             session_final,
             if zone.sessions_done >= sessions {
-                format!(
-                    "remaining weekly target: {:.1} mm over {:.0} min after {}",
-                    session_gross_mm,
+                say!(
+                    "remaining weekly target: {} over {:.0} min after {}",
+                    Depth::mm(session_gross_mm).tenths_mm(),
                     session_final as f64 / 60.0,
                     counted(zone.sessions_done, "recorded session")
                 )
             } else {
-                format!(
-                    "session {} of {} this week: {:.1} mm over {:.0} min",
+                say!(
+                    "session {} of {} this week: {} over {:.0} min",
                     zone.sessions_done + 1,
                     sessions,
-                    session_gross_mm,
+                    Depth::mm(session_gross_mm).tenths_mm(),
                     session_final as f64 / 60.0
                 )
             },
         )
     };
+    let (today_reason, today_reason_text) = today_reason.fields();
 
     WaterBudget {
         zone_slug: zone.slug.clone(),
@@ -443,6 +446,7 @@ pub fn compute_zone_for_horizon(
         last_run_epoch: zone.last_run_epoch,
         today_seconds,
         today_reason,
+        today_reason_text,
         observed_rain_mm: g.observed_rain_mm,
         observed_rain_source: g.observed_rain_source.clone(),
         observed_rain_credited_mm: observed_credited_mm,
@@ -471,6 +475,7 @@ pub fn compute_zone_for_horizon(
 mod tests {
     use super::*;
     use crate::forecast::snapshot::{DailyEntry, ForecastSnapshot, HourlyEntry};
+    use crate::measure::Text;
     use chrono::TimeZone;
 
     /// A fixed mid-July noon UTC anchor: the local month is July in any
@@ -1015,6 +1020,18 @@ mod tests {
     // Expected values are written as the same arithmetic expressions
     // the engine evaluates, so equality is exact, not tolerance-based.
 
+    /// The row without the `Text` beside its sentence, which says the same.
+    fn plain(row: WaterBudget) -> WaterBudget {
+        assert_eq!(
+            Text::of(&row.today_reason, &row.today_reason_text).canonical(),
+            row.today_reason
+        );
+        WaterBudget {
+            today_reason_text: Text::default(),
+            ..row
+        }
+    }
+
     /// Covered week, nothing clipped: the whole row, including the
     /// legacy reason string, every balance term, and the wire fields.
     #[test]
@@ -1025,7 +1042,7 @@ mod tests {
         let g = globals(1.1 * 25.4, "gauge");
         let b = compute_zone(&z, &g, &fc);
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),
@@ -1077,7 +1094,7 @@ mod tests {
         let g = globals(0.0, "none");
         let b = compute_zone(&z, &g, &fc);
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),
@@ -1128,7 +1145,7 @@ mod tests {
         // the pinned figure is bit-identical rather than tolerance-close.
         let wire_week: f64 = [0.5, 0.3, 0.4, 0.4, 0.4, 0.4, 0.4].iter().sum();
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),
@@ -1170,7 +1187,7 @@ mod tests {
         let g = globals(0.0, "none");
         let b = compute_zone(&z, &g, &fc);
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),
@@ -1212,7 +1229,7 @@ mod tests {
         let g = globals(0.0, "none");
         let b = compute_zone(&z, &g, &fc);
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),
@@ -1255,7 +1272,7 @@ mod tests {
         let g = globals(1.2 * 25.4, "gauge");
         let b = compute_zone(&z, &g, &fc);
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),
@@ -1297,7 +1314,7 @@ mod tests {
         let g = globals(1.2 * 25.4, "gauge");
         let b = compute_zone(&z, &g, &fc);
         assert_eq!(
-            b,
+            plain(b),
             WaterBudget {
                 zone_slug: "front".into(),
                 zone_name: "Front".into(),

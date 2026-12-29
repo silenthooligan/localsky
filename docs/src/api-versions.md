@@ -29,6 +29,16 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 
 ## Migration notes
 
+**2.11.0** (the release after LocalSky 1.2.5). Additive only. A sentence that names
+a measurement, such as `skip_check.reason`, has a second field beside it with
+`_text` at the end of its name: `reason_text`. It is the same sentence with its
+values marked, so that LocalSky's pages can write it in the units of whoever reads
+it. It is left out when the plain sentence says it all; other programs can pass it
+over. In a household that chose metric the plain sentences are now metric too. In
+an imperial household they are the same as before. No other field changed its name,
+its unit or its numbers. New in the irrigation snapshot: `skip_check.rain_3day_skip_in`,
+the limit of the rule for heavy rain in 3 days.
+
 **2.10.0** (LocalSky 1.2.5). New endpoint
 [`POST /config/put_back`](api-admin.md#post-apiv1configput_back): it puts one
 removed source, zone or soil probe back from the kept configurations.

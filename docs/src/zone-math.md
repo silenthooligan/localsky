@@ -1,6 +1,6 @@
 # Zone water needs and minutes
 
-This page explains how LocalSky gets from dry soil to minutes. To see the figures of a zone, open <kbd>Zones</kbd>, choose the zone and open **Why this duration?**
+This page explains how LocalSky gets from dry soil to minutes. To see the figures of a zone, open <kbd>Zones</kbd>, choose the zone and open **Why this long?**
 
 ## From depth to time
 
@@ -28,8 +28,8 @@ Check the model on the zone. Sessions per week affects weekly scheduling; it is 
 
 ## Without a soil sensor
 
-The deficit is modeled water missing from the root zone, not a measured moisture
-percentage. LocalSky replays recent weather and watering history:
+The deficit, **Soil needs** on the zone page, is modeled water missing from
+the root zone, not a measured moisture percentage. LocalSky replays recent weather and watering history:
 
 ```text
 deficit = previous deficit + plant water use - effective rain - retained irrigation

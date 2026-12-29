@@ -44,6 +44,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use crate::config::schema::MqttConfig;
+use crate::measure::Text;
 use crate::model::IrrigationSnapshot;
 use crate::tasks::{Tasks, STALE_AFTER};
 
@@ -596,8 +597,9 @@ impl HaMqttPublisher {
             self.publish_zone_state(&z.slug, z.bucket_mm, Some(z.planned_run_seconds), running)
                 .await?;
         }
-        self.publish_verdict_state(&snap.skip_check.verdict, &snap.skip_check.reason)
-            .await?;
+        let check = &snap.skip_check;
+        let reason = Text::of(&check.reason, &check.reason_text).for_household(snap.units);
+        self.publish_verdict_state(&check.verdict, &reason).await?;
         self.publish_flow_state(snap.flow.rate_gpm).await?;
         Ok(())
     }

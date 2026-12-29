@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { sent } from "./fixtures/sent";
 import { atRest, still, taken } from "./fixtures/settled";
 
 // History, Devices, Irrigation and Rule Lab arrive with their first rows in the page,
@@ -32,14 +33,6 @@ function asked(page: Page) {
     if (ROWS.test(url.pathname)) urls.push(url);
   });
   return urls;
-}
-
-/** The values the server sent inside a page. */
-function sent(body: string) {
-  const values = [...body.matchAll(/__RESOLVED_RESOURCES\["?[\w-]+"?\]\s*=\s*("(?:[^"\\]|\\.)*")/g)]
-    .map((match) => JSON.parse(match[1])).find((value) => value.startsWith('{"now_epoch"'));
-  expect(values, "the page carries its values").toBeDefined();
-  return JSON.parse(values);
 }
 
 test("beside its list, the Zones page opens on a zone from the first frame on", async ({ page }) => {
@@ -76,13 +69,17 @@ for (const screen of [
     const { zones } = await (await page.request.get("/api/irrigation/tuning")).json();
     const suggestions = zones.filter((zone: any) => zone.recommendation).length;
     expect(suggestions, "the demo has a suggestion").toBeGreaterThan(0);
-    await page.route(program, (route) => route.abort());
+    // One load, with the program held back: the demo's weather moves on, and a
+    // second load can meet another day.
+    let start = () => {};
+    const held = new Promise<void>((go) => { start = go; });
+    await page.route(program, async (route) => { await held; await route.continue(); });
     await page.goto("/irrigation", { waitUntil: "domcontentloaded" });
     await expect(count).toContainText(String(suggestions));
     await expect(outcome).not.toHaveText("Loading today");
     const drawn = await outcome.innerText();
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-    await page.goto("/irrigation", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hydrated", "true");
+    start();
     await hydrated(page);
     await expect(count).toContainText(String(suggestions));
     await expect(outcome).toHaveText(drawn);
@@ -99,14 +96,16 @@ for (const screen of [
     expect(drawn.length).toBeGreaterThan(4);
     // A row whose value nobody knows keeps its dash; these are known.
     const row = (name: string) => page.locator(".about-page .facts dt", { hasText: name }).locator("xpath=following-sibling::dd[1]");
-    for (const name of ["Updates", "Status", "Running for", "Build"]) await expect(row(name), name).not.toHaveText("-");
-    if (health.sources?.length) await expect(row("Weather from")).toHaveText(/^(\d+ sources?|None yet)$/);
+    for (const name of ["Version", "Status", "Weather from", "Build"]) await expect(row(name), name).not.toHaveText("-");
+    // Up to three sources are named, more are counted.
+    const on = (health.sources ?? []).filter((source: any) => source.enabled !== false).length;
+    if (on > 3) await expect(row("Weather from")).toHaveText(`${on} sources`);
     await page.unrouteAll({ behavior: "ignoreErrors" });
     requests.length = 0;
     await page.goto("/about", { waitUntil: "domcontentloaded" });
     await hydrated(page);
     await atRest(page);
-    for (const name of ["Updates", "Status", "Running for", "Build"]) await expect(row(name), name).not.toHaveText("-");
+    for (const name of ["Version", "Status", "Weather from", "Build"]) await expect(row(name), name).not.toHaveText("-");
     expect(requests.filter((path) => /\/updates$/.test(path))).toEqual([]);
   });
 
@@ -117,7 +116,7 @@ for (const screen of [
     const shown = async () => {
       await expect(page.locator(".gate-row")).not.toHaveCount(0);
       await expect(custom).toHaveText(names);
-      if (!names.length) await expect(page.getByText("No custom rules yet.", { exact: false })).toBeVisible();
+      if (!names.length) await expect(page.getByText("No rules of your own yet.", { exact: false })).toBeVisible();
       await expect(page.getByText(/^Loading /)).toHaveCount(0);
     };
     await page.route(program, (route) => route.abort());
@@ -137,7 +136,7 @@ for (const screen of [
     await hydrated(page);
     await expect(page.locator(".water-plan__day")).toHaveCount(6);
     await expect(page.locator(".decision-zone")).toHaveCount(4);
-    await expect(page.locator("main")).not.toContainText(/Awaiting|Unknown|No forecast yet/);
+    await expect(page.locator("main")).not.toContainText(/Waiting for data|Unknown|No forecast yet|No plan yet/);
   });
 
   test("the Week page's decisions stand under each other", async ({ page }) => {

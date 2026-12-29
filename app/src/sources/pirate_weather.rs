@@ -218,7 +218,7 @@ impl PirateWeather {
             fields.push((WeatherField::RhPct, v * 100.0));
         }
         if let Some(v) = c.pressure {
-            fields.push((WeatherField::PressureInHg, v * 0.02953));
+            fields.push((WeatherField::PressureInHg, crate::units::hpa_to_inhg(v)));
         }
         if let Some(v) = c.wind_speed {
             fields.push((WeatherField::WindMph, v));

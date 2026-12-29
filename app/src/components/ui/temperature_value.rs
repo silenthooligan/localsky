@@ -1,5 +1,5 @@
 //! One temperature anatomy for current readings and forecast callouts.
-use crate::components::units_fmt::{temp_value, use_unit_prefs, UNKNOWN};
+use crate::components::units_fmt::{temp_value, temp_word, use_unit_prefs, UNKNOWN};
 use leptos::prelude::*;
 
 #[component]
@@ -16,7 +16,7 @@ pub fn TemperatureValue(#[prop(into)] value: Signal<f64>) -> impl IntoView {
     view! {
         <span class="temperature-value">
             <span class="sr-only">{move || if value.get().is_finite() {
-                format!("{} degrees {}", number(), if prefs.get().temp_c { "Celsius" } else { "Fahrenheit" })
+                format!("{} degrees {}", number(), temp_word(prefs.get()))
             } else { "Temperature unavailable".into() }}</span>
             <span class="temperature-value__number" aria-hidden="true">{number}</span>
             <span class="temperature-value__degree" aria-hidden="true">"°"</span>

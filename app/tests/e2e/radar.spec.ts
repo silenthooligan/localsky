@@ -383,7 +383,7 @@ test("a late answer about the install leaves the map as it was set up", async ({
   await expect(map).toHaveClass(/leaflet-container/);
   await expect(map).toHaveCSS("touch-action", "none");
   await page.locator("#radar-play").click({ timeout: 5_000 });
-  await expect(page.locator("#radar-play")).toHaveText("\u25b6 play");
+  await expect(page.locator("#radar-play")).toHaveText("Play");
 });
 
 test("zooming out and straight back keeps the radar loop", async ({ page }) => {
@@ -857,7 +857,7 @@ async function openForecast(page: Page, values: (number | null)[]) {
   const time = page.locator("#radar-time");
   await expect(time).toContainText("m forecast)");
   await page.locator("#radar-play").click();
-  await expect(page.locator("#radar-play")).toContainText("play");
+  await expect(page.locator("#radar-play")).toContainText("Play");
   await expect(time).toContainText("m forecast)");
 }
 

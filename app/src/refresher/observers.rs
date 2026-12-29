@@ -114,6 +114,7 @@ pub(crate) async fn observe(
         &deps.tempest_store,
         deps.history_conn.as_ref(),
         Utc::now().timestamp(),
+        snap.units,
     )
     .await;
     if let Some(db) = deps.history_conn.as_ref() {

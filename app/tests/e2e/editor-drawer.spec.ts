@@ -122,6 +122,31 @@ for (const [name, path, button] of [
   });
 }
 
+// What stopped a save is said where the person looks, not on the page beneath
+// the drawer, and it is gone when the drawer opens the next time.
+for (const [name, path, button, why] of [
+  ["schedule", "/settings/schedules", "Add schedule", /^Choose at least one day\./],
+  ["restriction", "/settings/restrictions", "Add restriction", /^Give the restriction a name\./],
+] as const) {
+  test(`a ${name} that is not complete says so in its drawer`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.goto(path, { waitUntil: "networkidle" });
+    await hydrated(page);
+    const add = page.getByRole("button", { name: `+ ${button}`, exact: true });
+    const drawer = page.locator(".sheet--drawer");
+    await add.click();
+    await expect(drawer).toHaveClass(/sheet--open/, { timeout: 15_000 });
+    await drawer.getByRole("button", { name: button, exact: true }).click();
+    await expect(drawer.getByRole("alert")).toHaveText(why);
+    await expect(drawer.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await expect(drawer).not.toHaveClass(/sheet--open/);
+    await add.click();
+    await expect(drawer).toHaveClass(/sheet--open/);
+    await expect(drawer.getByRole("alert")).toHaveCount(0);
+  });
+}
+
 // A field's label used to replace the words beside a switch, so a screen
 // reader said "The 31st" and never what the switch does.
 test("a switch in a form field is called what stands beside it", async ({ page }) => {

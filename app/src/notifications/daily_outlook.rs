@@ -60,7 +60,9 @@ pub(crate) async fn consider(
 }
 
 fn outlook_reason(snapshot: &IrrigationSnapshot) -> String {
-    let base = crate::reason_render::plain_watering_reason(&snapshot.skip_check.reason);
+    let check = &snapshot.skip_check;
+    let units = crate::units::prefs_from_units(snapshot.units);
+    let base = crate::reason_render::render_reason(&check.reason, &check.reason_text, units);
     let mut reason = if snapshot
         .decision_trace
         .as_ref()

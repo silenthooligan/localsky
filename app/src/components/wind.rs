@@ -116,14 +116,8 @@ pub fn WindPanel(
     view! {
         <section class="panel wind">
             <h2 class="panel-title">"Wind"</h2>
-            <Show when=has_station>
-                <p class="wind-update-note">
-                    {move || if waiting() {
-                        "Waiting for your station's first report."
-                    } else {
-                        "Updates automatically as sources report. Station samples and cloud averages can update at different rates."
-                    }}
-                </p>
+            <Show when=move || has_station() && waiting()>
+                <p class="wind-update-note">"Waiting for your station's first report."</p>
             </Show>
             <Show when=move || evidence.get().is_some()>
                 <crate::components::ui::Disclosure
@@ -205,22 +199,19 @@ pub fn WindPanel(
                 <div class="wind-bars">
                     // Without a station, only what the weather service gives.
                     <Show when=move || has_station() || value("wind_lull_mph", snap.get().wind_lull_mph).is_some()>
-                        <WindBar label="low" mph=move || value("wind_lull_mph", snap.get().wind_lull_mph) scale=scale color="cool" prefs=prefs/>
+                        <WindBar label="Low" mph=move || value("wind_lull_mph", snap.get().wind_lull_mph) scale=scale color="cool" prefs=prefs/>
                     </Show>
-                    <WindBar label="average"  mph=move || value("wind_mph", snap.get().wind_avg_mph)  scale=scale color="mid" prefs=prefs/>
+                    <WindBar label="Average"  mph=move || value("wind_mph", snap.get().wind_avg_mph)  scale=scale color="mid" prefs=prefs/>
                     <Show when=move || has_station() || value("wind_gust_mph", snap.get().wind_gust_mph).is_some()>
-                        <WindBar label="gust" mph=move || value("wind_gust_mph", snap.get().wind_gust_mph) scale=scale color="hot" prefs=prefs/>
+                        <WindBar label="Gust" mph=move || value("wind_gust_mph", snap.get().wind_gust_mph) scale=scale color="hot" prefs=prefs/>
                     </Show>
                     // Show rapid wind only while that field has a usable report.
                     // HA average wind alone does not establish a native now value.
                     <Show when=move || value("rapid_wind_mph", snap.get().rapid_wind_mph).is_some()>
-                        <WindBar label="now"  mph=move || value("rapid_wind_mph", snap.get().rapid_wind_mph) scale=scale color="live" prefs=prefs/>
+                        <WindBar label="Now"  mph=move || value("rapid_wind_mph", snap.get().rapid_wind_mph) scale=scale color="live" prefs=prefs/>
                     </Show>
                 </div>
             </div>
-            <Show when=has_station>
-                <p class="chart-note">"Low, average, gust, and Now share one speed scale. Source details above show where each reading came from and its age."</p>
-            </Show>
         </section>
     }
 }

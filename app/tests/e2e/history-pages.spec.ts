@@ -195,7 +195,8 @@ for (const width of [1440, 390]) {
     test("a click that stays on the page stores no place to go back to", async ({ page, baseURL }) => {
       await history(page, baseURL!);
       const { total } = await showing(page);
-      await page.evaluate(() => window.scrollTo({ top: 1500, behavior: "instant" }));
+      // Down the page, and not so far that the next days come.
+      await page.evaluate(() => window.scrollTo({ top: 400, behavior: "instant" }));
       await page.locator('a[href="/history"]:visible').first().click();
       await stopped(page);
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
@@ -246,7 +247,7 @@ for (const width of [1440, 390]) {
       const days = async () => new URL((await link.getAttribute("href"))!, baseURL).searchParams.get("days");
       // It opens with All: the most the route gives.
       expect(await days()).toBe("3650");
-      for (const [name, asked] of [["30d", "30"], ["7d", "7"], ["90d", "90"], ["All", "3650"]]) {
+      for (const [name, asked] of [["30 days", "30"], ["7 days", "7"], ["90 days", "90"], ["All", "3650"]]) {
         await range.getByRole("radio", { name, exact: true }).click();
         await expect.poll(days).toBe(asked);
       }
@@ -256,7 +257,7 @@ for (const width of [1440, 390]) {
       await expect.poll(async () => Number(await days())).toBeLessThan(65);
       expect(Number(await days())).toBeGreaterThan(28);
       // The file is what the link names.
-      await range.getByRole("radio", { name: "30d", exact: true }).click();
+      await range.getByRole("radio", { name: "30 days", exact: true }).click();
       await expect.poll(days).toBe("30");
       const file = await page.request.get((await link.getAttribute("href"))!);
       expect(file.headers()["content-type"]).toContain("text/csv");
@@ -332,7 +333,7 @@ for (const width of [1440, 390]) {
       const date = await day.locator("time").innerText();
       const key = await day.locator("time").getAttribute("datetime");
       await day.locator("summary").click();
-      const sessions = day.getByRole("link", { name: "View this day's sessions →", exact: true });
+      const sessions = day.getByRole("link", { name: "This day in the run log →", exact: true });
       await day.evaluate((e) => e.scrollIntoView({ block: "center", behavior: "instant" }));
       const y = await stopped(page);
       expect(y).toBeGreaterThan(900);

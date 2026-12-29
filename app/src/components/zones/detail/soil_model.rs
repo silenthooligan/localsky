@@ -60,7 +60,7 @@ impl SoilModel {
             .verdict
             .as_ref()
             .filter(|_| governs && skips(z))
-            .map(|v| v.reason.as_str());
+            .map(|v| crate::reason_render::render_zone_reason(v, p));
         // On a governed zone the panel states what DISPATCHES: the
         // post-seasonal-dial seconds (`planned_run_seconds`, what
         // `apply_budget_plan` produced), naming the dial when it changed the
@@ -79,17 +79,27 @@ impl SoilModel {
             } else {
                 (b.soil_planned_seconds, false)
             };
+        let deferred_reason = match b.soil_deferred_kind {
+            // The engine's sentence goes on with the rain expected; a page
+            // says it shorter.
+            Some(crate::engine::soil_schedule::SoilDeferKind::ForecastRain) => {
+                Some("the rain in the forecast should be enough".to_string())
+            }
+            _ => b.soil_deferred_reason.as_deref().map(|reason| {
+                crate::reason_render::render_hold(reason, &b.soil_deferred_reason_text, p)
+            }),
+        };
         let (status_line, next_line) = soil_preview_lines(
             governs,
             shown_seconds,
             b.soil_due,
-            b.soil_deferred_reason.as_deref(),
+            deferred_reason.as_deref(),
             b.soil_ceiling_binding,
             // The row's session_capped is the soil plan's flag only on a
             // governed row; the weekly-governed shadow preview keeps its
             // unqualified sentence.
             governs && b.session_capped,
-            held_reason,
+            held_reason.as_deref(),
             depletion_mm,
             b.soil_raw_mm.unwrap_or(0.0),
             etc_today_mm,
@@ -106,13 +116,13 @@ impl SoilModel {
         // coverage accumulates past the assumption.
         let early_estimate = (b.soil_fallback_days > b.soil_evidence_days).then_some(
             "Early estimate: days without measurements are assumed dry; the \
-             figures firm up as evidence lands.",
+             figures get better with every measured day.",
         );
         // The preview keeps its explanatory note; the governed state is
-        // carried by the GOVERNS pill in the head.
+        // carried by the pill in the head.
         let govern_line = (!governs).then_some(
-            "The weekly plan governs this zone; this preview shows what the soil \
-             model would do.",
+            "This zone waters by its weekly target. This is what it would do if it \
+             watered by its soil.",
         );
         Some(Self {
             governs,
@@ -147,7 +157,7 @@ pub(super) fn SoilModelPanel(
                             "zone-detail__panel-pill zone-detail__panel-pill--governs"
                         } else {
                             "zone-detail__panel-pill zone-detail__panel-pill--preview"
-                        }>{move || if governs.get() { "GOVERNS" } else { "PREVIEW" }}</span>
+                        }>{move || if governs.get() { "In use" } else { "Preview" }}</span>
                     </PanelTitle>
                     {move || model.get().map(|m| view! {
                         {m.lines.into_iter().map(|l| view! { <p class="zone-detail__reason">{l}</p> }).collect_view()}
@@ -217,8 +227,8 @@ fn soil_preview_lines(
                 };
                 return (
                     with_dial(format!(
-                        "{lead} Waters about {mins} min when conditions allow, refilling \
-                         the {dep} deficit."
+                        "{lead} Waters about {mins} min when conditions allow, putting back \
+                         the {dep} the soil is missing."
                     )),
                     None,
                 );
@@ -228,7 +238,7 @@ fn soil_preview_lines(
         if ceiling_binding {
             return (
                 with_dial(format!(
-                    "{verb} about {mins} min today toward the {dep} deficit, limited by the \
+                    "{verb} about {mins} min today toward the {dep} the soil is missing, limited by the \
                      weekly target."
                 )),
                 None,
@@ -237,15 +247,15 @@ fn soil_preview_lines(
         if session_capped {
             return (
                 with_dial(format!(
-                    "{verb} about {mins} min today toward the {dep} deficit, limited by \
-                     the run cap; the rest carries to tomorrow."
+                    "{verb} about {mins} min today toward the {dep} the soil is missing, limited by \
+                     your longest run; the rest carries to tomorrow."
                 )),
                 None,
             );
         }
         return (
             with_dial(format!(
-                "{verb} about {mins} min today, refilling the {dep} deficit."
+                "{verb} about {mins} min today, putting back the {dep} the soil is missing."
             )),
             None,
         );
@@ -267,8 +277,7 @@ fn soil_preview_lines(
                     .to_string()
             })
             .or_else(|| {
-                ceiling_binding
-                    .then(|| "the weekly target leaves no headroom this week".to_string())
+                ceiling_binding.then(|| "this week's target is already reached".to_string())
             })
         else {
             return (format!("{verb} today."), None);
@@ -281,7 +290,7 @@ fn soil_preview_lines(
     } else {
         "Would skip watering"
     };
-    let status = format!("{verb} today; the {dep} deficit is under the {raw} trigger.");
+    let status = format!("{verb} today: the soil is missing {dep}, and watering starts at {raw}.");
     let next = etc_today_mm.filter(|e| *e > 0.0).map(|etc| {
         let days = ((raw_mm - depletion_mm).max(0.0) / etc).ceil().max(1.0) as i64;
         let verb = if governs { "Waters" } else { "Would water" };
@@ -331,7 +340,7 @@ mod tests {
         assert_eq!(
             model.lines,
             [
-                "Waters about 20 min today, refilling the 0.20\" deficit; the seasonal \
+                "Waters about 20 min today, putting back the 0.20\" the soil is missing; the seasonal \
               adjustment scaled the minutes."
             ]
         );
@@ -378,7 +387,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Would water about 26 min today, refilling the 0.20\" deficit."
+            "Would water about 26 min today, putting back the 0.20\" the soil is missing."
         );
         assert!(next.is_none());
         // The governed variant states the action, not the hypothesis.
@@ -387,7 +396,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Waters about 26 min today, refilling the 0.20\" deficit."
+            "Waters about 26 min today, putting back the 0.20\" the soil is missing."
         );
     }
 
@@ -413,7 +422,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "No watering today; the 0.08\" deficit is under the 0.24\" trigger."
+            "No watering today: the soil is missing 0.08\", and watering starts at 0.24\"."
         );
         assert_eq!(
             next.as_deref(),
@@ -433,7 +442,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Would skip watering today; the 2.0 mm deficit is under the 6.0 mm trigger."
+            "Would skip watering today: the soil is missing 2.0 mm, and watering starts at 6.0 mm."
         );
     }
 
@@ -489,7 +498,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Would skip watering today: the weekly target leaves no headroom this week."
+            "Would skip watering today: this week's target is already reached."
         );
     }
 
@@ -506,7 +515,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Waters about 26 min today toward the 0.20\" deficit, limited by the weekly \
+            "Waters about 26 min today toward the 0.20\" the soil is missing, limited by the weekly \
              target."
         );
         assert!(next.is_none());
@@ -516,8 +525,8 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Waters about 60 min today toward the 0.35\" deficit, limited by the run \
-             cap; the rest carries to tomorrow."
+            "Waters about 60 min today toward the 0.35\" the soil is missing, limited by your longest \
+             run; the rest carries to tomorrow."
         );
         // The weekly-governed preview keeps the conditional verb.
         let (status, _) = soil_preview_lines(
@@ -525,7 +534,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Would water about 26 min today toward the 0.20\" deficit, limited by the \
+            "Would water about 26 min today toward the 0.20\" the soil is missing, limited by the \
              weekly target."
         );
     }
@@ -544,7 +553,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Waters about 21 min today, refilling the 0.20\" deficit; the seasonal \
+            "Waters about 21 min today, putting back the 0.20\" the soil is missing; the seasonal \
              adjustment scaled the minutes."
         );
         // The clamped shapes carry the same clause.
@@ -553,7 +562,7 @@ mod tests {
         );
         assert_eq!(
             status,
-            "Waters about 21 min today toward the 0.20\" deficit, limited by the weekly \
+            "Waters about 21 min today toward the 0.20\" the soil is missing, limited by the weekly \
              target; the seasonal adjustment scaled the minutes."
         );
     }
@@ -598,7 +607,7 @@ mod tests {
         assert_eq!(
             status,
             "No watering today: Wind 28 mph now. Waters about 26 min when conditions allow, \
-             refilling the 0.20\" deficit."
+             putting back the 0.20\" the soil is missing."
         );
         assert!(next.is_none());
         // An empty verdict reason degrades to the bare hold sentence.
@@ -618,8 +627,8 @@ mod tests {
         );
         assert_eq!(
             status,
-            "No watering today. Waters about 26 min when conditions allow, refilling the \
-             0.20\" deficit."
+            "No watering today. Waters about 26 min when conditions allow, putting back the \
+             0.20\" the soil is missing."
         );
     }
 }

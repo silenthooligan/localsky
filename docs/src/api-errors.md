@@ -36,7 +36,7 @@ The diagnostic deliberately excludes credentials and raw upstream response bodie
 
 Authenticated health responses can include `sources[].error`. A successful poll clears the current source error, but does not refresh an old measurement's observation time.
 
-For HA passthrough, a bulk `/api/states` HTTP 500 triggers bounded individual reads of mapped entities. Recovery can restore readings while the bulk endpoint continues failing. Check the HA or proxy log at the same timestamp to identify the underlying exception.
+For a Home Assistant source, a bulk `/api/states` HTTP 500 triggers bounded individual reads of mapped entities. Recovery can restore readings while the bulk endpoint continues failing. Check the HA or proxy log at the same timestamp to identify the underlying exception.
 
 ## Health and support bundle
 

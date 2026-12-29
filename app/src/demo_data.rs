@@ -18,11 +18,13 @@ use tracing::info;
 use crate::forecast::snapshot::{DailyEntry, ForecastSnapshot, HourlyEntry};
 use crate::forecast_feed::ForecastStore;
 use crate::live_weather::TempestStore;
+use crate::measure::{Depth, RainRate, Temp, Text};
 use crate::model::{
     DayVerdict, Forecast, IrrigationSnapshot, RainNature, SkipCheck, SoilForecast, WaterBudget,
     WaterPlanDay, WaterPlanZone, ZoneMath, ZoneState, ZoneVerdict,
 };
 use crate::refresher::IrrigationStore;
+use crate::say;
 use crate::tasks::{Heartbeat, Tasks, STALE_AFTER};
 use crate::tempest::state::Snapshot as TempestSnapshot;
 
@@ -476,7 +478,7 @@ fn synth_tempest(t_sim: f64) -> TempestSnapshot {
         .map(|elevation| clear_sky_ghi_w_m2(elevation) * (0.85 + 0.08 * (day_phase * 3.0).sin()))
         .unwrap_or(0.0);
     let temp_c = 27.0 + 5.0 * (day_phase - 0.4 * std::f64::consts::TAU).sin();
-    let temp_f = temp_c * 9.0 / 5.0 + 32.0;
+    let temp_f = crate::units::c_to_f(temp_c);
     let rh = (75.0 - 15.0 * (day_phase - 0.4 * std::f64::consts::TAU).sin()).clamp(35.0, 95.0);
     let wind_mph = 4.5 + 2.5 * (day_phase * 2.5).sin().abs();
     let gust_mph = wind_mph + 3.0;
@@ -563,44 +565,52 @@ fn synth_irrigation_at(
 ) -> IrrigationSnapshot {
     let day_phase = (t_sim / 86400.0) * std::f64::consts::TAU;
 
-    let zones = vec![
-        synth_zone(
-            "back_yard",
-            "Back Yard",
-            // Eight days back: the balance showcase has back_yard behind
-            // on its week (capped sessions could not keep up), so its
-            // last completed session predates the trailing window.
-            now - 8 * 86_400,
-        ),
-        synth_zone("front_yard", "Front Yard", now - 24 * 3600),
-        synth_zone("side_yard", "Side Yard", now - 36 * 3600),
-        synth_zone("back_yard_shrubs", "Back Yard Shrubs", now - 48 * 3600),
-    ];
+    let zones = [
+        ("back_yard", "Back Yard"),
+        ("front_yard", "Front Yard"),
+        ("side_yard", "Side Yard"),
+        ("back_yard_shrubs", "Back Yard Shrubs"),
+    ]
+    .map(|(slug, name)| {
+        let last = history::last_run_end(slug, now, calendar).unwrap_or(0);
+        synth_zone(slug, name, last)
+    })
+    .to_vec();
 
-    // Five showcase phases per synthetic day. Every baked reason uses the
-    // ENGINE's exact wording (the formats `reason_render::render_skip_reason`
-    // reconstructs), and the SkipCheck operands below are phase-matched to the
-    // numbers in these strings, so the hero's unit-aware re-render and every
-    // surface showing the baked string agree byte for byte (the
-    // `demo_reasons_match_the_unit_renderer` test pins this).
+    // Five showcase phases per synthetic day. Every reason uses the ENGINE's
+    // exact wording, and the SkipCheck operands below are phase-matched to its
+    // values (the `demo_reasons_match_their_readings` test pins this).
     let phase = (t_sim / 86400.0 * 5.0) % 5.0;
-    let (verdict, reason) = if phase < 1.0 {
-        ("run", String::new())
+    let (verdict, reason): (&str, Text) = if phase < 1.0 {
+        ("run", Text::default())
     } else if phase < 2.0 {
-        ("skip", "Rain expected within 4h (0.18\" forecast)".into())
-    } else if phase < 3.0 {
         (
-            "run_extended",
-            "Heat advisory: running planned + 15% (peak 97\u{b0}F)".into(),
+            "skip",
+            say!(
+                "Rain expected within 4h ({} forecast)",
+                Depth::inches(0.18).hundredths()
+            ),
         )
+    } else if phase < 3.0 {
+        ("run_extended", demo_heat_reason())
     } else if phase < 4.0 {
-        ("skip", "Currently raining (0.05 in/hr)".into())
+        (
+            "skip",
+            say!(
+                "Currently raining ({})",
+                RainRate::inches_per_hour(0.05).hundredths()
+            ),
+        )
     } else {
         (
             "skip",
-            "Tomorrow rain (0.40\" \u{d7} 85% confidence)".into(),
+            say!(
+                "Tomorrow rain ({} \u{d7} 85% confidence)",
+                Depth::inches(0.40).hundredths()
+            ),
         )
     };
+    let (reason, reason_text) = reason.fields();
     let raining_now = verdict == "skip" && reason.starts_with("Currently");
     // Rain expected within the next 4 hours only during the phase whose
     // verdict cites it; a standing 0.18" would contradict the "run" phases.
@@ -631,15 +641,6 @@ fn synth_irrigation_at(
     // real water level, so the capability flag and a Some value both ride.
     snap.water_level_pct = Some(100.0);
     snap.water_level_capable = true;
-    snap.next_run_epoch = now + 6 * 3600;
-    snap.next_run_day_offset = calendar
-        .date_of(now)
-        .zip(calendar.date_of(snap.next_run_epoch))
-        .and_then(|(today, slot)| {
-            u32::try_from(slot.naive().signed_duration_since(today.naive()).num_days()).ok()
-        });
-    // next_run_total_minutes is summed from the zone plans once the balance
-    // rows exist, below.
     snap.zones = zones;
     snap.skip_check = SkipCheck {
         rain_today_forecast_in: Some(0.0),
@@ -678,6 +679,7 @@ fn synth_irrigation_at(
         rain_observed_window_days: crate::config::schema::SkipRuleParams::default()
             .rain_observed_window_days,
         rain_next_4h_skip_in: crate::config::schema::SkipRuleParams::default().rain_next_4h_skip_in,
+        rain_3day_skip_in: 0.25 * crate::config::schema::SkipRuleParams::default().rain_3day_factor,
         soil_fields: std::collections::BTreeMap::from([
             ("soil_back_yard_pct".to_string(), Some(42.0)),
             ("soil_front_yard_pct".to_string(), Some(48.0)),
@@ -704,6 +706,7 @@ fn synth_irrigation_at(
         // heat_advisory / rain_now / tomorrow_rain / "run") without hand-listing.
         reason_code: crate::persistence::verdict_history::classify_reason_code(verdict, &reason),
         reason,
+        reason_text,
     };
     // Forecast block, mirroring the SkipCheck operands + the synth_forecast
     // seed (tomorrow: 0.40" at 85%) so every surface reads one coherent story.
@@ -760,6 +763,7 @@ fn synth_irrigation_at(
     if let Some(today) = snap.seven_day_verdicts.first_mut() {
         today.verdict.clone_from(&snap.skip_check.verdict);
         today.reason.clone_from(&snap.skip_check.reason);
+        today.reason_text.clone_from(&snap.skip_check.reason_text);
         today.reason_code.clone_from(&snap.skip_check.reason_code);
     }
     snap.soil_forecasts = synth_soil_forecasts();
@@ -822,6 +826,7 @@ fn synth_irrigation_at(
             zone_name: z.name.clone(),
             verdict: check.verdict.clone(),
             reason: check.reason.clone(),
+            reason_text: check.reason_text.clone(),
             reason_code: check.reason_code.clone(),
             source: source.into(),
             ..Default::default()
@@ -840,17 +845,12 @@ fn synth_irrigation_at(
         if cell.day_offset > 0 && cell.verdict != "skip" && !waters {
             cell.verdict = "skip".into();
             cell.reason = crate::assembly::NOTHING_PLANNED.into();
+            cell.reason_text = Text::default();
             cell.reason_code = "water_balance".into();
         }
     }
-    // The hero total is the sum of what the zones actually plan, not a
-    // hand-typed figure that drifts from them.
-    snap.next_run_total_minutes = snap
-        .zones
-        .iter()
-        .map(|z| z.planned_run_seconds as f64)
-        .sum::<f64>()
-        / 60.0;
+    // The time, the day and the minutes of the next run, out of that plan.
+    crate::assembly::next_run_of_plan(&mut snap, now);
     snap
 }
 
@@ -901,47 +901,64 @@ fn synth_zone(slug: &str, name: &str, last_run: i64) -> ZoneState {
     z
 }
 
+/// The hot phase's reason, with the peak the SkipCheck carries.
+fn demo_heat_reason() -> Text {
+    say!(
+        "Heat advisory: running planned + 15% (peak {})",
+        Temp::fahrenheit(97.0).whole()
+    )
+}
+
 fn synth_seven_day_verdicts(now: i64) -> Vec<DayVerdict> {
-    // Reasons use the ENGINE's exact baked wording (the strip runs the real
-    // rule ladder per day on a live deployment, so its strings always take
-    // these shapes): a rainy cell is "Already wet ({:.2}\" today)" against its
-    // own precip, and the heat cell is the heat-advisory format with the same
-    // 97 peak the SkipCheck carries.
+    // Reasons use the ENGINE's exact wording (the strip runs the real rule
+    // ladder per day on a live deployment, so its sentences always take these
+    // shapes): a rainy cell expects its own rain, and the heat cell cites the
+    // same 97 peak the SkipCheck carries.
     // Daily highs tell the same story the reasons do: a cooler rain day, then
     // a three-day heat wave peaking at the 97 the heat-advisory cell (and the
     // SkipCheck's temp_max_3day_f) cite, then settling back.
     let highs = [88.0, 86.0, 95.0, 97.0, 96.0, 90.0, 88.0];
     let verdicts = [
-        ("run", "", 7u32),
-        ("skip", "Already wet (0.40\" today)", 80),
+        ("run", Text::default(), 7u32),
         (
-            "run_extended",
-            "Heat advisory: running planned + 15% (peak 97\u{b0}F)",
-            2,
+            "skip",
+            say!(
+                "Rain forecast today ({} expected, not measured)",
+                Depth::inches(0.40).hundredths()
+            ),
+            80,
         ),
-        ("run", "", 1),
-        ("skip", "Heavy rain in next 3 days (0.62\" weighted)", 80),
-        ("run", "", 2),
-        ("run", "", 1),
+        ("run_extended", demo_heat_reason(), 2),
+        ("run", Text::default(), 1),
+        (
+            "skip",
+            say!(
+                "Heavy rain in next 3 days ({} weighted)",
+                Depth::inches(0.62).hundredths()
+            ),
+            80,
+        ),
+        ("run", Text::default(), 2),
+        ("run", Text::default(), 1),
     ];
     verdicts
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, (v, r, w_code))| {
             let mut d = DayVerdict::default();
             d.day_offset = i as u32;
             d.time_epoch = now + (i as i64) * 86400;
-            d.weather_code = *w_code;
+            d.weather_code = w_code;
             d.temp_max_f = Some(highs[i]);
             d.temp_min_f = Some(71.0 + (i as f64) * 0.2);
             d.precip_in = Some(if v.starts_with("skip") { 0.4 } else { 0.0 });
             d.rain_evidence_incomplete = false;
             d.precip_probability_max = Some(if v.starts_with("skip") { 85 } else { 15 });
             d.verdict = v.to_string();
-            d.reason = r.to_string();
+            (d.reason, d.reason_text) = r.fields();
             // Same classifier the live strip's codes come from, so the cell
-            // icons + unit-aware rendering key correctly.
-            d.reason_code = crate::persistence::verdict_history::classify_reason_code(v, r);
+            // icons key correctly.
+            d.reason_code = crate::persistence::verdict_history::classify_reason_code(v, &d.reason);
             d
         })
         .collect()
@@ -1038,6 +1055,13 @@ fn synth_water_budgets(now: i64, cal: crate::engine::calendar::Calendar) -> Vec<
             .collect(),
         ..Default::default()
     };
+    // As in the run log, but never further back than two days: these zones show
+    // what "sessions are 3 days apart" looks like.
+    let last_run = |slug: &str| {
+        history::last_run_end(slug, now, cal)
+            .unwrap_or(0)
+            .max(now - 2 * 86_400)
+    };
     let zones: [(&str, &str, f64, u32, i64, i64, u32); 4] = [
         // (slug, name, weekly_in, sessions/wk, last_run_epoch,
         //  trailing valve-open seconds, sessions done in the window)
@@ -1047,17 +1071,25 @@ fn synth_water_budgets(now: i64, cal: crate::engine::calendar::Calendar) -> Vec<
             "Front Yard",
             1.00,
             2,
-            now - 24 * 3600,
+            last_run("front_yard"),
             5400,
             3,
         ),
-        ("side_yard", "Side Yard", 1.30, 2, now - 36 * 3600, 5400, 3),
+        (
+            "side_yard",
+            "Side Yard",
+            1.30,
+            2,
+            last_run("side_yard"),
+            5400,
+            3,
+        ),
         (
             "back_yard_shrubs",
             "Back Yard Shrubs",
             0.50,
             1,
-            now - 48 * 3600,
+            last_run("back_yard_shrubs"),
             3960,
             3,
         ),
@@ -1221,13 +1253,14 @@ fn apply_demo_soil_plans(budgets: &mut [WaterBudget]) {
         b.soil_raw_mm = Some(plan.raw_mm);
         b.soil_due = plan.due;
         b.soil_planned_seconds = plan.planned_seconds;
-        b.soil_deferred_reason = plan.deferred_reason.clone();
+        (b.soil_deferred_reason, b.soil_deferred_reason_text) =
+            Text::optional(plan.deferred_reason.clone());
         b.soil_ceiling_binding = plan.ceiling_binding;
         if governed {
             let (today_seconds, today_reason, session_capped) =
                 crate::engine::soil_schedule::today_row(&plan, DEMO_MAX_RUN_MINUTES.unwrap_or(60));
             b.today_seconds = today_seconds;
-            b.today_reason = today_reason;
+            (b.today_reason, b.today_reason_text) = today_reason.fields();
             b.session_capped = session_capped;
         }
     }
@@ -1274,9 +1307,11 @@ fn synth_water_plan(
             let soil = zone.plan(expected_mm);
             // Today's minutes are the ones every other page shows.
             let (needed, need, session_capped) = match budget {
-                Some(b) if cell.day_offset == 0 => {
-                    (b.today_seconds, b.today_reason.clone(), b.session_capped)
-                }
+                Some(b) if cell.day_offset == 0 => (
+                    b.today_seconds,
+                    Text::of(&b.today_reason, &b.today_reason_text),
+                    b.session_capped,
+                ),
                 _ => today_row(&soil, cap_minutes),
             };
             let planned_seconds = if held { 0 } else { needed };
@@ -1285,24 +1320,28 @@ fn synth_water_plan(
                 day.applied_valve_s = i64::from(planned_seconds);
             }
             let reason = if held {
-                format!("{}; {need}", cell.reason)
+                say!("{}; {}", Text::of(&cell.reason, &cell.reason_text), need)
             } else if planned_seconds == 0 {
                 need.clone()
             } else {
                 let minutes = f64::from(planned_seconds) / 60.0;
-                format!("{minutes:.0} min planned: {need}")
+                say!("{:.0} min planned: {}", minutes, need)
             };
+            let (reason, reason_text) = reason.fields();
+            let (water_need, water_need_text) = need.fields();
             let of_the_yard = snap.zones.iter().find(|z| z.slug == slug);
             rows.push(WaterPlanZone {
                 name: of_the_yard.map(|z| z.name.clone()).unwrap_or_default(),
                 planned_seconds,
                 reason,
+                reason_text,
                 reason_code: if held {
                     cell.reason_code.clone()
                 } else {
                     "water_balance".into()
                 },
-                water_need: need,
+                water_need,
+                water_need_text,
                 depletion_mm: Some(soil.depletion_mm),
                 depletion_range_mm: Some((soil.depletion_mm, soil.depletion_mm)),
                 trigger_mm: Some(soil.raw_mm),
@@ -1715,12 +1754,12 @@ mod seed_config_tests {
     }
 
     #[test]
-    fn demo_today_and_next_slot_use_their_own_decision_and_calendar_day() {
+    fn demo_today_and_next_run_use_their_own_decision_and_the_plan() {
         let calendar = crate::engine::calendar::Calendar::fixed_offset(-4 * 3600).unwrap();
-        // September 10, 2026: noon and 9pm in the demo's New York timezone.
-        // A six-hour-ahead slot is today in the first case, tomorrow in the second.
-        for (instant, expected_offset) in [("2026-09-10T16:00:00Z", 0), ("2026-09-11T01:00:00Z", 1)]
-        {
+        // September 10, 2026, in the demo's New York timezone: 2 in the morning,
+        // before the run of that day, and noon, after it.
+        let mut offsets = std::collections::BTreeSet::new();
+        for instant in ["2026-09-10T06:00:00Z", "2026-09-10T16:00:00Z"] {
             let now = chrono::DateTime::parse_from_rfc3339(instant)
                 .unwrap()
                 .timestamp();
@@ -1731,18 +1770,30 @@ mod seed_config_tests {
                 assert_eq!(today.reason, s.skip_check.reason);
                 assert_eq!(today.reason_code, s.skip_check.reason_code);
                 assert_eq!(today.verdict == "skip", s.skip_check.will_skip);
-                assert_eq!(s.next_run_day_offset, Some(expected_offset));
-                let slot = &s.seven_day_verdicts[expected_offset as usize];
+                // Every page names the morning the plan waters on next.
+                let next = s
+                    .water_plan
+                    .iter()
+                    .find(|day| {
+                        day.start_epoch.is_some_and(|start| start > now)
+                            && day.zones.iter().any(|z| z.planned_seconds > 0)
+                    })
+                    .expect("the demo's week waters");
+                assert_eq!(Some(s.next_run_epoch), next.start_epoch);
+                assert_eq!(s.next_run_day_offset, Some(next.day_offset));
+                let planned: u32 = next.zones.iter().map(|z| z.planned_seconds).sum();
+                assert!((s.next_run_total_minutes - f64::from(planned) / 60.0).abs() < 1e-9);
+                let cell = &s.seven_day_verdicts[next.day_offset as usize];
                 assert_eq!(
-                    calendar.date_of(slot.time_epoch),
+                    calendar.date_of(cell.time_epoch),
                     calendar.date_of(s.next_run_epoch)
                 );
-                if expected_offset == 1 {
-                    assert_eq!(slot.reason_code, "already_wet");
-                    assert_eq!(slot.verdict, "skip");
-                }
+                assert_ne!(cell.verdict, "skip");
+                offsets.insert(next.day_offset);
             }
         }
+        // Today before its run, and a later day after it.
+        assert!(offsets.contains(&0) && offsets.len() > 1, "{offsets:?}");
     }
 
     /// The demo's showcase cap state, pinned end to end: back_yard's
@@ -1963,34 +2014,38 @@ mod seed_config_tests {
         );
     }
 
-    /// Finding: the baked demo reasons carried operands that contradicted the
-    /// SkipCheck fields (hero re-rendered "0.18\" x 65%" while the baked string
-    /// said "0.40\" x 85%"), plus wording drift from the engine's formats.
-    /// Walking a full synthetic day and demanding byte-identity between the
-    /// baked reason and the unit-aware re-render pins both: operands AND
-    /// wording (x vs the multiplication sign, "Heat advisory:" vs a dash).
+    /// A demo reason once said another number than the readings beside it
+    /// ("0.18\" x 65%" and "0.40\" x 85%"). Over a full synthetic day the
+    /// sentence says what the engine would say of the same readings.
     #[test]
-    fn demo_reasons_match_the_unit_renderer() {
-        use crate::components::units_fmt::UnitPrefs;
-        const IMPERIAL: UnitPrefs = UnitPrefs {
-            temp_c: false,
-            rain_mm: false,
-            wind_metric: false,
-            pressure_metric: false,
-            distance_metric: false,
-            area_metric: false,
-            clock_12h: false,
-        };
+    fn demo_reasons_match_their_readings() {
         for i in 0..200 {
             let t_sim = i as f64 * (86400.0 / 200.0);
             let s = synth_irrigation(t_sim);
             let sk = &s.skip_check;
-            assert_eq!(
-                crate::reason_render::render_skip_reason(sk, IMPERIAL),
-                sk.reason,
-                "demo reason must re-render byte-identical (t_sim={t_sim}, code={})",
-                sk.reason_code
-            );
+            let engine = match sk.reason_code.as_str() {
+                "run" => Text::default(),
+                "rain_next_4h" => say!(
+                    "Rain expected within 4h ({} forecast)",
+                    Depth::inches(sk.rain_next_4h_in).hundredths()
+                ),
+                "heat_advisory" => say!(
+                    "Heat advisory: running planned + 15% (peak {})",
+                    Temp::fahrenheit(sk.temp_max_3day_f).whole()
+                ),
+                "rain_now" => say!(
+                    "Currently raining ({})",
+                    RainRate::inches_per_hour(sk.rain_intensity_now_in_hr).hundredths()
+                ),
+                "tomorrow_rain" => say!(
+                    "Tomorrow rain ({} \u{d7} {}% confidence)",
+                    Depth::inches(sk.forecast_in).hundredths(),
+                    sk.rain_tomorrow_prob_pct.unwrap()
+                ),
+                other => panic!("a demo reason without a reading to match: {other}"),
+            };
+            assert_eq!(sk.reason, engine.canonical(), "t_sim={t_sim}");
+            assert_eq!(sk.reason_text, engine, "t_sim={t_sim}");
         }
     }
 }

@@ -49,6 +49,8 @@ async function geometry(page: Page) {
     const items = [...root.querySelectorAll<HTMLElement>('.btn,.ui-segmented__option,.source-kind-tile')]
       .filter(e => !e.closest('details:not([open])') && e.getClientRects().length && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden');
     const found: string[] = [];
+    // The buttons of a side panel stay at its bottom while the form goes on beneath them.
+    const pinned = (e: Element) => !!e.closest('.sheet__body .settings-form-actions');
     // Native selects can clip their selected label without reporting overflow.
     // Let the browser size an otherwise identical one-option control naturally.
     for (const select of root.querySelectorAll<HTMLSelectElement>('.appearance-picker select')) {
@@ -67,6 +69,7 @@ async function geometry(page: Page) {
       if (a.left < -1 || a.right > innerWidth+1 || e.scrollWidth > e.clientWidth+2 || e.scrollHeight > e.clientHeight+2)
         found.push(`Clipped control: ${label}`);
       for (const other of items.slice(i+1)) {
+        if (pinned(e) !== pinned(other)) continue;
         const b=other.getBoundingClientRect();
         if (Math.min(a.right,b.right)-Math.max(a.left,b.left)>2 && Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>2)
           found.push(`Overlapping controls: ${label} / ${other.textContent?.trim()}`);
@@ -184,10 +187,10 @@ for (const width of [320,768]) test(`expanded wizard forms and reference guides 
   await page.getByRole('button',{name:'Simulate without hardware',exact:true}).click();
   await expect(page.locator('.setup-shell .cond-row__name').filter({hasText:/^simulated$/})).toBeVisible();
   await page.getByRole('combobox',{name:'Jump to step',exact:true}).selectOption('zones');
-  await page.getByText('Grass and ground-cover guide',{exact:true}).click();
+  await page.getByText('Which grass do I have?',{exact:true}).click();
   await expect(page.locator('.species-gallery').first()).toBeVisible();
   await geometry(page);
-  await page.getByText('Grass and ground-cover guide',{exact:true}).click();
+  await page.getByText('Which grass do I have?',{exact:true}).click();
   await page.getByRole('button',{name:/Add your first zone/}).click();
   await expect(page.locator('.sheet--open')).toBeVisible();
   await geometry(page);

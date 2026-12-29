@@ -1380,7 +1380,7 @@ mod tests {
     fn fresh_snapshot(at: chrono::DateTime<FixedOffset>) -> IrrigationSnapshot {
         let mut s = IrrigationSnapshot::default();
         s.last_refresh_epoch = at.timestamp();
-        s.skip_check.decide("run", String::new(), "run".into());
+        s.skip_check.decide("run", "".into(), "run".into());
         s
     }
 
@@ -1392,8 +1392,7 @@ mod tests {
         reason: &str,
     ) -> IrrigationSnapshot {
         let mut s = fresh_snapshot(at);
-        s.skip_check
-            .decide("skip", reason.to_string(), code.to_string());
+        s.skip_check.decide("skip", reason.into(), code.to_string());
         s
     }
 

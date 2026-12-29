@@ -22,12 +22,12 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let uv_label = move || {
         let uv = snap.get().uv_index;
         match uv {
-            x if x < 3.0 => "low",
-            x if x < 6.0 => "moderate",
-            x if x < 8.0 => "high",
-            x if x < 11.0 => "very high",
-            x if x.is_finite() => "extreme",
-            _ => "not reported",
+            x if x < 3.0 => "Low",
+            x if x < 6.0 => "Moderate",
+            x if x < 8.0 => "High",
+            x if x < 11.0 => "Very high",
+            x if x.is_finite() => "Extreme",
+            _ => "Not reported",
         }
     };
     let uv_pct = move || meter_pct(snap.get().uv_index, 11.0);
@@ -47,9 +47,9 @@ pub fn SolarPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                     </div>
                 </div>
                 <div class="panel-substats">
-                    <StatTile label="solar" value=Signal::derive(move || fmt_reading(snap.get().solar_w_m2, 0, " W/m²"))/>
+                    <StatTile label="Sunlight" value=Signal::derive(move || fmt_reading(snap.get().solar_w_m2, 0, " W/m²"))/>
                     <Show when=has_station>
-                        <StatTile label="illuminance" value=Signal::derive(move || format_lux(snap.get().illuminance_lx))/>
+                        <StatTile label="Brightness" value=Signal::derive(move || format_lux(snap.get().illuminance_lx))/>
                     </Show>
                 </div>
             </div>

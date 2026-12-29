@@ -228,9 +228,12 @@ LocalSky owns the shutoff timer. It waits until the broker has acknowledged each
 command. A broker that stays silent for 5 seconds gives an error, and the stop is
 tried again.
 
-Add a `state_topic` per zone (and optionally a controller `availability_topic`
-and `flow_topic`) and the board's reported state flows back into the
-dashboard, the HA-native MQTT convention most firmware already publishes:
+In **Settings, Devices**, add a controller, choose **DIY board (MQTT)** and enter
+the broker. Under **Its zones**, add a row for each zone: the topic that starts
+and stops it, the two messages, and the topic the board reports its state on.
+The state topic is optional. With one, the dashboard shows what the board says.
+
+The same in `localsky.toml`:
 
 ```toml
 [[controllers]]

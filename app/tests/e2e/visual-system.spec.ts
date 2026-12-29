@@ -283,7 +283,7 @@ for (const [style, theme, width] of [
     await summary.focus(); await page.keyboard.press('Enter');
     await expect(evidence).toHaveAttribute('open','');
     await expect(evidence.locator('p')).toContainText('not a cloud-cover measurement');
-    await expect(page.locator('.hero-source')).toContainText('Temperature via');
+    await expect(page.locator('.hero-source')).toContainText('Temperature from');
     await expect(page.locator('.hero').getByText('Temperature unavailable',{exact:true})).toHaveCount(2);
     // The moon path is used for a partly-cloudy polar winter hour.
     await expect(page.locator('.hourly-glyph').first()).toHaveAttribute('aria-label','Partly cloudy, nighttime');
@@ -377,7 +377,7 @@ for (const width of [320, 390]) {
     await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');
     await page.evaluate(()=>document.fonts.ready);
     const strip=page.locator('.home-watering-verdict');
-    await expect(strip).toContainText('NO WATERING PLANNED');
+    await expect(strip).toContainText('No watering planned');
     await expect(strip.locator('> span').nth(1)).toBeVisible();
     await expect(strip.locator('> span').nth(2)).toBeVisible();
     const word=(await strip.locator('> span').nth(1).boundingBox())!;
@@ -402,10 +402,10 @@ test("a recorded skip cannot label tomorrow's run and late pressure stays in the
   });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const strip = page.locator(".home-watering-verdict");
-  await expect(strip).toContainText("WATER");
+  await expect(strip).toContainText("Water");
   await expect(strip).toContainText("Next run");
-  await expect(strip).not.toContainText("SKIP");
-  await expect(page.locator(".pressure .trend-label")).toHaveText("rising");
+  await expect(strip).not.toContainText("Skip");
+  await expect(page.locator(".pressure .trend-label")).toHaveText("Rising");
   const bounds = await page.locator(".pressure .sparkline-path").evaluate((e: SVGPathElement) => {
     const box = e.getBBox();
     return { x: box.x, y: box.y, width: box.width, height: box.height };
@@ -427,7 +427,7 @@ for (const [name, trend, sign] of [
     await fixedReadings(page, responses => { responses["/api/snapshot"].pressure_trend_inhg = trend; });
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await expect(page.locator("html")).toHaveAttribute("data-hydrated", "true");
-    const tile = page.locator(".hero-strip .stat-tile").filter({ has: page.locator(".stat-tile__label", { hasText: /^PRESS$/ }) });
+    const tile = page.locator(".hero-strip .stat-tile").filter({ has: page.locator(".stat-tile__label", { hasText: /^Pressure$/ }) });
     await expect(tile.locator(".stat-tile__detail")).toHaveText(sign);
     const color = (part: string) => tile.locator(part).evaluate(e => getComputedStyle(e).color);
     expect(await color(".stat-tile__detail")).toBe(await color(".stat-tile__label"));
@@ -459,8 +459,11 @@ test("the settings overview says the status in a word and in the color of that s
   await page.route(/\/api\/(v1\/)?health(?:\?.*)?$/, route => route.fulfill({
     json: { status, version: "1.2.5", uptime_s: 7200, config_present: true, sources: [], controllers: [] },
   }));
-  for (const [word, token] of [["ok", "--accent-good"], ["degraded", "--accent-warn"]]) {
-    status = word;
+  for (const [state, word, token] of [
+    ["ok", "Working for 2 hours", "--accent-good"],
+    ["degraded", "Needs attention, running for 2 hours", "--accent-warn"],
+  ]) {
+    status = state;
     await page.goto("/settings", { waitUntil: "domcontentloaded" });
     const value = page.locator(".settings-overview__stats > div").filter({ hasText: "Status" }).locator("dd");
     await expect(value).toHaveText(word);
@@ -484,16 +487,16 @@ for (const theme of ["light", "dark", "hc", "auto"]) {
       s.forecast.rain_today_tempest_in = 0.05; // Exact boundary, not only above.
       s.skip_check.already_wet_in = 0.05;
       s.forecast.rain_tomorrow_in = 0.01;
-      s.forecast.rain_7day_in = 1.0;
-      s.forecast.rain_3day_in = null;
+      s.forecast.rain_next_4h_in = 0.2;
+      s.forecast.rain_3day_weighted_in = null;
       s.forecast.eto_today_mm = 1;
     });
     await page.goto("/irrigation", { waitUntil: "domcontentloaded" });
     const met = page.locator(".rain-bar").filter({ has: page.locator(".rain-bar-label", { hasText: /^Measured today$/ }) });
-    const below = page.locator(".rain-bar").filter({ has: page.locator(".rain-bar-label", { hasText: /^Tomorrow$/ }) });
-    const missing = page.locator(".rain-bar").filter({ has: page.locator(".rain-bar-label", { hasText: /^Next 3 days$/ }) });
-    await expect(met.locator(".rain-bar-state")).toContainText("Threshold met");
-    await expect(below.locator(".rain-bar-state")).toContainText("Below threshold");
+    const below = page.locator(".rain-bar").filter({ has: page.locator(".rain-bar-label", { hasText: /^Tomorrow, by its chance$/ }) });
+    const missing = page.locator(".rain-bar").filter({ has: page.locator(".rain-bar-label", { hasText: /^Next 3 days, by their chance$/ }) });
+    await expect(met.locator(".rain-bar-state")).toContainText("Enough to skip");
+    await expect(below.locator(".rain-bar-state")).toContainText("Not enough to skip");
     await expect(missing.locator(".rain-bar-state")).toContainText("Unknown");
     await expect(missing.locator(".rain-bar-fill")).toHaveCount(0);
     const beforeColor = await met.locator(".rain-bar-before").evaluate(e => getComputedStyle(e).backgroundColor);
@@ -511,7 +514,7 @@ for (const theme of ["light", "dark", "hc", "auto"]) {
       expect(segment.before).not.toEqual(segment.after);
       expect(Math.abs(segment.edge-segment.tick)).toBeLessThan(2);
     }
-    await expect(page.locator(".fc-balance .chart-key")).toContainText("Rain beyond budget");
+    await expect(page.locator(".fc-balance .chart-key")).toContainText("Rain beyond that");
     const surplus = page.locator(".balance-bar__surplus");
     expect((await surplus.boundingBox())!.width).toBeGreaterThan(1);
     expect(await surplus.evaluate(e => getComputedStyle(e).backgroundColor)).not.toEqual(belowColor);
@@ -589,9 +592,8 @@ for (const [theme, width] of [["light", 1440], ["dark", 390]] as const) {
     await page.getByRole('link',{name:"Today's activity →",exact:true}).click();
     const day=page.locator('.daily-log__day').first();
     await day.locator('summary').click();
-    await expect(day).toContainText('4.0 min watered');
-    await expect(day).toContainText('includes automatic watering');
-    await page.getByRole('link',{name:"View this day's sessions →",exact:true}).click();
+    await expect(day).toContainText('4 min watered');
+    await page.getByRole('link',{name:"This day in the run log →",exact:true}).click();
     await expect(page).toHaveURL(new RegExp(`date=${date}`));
     await expect(page.locator('.hist-panel__title').first()).toHaveText('Run log');
     await expect(page.getByRole('radio',{name:'Run log',exact:true})).toHaveAttribute('aria-checked','true');
@@ -599,7 +601,7 @@ for (const [theme, width] of [["light", 1440], ["dark", 390]] as const) {
     await page.screenshot({path:test.info().outputPath(`${theme}-session-history.png`),fullPage:true});
     await page.goto(`/zones/${zoneSlug}`,{waitUntil:"domcontentloaded"});
     const today=page.locator('.zone-detail__stats > div').filter({has:page.locator('dt',{hasText:/^Today$/})});
-    await expect(today.locator('dd')).toHaveText('4.0 min');
+    await expect(today.locator('dd')).toHaveText('4 min');
     await page.route('**/api/irrigation/history?days=30',route=>route.fulfill({status:503,json:{error:'History unavailable'}}));
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('html')).toHaveAttribute('data-hydrated','true');

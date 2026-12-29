@@ -153,11 +153,9 @@ mod fanout {
                 ),
                 at_epoch: now_epoch,
             },
-            PushEvent::FlowWithoutCommand { gpm } => NotificationEvent::AnomalyDetected {
+            PushEvent::FlowWithoutCommand { gpm, units } => NotificationEvent::AnomalyDetected {
                 severity: "warning".into(),
-                description: format!(
-                    "The flow meter reads {gpm:.1} gal/min while no zone is commanded on. A stuck valve or a leak."
-                ),
+                description: super::flow_without_command(*gpm, *units),
                 at_epoch: now_epoch,
             },
             PushEvent::SoilProbeFault {
@@ -227,6 +225,19 @@ pub(crate) fn valve_check_stopped(silent_s: u64) -> String {
     )
 }
 
+/// Water that moves with no zone on, in the household's units; shared by push
+/// and the sinks.
+#[cfg(feature = "ssr")]
+pub(crate) fn flow_without_command(gpm: f64, units: crate::model::Units) -> String {
+    crate::say!(
+        "The flow meter reads {} while no zone is commanded on. A stuck valve or a leak.",
+        crate::measure::Flow::gallons_per_minute(gpm)
+            .tenths()
+            .spelled()
+    )
+    .for_household(units)
+}
+
 /// Finished-run wording shared by push and the sinks. A run stopped within
 /// its first minute rounds to zero, which read as if nothing had watered.
 #[cfg(feature = "ssr")]
@@ -245,6 +256,18 @@ mod tests {
     use crate::ports::notification_sink::NotificationEvent;
     use crate::push::PushEvent;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_leak_is_told_in_the_households_units() {
+        use crate::model::Units;
+        assert_eq!(
+            [Units::Imperial, Units::Metric].map(|units| flow_without_command(2.0, units)),
+            [
+                "The flow meter reads 2.0 gal/min while no zone is commanded on. A stuck valve or a leak.",
+                "The flow meter reads 7.6 L/min while no zone is commanded on. A stuck valve or a leak."
+            ]
+        );
+    }
 
     /// A tiny HTTP server that records what was posted to it.
     async fn recorder() -> (String, Arc<Mutex<Vec<(String, String)>>>) {

@@ -16,18 +16,18 @@ pub fn Footer(snap: ReadSignal<Snapshot>) -> impl IntoView {
             "bat-good"
         }
     };
+    let name = move || {
+        snap.with(|s| match s.source_label.as_str() {
+            "" => "-".to_string(),
+            label => crate::config::kind_labels::friendly_source_name(label),
+        })
+    };
+    // Only a Tempest reports a serial number.
     let serial = move || {
-        let s = snap.get();
-        // A real Tempest reports a station serial; other sources don't, so fall
-        // back to the source provenance label ("Ecowitt", "Demo", ...) rather
-        // than assuming Tempest.
-        if !s.station_serial.is_empty() {
-            s.station_serial
-        } else if !s.source_label.is_empty() {
-            crate::config::kind_labels::friendly_source_name(&s.source_label)
-        } else {
-            "-".to_string()
-        }
+        snap.with(|s| match s.station_serial.as_str() {
+            "" => String::new(),
+            serial => format!(" · {serial}"),
+        })
     };
     // Only a real physical station has a battery to report. A cloud-only
     // (Open-Meteo) deployment has battery_v == 0 and no serial, so showing
@@ -36,10 +36,11 @@ pub fn Footer(snap: ReadSignal<Snapshot>) -> impl IntoView {
     let has_station_battery = move || snap.get().battery_v > 0.0;
     view! {
         <footer class="site-footer">
-            <span class="footer-station">{serial}</span>
+            <span class="footer-station">{name}<span class="nerd-only">{serial}</span></span>
             <Show when=has_station_battery>
                 <span class={move || format!("footer-battery {}", bat_class())}>
-                    {move || format!("battery {:.0}%, {:.3} V", snap.get().battery_pct, snap.get().battery_v)}
+                    {move || format!("Battery {:.0}%", snap.get().battery_pct)}
+                    <span class="nerd-only">{move || format!(", {:.3} V", snap.get().battery_v)}</span>
                 </span>
             </Show>
         </footer>

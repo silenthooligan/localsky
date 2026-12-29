@@ -12,6 +12,7 @@
 // Unknown or absent units pass through unchanged (assume already canonical), so
 // a US/imperial source is never double-converted.
 
+use crate::measure::{Depth, Distance, Flow, Pressure, RainRate, Speed, Temp, Volume};
 use crate::ports::weather_source::WeatherField;
 
 /// Normalize a unit label: drop the degree glyph, trim, lowercase.
@@ -35,42 +36,49 @@ pub fn to_canonical(field: WeatherField, value: f64, unit: Option<&str>) -> f64 
     use WeatherField::*;
     match field {
         AirTempF | DewPointF => match u.as_str() {
-            "c" | "celsius" => value * 9.0 / 5.0 + 32.0,
-            "k" | "kelvin" => (value - 273.15) * 9.0 / 5.0 + 32.0,
+            "c" | "celsius" => Temp::celsius(value).as_f(),
+            "k" | "kelvin" => Temp::kelvin(value).as_f(),
             _ => value, // f / fahrenheit / unknown
         },
         WindMph | WindGustMph | WindLullMph | RapidWindMph => match u.as_str() {
-            "km/h" | "kph" | "kmh" | "kmph" => crate::units::kph_to_mph(value),
-            "m/s" | "mps" | "ms" => value * 2.236_936,
-            "kn" | "kt" | "kts" | "knot" | "knots" => value * 1.150_779,
-            "ft/s" | "fps" => value * 0.681_818,
+            "km/h" | "kph" | "kmh" | "kmph" => Speed::kph(value).as_mph(),
+            "m/s" | "mps" | "ms" => Speed::meters_per_second(value).as_mph(),
+            "kn" | "kt" | "kts" | "knot" | "knots" => Speed::knots(value).as_mph(),
+            "ft/s" | "fps" => Speed::feet_per_second(value).as_mph(),
             _ => value, // mph / unknown
         },
         PressureInHg => match u.as_str() {
-            "hpa" | "mbar" | "mb" => value * 0.029_529_983_071_4,
-            "kpa" | "cbar" => value * 0.295_299_830_714,
-            "pa" => value * 0.000_295_299_830_714,
-            "bar" => value * 29.529_983_071_4,
-            "mmhg" => value * 0.039_370_1,
-            "psi" => value * 2.036_020_375,
+            "hpa" | "mbar" | "mb" => Pressure::hpa(value).as_inhg(),
+            "kpa" | "cbar" => Pressure::kpa(value).as_inhg(),
+            "pa" => Pressure::pa(value).as_inhg(),
+            "bar" => Pressure::bar(value).as_inhg(),
+            "mmhg" => Pressure::mmhg(value).as_inhg(),
+            "psi" => Pressure::psi(value).as_inhg(),
             _ => value, // inhg / unknown
         },
-        RainTodayIn | RainIntensityInHr | RainLastMinIn => match u.as_str() {
-            "mm" | "mm/h" | "mm/hr" | "millimeter" | "millimeters" => crate::units::mm_to_in(value),
-            "cm" => value / 2.54,
+        RainIntensityInHr => match u.as_str() {
+            "mm" | "mm/h" | "mm/hr" | "millimeter" | "millimeters" => {
+                RainRate::mm_per_hour(value).as_inches_per_hour()
+            }
+            "cm" => Depth::cm(value).as_inches(),
+            _ => value, // in/h / unknown
+        },
+        RainTodayIn | RainLastMinIn => match u.as_str() {
+            "mm" | "mm/h" | "mm/hr" | "millimeter" | "millimeters" => Depth::mm(value).as_inches(),
+            "cm" => Depth::cm(value).as_inches(),
             _ => value, // in / unknown
         },
         LightningDistanceMi => match u.as_str() {
-            "km" => crate::units::km_to_mi(value),
-            "m" => value * 0.000_621_371,
+            "km" => Distance::km(value).as_miles(),
+            "m" => Distance::meters(value).as_miles(),
             _ => value, // mi / unknown
         },
         FlowGpm => match u.as_str() {
-            "l/min" | "lpm" | "l/m" => value * 0.264_172,
+            "l/min" | "lpm" | "l/m" => Flow::liters_per_minute(value).as_gallons_per_minute(),
             _ => value, // gpm / unknown
         },
         FlowTotalGalToday => match u.as_str() {
-            "l" | "liter" | "liters" | "litre" | "litres" => value * 0.264_172,
+            "l" | "liter" | "liters" | "litre" | "litres" => Volume::liters(value).as_gallons(),
             _ => value, // gal / unknown
         },
         // Et0Today's canonical bus unit is MILLIMETERS (the one metric field:
@@ -79,13 +87,13 @@ pub fn to_canonical(field: WeatherField, value: f64, unit: Option<&str>) -> f64 
         // US-units HA install, mapped via `et0today`) must convert here, or
         // the mm bus reads 25.4x low (issue #4's missed-conversion half).
         Et0Today => match u.as_str() {
-            "in" | "inch" | "inches" => crate::units::in_to_mm(value),
+            "in" | "inch" | "inches" => Depth::inches(value).as_mm(),
             _ => value, // mm / unknown = already-canonical mm
         },
         VisibilityMi => match u.as_str() {
-            "km" => crate::units::km_to_mi(value),
-            "m" => value * 0.000_621_371,
-            "ft" | "feet" => value / 5280.0,
+            "km" => Distance::km(value).as_miles(),
+            "m" => Distance::meters(value).as_miles(),
+            "ft" | "feet" => Distance::feet(value).as_miles(),
             _ => value, // mi / unknown
         },
         // A sky sensor may report a fraction or oktas instead of percent.
@@ -144,6 +152,16 @@ mod tests {
         approx(to_canonical(WindMph, 10.0, Some("kn")), 11.51);
         approx(to_canonical(PressureInHg, 1013.0, Some("hPa")), 29.91);
         approx(to_canonical(PressureInHg, 101.3, Some("kPa")), 29.91);
+        approx(to_canonical(PressureInHg, 101_300.0, Some("Pa")), 29.91);
+        approx(to_canonical(PressureInHg, 1.013, Some("bar")), 29.91);
+        approx(to_canonical(PressureInHg, 760.0, Some("mmHg")), 29.92);
+        approx(to_canonical(PressureInHg, 14.7, Some("psi")), 29.93);
+        approx(to_canonical(WindMph, 10.0, Some("ft/s")), 6.82);
+        approx(to_canonical(RainTodayIn, 2.54, Some("cm")), 1.0);
+        approx(to_canonical(FlowGpm, 37.85, Some("L/min")), 10.0);
+        approx(to_canonical(FlowTotalGalToday, 37.85, Some("L")), 10.0);
+        approx(to_canonical(VisibilityMi, 1609.344, Some("m")), 1.0);
+        approx(to_canonical(VisibilityMi, 2640.0, Some("ft")), 0.5);
         approx(to_canonical(RainTodayIn, 25.4, Some("mm")), 1.0);
         approx(to_canonical(RainIntensityInHr, 25.4, Some("mm/h")), 1.0);
         approx(to_canonical(LightningDistanceMi, 10.0, Some("km")), 6.21);

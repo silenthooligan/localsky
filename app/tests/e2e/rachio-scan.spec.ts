@@ -83,37 +83,31 @@ test("Rachio scan fills zone_uuid_map, saves, and persists across reload", async
 
   // Identity + connection fields. The token is the single password input;
   // the device id is the labeled text field of the Rachio connection form.
-  await page.getByPlaceholder("e.g. os_main").fill("rachio_main");
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("rachio_main");
   await page.locator('input[type="password"]').fill("example-api-token");
   await page
     .locator('.ui-form-field:has(label:text-is("Device ID")) input')
     .fill("device-0001");
 
   // Scan. The bug: this used to only set a message; the JSON never changed.
-  await page
-    .getByRole("button", {
-      name: "Probe the controller and list its zones/stations (no save needed)",
-    })
-    .click();
-  await expect(
-    page.getByText("Found 7 zones and filled zone_uuid_map. Review and save."),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "Scan zones", exact: true }).click();
+  await expect(page.getByText("Found 7 zones. Save to keep them.")).toBeVisible();
 
   // Follow-through: the scan results land on screen as a table of the
   // controller's own zones with their ids, instead of a wall of JSON. While
   // ADDING there is nothing to bind to yet, so the table says so rather than
   // offering a dropdown that could not write anything.
-  await expect(page.getByText("Bind these zones")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Its zones", exact: true })).toBeVisible();
   await expect(page.getByText("Front Lawn")).toBeVisible();
   await expect(
     page.getByText("1f00aa00-0000-4000-8000-000000000001"),
   ).toBeVisible();
   await expect(page.getByText(/Save this controller first/)).toBeVisible();
 
-  // The map is still filled, on the form under its Advanced heading.
-  const advanced = page.locator("#controller-advanced");
-  await expect(advanced.getByRole("heading", { name: "Advanced", exact: true })).toBeVisible();
-  const textarea = advanced.locator("textarea");
+  // The stored text belongs to Nerd mode, and the map is filled in it.
+  const textarea = page.getByRole("textbox", { name: "Configuration as text", exact: true });
+  await expect(textarea).toHaveCount(0);
+  await page.evaluate(() => { document.documentElement.dataset.nerd = "true"; });
   await expect(textarea).toBeVisible();
   await expect(textarea).toHaveValue(/zone_uuid_map/);
   await expect(textarea).toHaveValue(/"front_lawn": "1f00aa00-0000-4000-8000-000000000001"/);
@@ -136,10 +130,11 @@ test("Rachio scan fills zone_uuid_map, saves, and persists across reload", async
   );
 
   // Reload: the page refetches the (captured) config; editing the entry
-  // shows the persisted map in the Advanced JSON.
+  // shows the persisted map in the stored text.
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Edit rachio_main", exact: true }).click();
-  const reopened = page.locator("#controller-advanced textarea");
+  await page.evaluate(() => { document.documentElement.dataset.nerd = "true"; });
+  const reopened = page.getByRole("textbox", { name: "Configuration as text", exact: true });
   await expect(reopened).toBeVisible();
   await expect(reopened).toHaveValue(/zone_uuid_map/);
   await expect(reopened).toHaveValue(/"garden": "1f00aa00-0000-4000-8000-000000000004"/);

@@ -24,7 +24,6 @@ const DYNAMIC_PREFIXES: &[&str] = &[
     "trend-",
     "ui-skel--",
     "wind-bar-",
-    "wk-legend__item--",
     "wk-row--",
     "zone-card--",
     // Leaflet's own DOM (vendored under public/vendor/leaflet).

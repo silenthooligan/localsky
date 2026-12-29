@@ -10,7 +10,7 @@ use crate::components::forecast::glyph::weather_code_glyph;
 use crate::components::ui::PageHead;
 use crate::components::units_fmt::{
     fmt_optional_rain_amount, fmt_optional_temp_short, optional_depth_value_in,
-    optional_temp_value, temp_unit, use_unit_prefs, UnitPrefs,
+    optional_temp_value, rain_word, temp_unit, use_unit_prefs, UnitPrefs,
 };
 use crate::model::{DayVerdict, IrrigationSnapshot};
 use crate::timefmt::{format_md, format_wday_short};
@@ -115,10 +115,9 @@ pub fn WateringWeekPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     view! {
         <div class="wk-page">
             <PageHead
-                title="Watering Week"
-                intro="What LocalSky plans for the next seven days, and why, from each day's forecast. The decision itself is made each morning, on that day's weather."
+                title="Week"
+                intro="The plan for the next seven days, from the forecast. LocalSky decides each morning, on that day's weather."
             />
-            <WeekLegend/>
             <div class="wk-list" role="list" aria-label="7-day watering plan">
                 {move || {
                     let days = snap.get().seven_day_verdicts;
@@ -174,7 +173,7 @@ fn WeekRow(
         None => fmt_optional_rain_amount(v.precip_in, prefs),
     };
     let reason = if v.reason.is_empty() {
-        "No skip conditions in the forecast.".to_string()
+        "Nothing in the forecast stops it.".to_string()
     } else if v.reason_code == "restrictions" {
         // The engine's sentence says "today"; on a Thursday row that reads
         // as a lie. The rule is composed from the allowed days instead.
@@ -183,13 +182,13 @@ fn WeekRow(
             allowed_days.as_deref().filter(|d| !d.is_empty()),
         )
     } else {
-        v.reason.clone()
+        crate::reason_render::render_day_reason(&v, prefs)
     };
     // Single clean narration on the row; the visual children are aria-hidden so a
     // screen reader hears the full day once (incl. temp + rain), not the labels
     // twice. Mirrors verdict_strip's aria approach. Spoken units follow the
     // display preference so the narration matches the visible row.
-    let rain_word = if prefs.rain_mm { "millimeter" } else { "inch" };
+    let rain_word = rain_word(prefs);
     let prob_phrase = match v.precip_probability_max {
         Some(prob) => format!(" at {prob} percent"),
         None => String::new(),
@@ -231,33 +230,6 @@ pub fn restriction_row_reason(day_offset: u32, allowed_days: Option<&str>) -> St
     match allowed_days {
         Some(days) => format!("{standing} They allow {days}."),
         None => standing,
-    }
-}
-
-#[component]
-fn WeekLegend() -> impl IntoView {
-    let items = [
-        ("run", "Watering"),
-        ("rain", "Rain skip"),
-        ("law", "Watering rules"),
-        ("freeze", "Freeze"),
-        ("extended", "Heat extend"),
-        ("skip", "Other skip"),
-    ];
-    view! {
-        <div class="wk-legend" aria-label="Watering outlook key">
-            {items
-                .into_iter()
-                .map(|(m, l)| {
-                    view! {
-                        <span class=format!("wk-legend__item wk-legend__item--{m}")>
-                            <span class="wk-legend__dot"></span>
-                            {l}
-                        </span>
-                    }
-                })
-                .collect::<Vec<_>>()}
-        </div>
     }
 }
 

@@ -150,7 +150,7 @@ pub fn SettingsAccount() -> impl IntoView {
         let name = token_name.get_untracked().trim().to_string();
         if name.is_empty() {
             result_ok.set(false);
-            result_msg.set("Give the token a name (e.g. home-assistant).".into());
+            result_msg.set("Give the token a name, for example Home Assistant.".into());
             return;
         }
         #[cfg(feature = "hydrate")]
@@ -175,7 +175,7 @@ pub fn SettingsAccount() -> impl IntoView {
                     Err(v
                         .get("error")
                         .and_then(|e| e.as_str())
-                        .unwrap_or("token creation failed")
+                        .unwrap_or("The token could not be created.")
                         .to_string())
                 }
             }
@@ -301,7 +301,7 @@ pub fn SettingsAccount() -> impl IntoView {
                             .and_then(|u| u.get("username"))
                             .and_then(|u| u.as_str())
                             .map(|u| format!("Signed in as {u}"))
-                            .unwrap_or_else(|| "Login required on this instance".to_string());
+                            .unwrap_or_else(|| "Signed in".to_string());
                         view! {
                             <Panel title="Owner">
                                 <div class="account-row">
@@ -325,7 +325,7 @@ pub fn SettingsAccount() -> impl IntoView {
                 {move || revealed.get().map(|tok| view! {
                     <div class="token-reveal" role="status">
                         <p class="token-reveal__note">
-                            "Copy this token now; it is shown exactly once."
+                            "Copy this token now. It is shown only once."
                         </p>
                         <code class="token-reveal__value">{tok}</code>
                         <Button variant="secondary" size="sm" on_click=Callback::new(copy_revealed)>"Copy"</Button>
@@ -336,7 +336,7 @@ pub fn SettingsAccount() -> impl IntoView {
                     <input
                         type="text"
                         class="ui-input"
-                        placeholder="Token name (e.g. home-assistant)"
+                        placeholder="Name, for example Home Assistant"
                         prop:value=move || token_name.get()
                         on:input=move |ev| token_name.set(event_target_value(&ev))
                     />

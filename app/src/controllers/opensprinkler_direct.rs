@@ -10,7 +10,7 @@
 //   GET /cv?pw=<md5>&rsn=1            stop all
 //   GET /jl?pw=<md5>&hist=N           the board's log, N days back (not read)
 //
-// Password is md5(plaintext) lowercased and passed as `pw=` query.
+// The password is sent as its md5, in lower case. The config may hold either.
 // Zone -> station mapping comes from config.zones[*].controller_station
 // (we accept any string for portability; OS uses 1-based integers).
 
@@ -41,6 +41,18 @@ pub struct OpenSprinklerDirect {
 /// client's budget; each request now builds an SSRF-hardened client (host
 /// resolved + IP-pinned, no redirects) via net::safe_fetch.
 const OS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the board wants for a stored password: its md5. The config holds the
+/// password as it was typed, or the hash itself from before that was possible.
+fn password_hash(stored: &str) -> String {
+    use md5::{Digest, Md5};
+    let hashed = stored.len() == 32 && stored.bytes().all(|b| b.is_ascii_hexdigit());
+    match stored {
+        "" => String::new(),
+        hash if hashed => hash.to_ascii_lowercase(),
+        typed => hex::encode(Md5::digest(typed)),
+    }
+}
 
 impl OpenSprinklerDirect {
     pub fn new(
@@ -89,7 +101,7 @@ impl OpenSprinklerDirect {
             "{}{}?pw={}",
             self.base_url(),
             path,
-            self.config.password_md5
+            password_hash(&self.config.password_md5)
         );
         for (k, v) in extra_query {
             url.push('&');
@@ -522,6 +534,16 @@ fn now_epoch() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_password_is_taken_as_typed_or_as_its_hash() {
+        // The password every new board has.
+        let hash = "a6d82bced638de3def1e9bbb4983225c";
+        assert_eq!(password_hash("opendoor"), hash);
+        assert_eq!(password_hash(hash), hash);
+        assert_eq!(password_hash(&hash.to_uppercase()), hash);
+        assert_eq!(password_hash(""), "");
+    }
 
     #[test]
     fn station_resolution_succeeds_for_mapped_zones() {

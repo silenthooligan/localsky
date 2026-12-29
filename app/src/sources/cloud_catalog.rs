@@ -461,7 +461,7 @@ pub fn cloud_meta(kind: &SourceKind) -> Option<CloudSourceMeta> {
             rain_nature: CloudDataNature::Forecast,
             real_time: "A blended estimate recomputed about every 10 minutes.",
             localization:
-                "A roughly 500 m to 2 km cell, close to your yard, but still computed.",
+                "A roughly 0.5 to 2 km cell, close to your yard, but still computed.",
             watering_risk:
                 "Hyperlocal estimate, but a real gauge still settles whether rain hit your yard.",
             key_tier: KeyTier::Paid,

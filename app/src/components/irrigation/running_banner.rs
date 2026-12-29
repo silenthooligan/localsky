@@ -1,11 +1,15 @@
 //! Persistent app-wide watering controls, including gaps between Quick Run zones.
 use super::quick_run_client::QuickRunClient;
 use crate::components::ui::{Button, Icon};
+use crate::components::units_fmt::use_unit_prefs;
+use crate::measure::Flow;
 use crate::model::{quick_run::QuickRunPhase, IrrigationSnapshot};
+use crate::say;
 use leptos::prelude::*;
 
 #[component]
 pub fn RunningBanner(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
+    let prefs = use_unit_prefs();
     let client = expect_context::<QuickRunClient>();
     let location = leptos_router::hooks::use_location();
     let pending = RwSignal::new(false);
@@ -180,7 +184,9 @@ pub fn RunningBanner(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 <div class="watering-strip__copy">
                     <strong>{headline}</strong>
                     <span role="status" aria-live="polite">{detail}</span>
-                    {move || snap.get().flow.rate_gpm.map(|gpm| view! { <span>{format!("Flow: {gpm:.1} gpm")}</span> })}
+                    {move || snap.get().flow.rate_gpm.map(|gpm| view! {
+                        <span>{say!("Flow: {}", Flow::gallons_per_minute(gpm).tenths()).show(prefs.get())}</span>
+                    })}
                 </div>
                 <div class="watering-strip__actions">
                     <Button variant="secondary" href=crate::base::url("/irrigation")>"View"</Button>

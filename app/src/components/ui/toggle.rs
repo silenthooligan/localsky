@@ -57,6 +57,10 @@ pub fn Toggle(
     /// User action only: programmatic reseeding must not submit another save.
     #[prop(optional)]
     on_change: Option<Callback<bool>>,
+    /// What a press does instead of turning the switch over, for one that asks
+    /// a question first.
+    #[prop(optional)]
+    on_press: Option<Callback<()>>,
 ) -> impl IntoView {
     let id = if id.is_empty() {
         format!("toggle-{}", uuid_like())
@@ -80,6 +84,10 @@ pub fn Toggle(
                 on=checked
                 disabled=Signal::stored(disabled)
                 on_press=Callback::new(move |()| {
+                    if let Some(on_press) = on_press {
+                        on_press.run(());
+                        return;
+                    }
                     let next = !checked.get_untracked();
                     checked.set(next);
                     if let Some(on_change) = on_change {

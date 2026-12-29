@@ -226,7 +226,7 @@ pub fn SensorsStep() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match crate::components::setup::draft::save(&candidate).await {
                 Ok(()) => toast.success(crate::voice::SAVED_LIVE),
-                Err(e) => toast.error(format!("Could not save binding: {e}")),
+                Err(e) => toast.error(format!("Could not save the zone of this probe: {e}")),
             }
             saving.set(false);
         });
@@ -546,7 +546,7 @@ fn soil_probe_row(
             <div class="zone-soil-live" style="margin-top:0; flex-wrap:wrap">
                 {chips}
             </div>
-            <label class="sensor-readout__k" class:u-mt2=true>"Bound zone"</label>
+            <label class="sensor-readout__k" class:u-mt2=true>"Zone"</label>
             <select
                 class="ui-input"
                 on:change=move |ev| {
@@ -554,7 +554,7 @@ fn soil_probe_row(
                 }
             >
                 <option value="" selected=selected_slug.is_empty()>
-                    "Not bound"
+                    "No zone"
                 </option>
                 {opts_for_select
                     .into_iter()
@@ -575,7 +575,7 @@ fn no_probes_hint() -> impl IntoView {
         <p class="empty-note" class:u-mt3=true>
             "No soil probes are reporting on your gateways yet. Make sure each soil "
             "probe is paired to the gateway (in the Ecowitt WS View app) and reading, then use "
-            "Re-read probes above. You can also bind them later under Settings, Sensors. "
+            "Re-read probes above. You can also do this later under Settings, Sensors. "
             <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer"
                 class:u-accent=true>
                 "Add your first soil sensor"
@@ -591,26 +591,26 @@ fn no_gateway_state() -> impl IntoView {
         <Panel title="Soil probes".to_string()>
             <div>
                 <p class="empty-note" class:u-mb3-only=true>
-                    "No soil gateway yet, and none is needed. A soil probe never connects to LocalSky directly: it rides in through a "
-                    "source. Add one and its probes show up here, ready to bind to a zone. "
-                    "Without a probe, watering is scheduled from the weather model alone, which "
+                    "No soil probe yet, and none is needed. A probe comes to LocalSky through a "
+                    "weather source. Add one and its probes are listed here, for you to say which zone they are in. "
+                    "Without a probe, LocalSky waters by the weather alone, which "
                     "works well. Three ways in:"
                 </p>
                 <ul>
                     <li>
                         <strong>"Ecowitt gateway"</strong>
-                        " (recommended, cheapest). Go back to the Weather step, Scan my network, "
-                        "and Add it; its probes appear here when you return."
+                        ", the cheapest way. Go back to the Weather step, choose Scan my network "
+                        "and add it. Its probes are here when you return."
                     </li>
                     <li>
-                        <strong>"Any MQTT-published probe"</strong>
-                        ". Add an MQTT source, point a soil subscription at the topic, and bind "
-                        "it to a zone. Doable here or under Settings, Sensors."
+                        <strong>"A probe that sends over MQTT"</strong>
+                        ". Add an MQTT source and enter the topic of the probe and "
+                        "its zone, here or later under Settings, Devices."
                     </li>
                     <li>
-                        <strong>"A Home Assistant soil entity"</strong>
-                        ". Bridge HA, then pick the probe from the zone editor; it mirrors in "
-                        "automatically. Doable after setup under Settings."
+                        <strong>"A probe in Home Assistant"</strong>
+                        ". Add Home Assistant as a source; its soil probes are then offered "
+                        "where you edit a zone. This can wait until after the setup."
                     </li>
                 </ul>
                 <p class:u-mt3-only=true>

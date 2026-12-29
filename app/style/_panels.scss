@@ -108,11 +108,9 @@
 .compass-mark {
   text-anchor: middle;
   dominant-baseline: central;
-  font-family: var(--font-mono);
   font-size: var(--text-body-sm);
   font-weight: 700;
   fill: var(--text);
-  letter-spacing: 0.04em;
 }
 .compass-mark--n {
   fill: var(--accent);
@@ -148,13 +146,11 @@
   text-align: center;
   pointer-events: none;
   .compass-card {
-    font-family: var(--font-mono);
     font-size: var(--text-h2);
     font-weight: 700;
     color: var(--text);
   }
   .compass-deg {
-    font-family: var(--font-mono);
     font-size: var(--text-meta);
     color: var(--text-faint);
   }
@@ -171,16 +167,13 @@
   grid-template-columns: 4.5rem 1fr 90px;
   gap: 0.6rem;
   align-items: center;
-  font-family: var(--font-mono);
   font-size: var(--text-body-sm);
 }
 
 .wind-bar-label {
   font-family: var(--font-sans);
   color: var(--text-faint);
-  text-transform: uppercase;
   font-size: var(--text-meta);
-  letter-spacing: 0.1em;
 }
 
 .wind-bar-track {
@@ -213,8 +206,6 @@
   align-self: flex-start;
   padding: 0.2rem 0.6rem;
   font-size: var(--text-meta);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-panel-soft);
@@ -309,8 +300,6 @@
   border-radius: 999px;
   border: 1px solid var(--border);
   font-size: var(--text-meta);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   &-rising  { color: var(--chart-pressure); border-color: var(--border); }
   &-falling { color: var(--chart-pressure); border-color: var(--border); }
   &-flat,
@@ -333,7 +322,6 @@
 .sparkline-axis {
   display: flex;
   justify-content: space-between;
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   color: var(--text-faint);
 }
@@ -361,7 +349,6 @@
 }
 
 .uv-number {
-  font-family: var(--font-mono);
   font-size: var(--text-h1);
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -370,8 +357,6 @@
 
 .uv-label {
   font-size: var(--text-meta);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
   margin-bottom: 0.4rem;
 }
 
@@ -522,7 +507,6 @@
   align-items: center;
   gap: 0.75rem;
   padding: 0.6rem 1.2rem 0.9rem;
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   // A number, so the lines are as tall before the web font arrives as after.
   line-height: 1.3;
@@ -658,8 +642,6 @@ html { scroll-behavior: smooth; }
 
 .advisor-label {
   font-size: var(--text-micro);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
   color: var(--accent-water);
   padding-top: 0.1rem;
   flex-shrink: 0;
@@ -678,7 +660,6 @@ html { scroll-behavior: smooth; }
 
 .advisor-state {
   font-size: var(--text-meta);
-  letter-spacing: 0.08em;
   text-transform: lowercase;
   color: var(--text-faint);
 }
@@ -756,20 +737,6 @@ html { scroll-behavior: smooth; }
 .verdict-strip-subtitle {
   font-size: var(--text-meta);
   color: var(--text-dim);
-  letter-spacing: 0.04em;
-}
-
-.verdict-strip-freshness {
-  font-size: var(--text-meta);
-  letter-spacing: 0.04em;
-  color: var(--text-faint);
-  cursor: help;
-  white-space: nowrap;
-}
-
-.verdict-strip-freshness-stale {
-  color: var(--accent-warn);
-  font-weight: 600;
 }
 
 .verdict-strip-cells {
@@ -793,7 +760,6 @@ html { scroll-behavior: smooth; }
   border-radius: var(--radius);
   border: 1px solid var(--elev-line);
   background: var(--surface-softer);
-  font-family: var(--font-mono);
   text-align: center;
   transition: background 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
   cursor: default;
@@ -801,7 +767,6 @@ html { scroll-behavior: smooth; }
   &-day {
     font-family: var(--font-sans);
     font-size: var(--text-meta);
-    letter-spacing: 0.12em;
     color: var(--text-dim);
     font-weight: 600;
   }
@@ -815,14 +780,12 @@ html { scroll-behavior: smooth; }
   }
   &-rain {
     font-size: var(--text-meta);
-    letter-spacing: 0.02em;
     color: var(--text-dim);
   }
   &-tag {
     font-family: var(--font-sans);
     margin-top: 0.1rem;
     font-size: var(--text-micro);
-    letter-spacing: 0.14em;
     padding: 0.2rem 0.5rem;
     border-radius: 999px;
     background: var(--surface-soft);

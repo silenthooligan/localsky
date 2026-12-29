@@ -11,36 +11,37 @@ use crate::components::ui::{Button, Fact, Icon};
 use crate::components::units_fmt::{
     deficit_amount_mm, depth_phrase_in, depth_phrase_mm, use_unit_prefs, UnitPrefs,
 };
+use crate::measure::Text;
 use crate::model::{SmartSuppression, WaterBudget, ZoneState};
+use crate::reason_render::render_hold;
 
 /// (status key, label, color token) for a zone's live state. A zone the engine
-/// will SKIP must never read "SCHEDULED" even if it carries a leftover planned
-/// duration: the skip verdict is the truth, so it reads "SKIPPING" (blue) and
+/// will SKIP must never read "Scheduled" even if it carries a leftover planned
+/// duration: the skip verdict is the truth, so it reads "Skipping" (blue) and
 /// the planned minutes below are suppressed. The scheduled label matches
 /// the zone detail's pill (one name per state), and the stat labels use
 /// the dispatcher's own morning framing: the run is the pre-sunrise
-/// smart morning, which "TONIGHT" misnamed beside soil sentences that
-/// say "today".
+/// smart morning, beside soil sentences that say "today".
 ///
 /// A zone the weekly budget zeroed is NOT idle: the engine made a decision
-/// about it and can say which one. It reads "SKIPPED", and the caller pairs
+/// about it and can say which one. It reads "Skipped", and the caller pairs
 /// that with the reason line, which is either the budget's own sentence or
 /// the Override schedule covering today. Idle is reserved for a zone
 /// nothing decided anything about (no budget row, no schedule).
 pub fn zone_status(z: &ZoneState, budget_held: bool) -> (&'static str, &'static str, &'static str) {
     let skipping = z.verdict.as_ref().is_some_and(|v| v.verdict == "skip");
     if z.is_running() {
-        ("running", "RUNNING", "var(--verdict-run)")
+        ("running", "Running", "var(--verdict-run)")
     } else if z.run_state() == crate::model::RunState::Unconfirmed {
-        ("running", "RUNNING, UNCONFIRMED", "var(--verdict-run)")
+        ("running", "Running, not confirmed", "var(--verdict-run)")
     } else if skipping {
-        ("skipping", "SKIPPING", "var(--verdict-skip)")
+        ("skipping", "Skipping", "var(--verdict-skip)")
     } else if z.planned_run_seconds > 0 {
-        ("scheduled", "SCHEDULED", "var(--accent)")
+        ("scheduled", "Scheduled", "var(--accent)")
     } else if budget_held {
-        ("held", "SKIPPED", "var(--verdict-skip)")
+        ("held", "Skipped", "var(--verdict-skip)")
     } else {
-        ("idle", "IDLE", "var(--verdict-off)")
+        ("idle", "Idle", "var(--verdict-off)")
     }
 }
 
@@ -64,12 +65,9 @@ pub fn weekday_list(days: &[u8]) -> String {
 }
 
 /// The ON HOLD body for a held soil-governed row, composed CLIENT-side
-/// from the structured soil fields so every number renders in the
-/// viewer's display unit. The wire's `today_reason` keeps its baked
-/// machine string (millimeter operands, its own lead-ins) for logs and
-/// external consumers; echoing it here stacked two lead-ins ("Not
-/// watering today: deferred: ...") and printed raw mm beside a Deficit
-/// tile that honors the units setting. `None` when the row is not a
+/// from the structured soil fields. `today_reason` carries its own
+/// lead-ins, and echoing it here stacked two of them ("Not watering
+/// today: deferred: ..."). `None` when the row is not a
 /// held soil row; the caller then falls back to the wire reason (weekly
 /// reasons carry no lead-ins and no depth operands).
 pub fn soil_hold_body(b: &WaterBudget, p: UnitPrefs) -> Option<String> {
@@ -78,50 +76,42 @@ pub fn soil_hold_body(b: &WaterBudget, p: UnitPrefs) -> Option<String> {
     }
     let dep = depth_phrase_mm(b.soil_depletion_mm?, p);
     if let Some(reason) = b.soil_deferred_reason.as_deref() {
+        let reason = render_hold(reason, &b.soil_deferred_reason_text, p);
         use crate::engine::soil_schedule::SoilDeferKind;
         // WHICH hold this is comes from the engine as data. It used to be
         // read off the sentence's opening words, so a copy edit in the
         // engine would silently drop this row back to echoing a raw
         // machine string with millimeters in it.
         match b.soil_deferred_kind {
-            Some(crate::engine::soil_schedule::SoilDeferKind::ForecastUnavailable) => {
-                return Some(reason.to_string())
-            }
+            Some(SoilDeferKind::ForecastUnavailable) => return Some(reason),
             Some(SoilDeferKind::ForecastRain) => {
-                // The wire's parenthetical bakes mm; the composed
-                // sentence states the same hold from the structured
-                // deficit instead, in the viewer's units.
+                // The engine's sentence goes on with the rain expected;
+                // the card says only what is missing.
                 return Some(format!(
-                    "the soil model expects forecast rain to cover the {dep} deficit"
+                    "the rain in the forecast should bring the {dep} the soil is missing"
                 ));
             }
             Some(SoilDeferKind::Window) => {
-                // Window admission: counts only, no depth operands, so
-                // the wire sentence reads correctly once its lead-in is
-                // gone.
-                let rest = reason
-                    .strip_prefix(crate::voice::REASON_WAITS_FOR_TOMORROW)
-                    .unwrap_or(reason);
-                return Some(format!("{rest}; this zone waits for tomorrow"));
+                return Some(format!("{reason}; this zone waits for tomorrow"));
             }
             Some(SoilDeferKind::Dormant) => {
                 // The engine's sentence already names the soil reading and
                 // the species threshold in whole degrees; it reads as is.
-                return Some(format!("{reason}. The deficit waits for the soil to warm"));
+                return Some(format!("{reason}. Watering waits for the soil to warm"));
             }
-            None => return Some(reason.to_string()),
+            None => return Some(reason),
         }
     }
     if !b.soil_due {
         let raw = depth_phrase_mm(b.soil_raw_mm.unwrap_or(0.0), p);
         return Some(format!(
-            "the soil is wet enough. Waters when the deficit reaches {raw}; it is at {dep} now"
+            "the soil is wet enough. It is missing {dep}, and watering starts at {raw}"
         ));
     }
     if b.soil_ceiling_binding {
         // Due but parked at zero headroom under the explicit weekly
         // target (one name everywhere: the editor field).
-        return Some("the weekly target leaves no headroom this week".to_string());
+        return Some("this week's target is already reached".to_string());
     }
     None
 }
@@ -145,9 +135,9 @@ pub fn hold_reason_text(
         Some(x) => {
             let names = x.schedules.join(", ");
             let mut body = if names.is_empty() {
-                "Not watering today: a manual schedule set to Override covers today.".to_string()
+                "Not watering today: a schedule of your own covers today.".to_string()
             } else {
-                format!("Not watering today: the Override schedule {names} covers today.")
+                format!("Not watering today: your schedule {names} covers today.")
             };
             if let Some(r) = budget_reason {
                 let model = if soil_governed {
@@ -178,7 +168,13 @@ pub fn ceiling_note_text(b: &WaterBudget, p: UnitPrefs) -> Option<String> {
         && b.soil_ceiling_binding
         && b.today_seconds > 0
         && !b.today_reason.is_empty())
-    .then(|| ceiling_sentence(&b.today_reason, p))
+    // The operands are read in the units the engine wrote them in.
+    .then(|| ceiling_sentence(&today_text(b).canonical(), p))
+}
+
+/// Why the budget came to today's figure, with its values.
+pub fn today_text(b: &WaterBudget) -> Text {
+    Text::of(&b.today_reason, &b.today_reason_text)
 }
 
 /// Compose the partial-clamp sentence from the wire's ceiling reason.
@@ -235,13 +231,13 @@ pub fn override_days_text(x: &SmartSuppression, hold_named_today: bool) -> Strin
         format!("Automatic watering is off on {days}.")
     } else if names.is_empty() {
         format!(
-            "Automatic watering is off for this zone on {days}: a manual schedule set to Override \
-             covers those days."
+            "Automatic watering is off for this zone on {days}: a schedule of your own covers \
+             those days."
         )
     } else {
         format!(
-            "Automatic watering is off for this zone on {days}: the Override schedule {names} \
-             covers those days."
+            "Automatic watering is off for this zone on {days}: your schedule {names} covers \
+             those days."
         )
     }
 }
@@ -285,7 +281,7 @@ pub fn ZoneCard(
     let budget_reason = budget
         .as_ref()
         .filter(|b| b.today_seconds == 0 && !b.today_reason.is_empty())
-        .map(|b| b.today_reason.clone());
+        .map(today_text);
     let suppression = zone.smart_suppressed.clone();
     // An Override schedule zeroes the plan in `apply_budget_plan`, AFTER
     // the allocator has already sized a positive `today_seconds`. The
@@ -317,9 +313,6 @@ pub fn ZoneCard(
     } else {
         ((zone.planned_run_seconds + 30) / 60).to_string()
     };
-    // Nothing produces today's run minutes on either path (the v1 field is
-    // deprecated), so this is a dash rather than a "0 min" printed beside
-    // a hold line that names the inches already applied this week.
     // Deficit is a soil-water DEPTH stored in millimeters; convert at the
     // display boundary (helpers respect units_rain). Engine math + wire
     // format stay mm. The soil model's evidence replay produces it for
@@ -367,14 +360,15 @@ pub fn ZoneCard(
         .map(|b| b.scheduling_model.as_str())
         .filter(|m| !m.is_empty() && !engine_model.is_empty() && *m != engine_model)
         .map(|m| {
-            let label = if m == "soil" { "SOIL" } else { "WEEKLY" };
+            let label = if m == "soil" { "Soil" } else { "Weekly" };
             view! { <span class="plain-kind">{label}</span> }
         });
 
-    // Per-zone verdict (from decide_per_zone): a colored pill + reason so a
-    // zone skipping on its own soil reading is visible at a glance.
+    // The status already says waters, skipping or idle. The verdict adds a
+    // pill only for what the status leaves out: a run longer than planned.
     let verdict = zone.verdict.clone();
-    let verdict_pill = verdict.as_ref().map(|v| {
+    let longer = |v: &&crate::model::ZoneVerdict| v.verdict == "run_extended";
+    let verdict_pill = verdict.as_ref().filter(longer).map(|v| {
         let vc = crate::components::verdict::verdict_token(&v.verdict);
         let vl = crate::components::verdict::verdict_label(&v.verdict);
         view! {
@@ -388,10 +382,7 @@ pub fn ZoneCard(
         .filter(|v| (v.verdict == "skip" || v.source == "soil_floor") && !v.reason.is_empty())
         .cloned()
         .map(|v| {
-            // P2 units architecture: render the reason unit-aware from the
-            // structured ZoneVerdict (soil reasons are percent / unit-invariant;
-            // global-bound reasons fall back to the baked string). Read prefs.get()
-            // inside the closure so a units toggle re-renders.
+            // prefs.get() inside the closure, so a units toggle re-renders.
             view! {
                 <div class="zone-card__reason">
                     {move || crate::reason_render::render_zone_reason(&v, prefs.get())}
@@ -422,7 +413,8 @@ pub fn ZoneCard(
                     // body: a governed-but-starved zone's reason is the
                     // weekly allocator's and reads as such.
                     let soil = composed.is_some();
-                    let body = composed.or_else(|| wire_reason.clone());
+                    let body = composed
+                        .or_else(|| wire_reason.as_ref().map(|r| render_hold("", r, prefs.get())));
                     hold_reason_text(supp.as_ref(), body.as_deref(), soil)
                 }}
             </div>
@@ -519,8 +511,7 @@ pub fn ZoneCard(
                 {suppression_note}
                 <dl class="facts facts--columns">
                     <Fact label="Next run" value=format!("{planned} min")/>
-                    <Fact label="Today" value="-".to_string()/>
-                    <Fact label="Deficit" value=Signal::derive(move || {
+                    <Fact label="Soil needs" value=Signal::derive(move || {
                         let p = prefs.get();
                         deficit_mm.map_or_else(|| "-".to_string(), |v| deficit_amount_mm(v, p))
                     })/>
@@ -666,27 +657,27 @@ mod tests {
         b.soil_deferred_kind = Some(crate::engine::soil_schedule::SoilDeferKind::ForecastRain);
         assert_eq!(
             soil_hold_body(&b, p).as_deref(),
-            Some("the soil model expects forecast rain to cover the 0.20\" deficit")
+            Some("the rain in the forecast should bring the 0.20\" the soil is missing")
         );
         let metric = crate::components::units_fmt::METRIC;
         assert_eq!(
             soil_hold_body(&b, metric).as_deref(),
-            Some("the soil model expects forecast rain to cover the 5.2 mm deficit")
+            Some("the rain in the forecast should bring the 5.2 mm the soil is missing")
         );
         // Window admission: counts only, the lead-in stripped.
         let mut b = base.clone();
         b.soil_due = true;
         b.soil_deferred_reason = Some(
-            "waits for tomorrow: the morning window fits 1 of 3 zones that need water, \
-             most depleted first"
+            "waits for tomorrow: the morning window fits 1 of 3 zones that need water, most \
+             depleted first"
                 .into(),
         );
         b.soil_deferred_kind = Some(crate::engine::soil_schedule::SoilDeferKind::Window);
         assert_eq!(
             soil_hold_body(&b, p).as_deref(),
             Some(
-                "the morning window fits 1 of 3 zones that need water, most depleted \
-                 first; this zone waits for tomorrow"
+                "the morning has time for 1 of the 3 zones that need water, driest first; this \
+                 zone waits for tomorrow"
             )
         );
         // Not due: trigger and current deficit, both converted.
@@ -694,8 +685,8 @@ mod tests {
         assert_eq!(
             soil_hold_body(&b, p).as_deref(),
             Some(
-                "the soil is wet enough. Waters when the deficit reaches 0.39\"; it is \
-                 at 0.20\" now"
+                "the soil is wet enough. It is missing 0.20\", and watering starts at \
+                 0.39\""
             )
         );
         // Due, parked at zero headroom under the explicit weekly target.
@@ -704,7 +695,7 @@ mod tests {
         b.soil_ceiling_binding = true;
         assert_eq!(
             soil_hold_body(&b, p).as_deref(),
-            Some("the weekly target leaves no headroom this week")
+            Some("this week's target is already reached")
         );
         // A weekly row, a watering row, and a row with no soil block all
         // fall back to the wire reason path.
@@ -731,7 +722,7 @@ mod tests {
             false,
         );
         assert!(
-            both.contains("the Override schedule Lawn Days covers today."),
+            both.contains("your schedule Lawn Days covers today."),
             "{both}"
         );
         assert!(
@@ -742,11 +733,11 @@ mod tests {
         // A soil-governed zone names the model that also held it.
         let soil_both = hold_reason_text(
             Some(&supp(&[1], &["Lawn Days"], true)),
-            Some("the soil model expects forecast rain to cover the 0.20\" deficit"),
+            Some("the rain in the forecast should bring the 0.20\" the soil is missing"),
             true,
         );
         assert!(
-            soil_both.contains("Soil-based watering is also skipped: the soil model expects"),
+            soil_both.contains("Soil-based watering is also skipped: the rain in the forecast"),
             "{soil_both}"
         );
 
@@ -754,7 +745,7 @@ mod tests {
         let sched_only = hold_reason_text(Some(&supp(&[1], &["Lawn Days"], true)), None, false);
         assert_eq!(
             sched_only,
-            "Not watering today: the Override schedule Lawn Days covers today."
+            "Not watering today: your schedule Lawn Days covers today."
         );
 
         // Allocator only: the schedule is not active today, so it does not
@@ -770,7 +761,7 @@ mod tests {
         let unnamed =
             hold_reason_text(Some(&supp(&[1], &[], true)), Some("budget mode off"), false);
         assert!(
-            unnamed.starts_with("Not watering today: a manual schedule set to Override"),
+            unnamed.starts_with("Not watering today: a schedule of your own"),
             "{unnamed}"
         );
         assert!(

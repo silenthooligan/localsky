@@ -57,7 +57,7 @@ display_name = "My Yard"
 - `units`: `"metric"` or `"imperial"`. The setup wizard pre-selects this from your location; existing configs keep their value. Configs written without the field fall back to `"imperial"` for backward compatibility. Per-field overrides live in browser localStorage, not here
 - `timezone`: optional IANA name. Null derives from lat/lon at boot
 - `display_name`: surfaces in the MQTT discovery node_id (slugified) and the dashboard title
-- `ha_sprinkler_prefix`: HA-mode controller entity prefix, default `"opensprinkler"` for existing installs. Settings > Home Assistant > Advanced shows an editable prefix and previews the exact enabled, water-level, and per-zone running entities. A changed prefix requires restart so readback and action bindings use the same names. Missing or unavailable running entities remain unknown; they never certify an idle valve.
+- `ha_sprinkler_prefix`: HA-mode controller entity prefix, default `"opensprinkler"` for existing installs. Settings > Home Assistant shows it under **Names of the sprinkler entities** and previews the exact enabled, water-level, and per-zone running entities. A changed prefix requires restart so readback and action bindings use the same names. Missing or unavailable running entities remain unknown; they never certify an idle valve.
 
 ## `[features]`
 
@@ -418,7 +418,7 @@ soil_outlier_threshold_pct = 35.0  # distance from the other probes before distr
 
 - `disabled_rules` lists the ids of rules switched off in Rule Lab. Ids of rules that are always on are ignored. A disabled rule stays in the decision trace.
 - Freeze, wind and rain rules read `temp_now_f`, `temp_min_24h_f`, `wind_now_mph`, `wind_max_today_mph`, `rain_intensity_now_in_hr`, `rain_today_in`, `rain_next_4h_in` and `rain_3day_weighted_in`. A rule whose reading is missing does nothing, except for the rain forecast, where a missing amount holds.
-- The dry-soil floor compares a zone's probe with its `target_min_pct_soil`.
+- The rule **Soil too dry** compares a zone's probe with its `target_min_pct_soil`.
 - With `soil_quarantine_enabled`, the reading of a distrusted probe is taken from the other trusted probes for the saturation and dry-floor rules. A zone whose own bound probe is missing or untrusted is still held.
 - Your own rules are under `conditions.rules`. All enabled rules in scope are walked: the first skip gives the reason, scale factors multiply and are clamped to 0.5 to 1.5, and the result is capped at the zone's maximum run time. A comparison with a missing reading is unknown and does not fire a rule. Tomorrow's rain chance counts as 100 percent when a provider gives none.
 - Rhai script rules can only add holds, and they apply under Force too. Missing rain inputs are `()`; a script that does arithmetic on them fails and holds watering under the script's name.

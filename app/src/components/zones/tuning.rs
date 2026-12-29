@@ -14,7 +14,9 @@ use leptos::prelude::*;
 
 use super::detail::PanelTitle;
 use crate::components::ui::{Button, ConfirmSheet, Icon, SkeletonRows};
+use crate::components::units_fmt::use_unit_prefs;
 use crate::history::types::{TuningRecommendation, TuningReport, ZoneTuning};
+use crate::measure::Text;
 // use_toast is referenced fully qualified inside the hydrate-only apply
 // continuation, so no import goes unused on the ssr build.
 
@@ -279,18 +281,18 @@ pub(crate) fn delta_line(
     prefs: crate::components::units_fmt::UnitPrefs,
 ) -> (String, String) {
     let label = match rec.field.as_str() {
-        "max_run_minutes" => "Run limit",
-        "sessions_per_week" => "Sessions per week",
+        "max_run_minutes" => "Longest run",
+        "sessions_per_week" => "Runs per week",
         "weekly_budget_in" => "Weekly target",
-        "precip_rate_mm_hr" => "Precip rate",
+        "precip_rate_mm_hr" => "Sprinkler rate",
         "root_depth_mm" => "Root depth",
-        "mad_pct_override" => "MAD override",
+        "mad_pct_override" => "How dry the soil may get",
         "soil_texture" => "Soil texture",
         other => other,
     }
     .to_string();
     let value = format!(
-        "{} -> {}",
+        "{} \u{2192} {}",
         fmt_rec_value(&rec.field, &rec.current_value, false, prefs),
         fmt_rec_value(&rec.field, &rec.suggested_value, true, prefs)
     );
@@ -305,9 +307,7 @@ fn fmt_rec_value(
 ) -> String {
     let unit = match field {
         "max_run_minutes" => " min",
-        "sessions_per_week" => "/wk",
-        "precip_rate_mm_hr" => " mm/hr",
-        "root_depth_mm" => " mm",
+        "mad_pct_override" => "%",
         _ => "",
     };
     match v {
@@ -319,7 +319,7 @@ fn fmt_rec_value(
         // "default" said the opposite of the effect.
         serde_json::Value::Null => match field {
             "max_run_minutes" => "60 min".to_string(),
-            "weekly_budget_in" if suggested => "cleared (no ceiling)".to_string(),
+            "weekly_budget_in" if suggested => "no weekly limit".to_string(),
             _ => "default".to_string(),
         },
         serde_json::Value::String(s) => s.replace('_', " "),
@@ -327,6 +327,14 @@ fn fmt_rec_value(
         // in the viewer's depth unit like every other depth on the page.
         n if field == "weekly_budget_in" => match n.as_f64() {
             Some(v) => crate::components::units_fmt::depth_phrase_in(v, prefs),
+            None => format!("{n}"),
+        },
+        n if field == "precip_rate_mm_hr" => match n.as_f64() {
+            Some(v) => crate::components::units_fmt::fmt_rain_rate_mm(v, prefs),
+            None => format!("{n}"),
+        },
+        n if field == "root_depth_mm" => match n.as_f64() {
+            Some(v) => crate::components::units_fmt::depth_phrase_mm(v, prefs),
             None => format!("{n}"),
         },
         n => format!("{n}{unit}"),
@@ -428,20 +436,21 @@ pub fn ZoneTuningPanel(
         });
     }
     let shown = Memo::new(move |_| report.with(|r| Tuning::of(r.as_ref(), &slug)));
+    let prefs = use_unit_prefs();
     view! {
         <section class="zone-detail__panel zone-tuning">
-            <PanelTitle alone>"Tuning"</PanelTitle>
+            <PanelTitle alone>"Suggestions"</PanelTitle>
             {move || match shown.get() {
                 Tuning::Loading => view! { <SkeletonRows count=3/> }.into_any(),
                 Tuning::Failed(e) => view! {
                     <p class="empty-note">
-                        {format!("Tuning report unavailable: {e}")}
+                        {format!("The suggestions could not be loaded. {e}")}
                     </p>
                 }
                 .into_any(),
                 Tuning::NoData => view! {
                     <p class="empty-note">
-                        "No tuning data for this zone yet."
+                        "Nothing to suggest for this zone yet."
                     </p>
                 }
                 .into_any(),
@@ -454,7 +463,11 @@ pub fn ZoneTuningPanel(
                     // server appends the muted annotation last; pull
                     // it out of the notes so it renders in place
                     // with its Undo.
-                    let mut all_lines = zt.lines.clone();
+                    let p = prefs.get();
+                    let mut all_lines: Vec<String> = Text::of_list(&zt.lines, &zt.lines_text)
+                        .iter()
+                        .map(|line| line.show(p))
+                        .collect();
                     let dismissed_note = if zt.dismissed {
                         all_lines.pop()
                     } else {
@@ -495,7 +508,7 @@ pub fn ZoneTuningPanel(
                             })
                             .collect_view()}
                         {(!notes.is_empty()).then(|| view! {
-                            <crate::components::ui::Disclosure label="Data notes" meta=notes.len().to_string()>
+                            <crate::components::ui::Disclosure label="Data notes" meta=notes.len().to_string() quiet=true>
                                 {notes
                                     .into_iter()
                                     .map(|l| view! { <p>{l}</p> })
@@ -616,8 +629,8 @@ fn TuningRecommendationCard(
     // Apply must also refresh the KPI tile, the zone-card pills, and the
     // auto-select, not just this panel's private report.
     let epoch = use_context::<TuningEpoch>();
-    let headline = rec.headline.clone();
-    let evidence = rec.evidence.clone();
+    let headline = Text::of(&rec.headline, &rec.headline_text);
+    let evidence = Text::of_list(&rec.evidence, &rec.evidence_text);
     let confidence = rec.confidence.clone();
     let chip_class = match confidence.as_str() {
         "high" => "status-chip status-chip--online",
@@ -627,7 +640,7 @@ fn TuningRecommendationCard(
     // Depth values in the delta row follow the display-units setting;
     // read prefs.get() in the render closure so the post-hydration
     // preference load re-renders the row.
-    let prefs = crate::components::units_fmt::use_unit_prefs();
+    let prefs = use_unit_prefs();
     let rec_for_delta = rec.clone();
     let delta = move || delta_line(&rec_for_delta, prefs.get());
     let delta_label = {
@@ -818,18 +831,22 @@ fn TuningRecommendationCard(
         <div class="zone-tuning__card is-control">
             <div class="zone-tuning__card-head">
                 <span class="attention-pill">"Suggestion"</span>
-                <span class=chip_class>{format!("{confidence} confidence")}</span>
+                <span class=chip_class>{match confidence.as_str() {
+                    "high" => "Sure",
+                    "medium" => "Fairly sure",
+                    _ => "Not sure yet",
+                }}</span>
             </div>
-            <p class="zone-tuning__headline">{headline}</p>
+            <p class="zone-tuning__headline">{move || headline.show(prefs.get())}</p>
             <dl class="zone-tuning__delta">
                 <dt>{delta_label}</dt>
                 <dd>{delta_value}</dd>
             </dl>
-            <crate::components::ui::Disclosure label="Why this suggestion">
+            <crate::components::ui::Disclosure label="Why this suggestion" quiet=true>
                 <ul class="zone-tuning__evidence-list">
                     {evidence
                         .into_iter()
-                        .map(|e| view! { <li>{e}</li> })
+                        .map(|e| view! { <li>{move || e.show(prefs.get())}</li> })
                         .collect_view()}
                 </ul>
             </crate::components::ui::Disclosure>
@@ -852,7 +869,7 @@ fn TuningRecommendationCard(
     class="zone-tuning__dismiss is-interactive">"Do not suggest this again"</crate::components::ui::Button>
             <ConfirmSheet
                 visible=confirm_open
-                title="Raise run limit?"
+                title="Allow a longer run?"
                 body=Signal::derive(move || {
                     format!(
                         "This allows {zone_name} to run up to {confirm_minutes} minutes in a \
@@ -877,9 +894,9 @@ pub fn TuningStrip(report: RwSignal<Option<TuningReport>>) -> impl IntoView {
                 let count = recommendation_count(&rep);
                 let count_line = (count > 0).then(|| {
                     let label = if count == 1 {
-                        "1 zone has a tuning suggestion".to_string()
+                        "1 zone has a suggestion".to_string()
                     } else {
-                        format!("{count} zones have tuning suggestions")
+                        format!("{count} zones have suggestions")
                     };
                     view! {
                         <span class="tuning-strip__count">
@@ -939,8 +956,8 @@ mod tests {
             suggested_value: suggested,
             companion_fields: vec![],
             headline: "h".into(),
-            evidence: vec![],
             confidence: "medium".into(),
+            ..Default::default()
         }
     }
 
@@ -1141,17 +1158,23 @@ mod tests {
         let r = rec("max_run_minutes", serde_json::Value::Null, json!(116));
         assert_eq!(
             delta_line(&r, p),
-            ("Run limit".to_string(), "60 min -> 116 min".to_string())
+            (
+                "Longest run".to_string(),
+                "60 min \u{2192} 116 min".to_string()
+            )
         );
         let r = rec("sessions_per_week", json!(2), json!(3));
         assert_eq!(
             delta_line(&r, p),
-            ("Sessions per week".to_string(), "2/wk -> 3/wk".to_string())
+            ("Runs per week".to_string(), "2 \u{2192} 3".to_string())
         );
         let r = rec("soil_texture", json!("sandy_loam"), json!("loam"));
         assert_eq!(
             delta_line(&r, p),
-            ("Soil texture".to_string(), "sandy loam -> loam".to_string())
+            (
+                "Soil texture".to_string(),
+                "sandy loam \u{2192} loam".to_string()
+            )
         );
     }
 
@@ -1165,14 +1188,17 @@ mod tests {
         let r = rec("weekly_budget_in", json!(1.3), json!(1.5));
         assert_eq!(
             delta_line(&r, p),
-            ("Weekly target".to_string(), "1.30\" -> 1.50\"".to_string())
+            (
+                "Weekly target".to_string(),
+                "1.30\" \u{2192} 1.50\"".to_string()
+            )
         );
         let metric = crate::components::units_fmt::METRIC;
         assert_eq!(
             delta_line(&r, metric),
             (
                 "Weekly target".to_string(),
-                "33.0 mm -> 38.1 mm".to_string()
+                "33.0 mm \u{2192} 38.1 mm".to_string()
             )
         );
         // Raise-or-clear: suggested null clears the ceiling; current
@@ -1182,13 +1208,16 @@ mod tests {
             delta_line(&r, p),
             (
                 "Weekly target".to_string(),
-                "1.30\" -> cleared (no ceiling)".to_string()
+                "1.30\" \u{2192} no weekly limit".to_string()
             )
         );
         let r = rec("weekly_budget_in", serde_json::Value::Null, json!(1.5));
         assert_eq!(
             delta_line(&r, p),
-            ("Weekly target".to_string(), "default -> 1.50\"".to_string())
+            (
+                "Weekly target".to_string(),
+                "default \u{2192} 1.50\"".to_string()
+            )
         );
     }
 }

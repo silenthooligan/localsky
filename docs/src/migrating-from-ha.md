@@ -12,8 +12,8 @@ For evaluation, use a simulated controller or keep watering paused. A dry-run pl
 
 | Responsibility | Options |
 |---|---|
-| Receive weather | LocalSky station adapter, or HA passthrough |
-| Plan watering | LocalSky engine |
+| Receive weather | LocalSky station adapter, or Home Assistant |
+| Plan watering | LocalSky |
 | Reach valves | Direct controller adapter, MQTT/HTTP, or HA service calls |
 | Display and automate | LocalSky app, HA entities, or API clients |
 
@@ -21,19 +21,19 @@ If HA is the only system that can reach a valve, use a service-call controller. 
 
 ## Keeping WeatherFlow in Home Assistant
 
-Keep the existing HA WeatherFlow integration and add **HA passthrough** in LocalSky. Map the desired entities and select HA for those readings.
+Keep the existing HA WeatherFlow integration and add **Home Assistant** as a weather source in LocalSky. Choose the entity behind each reading, and move Home Assistant up under **Reading priority** for those readings.
 
-Disable or remove LocalSky's Tempest UDP source so its listener releases the port. For preceding-minute rainfall, choose **Rain last minute (accumulate today)**. Keep a forecast source enabled.
+Disable or remove LocalSky's **Tempest hub** source so its listener releases the port. For preceding-minute rainfall, choose **Rain last minute**. Keep a forecast source enabled.
 
 [Detailed HA weather instructions](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## 3. Recreate the zone configuration
 
-Check each zone's plants, soil, roots, application rate, maximum duration, and controller binding. Set the watering method you want.
+Check each zone's plants, soil, roots, application rate, longest run, and controller station. Set the watering method you want.
 
-Retired HA Smart Irrigation and Irrigation Unlimited helpers do not control the current LocalSky engine. Review LocalSky's saved settings rather than assuming a helper value is still authoritative.
+Retired HA Smart Irrigation and Irrigation Unlimited helpers no longer control LocalSky. Review LocalSky's saved settings rather than assuming a helper value is still authoritative.
 
-Do not rename zone slugs to match controller names. Use **Controller station** to bind the existing LocalSky zone.
+Do not rename zone slugs to match controller names. Set the **Controller station** of the existing LocalSky zone.
 
 ## 4. Review the plan
 
@@ -53,7 +53,7 @@ Keep a clear owner for automatic watering. Retaining an old integration for devi
 
 ## When Home Assistant is unavailable
 
-Native LocalSky devices do not need HA. HA passthrough sources and HA service-call controllers do depend on it. Missing required readings or unreachable valves can hold watering or fail dispatch.
+Native LocalSky devices do not need HA. A **Home Assistant** source and HA service-call controllers do depend on it. Missing required readings or unreachable valves can hold watering or fail dispatch.
 
 The companion integration becoming unavailable does not itself mean LocalSky stopped running.
 

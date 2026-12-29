@@ -13,9 +13,9 @@ use crate::components::ui::{Button, FormField};
 use crate::timefmt::{hhmm_minute, local_minute_of_day, minute_hhmm, minute_label};
 use crate::weather::rain_reset::{is_rain_today, CLOCK_TOLERANCE_S};
 
-const HELP: &str = "LocalSky counts rain by calendar day. It rebuilds that total from this gauge, \
-                    so a reset at another time is fine.";
-const TIME_HELP: &str = "On this installation's clock, 24-hour. For example 09:00.";
+const HELP: &str =
+    "When the gauge starts its total over. LocalSky counts by calendar day either way.";
+const TIME_HELP: &str = "In 24 hours, for example 09:00.";
 const TIME_ERROR: &str = "Use HH:MM, from 00:00 to 23:59. For example 09:00.";
 
 /// A mapping row's reset time while it is edited.
@@ -199,36 +199,30 @@ fn proposed_reset(minute: u32, stored: Option<u32>) -> u32 {
 }
 
 /// The "Resets at" choice and, for any time but midnight, the time itself.
-/// Row state lives with the caller, because a mapping form redraws its rows
-/// on every edit.
 #[component]
-pub fn RainResetField(value: RainReset, on_change: Callback<RainReset>) -> impl IntoView {
-    let set = value.at.is_some();
+pub fn RainResetField(
+    #[prop(into)] value: Signal<RainReset>,
+    on_change: Callback<RainReset>,
+) -> impl IntoView {
+    let set = Memo::new(move |_| value.with(|v| v.at.is_some()));
     let choose = move |ev: leptos::ev::Event| {
         on_change.run(RainReset {
             at: (event_target_value(&ev) == "time").then(String::new),
             left: false,
         });
     };
-    let time = value.at.clone().unwrap_or_default();
-    let problem = value.problem();
     view! {
-        <h3 class="rain-reset__title">"Daily rain total"</h3>
-        <FormField
-            label="Resets at".to_string()
-            helptext=HELP.to_string()
-            error=Signal::derive(|| None::<String>)
-        >
+        <FormField label="Resets at" helptext=HELP>
             <select class="ui-input" data-rain-reset="choice" on:change=choose>
-                <option value="midnight" selected=!set>"Midnight"</option>
-                <option value="time" selected=set>"Another time"</option>
+                <option value="midnight" prop:selected=move || !set.get()>"Midnight"</option>
+                <option value="time" prop:selected=move || set.get()>"Another time"</option>
             </select>
         </FormField>
-        {set.then(|| view! {
+        <Show when=move || set.get()>
             <FormField
-                label="Reset time".to_string()
-                helptext=TIME_HELP.to_string()
-                error=Signal::derive(move || problem.map(str::to_string))
+                label="Reset time"
+                helptext=TIME_HELP
+                error=Signal::derive(move || value.with(|v| v.problem().map(str::to_string)))
             >
                 <input
                     type="text"
@@ -236,7 +230,7 @@ pub fn RainResetField(value: RainReset, on_change: Callback<RainReset>) -> impl 
                     placeholder="09:00"
                     autocomplete="off"
                     data-rain-reset="time"
-                    prop:value=time
+                    prop:value=move || value.with(|v| v.at.clone().unwrap_or_default())
                     on:input=move |ev| on_change.run(RainReset {
                         at: Some(event_target_value(&ev)),
                         left: false,
@@ -247,7 +241,7 @@ pub fn RainResetField(value: RainReset, on_change: Callback<RainReset>) -> impl 
                     })
                 />
             </FormField>
-        })}
+        </Show>
     }
 }
 

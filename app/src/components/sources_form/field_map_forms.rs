@@ -1,43 +1,40 @@
-// G7 field-mapping UI: a labeled, point-and-click editor for the `fields`
-// array of the HTTP-webhook RECEIVER and the generic REST POLLER (both use the
-// identical HttpWebhookField shape). Each row maps a JSON path in the device's
-// payload to a LocalSky WeatherField (or, when bound to a zone, to that zone's
-// soil channel) with a linear scale/offset. This retires the raw-JSON box for
-// the two most generic "any JSON API" sources, so wiring WeatherUnderground,
-// Tomorrow.io, a DIY ESP, etc. never requires hand-editing JSON.
-//
-// Built on the same two-way `config_text` round-trip the soil forms use
-// (parse -> rows -> edit -> flush back), with a self_edit guard so an external
-// advanced-textarea edit re-seeds the cards but our own flush does not.
+// The forms that say which value of a source is which reading: a path into the
+// message of a webhook or a web address, a device of a YoLink or Tuya account,
+// an entity of Home Assistant. MQTT topics are in soil_forms.rs, the fields the
+// forms share in mapping.rs.
 
 use leptos::prelude::*;
 
+use super::mapping::{
+    reading_key, reading_name, readings, soil_name, ProbeZoneField, ReadingField, RowText, Rows,
+    Scale, UnitFields, SOIL_CHOICE,
+};
 use super::rain_reset::{RainReset, RainResetField};
-use crate::components::ui::{Button, FormField};
+use crate::components::ui::{Button, FormRow, Opt};
 use crate::weather::rain_reset::is_rain_today;
 
-/// (WeatherField value, label) pairs for the "Reading" dropdown. Every value
-/// parses via mqtt_subscribe::parse_weather_field, so the adapter ingests it
-/// (enforced by a unit test). Zone-bound rows ignore this (soil channel).
+/// (WeatherField value, name) pairs for the "Reading" list. Every value parses
+/// via mqtt_subscribe::parse_weather_field, so the adapter ingests it (enforced
+/// by a unit test). The unit a device reports in is a field of its own.
 pub const WEATHER_FIELD_OPTIONS: &[(&str, &str)] = &[
-    ("air_temp_f", "Air temperature (°F)"),
-    ("rh_pct", "Humidity (%)"),
-    ("dew_point_f", "Dew point (°F)"),
-    ("wind_mph", "Wind (mph)"),
-    ("wind_gust_mph", "Wind gust (mph)"),
-    ("wind_bearing_deg", "Wind direction (°)"),
-    ("pressure_in_hg", "Pressure (inHg)"),
-    ("solar_w_m2", "Solar (W/m²)"),
-    ("illuminance", "Illuminance (lux)"),
+    ("air_temp_f", "Air temperature"),
+    ("rh_pct", "Humidity"),
+    ("dew_point_f", "Dew point"),
+    ("wind_mph", "Wind"),
+    ("wind_gust_mph", "Wind gusts"),
+    ("wind_bearing_deg", "Wind direction"),
+    ("pressure_in_hg", "Air pressure"),
+    ("solar_w_m2", "Sunlight"),
+    ("illuminance", "Brightness"),
     ("uv_index", "UV index"),
-    ("rain_today_in", "Rain today (in)"),
-    ("rain_intensity_in_hr", "Rain rate (in/hr)"),
-    ("lightning_count", "Lightning count"),
-    ("lightning_distance_mi", "Lightning distance (mi)"),
-    ("et0_today", "ET₀ today, full-day total (mm)"),
-    ("flow_gpm", "Flow (gpm)"),
-    ("flow_total_gal_today", "Flow total today (gal)"),
-    ("leaf_wetness_pct", "Leaf wetness (%)"),
+    ("rain_today_in", "Rain today"),
+    ("rain_intensity_in_hr", "Rain rate"),
+    ("lightning_count", "Lightning strikes"),
+    ("lightning_distance_mi", "Distance to lightning"),
+    ("et0_today", "Evaporation, the whole day (ET₀)"),
+    ("flow_gpm", "Water flow"),
+    ("flow_total_gal_today", "Water used today"),
+    ("leaf_wetness_pct", "Leaf wetness"),
 ];
 
 /// Default reading for a freshly-added mapping row.
@@ -51,8 +48,10 @@ pub struct FieldMapRow {
     pub field: String,
     pub json_path: String,
     pub zone_slug: String,
-    pub scale: f64,
-    pub offset: f64,
+    pub scale: Scale,
+    /// The row is a soil probe. Never stored: a stored row is one when it has
+    /// a zone.
+    pub soil: bool,
     /// When the gauge starts its daily total over. Only for rain today.
     pub reset: RainReset,
 }
@@ -67,14 +66,48 @@ impl FieldMapRow {
     pub fn new_default() -> Self {
         Self {
             field: DEFAULT_FIELD.to_string(),
-            json_path: String::new(),
-            zone_slug: String::new(),
-            scale: 1.0,
-            offset: 0.0,
-            reset: RainReset::default(),
+            ..Self::default()
         }
     }
+
+    fn choice(&self) -> String {
+        shown_reading(&self.field, self.soil)
+    }
+
+    fn choose(&mut self, reading: &str) {
+        self.scale = self.scale.moved(&self.choice(), reading);
+        choose_reading(
+            reading,
+            &mut self.field,
+            &mut self.zone_slug,
+            &mut self.soil,
+        );
+    }
 }
+
+/// What the "Reading" list shows for a row.
+fn shown_reading(field: &str, soil: bool) -> String {
+    if soil {
+        SOIL_CHOICE.to_string()
+    } else {
+        reading_key(field)
+    }
+}
+
+/// Take a choice of the "Reading" list into a row. A row with a zone is a soil
+/// probe whatever its field says, so a weather reading drops the zone, and a
+/// probe that has no zone yet is no reading at all.
+fn choose_reading(reading: &str, field: &mut String, zone: &mut String, soil: &mut bool) {
+    *soil = reading == SOIL_CHOICE;
+    if *soil {
+        field.clear();
+    } else {
+        *field = reading.to_string();
+        zone.clear();
+    }
+}
+
+const NO_ZONE: &str = "Choose the zone this probe stands in.";
 
 /// Parse an HttpWebhookConfig / RestPollConfig JSON object's `fields` array into
 /// rows. Missing/empty array -> empty Vec; unknown shapes are skipped, not
@@ -97,17 +130,21 @@ pub fn parse_field_map(config: &serde_json::Value) -> Vec<FieldMapRow> {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    zone_slug: s
-                        .get("zone_slug")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    scale: s.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
-                    offset: s.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    zone_slug: zone_of(s),
+                    soil: !zone_of(s).trim().is_empty(),
+                    scale: Scale::read(s),
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn zone_of(mapping: &serde_json::Value) -> String {
+    mapping
+        .get("zone_slug")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Serialize one row to the exact HttpWebhookField JSON shape. Blank
@@ -125,8 +162,8 @@ fn field_map_to_json(row: &FieldMapRow) -> serde_json::Value {
         "field": row.field.trim(),
         "json_path": opt(&row.json_path),
         "zone_slug": opt(&row.zone_slug),
-        "scale": row.scale,
-        "offset": row.offset,
+        "scale": row.scale.factor,
+        "offset": row.scale.add,
     });
     row.reset.write(&mut json, "resets_at", row.is_rain_today());
     json
@@ -149,182 +186,79 @@ pub fn apply_field_map(config: &mut serde_json::Value, rows: &[FieldMapRow]) {
     }
 }
 
-/// FIELD-MAPPING FORM for http_webhook + rest_poll. Reads `fields` out of the
-/// bound `config_text`, renders one editable card per mapping, and flushes every
-/// change back so the surrounding save (config PUT) persists it. No JSON
-/// required to map a generic weather API or DIY device.
+/// The readings of a webhook and of a web address: where each number stands in
+/// the message, and what it is.
 #[component]
 pub fn WeatherFieldMapEditor(
-    /// The source's raw config JSON text, shared with the raw editor.
+    /// The source's configuration text.
     config_text: RwSignal<String>,
-    /// Zone slugs offered in the per-row zone binding dropdown (for soil).
+    /// The zones a soil probe can stand in, by id and name.
     zone_slugs: Memo<Vec<(String, String)>>,
 ) -> impl IntoView {
-    let rows = RwSignal::new(parse_field_map(
-        &serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::Value::Null),
-    ));
-
-    // Guard flag (see soil_forms.rs for the full rationale): flush() drops
-    // empty rows, so a value-based guard would re-seed and delete an in-progress
-    // "+ Add" row. This flag lets the Effect skip config_text changes WE caused.
-    let self_edit = RwSignal::new(false);
-
-    let flush = move || {
-        let mut cfg: serde_json::Value =
-            serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::json!({}));
-        apply_field_map(&mut cfg, &rows.get_untracked());
-        self_edit.set(true);
-        config_text.set(serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into()));
-    };
-
-    Effect::new(move |_| {
-        let text = config_text.get();
-        if self_edit.get_untracked() {
-            self_edit.set(false);
-            return;
-        }
-        let parsed =
-            parse_field_map(&serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
-        if parsed != rows.get_untracked() {
-            rows.set(parsed);
-        }
-    });
-
-    let add_row = move |_| {
-        rows.update(|r| r.push(FieldMapRow::new_default()));
-        flush();
-    };
-
+    let rows = Rows::new(config_text, parse_field_map, apply_field_map);
     view! {
-        <div class="soil-subs">
-            <p class="sensors-section__hint">
-                "Each mapping pulls one number out of the API's JSON response and feeds it to a "
-                "LocalSky reading. Set the JSON path to the value (e.g. "<code>"current.temp_f"</code>
-                " or "<code>"observations.0.imperial.temp"</code>"), pick what it measures, and add a "
-                "scale/offset if the units differ (°C→°F is scale 1.8, offset 32). To feed a soil "
-                "probe instead, bind the row to a zone; finish in the zone editor by picking this "
-                "source's channel as that zone's soil sensor."
-            </p>
-            {move || {
-                let rs = rows.get();
-                rs.into_iter().enumerate().map(|(i, row)| {
-                    let field = row.field.clone();
-                    let json_path = row.json_path.clone();
-                    let zone = row.zone_slug.clone();
-                    let scale = row.scale;
-                    let offset = row.offset;
-                    let path_for_err = json_path.clone();
-                    let is_soil = !zone.trim().is_empty();
-                    let reset = row.is_rain_today().then(|| row.reset.clone());
-                    let set_reset = Callback::new(move |reset: RainReset| {
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.reset = reset; } });
-                        flush();
-                    });
-
-                    let set_field = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.field = v; } });
-                        flush();
-                    };
-                    let set_path = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.json_path = v; } });
-                        flush();
-                    };
-                    let set_zone = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.zone_slug = v; } });
-                        flush();
-                    };
-                    let set_scale = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.scale = v; } });
-                            flush();
-                        }
-                    };
-                    let set_offset = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.offset = v; } });
-                            flush();
-                        }
-                    };
-                    let remove = move |_| {
-                        rows.update(|r| { if i < r.len() { r.remove(i); } });
-                        flush();
-                    };
-
-                    view! {
-                        <div class="soil-sub-card">
-                            <FormField
-                                label="JSON path".to_string()
-                                helptext="Dot/index path to the value in the API response (e.g. current.temp_f, data.0.value). Leave blank if the body is a bare number.".to_string()
-                                error=Signal::derive(move || (path_for_err.trim().is_empty()).then(|| "A JSON path is usually required".to_string()))
-                            >
-                                <input
-                                    type="text"
-                                    class="ui-input"
-                                    placeholder="e.g. current.temp_f"
-                                    prop:value=json_path
-                                    on:input=set_path
-                                />
-                            </FormField>
-                            <FormField
-                                label="Reading".to_string()
-                                helptext="Which LocalSky reading this value feeds. Ignored when a zone is bound below (then it's a soil channel).".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <select class="ui-input" prop:disabled=is_soil on:change=set_field>
-                                    {WEATHER_FIELD_OPTIONS.iter().map(|(val, label)| {
-                                        let val = val.to_string();
-                                        let sel = field == val;
-                                        view! { <option value=val.clone() selected=sel>{label.to_string()}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            {reset.map(|value| view! { <RainResetField value=value on_change=set_reset/> })}
-                            <FormField
-                                label="Bind to zone (optional)".to_string()
-                                helptext="For a soil probe only: the value becomes that zone's soil channel. Pick it as the zone's soil sensor in the zone editor.".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <select class="ui-input" on:change=set_zone>
-                                    <option value="" selected=zone.is_empty()>
-                                        "(not soil, a weather reading)"
-                                    </option>
-                                    {crate::components::sources_form::zone_select_options(zone_slugs.get(), &zone).into_iter().map(|(slug, name, sel)| {
-                                        view! { <option value=slug selected=sel>{name}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            <div class="soil-sub-card__row">
-                                <FormField
-                                    label="Scale".to_string()
-                                    helptext="value × scale + offset. 1 = as-reported.".to_string()
-                                    error=Signal::derive(|| None::<String>)
-                                >
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=scale.to_string() on:input=set_scale/>
-                                </FormField>
-                                <FormField
-                                    label="Offset".to_string()
-                                    helptext="Added after scaling. 0 = none.".to_string()
-                                    error=Signal::derive(|| None::<String>)
-                                >
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=offset.to_string() on:input=set_offset/>
-                                </FormField>
-                            </div>
-                            <Button variant="danger" on_click=Callback::new(remove)>
-                                "Remove mapping"
-                            </Button>
-                        </div>
-                    }
-                }).collect_view()
-            }}
-            <Button variant="ghost" on_click=Callback::new(add_row)>
-                "+ Add a field mapping"
-            </Button>
-        </div>
+        <p class="form-part__intro">
+            "One entry for each number in the message. A path names the way to it: "
+            <code>"current.temp_f"</code>
+            ", or "
+            <code>"stations.0.temp"</code>
+            " for the first of a list."
+        </p>
+        <For each=move || rows.numbers() key=|number| *number let:number>
+            {
+                let row = rows.row(number);
+                let set = move |change: fn(&mut FieldMapRow, String)| {
+                    Callback::new(move |v: String| rows.change(number, move |row| change(row, v)))
+                };
+                let reading = Signal::derive(move || row.with(FieldMapRow::choice));
+                let soil = Memo::new(move |_| row.with(|r| r.soil));
+                let rain = Memo::new(move |_| row.with(FieldMapRow::is_rain_today));
+                let name = Signal::derive(move || row.with(|r| match r.soil {
+                    true => zone_slugs.with(|zones| soil_name(&r.zone_slug, zones)),
+                    false => reading_name(&r.field),
+                }));
+                view! {
+                    <FormRow name=name on_remove=Callback::new(move |_| rows.remove(number))>
+                        <ReadingField
+                            value=reading
+                            options=readings(true)
+                            on_change=set(|row, v| row.choose(&v))
+                        />
+                        <RowText
+                            label="Path to the number"
+                            placeholder="current.temp_f"
+                            value=Signal::derive(move || row.with(|r| r.json_path.clone()))
+                            on_input=set(|row, v| row.json_path = v)
+                        />
+                        <Show when=move || soil.get()>
+                            <ProbeZoneField
+                                value=Signal::derive(move || row.with(|r| r.zone_slug.clone()))
+                                zone_slugs=zone_slugs
+                                problem=Signal::derive(move || row.with(|r| {
+                                    (r.zone_slug.trim().is_empty() && !r.json_path.trim().is_empty())
+                                        .then(|| NO_ZONE.to_string())
+                                }))
+                                on_change=set(|row, v| row.zone_slug = v)
+                            />
+                        </Show>
+                        <UnitFields
+                            reading=reading
+                            scale=Signal::derive(move || row.with(|r| r.scale.clone()))
+                            on_change=Callback::new(move |scale| rows.change(number, move |row| row.scale = scale))
+                        />
+                        <Show when=move || rain.get()>
+                            <RainResetField
+                                value=Signal::derive(move || row.with(|r| r.reset.clone()))
+                                on_change=Callback::new(move |reset| rows.change(number, move |row| row.reset = reset))
+                            />
+                        </Show>
+                    </FormRow>
+                }
+            }
+        </For>
+        <Button variant="secondary" on_click=Callback::new(move |_| rows.add(FieldMapRow::new_default()))>
+            "+ Add a reading"
+        </Button>
     }
 }
 
@@ -334,9 +268,9 @@ pub fn WeatherFieldMapEditor(
 //
 // YoLink and Tuya share a per-device mapping shape: (WeatherField | zone) <-
 // (device_id + a path into that device's state) + scale/offset. The path column
-// differs by vendor -- YoLink has a device_type plus a state path; Tuya has a
-// single status code (DP) -- so one row struct carries both and parse/apply
-// branch on `kind`.
+// differs by vendor: YoLink has a device_type plus a state path, Tuya a single
+// status code (DP). One row struct carries both; parse and apply branch on
+// `kind`.
 
 /// One device_field_map row for YoLink/Tuya, mirrored as Strings for binding.
 /// `device_type` is YoLink-only; `path` is the YoLink state path or the Tuya
@@ -348,21 +282,37 @@ pub struct DeviceFieldRow {
     pub device_id: String,
     pub device_type: String,
     pub path: String,
-    pub scale: f64,
-    pub offset: f64,
+    pub scale: Scale,
+    /// The row is a soil probe. Never stored, as in `FieldMapRow`.
+    pub soil: bool,
 }
 
 impl DeviceFieldRow {
     pub fn new_default() -> Self {
         Self {
             field: DEFAULT_FIELD.to_string(),
-            zone_slug: String::new(),
-            device_id: String::new(),
-            device_type: String::new(),
-            path: String::new(),
-            scale: 1.0,
-            offset: 0.0,
+            ..Self::default()
         }
+    }
+
+    fn choice(&self) -> String {
+        shown_reading(&self.field, self.soil)
+    }
+
+    fn choose(&mut self, reading: &str) {
+        self.scale = self.scale.moved(&self.choice(), reading);
+        choose_reading(
+            reading,
+            &mut self.field,
+            &mut self.zone_slug,
+            &mut self.soil,
+        );
+    }
+
+    /// A device is named and what else it needs is not. Such a row is not
+    /// stored, so the form says it.
+    fn needs_path(&self) -> bool {
+        !self.device_id.trim().is_empty() && self.path.trim().is_empty()
     }
 }
 
@@ -386,11 +336,8 @@ pub fn parse_device_field_map(config: &serde_json::Value, kind: &str) -> Vec<Dev
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    zone_slug: s
-                        .get("zone_slug")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
+                    zone_slug: zone_of(s),
+                    soil: !zone_of(s).trim().is_empty(),
                     device_id: s
                         .get("device_id")
                         .and_then(|v| v.as_str())
@@ -406,8 +353,7 @@ pub fn parse_device_field_map(config: &serde_json::Value, kind: &str) -> Vec<Dev
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string(),
-                    scale: s.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
-                    offset: s.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    scale: Scale::read(s),
                 })
                 .collect()
         })
@@ -463,8 +409,8 @@ pub fn apply_device_field_map(config: &mut serde_json::Value, rows: &[DeviceFiel
                     serde_json::Value::String(r.path.trim().into()),
                 );
             }
-            obj.insert("scale".into(), serde_json::json!(r.scale));
-            obj.insert("offset".into(), serde_json::json!(r.offset));
+            obj.insert("scale".into(), serde_json::json!(r.scale.factor));
+            obj.insert("offset".into(), serde_json::json!(r.scale.add));
             serde_json::Value::Object(obj)
         })
         .collect();
@@ -473,216 +419,110 @@ pub fn apply_device_field_map(config: &mut serde_json::Value, rows: &[DeviceFiel
     }
 }
 
-/// DEVICE FIELD-MAP FORM for YoLink + Tuya. Reads `device_field_map` from the
-/// bound `config_text` and flushes edits back, so the config PUT persists it.
+/// The readings of a YoLink or Tuya account: which device measures what.
 #[component]
 pub fn DeviceFieldMapEditor(
     config_text: RwSignal<String>,
     zone_slugs: Memo<Vec<(String, String)>>,
-    /// "yolink" or "tuya_cloud" -- selects the path column + JSON key.
+    /// "yolink" or "tuya_cloud"
     #[prop(into)]
     kind: String,
 ) -> impl IntoView {
-    // Capture a Copy bool (not the String kind) so `flush` stays Copy and can be
-    // shared into every per-row setter closure. The JSON key is derived from it.
-    let is_tuya = kind == "tuya_cloud";
-    let kind_str = move || if is_tuya { "tuya_cloud" } else { "yolink" };
-    let rows = RwSignal::new(parse_device_field_map(
-        &serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::Value::Null),
-        kind_str(),
-    ));
-    let self_edit = RwSignal::new(false);
-
-    let flush = move || {
-        let mut cfg: serde_json::Value =
-            serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::json!({}));
-        apply_device_field_map(&mut cfg, &rows.get_untracked(), kind_str());
-        self_edit.set(true);
-        config_text.set(serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into()));
-    };
-
-    Effect::new(move |_| {
-        let text = config_text.get();
-        if self_edit.get_untracked() {
-            self_edit.set(false);
-            return;
-        }
-        let parsed = parse_device_field_map(
-            &serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
-            kind_str(),
-        );
-        if parsed != rows.get_untracked() {
-            rows.set(parsed);
-        }
-    });
-
-    let add_row = move |_| {
-        rows.update(|r| r.push(DeviceFieldRow::new_default()));
-        flush();
-    };
-
-    let path_label = if is_tuya {
-        "Status code (DP)"
+    let tuya = kind == "tuya_cloud";
+    let rows = if tuya {
+        Rows::new(
+            config_text,
+            |config| parse_device_field_map(config, "tuya_cloud"),
+            |config, rows| apply_device_field_map(config, rows, "tuya_cloud"),
+        )
     } else {
-        "State path"
+        Rows::new(
+            config_text,
+            |config| parse_device_field_map(config, "yolink"),
+            |config, rows| apply_device_field_map(config, rows, "yolink"),
+        )
     };
-    let path_help = if is_tuya {
-        "Tuya status code / DP for this reading (e.g. temp_current, humi_current, water_total)."
+    let (intro, path_label, path_example) = if tuya {
+        (
+            "One entry for each value of a device. The ID and the status codes are in your Tuya project, under Devices.",
+            "Status code",
+            "temp_current",
+        )
     } else {
-        "Dot path into the device state, rooted at data.state (e.g. temperature, waterFlow)."
+        (
+            "One entry for each value of a device. YoLink lists the IDs and types of your devices in its answer to Home.getDeviceList.",
+            "Name of the value",
+            "temperature",
+        )
     };
-    let path_ph = if is_tuya {
-        "e.g. temp_current"
-    } else {
-        "e.g. temperature"
-    };
-
     view! {
-        <div class="soil-subs">
-            <p class="sensors-section__hint">
-                {if is_tuya {
-                    "Each mapping reads one status code from a Tuya device. Device ids come from your Tuya project's Devices tab. Bind to a zone for a soil probe."
-                } else {
-                    "Each mapping reads one value from a YoLink device's state. Get the device id from \
-                     Home.getDeviceList; device type composes the {Type}.getState call (e.g. THSensor). \
-                     Bind to a zone for a soil probe, or pick a weather reading."
-                }}
-            </p>
-            {move || {
-                let rs = rows.get();
-                rs.into_iter().enumerate().map(|(i, row)| {
-                    let field = row.field.clone();
-                    let zone = row.zone_slug.clone();
-                    let device_id = row.device_id.clone();
-                    let device_type = row.device_type.clone();
-                    let path = row.path.clone();
-                    let scale = row.scale;
-                    let offset = row.offset;
-                    let id_for_err = device_id.clone();
-                    let is_soil = !zone.trim().is_empty();
-
-                    let set_field = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.field = v; } });
-                        flush();
-                    };
-                    let set_zone = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.zone_slug = v; } });
-                        flush();
-                    };
-                    let set_device = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.device_id = v; } });
-                        flush();
-                    };
-                    let set_type = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.device_type = v; } });
-                        flush();
-                    };
-                    let set_path = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.path = v; } });
-                        flush();
-                    };
-                    let set_scale = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.scale = v; } });
-                            flush();
-                        }
-                    };
-                    let set_offset = move |ev: leptos::ev::Event| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            rows.update(|r| { if let Some(row) = r.get_mut(i) { row.offset = v; } });
-                            flush();
-                        }
-                    };
-                    let remove = move |_| {
-                        rows.update(|r| { if i < r.len() { r.remove(i); } });
-                        flush();
-                    };
-
-                    view! {
-                        <div class="soil-sub-card">
-                            <FormField
-                                label="Device id".to_string()
-                                helptext="The device's id from the vendor app / API.".to_string()
-                                error=Signal::derive(move || (id_for_err.trim().is_empty()).then(|| "Device id is required".to_string()))
-                            >
-                                <input type="text" class="ui-input" placeholder="device id"
-                                    prop:value=device_id on:input=set_device/>
-                            </FormField>
-                            {(!is_tuya).then(|| view! {
-                                <FormField
-                                    label="Device type".to_string()
-                                    helptext="YoLink device type, used to compose {Type}.getState (e.g. THSensor, WaterMeterController).".to_string()
-                                    error=Signal::derive(|| None::<String>)
-                                >
-                                    <input type="text" class="ui-input" placeholder="e.g. THSensor"
-                                        prop:value=device_type on:input=set_type/>
-                                </FormField>
-                            })}
-                            <FormField
-                                label=path_label.to_string()
-                                helptext=path_help.to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <input type="text" class="ui-input" placeholder=path_ph
-                                    prop:value=path on:input=set_path/>
-                            </FormField>
-                            <FormField
-                                label="Reading".to_string()
-                                helptext="Which LocalSky reading this value feeds. Ignored when a zone is bound below.".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <select class="ui-input" prop:disabled=is_soil on:change=set_field>
-                                    {WEATHER_FIELD_OPTIONS.iter().map(|(val, label)| {
-                                        let val = val.to_string();
-                                        let sel = field == val;
-                                        view! { <option value=val.clone() selected=sel>{label.to_string()}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            <FormField
-                                label="Bind to zone (optional)".to_string()
-                                helptext="Set this only for a soil probe; the value becomes that zone's soil channel. Finish in the zone editor.".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <select class="ui-input" on:change=set_zone>
-                                    <option value="" selected=zone.is_empty()>
-                                        "(not soil, a weather reading)"
-                                    </option>
-                                    {crate::components::sources_form::zone_select_options(zone_slugs.get(), &zone).into_iter().map(|(slug, name, sel)| {
-                                        view! { <option value=slug selected=sel>{name}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            <div class="soil-sub-card__row">
-                                <FormField label="Scale".to_string()
-                                    helptext="value × scale + offset. 1 = as-reported.".to_string()
-                                    error=Signal::derive(|| None::<String>)>
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=scale.to_string() on:input=set_scale/>
-                                </FormField>
-                                <FormField label="Offset".to_string()
-                                    helptext="Added after scaling. 0 = none.".to_string()
-                                    error=Signal::derive(|| None::<String>)>
-                                    <input type="number" class="ui-input" step="any"
-                                        prop:value=offset.to_string() on:input=set_offset/>
-                                </FormField>
-                            </div>
-                            <Button variant="danger" on_click=Callback::new(remove)>
-                                "Remove mapping"
-                            </Button>
-                        </div>
-                    }
-                }).collect_view()
-            }}
-            <Button variant="ghost" on_click=Callback::new(add_row)>
-                "+ Add a device mapping"
-            </Button>
-        </div>
+        <p class="form-part__intro">{intro}</p>
+        <For each=move || rows.numbers() key=|number| *number let:number>
+            {
+                let row = rows.row(number);
+                let set = move |change: fn(&mut DeviceFieldRow, String)| {
+                    Callback::new(move |v: String| rows.change(number, move |row| change(row, v)))
+                };
+                let reading = Signal::derive(move || row.with(DeviceFieldRow::choice));
+                let soil = Memo::new(move |_| row.with(|r| r.soil));
+                let name = Signal::derive(move || row.with(|r| match r.soil {
+                    true => zone_slugs.with(|zones| soil_name(&r.zone_slug, zones)),
+                    false => reading_name(&r.field),
+                }));
+                view! {
+                    <FormRow name=name on_remove=Callback::new(move |_| rows.remove(number))>
+                        <ReadingField
+                            value=reading
+                            options=readings(true)
+                            on_change=set(|row, v| row.choose(&v))
+                        />
+                        <Show when=move || soil.get()>
+                            <ProbeZoneField
+                                value=Signal::derive(move || row.with(|r| r.zone_slug.clone()))
+                                zone_slugs=zone_slugs
+                                problem=Signal::derive(move || row.with(|r| {
+                                    (r.zone_slug.trim().is_empty() && !r.device_id.trim().is_empty())
+                                        .then(|| NO_ZONE.to_string())
+                                }))
+                                on_change=set(|row, v| row.zone_slug = v)
+                            />
+                        </Show>
+                        <RowText
+                            label="Device ID"
+                            placeholder="d88b4c0100012345"
+                            value=Signal::derive(move || row.with(|r| r.device_id.clone()))
+                            needed=Signal::derive(move || row.with(|r| {
+                                [&r.path, &r.device_type, &r.zone_slug].iter().any(|text| !text.trim().is_empty())
+                            }))
+                            on_input=set(|row, v| row.device_id = v)
+                        />
+                        {(!tuya).then(|| view! {
+                            <RowText
+                                label="Device type"
+                                placeholder="THSensor"
+                                value=Signal::derive(move || row.with(|r| r.device_type.clone()))
+                                on_input=set(|row, v| row.device_type = v)
+                            />
+                        })}
+                        <RowText
+                            label=path_label
+                            placeholder=path_example
+                            value=Signal::derive(move || row.with(|r| r.path.clone()))
+                            needed=Signal::derive(move || row.with(DeviceFieldRow::needs_path))
+                            on_input=set(|row, v| row.path = v)
+                        />
+                        <UnitFields
+                            reading=reading
+                            scale=Signal::derive(move || row.with(|r| r.scale.clone()))
+                            on_change=Callback::new(move |scale| rows.change(number, move |row| row.scale = scale))
+                        />
+                    </FormRow>
+                }
+            }
+        </For>
+        <Button variant="secondary" on_click=Callback::new(move |_| rows.add(DeviceFieldRow::new_default()))>
+            "+ Add a reading"
+        </Button>
     }
 }
 
@@ -760,123 +600,64 @@ pub fn apply_ha_field_map(config: &mut serde_json::Value, rows: &[HaFieldRow]) {
         .write(config, "rain_resets_at", true);
 }
 
-/// HA FIELD-MAP FORM. Maps LocalSky readings to Home Assistant entities, so an
-/// HA temperature/wind/etc. entity feeds the engine without raw JSON.
+/// The entity of Home Assistant behind each reading. Its unit comes with it.
 #[component]
 pub fn HaFieldMapEditor(config_text: RwSignal<String>) -> impl IntoView {
-    let rows = RwSignal::new(parse_ha_field_map(
-        &serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::Value::Null),
-    ));
-    let self_edit = RwSignal::new(false);
-
-    let flush = move || {
-        let mut cfg: serde_json::Value =
-            serde_json::from_str(&config_text.get_untracked()).unwrap_or(serde_json::json!({}));
-        apply_ha_field_map(&mut cfg, &rows.get_untracked());
-        self_edit.set(true);
-        config_text.set(serde_json::to_string_pretty(&cfg).unwrap_or_else(|_| "{}".into()));
+    let rows = Rows::new(config_text, parse_ha_field_map, apply_ha_field_map);
+    let options = || {
+        let mut all = readings(false);
+        all.push(Opt::new("RainLastMinIn", "Rain last minute"));
+        all
     };
-
-    Effect::new(move |_| {
-        let text = config_text.get();
-        if self_edit.get_untracked() {
-            self_edit.set(false);
-            return;
-        }
-        let parsed =
-            parse_ha_field_map(&serde_json::from_str(&text).unwrap_or(serde_json::Value::Null));
-        if parsed != rows.get_untracked() {
-            rows.set(parsed);
-        }
-    });
-
-    let add_row = move |_| {
-        rows.update(|r| {
-            r.push(HaFieldRow {
-                field: DEFAULT_FIELD.to_string(),
-                ..HaFieldRow::default()
-            })
-        });
-        flush();
-    };
-
     view! {
-        <div class="soil-subs">
-            <p class="sensors-section__hint">
-                "Map a LocalSky reading to the Home Assistant entity that provides it (e.g. "
-                <code>"sensor.outdoor_temperature"</code>"). Entity ids are listed under "
-                "\"Discovered from Home Assistant\" on the "<a href="/sensors">"Sensors hub"</a>". "
-                "Soil probes are bound per-zone in the zone editor, not here."
-            </p>
-            <p class="sensors-section__hint">
-                "Use the original weather sensor entities, not LocalSky's own HA exports. "
-                "For HA WeatherFlow precipitation, choose Rain last minute. LocalSky adds each reported minute "
-                "once and restores recorded totals after restart. Rain today is for an existing daily total. "
-                "HA is checked every 30 seconds; readings retain their reported age. Keep a forecast source enabled. "
-                <a href=crate::docs::doc_url("migrating-from-ha#keeping-weatherflow-in-home-assistant")>"WeatherFlow setup guide"</a>
-            </p>
-            {move || {
-                let rs = rows.get();
-                rs.into_iter().enumerate().map(|(i, row)| {
-                    let field = row.field.clone();
-                    let entity_id = row.entity_id.clone();
-                    let ent_for_err = entity_id.clone();
-                    let reset = is_rain_today(&row.field).then(|| row.reset.clone());
-                    let set_reset = Callback::new(move |reset: RainReset| {
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.reset = reset; } });
-                        flush();
-                    });
-
-                    let set_field = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.field = v; } });
-                        flush();
-                    };
-                    let set_entity = move |ev: leptos::ev::Event| {
-                        let v = event_target_value(&ev);
-                        rows.update(|r| { if let Some(row) = r.get_mut(i) { row.entity_id = v; } });
-                        flush();
-                    };
-                    let remove = move |_| {
-                        rows.update(|r| { if i < r.len() { r.remove(i); } });
-                        flush();
-                    };
-
-                    view! {
-                        <div class="soil-sub-card">
-                            <FormField
-                                label="Reading".to_string()
-                                helptext="Which LocalSky reading this HA entity feeds.".to_string()
-                                error=Signal::derive(|| None::<String>)
-                            >
-                                <select class="ui-input" on:change=set_field>
-                                    {WEATHER_FIELD_OPTIONS.iter().chain([("RainLastMinIn", "Rain last minute (accumulate today)")].iter()).map(|(val, label)| {
-                                        let val = val.to_string();
-                                        let sel = field == val;
-                                        view! { <option value=val.clone() selected=sel>{label.to_string()}</option> }
-                                    }).collect_view()}
-                                </select>
-                            </FormField>
-                            {reset.map(|value| view! { <RainResetField value=value on_change=set_reset/> })}
-                            <FormField
-                                label="HA entity id".to_string()
-                                helptext="The Home Assistant entity that provides this reading.".to_string()
-                                error=Signal::derive(move || (ent_for_err.trim().is_empty()).then(|| "Entity id is required".to_string()))
-                            >
-                                <input type="text" class="ui-input" placeholder="e.g. sensor.outdoor_temperature"
-                                    prop:value=entity_id on:input=set_entity/>
-                            </FormField>
-                            <Button variant="danger" on_click=Callback::new(remove)>
-                                "Remove mapping"
-                            </Button>
-                        </div>
-                    }
-                }).collect_view()
-            }}
-            <Button variant="ghost" on_click=Callback::new(add_row)>
-                "+ Add a field mapping"
-            </Button>
-        </div>
+        <p class="form-part__intro">
+            "The entity behind each reading. Its ID is in Home Assistant under Settings, Devices, Entities. Take the original sensor, not one that LocalSky sends to Home Assistant."
+        </p>
+        <p class="form-part__intro">
+            "The rain sensor of WeatherFlow in Home Assistant is Rain last minute: LocalSky adds it up. Rain today is for a total of the day. "
+            <a href=crate::docs::doc_url("migrating-from-ha#keeping-weatherflow-in-home-assistant")>"WeatherFlow setup guide"</a>
+        </p>
+        <For each=move || rows.numbers() key=|number| *number let:number>
+            {
+                let row = rows.row(number);
+                let set = move |change: fn(&mut HaFieldRow, String)| {
+                    Callback::new(move |v: String| rows.change(number, move |row| change(row, v)))
+                };
+                let rain = Memo::new(move |_| row.with(|r| is_rain_today(&r.field)));
+                let name = Signal::derive(move || row.with(|r| match r.field.as_str() {
+                    "RainLastMinIn" => "Rain last minute".to_string(),
+                    field => reading_name(field),
+                }));
+                view! {
+                    <FormRow name=name on_remove=Callback::new(move |_| rows.remove(number))>
+                        <ReadingField
+                            value=Signal::derive(move || row.with(|r| reading_key(&r.field)))
+                            options=options()
+                            on_change=set(|row, v| row.field = v)
+                        />
+                        <RowText
+                            label="Entity ID"
+                            placeholder="sensor.outdoor_temperature"
+                            value=Signal::derive(move || row.with(|r| r.entity_id.clone()))
+                            needed=Signal::stored(false)
+                            on_input=set(|row, v| row.entity_id = v)
+                        />
+                        <Show when=move || rain.get()>
+                            <RainResetField
+                                value=Signal::derive(move || row.with(|r| r.reset.clone()))
+                                on_change=Callback::new(move |reset| rows.change(number, move |row| row.reset = reset))
+                            />
+                        </Show>
+                    </FormRow>
+                }
+            }
+        </For>
+        <Button variant="secondary" on_click=Callback::new(move |_| rows.add(HaFieldRow {
+            field: DEFAULT_FIELD.to_string(),
+            ..HaFieldRow::default()
+        }))>
+            "+ Add a reading"
+        </Button>
     }
 }
 
@@ -1037,8 +818,29 @@ mod tests {
     fn new_default_row_is_identity_transform() {
         let r = FieldMapRow::new_default();
         assert_eq!(r.field, "air_temp_f");
-        assert_eq!(r.scale, 1.0);
-        assert_eq!(r.offset, 0.0);
+        assert_eq!(r.scale, Scale::default());
+    }
+
+    /// A probe without a zone is no reading, and must not be stored as the
+    /// weather reading the row had before.
+    #[test]
+    fn a_soil_probe_is_stored_with_its_zone_or_not_at_all() {
+        let mut row = FieldMapRow::new_default();
+        row.json_path = "soil.0".into();
+        row.choose(SOIL_CHOICE);
+        assert_eq!(row.choice(), SOIL_CHOICE);
+        let mut cfg = serde_json::json!({});
+        apply_field_map(&mut cfg, &[row.clone()]);
+        assert!(cfg["fields"].as_array().unwrap().is_empty());
+        row.zone_slug = "bed".into();
+        apply_field_map(&mut cfg, &[row.clone()]);
+        assert_eq!(cfg["fields"][0]["zone_slug"], "bed");
+        assert!(parse_field_map(&cfg)[0].soil);
+        row.choose("wind_mph");
+        assert_eq!(
+            (row.choice().as_str(), row.zone_slug.as_str()),
+            ("wind_mph", "")
+        );
     }
 
     #[test]

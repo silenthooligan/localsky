@@ -457,7 +457,10 @@ async fn a_dropped_alert_about_the_valve_reaper_is_sent_again() {
     let (push, mut sent) = PushDispatcher::capturing();
     let told = AtomicBool::new(false);
     let _beat = tasks.watch(VALVE_REAPER, STALE_AFTER);
-    while push.try_emit(PushEvent::FlowWithoutCommand { gpm: 1.0 }) {}
+    while push.try_emit(PushEvent::FlowWithoutCommand {
+        gpm: 1.0,
+        units: Default::default(),
+    }) {}
     sleep(STALE_AFTER + Duration::from_secs(60)).await;
     tell_of_stale_reaper(&tasks, &push, &told);
     while let Ok(event) = sent.try_recv() {

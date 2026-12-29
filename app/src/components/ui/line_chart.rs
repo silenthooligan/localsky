@@ -45,7 +45,7 @@ pub fn SoilProjectionChart(points: Vec<f64>) -> impl IntoView {
         .map(|i| match i {
             0 => "Today".to_string(),
             1 => "Tomorrow".to_string(),
-            _ => format!("+{i} days"),
+            _ => format!("In {i} days"),
         })
         .collect();
     let points = points
@@ -54,9 +54,9 @@ pub fn SoilProjectionChart(points: Vec<f64>) -> impl IntoView {
         .map(|(i, value)| (i as f64, value))
         .collect();
     view! {
-        <LineChart series=vec![Series::new("Soil moisture projection", "var(--chart-soil)", points).dashed()]
+        <LineChart series=vec![Series::new("Soil moisture ahead", "var(--chart-soil)", points).dashed()]
             height=160 y_unit="%" x_labels=labels/>
-        <p class="chart-note">"Starts at today's reading. Dashed line estimates rain and plant water use; watering is excluded. Missing forecast days are not drawn."</p>
+        <p class="chart-note">"From today's reading, with the rain in the forecast and what the plants use. Watering is not counted."</p>
     }
 }
 
@@ -171,17 +171,11 @@ pub fn LineChart(
     // when the pointer is outside. Hover only ever changes client-side,
     // so SSR and the first hydrate frame render no crosshair (DOM match).
     let hover: RwSignal<Option<f64>> = RwSignal::new(None);
-    // Up to five evenly spaced x labels rendered as a real axis row
-    // (the full label set still drives the scrub tooltip).
-    let x_ticks: Vec<String> = if x_labels.len() >= 2 {
-        let n = x_labels.len();
-        let count = 5.min(n);
-        (0..count)
-            .map(|i| x_labels[(i * (n - 1)) / (count - 1)].clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // The axis row; the full label set still drives the scrub tooltip.
+    let x_ticks: Vec<String> = axis_marks(x_labels.len())
+        .into_iter()
+        .map(|i| x_labels[i].clone())
+        .collect();
     let lookup = StoredValue::new((series.clone(), x_labels, y_unit.clone()));
 
     let on_move = move |ev: leptos::ev::PointerEvent| {
@@ -330,6 +324,26 @@ pub fn LineChart(
     }
 }
 
+/// Which of `n` points get a label under the chart: the first, the last and up
+/// to three between them. On a short axis the steps are equal, or "Today,
+/// Tomorrow, In 3 days, In 4 days" stands at even distances for uneven days.
+fn axis_marks(n: usize) -> Vec<usize> {
+    if n < 2 {
+        return Vec::new();
+    }
+    let last = n - 1;
+    let most = 5.min(n);
+    let count = if n <= 12 {
+        (2..=most)
+            .rev()
+            .find(|c| last.is_multiple_of(c - 1))
+            .unwrap_or(2)
+    } else {
+        most
+    };
+    (0..count).map(|i| i * last / (count - 1)).collect()
+}
+
 fn bounds(pts: &[(f64, f64)]) -> (f64, f64, f64, f64) {
     if pts.is_empty() {
         return (0.0, 1.0, 0.0, 1.0);
@@ -354,4 +368,18 @@ fn bounds(pts: &[(f64, f64)]) -> (f64, f64, f64, f64) {
         ymin - pad
     };
     (xmin, xmax, padded_min, ymax + pad)
+}
+
+#[cfg(test)]
+mod axis_tests {
+    use super::axis_marks;
+
+    #[test]
+    fn a_short_axis_is_marked_at_equal_steps() {
+        assert_eq!(axis_marks(7), [0, 2, 4, 6]);
+        assert_eq!(axis_marks(5), [0, 1, 2, 3, 4]);
+        assert_eq!(axis_marks(2), [0, 1]);
+        assert_eq!(axis_marks(30), [0, 7, 14, 21, 29]);
+        assert!(axis_marks(1).is_empty());
+    }
 }

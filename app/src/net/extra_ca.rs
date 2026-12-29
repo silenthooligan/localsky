@@ -95,9 +95,13 @@ impl ExtraCa {
         roots.add_parsable_certificates(system.certs);
         roots.add_parsable_certificates(self.roots.iter().cloned());
         Arc::new(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
+            rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs speaks TLS 1.2 and 1.3")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
         )
     }
 

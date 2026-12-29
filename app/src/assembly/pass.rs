@@ -7,6 +7,7 @@ use crate::engine::scripting::CompiledScripts;
 use crate::engine::skip_rules::ZoneSoil;
 use crate::engine::skip_rules::{self as skip_logic, Inputs};
 use crate::forecast::snapshot::ForecastSnapshot;
+use crate::measure::Text;
 use crate::model::{DayVerdict, IrrigationSnapshot, SoilForecast, WaterBudget};
 use crate::refresher::*;
 use std::collections::HashMap;
@@ -77,7 +78,8 @@ pub(crate) fn apply_engine(
     let decisions = skip_logic::evaluate_decisions(inputs, params, condition_rules, scripts);
     snap.skip_check = decisions.skip_check;
     snap.decision_trace = Some(decisions.trace);
-    snap.force_overrode_guard = decisions.force_overrode_guard;
+    (snap.force_overrode_guard, snap.force_overrode_guard_text) =
+        Text::optional(decisions.force_overrode_guard);
     let verdicts = decisions.zones;
     // Verdict-INDEPENDENT suspect-probe surface (reporting only): a probe the
     // quarantine logic distrusts (offline / wild outlier vs siblings) is flagged

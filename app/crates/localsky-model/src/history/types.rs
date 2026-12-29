@@ -2,6 +2,7 @@
 // db module so the WASM client can deserialize the response of
 // GET /api/irrigation/history.
 
+use crate::measure::{each_line, Sentences, Text};
 use serde::{Deserialize, Serialize};
 
 /// The longest stretch `GET /api/v1/irrigation/export` covers, in days. What
@@ -23,6 +24,10 @@ pub struct RunRecord {
     /// Skip reason if this row represents a skip event rather than a
     /// completed run. None for actual runs.
     pub skip_reason: Option<String>,
+    /// `skip_reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub skip_reason_text: Text,
     /// Row source ('ha_refresher' | 'manual' | 'manual:<id>' |
     /// 'smart_morning' | 'controller_history' | 'dry_run' | ...). Additive:
     /// empty on payloads from older builds;
@@ -92,7 +97,15 @@ pub struct DailyZoneDecision {
     pub planned_seconds: u32,
     pub reason_code: String,
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     pub water_need: String,
+    /// `water_need` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub water_need_text: Text,
 }
 
 /// One row per verdict transition: written when the skip-check engine's
@@ -108,6 +121,10 @@ pub struct DecisionRecord {
     pub verdict: String,
     /// Human-readable reason from skip_logic::evaluate. Empty when verdict == "run".
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     /// Full structured skip-ladder trace captured at decision time, if one
     /// was stored (M0007+). None for legacy rows. Powers the Rule Lab's
     /// historical view.
@@ -159,6 +176,10 @@ pub struct ZoneTuning {
     /// probe-unlocks-more note on probe-less zones, and each check's
     /// specific not-enough-data state (honest-unknowns register).
     pub lines: Vec<String>,
+    /// `lines` with their values in them, one entry for each line, for the
+    /// reader's units. Left out when the plain words say it all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines_text: Vec<Text>,
     /// At most one recommendation per zone (priority-ranked server-side).
     #[serde(default)]
     pub recommendation: Option<TuningRecommendation>,
@@ -198,8 +219,16 @@ pub struct TuningRecommendation {
     pub companion_fields: Vec<TuningCompanionField>,
     /// One plain sentence a non-expert can act on.
     pub headline: String,
+    /// `headline` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub headline_text: Text,
     /// The evidence numbers behind the headline, one plain line each.
     pub evidence: Vec<String>,
+    /// `evidence` with their values in them, one entry for each line, for the
+    /// reader's units. Left out when the plain words say it all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_text: Vec<Text>,
     /// "low" | "medium" | "high".
     pub confidence: String,
 }
@@ -243,6 +272,67 @@ pub struct TuningScorecard {
     /// Additive field.
     #[serde(default)]
     pub reactive_line: String,
+}
+
+impl TuningRecommendation {
+    /// The suggestion with its sentences, each in its two fields.
+    pub fn saying(mut self, headline: Text, evidence: Vec<Text>) -> Box<Self> {
+        (self.headline, self.headline_text) = headline.fields();
+        (self.evidence, self.evidence_text) = Text::list(evidence);
+        Box::new(self)
+    }
+
+    /// Adds a line to the evidence.
+    pub fn add_evidence(&mut self, line: Text) {
+        let mut evidence = Text::of_list(&self.evidence, &self.evidence_text);
+        evidence.push(line);
+        (self.evidence, self.evidence_text) = Text::list(evidence);
+    }
+}
+
+impl Sentences for DailyZoneDecision {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.reason, &mut self.reason_text);
+        visit(&mut self.water_need, &mut self.water_need_text);
+    }
+}
+
+impl Sentences for HistoryWindow {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        self.runs.each_sentence(visit);
+        for day in &mut self.daily {
+            day.zones.each_sentence(visit);
+        }
+    }
+}
+
+impl Sentences for RunRecord {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        if let Some(reason) = &mut self.skip_reason {
+            visit(reason, &mut self.skip_reason_text);
+        }
+    }
+}
+
+impl Sentences for DecisionRecord {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.reason, &mut self.reason_text);
+        self.trace.each_sentence(visit);
+    }
+}
+
+impl Sentences for TuningRecommendation {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.headline, &mut self.headline_text);
+        each_line(&mut self.evidence, &mut self.evidence_text, visit);
+    }
+}
+
+impl Sentences for ZoneTuning {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        each_line(&mut self.lines, &mut self.lines_text, visit);
+        self.recommendation.each_sentence(visit);
+    }
 }
 
 /// Recent observed weather series (oldest -> newest), one Vec per field.

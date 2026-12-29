@@ -5,10 +5,10 @@ The weekly model gives each zone a set amount of water a week, from the rain and
 ## Use the weekly model
 
 1. For all zones: open <kbd>Settings</kbd>, **Watering method**, and set **Method** to **Weekly**.
-2. For one zone: open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> and set **Watering method** to **Weekly**.
+2. For one zone: open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> and set **Watering method** to **Weekly amount**.
 3. In the zone, set **Weekly target** and **Sessions per week**, and save.
 
-The zone's card then says **WEEKLY**. The starting values are only a start; watch the lawn and adjust them.
+The zone's card then says **Weekly**. The starting values are only a start; watch the lawn and adjust them.
 
 ## How the amount for a morning is worked out
 
@@ -19,7 +19,7 @@ A zone gets no water on a morning when
 - the target is already reached,
 - LocalSky waits for rain that is forecast,
 - the last session was too short a time ago, or
-- a [fixed schedule](schedules.md) in the mode **Override** covers the day.
+- a [fixed schedule](schedules.md) waters the zone that day.
 
 The zone's page says which one it is.
 

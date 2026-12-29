@@ -58,7 +58,7 @@ pub async fn save_device(choices: PushPreferences) -> Result<PushPreferences, St
 fn PreferenceSwitch(
     value: Signal<bool>,
     label: &'static str,
-    help: &'static str,
+    #[prop(into)] help: Signal<String>,
     on_change: Callback<bool>,
 ) -> impl IntoView {
     let checked = RwSignal::new(value.get_untracked());
@@ -67,7 +67,9 @@ fn PreferenceSwitch(
         "pwa-device-{}",
         label.to_ascii_lowercase().replace(' ', "-")
     );
-    view! { <Toggle id=id checked=checked label=label.to_string() helptext=help.to_string() on_change=on_change/> }
+    view! {
+        {move || view! { <Toggle id=id.clone() checked=checked label=label.to_string() helptext=help.get() on_change=on_change/> }}
+    }
 }
 
 #[component]
@@ -87,6 +89,7 @@ pub fn PwaNotifications(
     let _ = (server_revision, known);
     let demo = crate::install_facts::InstallFacts::current().demo;
     let prefs = form.prefs;
+    let units = crate::components::units_fmt::use_unit_prefs();
     let loaded = Signal::derive(move || form.saved.with(Option::is_some));
     let subscribed = RwSignal::new(false);
     let available = RwSignal::new(false);
@@ -345,12 +348,12 @@ pub fn PwaNotifications(
                         <Panel title=group.to_string()>
                             {(group == "Weather").then(|| view! { <p class="pwa-preferences__note">"Optional alerts from fresh station measurements. These are not official weather warnings."</p> })}
                             {EventKind::ALL.into_iter().filter(move |kind| kind.group() == group).map(move |kind| view! {
-                                <PreferenceSwitch value=Signal::derive(move || prefs.get().events.contains(&kind)) label=kind.label() help=kind.trigger()
+                                <PreferenceSwitch value=Signal::derive(move || prefs.get().events.contains(&kind)) label=kind.label() help=Signal::derive(move || kind.trigger().show(units.get()))
                                     on_change=Callback::new(move |v| { prefs.update(|p| { if v { p.events.insert(kind); } else { p.events.remove(&kind); } }); })/>
                             }).collect_view()}
                             {(group == "Weather").then(|| view! {
                                 <h3 class="pwa-preferences__subhead">"When weather alerts repeat"</h3>
-                                <p class="pwa-preferences__note">"An alert fires when a measured condition crosses its threshold. It must clear before another alert, with at least an hour between alerts of the same kind. Existing conditions at first setup establish a baseline; nearby lightning can alert immediately."</p>
+                                <p class="pwa-preferences__note">"One alert when a reading passes its limit. The next of that kind comes after it was back below, an hour later at the earliest. Nothing for what is already past its limit when you switch this on, except lightning."</p>
                             })}
                         </Panel>
                     }).collect_view() }

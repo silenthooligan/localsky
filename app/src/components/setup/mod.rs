@@ -20,6 +20,7 @@ pub mod account;
 pub mod controllers;
 pub mod discover;
 pub mod draft;
+pub mod fields;
 pub mod llm;
 pub mod location;
 pub mod notifications;

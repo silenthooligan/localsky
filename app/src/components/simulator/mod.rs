@@ -45,7 +45,7 @@ impl SimUnit {
     fn to_stored(self, display: f64, p: UnitPrefs) -> f64 {
         match self {
             SimUnit::Wind if p.wind_metric => crate::units::kph_to_mph(display),
-            SimUnit::Temp if p.temp_c => display * 9.0 / 5.0 + 32.0,
+            SimUnit::Temp if p.temp_c => crate::units::c_to_f(display),
             SimUnit::Depth if p.rain_mm => crate::units::mm_to_in(display),
             _ => display,
         }
@@ -83,9 +83,9 @@ fn verdict_token(v: &str) -> &'static str {
 }
 fn verdict_label(v: &str) -> &'static str {
     match v {
-        "run" => "WATER",
-        "run_extended" => "WATER +",
-        _ => "SKIP",
+        "run" => "Water",
+        "run_extended" => "Water longer",
+        _ => "Skip",
     }
 }
 
@@ -215,13 +215,13 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         <div class="sim-page">
             <PageHead
                 title="Simulator"
-                intro="Try weather changes against the current rules. No watering is started."
+                intro="Change the weather and see what LocalSky would do. Nothing is watered."
             />
 
             <div class="sim-layout">
                 <section class="sim-inputs">
-                    <SimSlider label="Temp now" kind=SimUnit::Temp prefs value=temp min=20.0 max=115.0 step=1.0/>
-                    <SimSlider label="Humidity" kind=SimUnit::Percent prefs value=humidity min=0.0 max=100.0 step=1.0/>
+                    <SimSlider label="Temperature now" kind=SimUnit::Temp prefs value=temp min=20.0 max=115.0 step=1.0/>
+                    <SimSlider label="Humidity now" kind=SimUnit::Percent prefs value=humidity min=0.0 max=100.0 step=1.0/>
                     <SimSlider label="Wind now" kind=SimUnit::Wind prefs value=wind min=0.0 max=45.0 step=1.0/>
                     <SimSlider label="Rain today" kind=SimUnit::Depth prefs value=rain_today min=0.0 max=2.0 step=0.05 precision=2/>
                     {move || if rain_tomorrow_known.get() {
@@ -234,15 +234,15 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                     // An explicit hypothetical input, never a claim about the forecast.
                                     rain_tomorrow.set(0.0);
                                     rain_tomorrow_known.set(true);
-                                })>"Set a hypothetical rain amount"</crate::components::ui::Button>
+                                })>"Enter an amount to try"</crate::components::ui::Button>
                             </div>
                         }.into_any()
                     }}
-                    <SimSlider label="Tomorrow chance" kind=SimUnit::Percent prefs value=prob_tomorrow min=0.0 max=100.0 step=5.0/>
-                    <SimSlider label="3-day high" kind=SimUnit::Temp prefs value=heat_3day min=40.0 max=115.0 step=1.0/>
+                    <SimSlider label="Chance of rain tomorrow" kind=SimUnit::Percent prefs value=prob_tomorrow min=0.0 max=100.0 step=5.0/>
+                    <SimSlider label="Highest in the next 3 days" kind=SimUnit::Temp prefs value=heat_3day min=40.0 max=115.0 step=1.0/>
 
-                    <div class="sim-script">
-                        <label class="sim-slider__label" for="sim-test-script">"Test a custom rule (Rhai)"</label>
+                    <div class="nerd-only"><div class="sim-script">
+                        <label class="sim-slider__label" for="sim-test-script">"Try a rule written as code"</label>
                         <textarea
                             id="sim-test-script"
                             class="sim-script__input"
@@ -252,10 +252,10 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             on:input=move |ev| test_script.set(event_target_value(&ev))
                         ></textarea>
                         <p class="sim-script__hint">
-                            "Return true (or a reason string) to skip. Augment-only: a rule can add a skip, never clear a safety gate. Add it to "
-                            <code>"[scripting]"</code>" once it behaves."
+                            "It skips watering when it returns true or a reason. It never gets past a safety check. To use it, add it under "
+                            <code>"[scripting]"</code>" in the configuration file."
                         </p>
-                        <p class="rhai-help__h">"Examples to try"</p>
+                        <p class="rhai-help__h">"Examples"</p>
                         <ul class="rhai-help__templates">
                             {[
                                 ("rain_today_in > 0.5", "skip after heavy rain today"),
@@ -272,9 +272,9 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                 </li>
                             }).collect_view()}
                         </ul>
-                        <crate::components::ui::Disclosure label="How to write a rule: the variables" class="rhai-help">
+                        <crate::components::ui::Disclosure label="How to write one" class="rhai-help" quiet=true>
                                 <p>
-                                    "A rule is a Rhai expression. Return "<code>"true"</code>
+                                    "A rule is an expression in the language Rhai. Return "<code>"true"</code>
                                     " to skip (the reason is the rule's name), or a non-empty "
                                     "string for a custom reason. Empty string or false = don't skip."
                                 </p>
@@ -291,10 +291,10 @@ pub fn SimulatorPage(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                                     <li><code>"days_since_significant_rain"</code>" dry-spell length (days)"</li>
                                 </ul>
                         </crate::components::ui::Disclosure>
-                    </div>
+                    </div></div>
 
                     <div class="sim-inputs__reset">
-                        <Button variant="ghost" icon="refresh" on_click=Callback::new(reset)>"Reset to live"</Button>
+                        <Button variant="ghost" icon="refresh" on_click=Callback::new(reset)>"Back to the weather now"</Button>
                     </div>
                 </section>
 
@@ -446,14 +446,11 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
     let htok = verdict_token(&hv);
     let blab = verdict_label(&bv);
     let hlab = verdict_label(&hv);
-    // P2 units architecture: re-render the hypothetical verdict's reason
-    // unit-aware from the trace's deciding-rule operands; falls back to the baked
-    // reason for codes whose operands aren't carried. Read prefs.get() inside the
-    // closure so a units toggle re-renders.
+    // prefs.get() inside the closure, so a units toggle re-renders.
     let hyp_trace = r.hypothetical.clone();
     let hreason = move || {
         if hyp_trace.reason.is_empty() {
-            "All clear, no skip rule fired.".to_string()
+            "Nothing speaks against watering.".to_string()
         } else {
             crate::reason_render::render_trace_reason(&hyp_trace, prefs.get())
         }
@@ -461,7 +458,14 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
 
     // Rules whose outcome differs between baseline and hypothetical.
     let base_rules = r.baseline.rules.clone();
-    let diffs: Vec<(String, String, String)> = r
+    let outcome = |code: &str, detail: &str| match code {
+        "fired" => "Decides",
+        "passed" => "Clear",
+        "not_reached" => "Not checked",
+        _ if detail == "disabled by operator" => "Off",
+        _ => "Not applicable",
+    };
+    let diffs: Vec<(String, &'static str, &'static str)> = r
         .hypothetical
         .rules
         .iter()
@@ -470,7 +474,13 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
                 .iter()
                 .find(|b| b.id == h.id)
                 .filter(|b| b.outcome != h.outcome)
-                .map(|b| (h.label.clone(), b.outcome.clone(), h.outcome.clone()))
+                .map(|b| {
+                    (
+                        crate::gates_catalog::check_name(h),
+                        outcome(&b.outcome, &b.detail),
+                        outcome(&h.outcome, &h.detail),
+                    )
+                })
         })
         .collect();
 
@@ -480,10 +490,10 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
         view! {
             <div class="sim-verdict__transition">
                 <div class="sim-verdict__state">
-                    <span class="sim-verdict__caption">"Current conditions"</span>
+                    <span class="sim-verdict__caption">"Now"</span>
                     <span class="sim-verdict__pill" style=format!("--v:{btok}")>{blab}</span>
                 </div>
-                <span class="sim-verdict__arrow is-changed" role="img" aria-label="changes to">"→"</span>
+                <span class="sim-verdict__arrow is-changed" role="img" aria-label="Changes to">"→"</span>
                 <div class="sim-verdict__state">
                     <span class="sim-verdict__caption">"With your changes"</span>
                     <span class="sim-verdict__pill" style=format!("--v:{htok}")>{hlab}</span>
@@ -497,7 +507,7 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
         view! {
             <div class="sim-verdict__single">
                 <span class="sim-verdict__pill sim-verdict__pill--lg" style=format!("--v:{htok}")>{hlab}</span>
-                <span class="sim-verdict__samenote">"Decision unchanged"</span>
+                <span class="sim-verdict__samenote">"The same as now"</span>
             </div>
         }
         .into_any()
@@ -509,7 +519,7 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
             <p class="sim-verdict__reason">{hreason}</p>
             {(!diffs.is_empty()).then(|| view! {
                 <div class="sim-diff">
-                    <h3 class="sim-diff__title">"Rules that moved"</h3>
+                    <h3 class="sim-diff__title">"What changed"</h3>
                     <ul class="sim-diff__list">
                         {diffs.into_iter().map(|(label, from, to)| view! {
                             <li class="sim-diff__row">
@@ -520,7 +530,7 @@ fn SimVerdict(r: SimResult, prefs: Signal<UnitPrefs>) -> impl IntoView {
                     </ul>
                 </div>
             })}
-            <a class="sim-verdict__link" href="/rules">"See the full ladder in Rule Lab →"</a>
+            <a class="sim-verdict__link" href="/rules">"See every check in Rule Lab →"</a>
         </div>
     }
 }

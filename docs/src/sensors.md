@@ -15,9 +15,9 @@ After a few minutes the readings are there with a new time. **Where each reading
 
 | Your data | Connection |
 |---|---|
-| Tempest hub on the local network | Tempest UDP |
-| Supported Ecowitt gateway | Native LAN poll or custom upload |
-| WeatherFlow or other entities already in HA | HA passthrough |
+| Tempest hub on the local network | Tempest hub |
+| Supported Ecowitt gateway | Ecowitt gateway, or Ecowitt custom upload |
+| WeatherFlow or other sensors already in Home Assistant | Home Assistant |
 | Other supported station/provider | Its entry in the source picker |
 | Custom broker messages | MQTT subscription and field mapping |
 | Device pushing JSON | HTTP webhook mapping |
@@ -29,17 +29,17 @@ The source catalog lists the available adapters. A listed adapter does not guara
 
 Place the receiver where the hub's UDP 50222 broadcasts can reach it. Broadcasts may not cross Docker bridges or VLANs.
 
-If HA's WeatherFlow integration already receives the local feed, LocalSky can consume its entities instead. Disable or remove LocalSky's Tempest UDP source, configure HA passthrough, and select the desired HA readings.
+If HA's WeatherFlow integration already receives the local feed, LocalSky can consume its entities instead. Disable or remove LocalSky's **Tempest hub** source, add **Home Assistant** as a source, and choose the readings.
 
-For WeatherFlow's preceding-minute precipitation sensor, choose **Rain last minute (accumulate today)**. Do not map it directly as a daily total.
+For WeatherFlow's preceding-minute precipitation sensor, choose **Rain last minute**. It is not a daily total.
 
 [HA weather setup](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## MQTT
 
-Add one subscription per topic and pick what it measures under **Reading**: temperature, humidity, dew point, pressure, wind speed, gust and direction, rain, solar, illuminance, UV, lightning, ET0, flow, leaf wetness, or soil moisture. Readings are stored in the units the form shows (°F, in, mph, inHg). For a metric device, set **Scale** and **Offset**: °C to °F is 1.8 and 32, mm to in is 0.03937, hPa to inHg is 0.02953, km/h to mph is 0.6214.
+Press <kbd>+ Add a topic</kbd> for each topic and choose what it measures under **Reading**. Under **The device reports it in**, choose the unit the device sends, such as °C or mm. If its unit is not in the list, choose **Another unit** and enter the factor and the offset.
 
-Pick **Soil moisture** for a probe and choose its zone; it needs the exact topic. **Humidity** is a separate entry for air humidity.
+Pick **Soil moisture** for a probe and choose its zone; it needs the exact topic. **Humidity** is the humidity of the air.
 
 Readings that no live source reports come from the forecast. On the **Sensors** page, **Where each reading comes from** names the source of each one.
 
@@ -51,9 +51,9 @@ Sensor capabilities vary. A WH51 supplies moisture and battery information; it d
 
 ## Soil probes
 
-Connect the source first, wait for a reading, then bind the channel to a zone. For manually mapped MQTT/HTTP channels, also set the zone on the source mapping.
+Connect the source first, wait for a reading, then choose the probe in its zone. For MQTT and HTTP, set the zone beside the reading as well.
 
-Configure calibration and target bands for the actual probe placement. Choose median, average, or lowest when a zone uses several probes. Each probe has its own freshness window and exclusion switch. A gateway connection alone is not soil evidence.
+Set the dry and wet limits for the place where the probe really is. With several probes in a zone, choose how they count together. For each probe you can say how old a reading may be, and switch it off. A connected gateway alone does not prove that a probe reports.
 
 [First soil probe](first-soil-sensor.md) · [Calibration](soil-sensors.md)
 

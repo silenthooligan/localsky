@@ -521,6 +521,7 @@ A weather service.
 | `already_configured` | boolean | It is in the configuration and on. |
 | `configured_present` | boolean | It is in the configuration. |
 | `status` | string | What it does now, as in `/health`. One of `active`, `watching`, `standby`, `falling_through`, `offline`. |
+| `localization_text` | [`Text`](api-routes-watering.md#text) | `localization` with its distances as values, for a page that shows them in the reader's units. Not always there. |
 
 ### `CloudDataNature`
 

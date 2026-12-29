@@ -28,6 +28,8 @@ use crate::engine::species_catalog;
 use crate::history::types::{
     TuningCompanionField, TuningRecommendation, TuningScorecard, ZoneTuning,
 };
+use crate::measure::{Depth, RainRate, Said, Text};
+use crate::say;
 use crate::voice::counted;
 
 /// Report window bounds (days). The API clamps ?days into this range.
@@ -85,9 +87,9 @@ pub const CAP_MIN_RUN_DAYS: u32 = 3;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CheckOutcome {
     /// The check fired and produced an actionable recommendation.
-    Recommend(TuningRecommendation),
+    Recommend(Box<TuningRecommendation>),
     /// The check could not be evaluated; the line states exactly why.
-    Insufficient(String),
+    Insufficient(Text),
     /// The check evaluated cleanly and found nothing to flag.
     Pass,
 }
@@ -142,7 +144,7 @@ pub const CROSSCHECK_AGREEMENT: f64 = 1.25;
 pub fn probe_scale_crosscheck(
     drift_ratio: Option<f64>,
     backout_ratio: Option<f64>,
-) -> Option<String> {
+) -> Option<Text> {
     let (c, d) = (drift_ratio?, backout_ratio?);
     if !(c.is_finite() && d.is_finite() && c > 0.0 && d > 0.0) {
         return None;
@@ -156,10 +158,11 @@ pub fn probe_scale_crosscheck(
         return None;
     }
     let factor = (c + d) / 2.0;
-    Some(format!(
-        "Probe calibration suspected: drying and delivery both read about {factor:.1}x off \
+    Some(say!(
+        "Probe calibration suspected: drying and delivery both read about {:.1}x off \
          in the same direction, which a probe scale error alone produces. Calibrate the \
-         probe before applying texture or rate changes."
+         probe before applying texture or rate changes.",
+        factor
     ))
 }
 
@@ -431,9 +434,10 @@ enum CapRaise {
 /// limit; neither is a recommendation worth persisting.
 fn restriction_paused_line(max_dur_s: u32) -> CheckOutcome {
     let cap_min = (max_dur_s as f64 / 60.0).round();
-    CheckOutcome::Insufficient(format!(
-        "An active watering restriction caps runs at {cap_min:.0} minutes; run-length \
-         suggestions are paused while it is in effect."
+    CheckOutcome::Insufficient(say!(
+        "An active watering restriction caps runs at {:.0} minutes; run-length \
+         suggestions are paused while it is in effect.",
+        cap_min
     ))
 }
 
@@ -443,8 +447,8 @@ fn evaluate_cap_raise(
     slug: &str,
     inp: &CapClampInputs,
     needed_seconds: u32,
-    headline: impl FnOnce(u32) -> String,
-    mut evidence: Vec<String>,
+    headline: impl FnOnce(u32) -> Text,
+    mut evidence: Vec<Text>,
 ) -> CapRaise {
     let suggested_min = suggested_cap_minutes(needed_seconds);
     // Covered first: a just-applied raise the snapshot has not caught up
@@ -464,13 +468,12 @@ fn evaluate_cap_raise(
     }
     if inp.raised_fits_window == Some(true) {
         evidence.push(
-            "The longer morning still finishes before sunrise inside the dispatch window."
-                .to_string(),
+            "The longer morning still finishes before sunrise inside the dispatch window.".into(),
         );
     }
     let suggested = json!(suggested_min);
     let id = recommendation_id(slug, "max_run_minutes", &suggested);
-    CapRaise::Recommend(Box::new(TuningRecommendation {
+    let recommendation = TuningRecommendation {
         id,
         field: "max_run_minutes".to_string(),
         current_value: inp
@@ -478,18 +481,16 @@ fn evaluate_cap_raise(
             .map(|v| json!(v))
             .unwrap_or(Value::Null),
         suggested_value: suggested,
-        companion_fields: Vec::new(),
-        headline: headline(suggested_min),
-        evidence,
         confidence: "medium".to_string(),
-    }))
+        ..Default::default()
+    };
+    CapRaise::Recommend(recommendation.saying(headline(suggested_min), evidence))
 }
 
 pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
     if inp.run_days == 0 {
         return CheckOutcome::Insufficient(
-            "No completed runs in this window yet, so the cap check has nothing to measure."
-                .to_string(),
+            "No completed runs in this window yet, so the cap check has nothing to measure.".into(),
         );
     }
     if inp.run_days < CAP_MIN_RUN_DAYS {
@@ -516,36 +517,41 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
             });
         let suggested = suggested_in.map(|v| json!(v)).unwrap_or(Value::Null);
         let id = recommendation_id(slug, "weekly_budget_in", &suggested);
-        let mut evidence = vec![
+        let mut evidence: Vec<Text> = vec![
             "The weekly target acts as a delivery ceiling under the soil model, \
              and it clamped this zone's refill."
-                .to_string(),
-            format!(
+                .into(),
+            say!(
                 "Watered on {} in this window.",
                 counted(inp.run_days, "day")
             ),
         ];
         if let (Some(dep), Some(taw)) = (inp.soil_depletion_mm, inp.soil_taw_mm) {
-            evidence.push(format!(
-                "Depletion sits at {dep:.1} of {taw:.1} mm root-zone capacity while the \
-                 ceiling binds."
+            evidence.push(say!(
+                "Depletion sits at {} of {} root-zone capacity while the \
+                 ceiling binds.",
+                Depth::mm(dep).tenths_mm().bare(),
+                Depth::mm(taw).tenths_mm()
             ));
         }
         let headline = match suggested_in {
             Some(v) => {
-                evidence.push(format!(
-                    "The soil model's demand estimate is {v:.1} in per week gross."
+                let weekly = Depth::inches(v).tenths().spelled();
+                evidence.push(say!(
+                    "The soil model's demand estimate is {} per week gross.",
+                    weekly
                 ));
-                format!(
-                    "Raise this zone's weekly target to {v:.1} in (or clear it) so \
-                     the soil model can refill the deficit; the target is capping delivery."
+                say!(
+                    "Raise this zone's weekly target to {} (or clear it) so \
+                     the soil model can refill the deficit; the target is capping delivery.",
+                    weekly
                 )
             }
             None => "Raise or clear this zone's weekly target so the soil model \
                      can refill the deficit; the target is capping delivery."
-                .to_string(),
+                .into(),
         };
-        return CheckOutcome::Recommend(TuningRecommendation {
+        let recommendation = TuningRecommendation {
             id,
             field: "weekly_budget_in".to_string(),
             current_value: inp
@@ -553,11 +559,10 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
                 .map(|v| json!(v))
                 .unwrap_or(Value::Null),
             suggested_value: suggested,
-            companion_fields: Vec::new(),
-            headline,
-            evidence,
             confidence: "medium".to_string(),
-        });
+            ..Default::default()
+        };
+        return CheckOutcome::Recommend(recommendation.saying(headline, evidence));
     }
     if !inp.session_capped {
         // A one-shot deficit refill over the cap: the run limit is the
@@ -573,7 +578,7 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
                      duration cap, so runs are being trimmed; raising the maximum run duration \
                      is the change that would fit it. Session count and weekly budget do not \
                      shape this refill."
-                        .to_string(),
+                        .into(),
                 )
             };
             let (Some(needed), Some(max_dur)) = (inp.deficit_refill_seconds, inp.max_duration_s)
@@ -586,11 +591,13 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
             let needed_min = (needed as f64 / 60.0).round();
             let cap_min = (max_dur as f64 / 60.0).round();
             let evidence = vec![
-                format!(
-                    "The soil-deficit refill wants {needed_min:.0} min in one run; the \
-                     {cap_min:.0} min cap trims it."
+                say!(
+                    "The soil-deficit refill wants {:.0} min in one run; the \
+                     {:.0} min cap trims it.",
+                    needed_min,
+                    cap_min
                 ),
-                format!(
+                say!(
                     "Watered on {} in this window.",
                     counted(inp.run_days, "day")
                 ),
@@ -600,14 +607,15 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
                 inp,
                 needed,
                 |m| {
-                    format!(
-                        "Raise this zone's run limit to {m} minutes so the soil-deficit \
-                         refill fits in one run."
+                    say!(
+                        "Raise this zone's run limit to {} minutes so the soil-deficit \
+                         refill fits in one run.",
+                        m
                     )
                 },
                 evidence,
             ) {
-                CapRaise::Recommend(rec) => CheckOutcome::Recommend(*rec),
+                CapRaise::Recommend(rec) => CheckOutcome::Recommend(rec),
                 CapRaise::Covered => CheckOutcome::Pass,
                 CapRaise::RestrictionPaused => restriction_paused_line(max_dur),
                 CapRaise::Blocked => deficit_line(),
@@ -618,7 +626,7 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
     let (Some(desired), Some(max_dur)) = (inp.desired_seconds, inp.max_duration_s) else {
         return CheckOutcome::Insufficient(
             "The cap is binding but the planned-duration math is not available this refresh."
-                .to_string(),
+                .into(),
         );
     };
     if max_dur == 0 || desired <= max_dur {
@@ -630,11 +638,13 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
     let desired_min = (desired as f64 / 60.0).round();
     let cap_min = (max_dur as f64 / 60.0).round();
     let mut evidence = vec![
-        format!(
-            "The model wants {desired_min:.0} min per session; the {cap_min:.0} min cap trims \
-             every one of them."
+        say!(
+            "The model wants {:.0} min per session; the {:.0} min cap trims \
+             every one of them.",
+            desired_min,
+            cap_min
         ),
-        format!(
+        say!(
             "Watered on {} in this window, each session at the cap.",
             counted(inp.run_days, "day")
         ),
@@ -647,14 +657,15 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
         inp,
         desired,
         |m| {
-            format!(
-                "Raise this zone's run limit to {m} minutes so each session delivers its \
-                 full water."
+            say!(
+                "Raise this zone's run limit to {} minutes so each session delivers its \
+                 full water.",
+                m
             )
         },
         evidence.clone(),
     ) {
-        CapRaise::Recommend(rec) => return CheckOutcome::Recommend(*rec),
+        CapRaise::Recommend(rec) => return CheckOutcome::Recommend(rec),
         // The configured limit already covers the session: the effective
         // clamp is a restriction cap or a not-yet-refreshed snapshot, and
         // neither is a reason to reshape the week.
@@ -666,13 +677,21 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
         CapRaise::Blocked => {}
     }
     if sessions_needed > sessions && sessions_needed <= 7 {
-        evidence.push(format!(
-            "{sessions_needed} sessions per week would fit the same weekly water under the cap \
-             (currently {sessions})."
+        evidence.push(say!(
+            "{} sessions per week would fit the same weekly water under the cap \
+             (currently {}).",
+            sessions_needed,
+            sessions
         ));
         let suggested = json!(sessions_needed);
         let id = recommendation_id(slug, "sessions_per_week", &suggested);
-        return CheckOutcome::Recommend(TuningRecommendation {
+        let headline = say!(
+            "Split the weekly water across {} sessions so the \
+             {:.0} min cap stops shorting this zone.",
+            sessions_needed,
+            cap_min
+        );
+        let recommendation = TuningRecommendation {
             id,
             field: "sessions_per_week".to_string(),
             current_value: inp
@@ -680,14 +699,10 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
                 .map(|v| json!(v))
                 .unwrap_or(Value::Null),
             suggested_value: suggested,
-            companion_fields: Vec::new(),
-            headline: format!(
-                "Split the weekly water across {sessions_needed} sessions so the \
-                 {cap_min:.0} min cap stops shorting this zone."
-            ),
-            evidence,
             confidence: "medium".to_string(),
-        });
+            ..Default::default()
+        };
+        return CheckOutcome::Recommend(recommendation.saying(headline, evidence));
     }
     // Sessions cannot go higher (7/week is daily). The honest remaining move
     // is aligning the weekly budget with what the system can deliver: raising
@@ -696,7 +711,7 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
         return CheckOutcome::Insufficient(
             "The cap is binding but the zone's delivery rate is not configured, so no budget \
              suggestion can be made."
-                .to_string(),
+                .into(),
         );
     }
     // GROSS delivery, in lockstep with the balance's session sizing: 7
@@ -707,14 +722,21 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
     if deliverable_week_in <= 0.0 || deliverable_week_in >= inp.weekly_budget_in {
         return CheckOutcome::Pass;
     }
-    evidence.push(format!(
-        "Even 7 capped sessions deliver at most {deliverable_week_in:.1} in per week; the \
-         current target is {:.1} in.",
-        inp.weekly_budget_in
+    let deliverable = Depth::inches(deliverable_week_in).tenths().spelled();
+    evidence.push(say!(
+        "Even 7 capped sessions deliver at most {} per week; the \
+         current target is {}.",
+        deliverable,
+        Depth::inches(inp.weekly_budget_in).tenths().spelled()
     ));
     let suggested = json!(deliverable_week_in);
     let id = recommendation_id(slug, "weekly_budget_in", &suggested);
-    CheckOutcome::Recommend(TuningRecommendation {
+    let headline = say!(
+        "Set the weekly target to {}, the most this zone \
+         can deliver under its duration cap.",
+        deliverable
+    );
+    let recommendation = TuningRecommendation {
         id,
         field: "weekly_budget_in".to_string(),
         current_value: inp
@@ -722,14 +744,10 @@ pub fn check_cap_clamped(slug: &str, inp: &CapClampInputs) -> CheckOutcome {
             .map(|v| json!(v))
             .unwrap_or(Value::Null),
         suggested_value: suggested,
-        companion_fields: Vec::new(),
-        headline: format!(
-            "Set the weekly target to {deliverable_week_in:.1} in, the most this zone \
-             can deliver under its duration cap."
-        ),
-        evidence,
         confidence: "medium".to_string(),
-    })
+        ..Default::default()
+    };
+    CheckOutcome::Recommend(recommendation.saying(headline, evidence))
 }
 
 // ---------------------------------------------------------------------
@@ -770,7 +788,7 @@ pub fn check_interval(slug: &str, inp: &IntervalInputs) -> CheckOutcome {
         return CheckOutcome::Insufficient(
             "No forecast-based water demand is available yet, so the configured bucket cannot \
              be sanity checked."
-                .to_string(),
+                .into(),
         );
     };
     if (INTERVAL_MIN_DAYS..=INTERVAL_MAX_DAYS).contains(&interval) {
@@ -778,10 +796,13 @@ pub fn check_interval(slug: &str, inp: &IntervalInputs) -> CheckOutcome {
     }
     let too_small = interval < INTERVAL_MIN_DAYS;
     let profile = species_catalog::lookup(inp.species);
-    let evidence_interval = format!(
-        "With the current soil settings this zone's water bucket lasts about {interval:.1} \
-         days of demand; a plausible setup lands between {INTERVAL_MIN_DAYS} and \
-         {INTERVAL_MAX_DAYS} days."
+    let evidence_interval = say!(
+        "With the current soil settings this zone's water bucket lasts about {:.1} \
+         days of demand; a plausible setup lands between {} and \
+         {} days.",
+        interval,
+        INTERVAL_MIN_DAYS,
+        INTERVAL_MAX_DAYS
     );
     // Prefer restoring a root-depth override that pushes the bucket in the
     // implausible direction; otherwise take one texture step.
@@ -795,26 +816,23 @@ pub fn check_interval(slug: &str, inp: &IntervalInputs) -> CheckOutcome {
         if override_explains {
             let suggested = Value::Null;
             let id = recommendation_id(slug, "root_depth_mm", &suggested);
-            return CheckOutcome::Recommend(TuningRecommendation {
+            let headline = say!(
+                "Restore the species-default root depth ({}); the \
+                 {} override makes the water bucket implausibly {}.",
+                Depth::mm(default_root).whole_mm(),
+                Depth::mm(root).whole_mm(),
+                if too_small { "small" } else { "large" }
+            );
+            let evidence = vec![evidence_interval, root_depth_line(root, default_root)];
+            let recommendation = TuningRecommendation {
                 id,
                 field: "root_depth_mm".to_string(),
                 current_value: json!(root),
                 suggested_value: suggested,
-                companion_fields: Vec::new(),
-                headline: format!(
-                    "Restore the species-default root depth ({default_root:.0} mm); the \
-                     {root:.0} mm override makes the water bucket implausibly {}.",
-                    if too_small { "small" } else { "large" }
-                ),
-                evidence: vec![
-                    evidence_interval,
-                    format!(
-                        "Root depth override {root:.0} mm vs the species default \
-                         {default_root:.0} mm."
-                    ),
-                ],
                 confidence: "medium".to_string(),
-            });
+                ..Default::default()
+            };
+            return CheckOutcome::Recommend(recommendation.saying(headline, evidence));
         }
     }
     if too_small {
@@ -837,22 +855,30 @@ pub fn check_interval(slug: &str, inp: &IntervalInputs) -> CheckOutcome {
     };
     let suggested = json!(texture_slug(next));
     let id = recommendation_id(slug, "soil_texture", &suggested);
-    CheckOutcome::Recommend(TuningRecommendation {
+    let headline = say!(
+        "Try {} instead of {}; the configured soil holds an implausibly {} amount of \
+         water for this zone's demand.",
+        texture_label(next),
+        texture_label(inp.soil_texture),
+        if too_small { "small" } else { "large" }
+    );
+    let recommendation = TuningRecommendation {
         id,
         field: "soil_texture".to_string(),
         current_value: json!(texture_slug(inp.soil_texture)),
         suggested_value: suggested,
-        companion_fields: Vec::new(),
-        headline: format!(
-            "Try {} instead of {}; the configured soil holds an implausibly {} amount of \
-             water for this zone's demand.",
-            texture_label(next),
-            texture_label(inp.soil_texture),
-            if too_small { "small" } else { "large" }
-        ),
-        evidence: vec![evidence_interval],
         confidence: "medium".to_string(),
-    })
+        ..Default::default()
+    };
+    CheckOutcome::Recommend(recommendation.saying(headline, vec![evidence_interval]))
+}
+
+fn root_depth_line(root_mm: f64, default_mm: f64) -> Text {
+    say!(
+        "Root depth override {} vs the species default {}.",
+        Depth::mm(root_mm).whole_mm(),
+        Depth::mm(default_mm).whole_mm()
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -905,15 +931,18 @@ pub fn check_probe_drift(slug: &str, inp: &DriftInputs<'_>) -> CheckOutcome {
         return CheckOutcome::Insufficient(
             "No forecast-based drying estimate is available yet, so the probe cannot be \
              compared against the model."
-                .to_string(),
+                .into(),
         );
     };
     let (measured, stretch_count) = measured_drying_slope(inp.readings, inp.stretches);
     if stretch_count < DRIFT_MIN_STRETCHES {
-        return CheckOutcome::Insufficient(format!(
-            "Need at least {DRIFT_MIN_STRETCHES} dry stretches (48h or more with no watering \
-             or rain, {DRIFT_MIN_READINGS}+ probe readings each) to judge drying; found \
-             {stretch_count}."
+        return CheckOutcome::Insufficient(say!(
+            "Need at least {} dry stretches (48h or more with no watering \
+             or rain, {}+ probe readings each) to judge drying; found \
+             {}.",
+            DRIFT_MIN_STRETCHES,
+            DRIFT_MIN_READINGS,
+            stretch_count
         ));
     }
     let measured = measured.expect("stretch_count >= 1 implies a median");
@@ -922,17 +951,21 @@ pub fn check_probe_drift(slug: &str, inp: &DriftInputs<'_>) -> CheckOutcome {
         return CheckOutcome::Pass;
     }
     let dries_faster = ratio > DRIFT_RATIO_HIGH;
-    let evidence = vec![
-        format!(
-            "Probe dries at {measured:.1}% per day across {stretch_count} dry stretches; the \
-             model expects {modeled:.1}% per day (ratio {ratio:.2})."
+    let mut evidence: Vec<Text> = vec![
+        say!(
+            "Probe dries at {:.1}% per day across {} dry stretches; the \
+             model expects {:.1}% per day (ratio {:.2}).",
+            measured,
+            stretch_count,
+            modeled,
+            ratio
         ),
         "Slopes only: probe percent is a relative scale, so absolute levels are never \
          compared."
-            .to_string(),
+            .into(),
         "Assumes the probe's 0 to 100% span matches the configured water bucket; a probe \
          scale error of 1.6x or more alone reproduces this signal."
-            .to_string(),
+            .into(),
     ];
     // Capped at medium: the probe's percent scale is uncalibrated, and a
     // scale error alone can produce this ratio, so no stretch count earns
@@ -951,24 +984,22 @@ pub fn check_probe_drift(slug: &str, inp: &DriftInputs<'_>) -> CheckOutcome {
         if override_explains {
             let suggested = Value::Null;
             let id = recommendation_id(slug, "root_depth_mm", &suggested);
-            let mut ev = evidence.clone();
-            ev.push(format!(
-                "Root depth override {root:.0} mm vs the species default {default_root:.0} mm."
-            ));
-            return CheckOutcome::Recommend(TuningRecommendation {
+            evidence.push(root_depth_line(root, default_root));
+            let headline = say!(
+                "Restore the species-default root depth ({}); the probe \
+                 dries {} than the configured bucket predicts.",
+                Depth::mm(default_root).whole_mm(),
+                if dries_faster { "faster" } else { "slower" }
+            );
+            let recommendation = TuningRecommendation {
                 id,
                 field: "root_depth_mm".to_string(),
                 current_value: json!(root),
                 suggested_value: suggested,
-                companion_fields: Vec::new(),
-                headline: format!(
-                    "Restore the species-default root depth ({default_root:.0} mm); the probe \
-                     dries {} than the configured bucket predicts.",
-                    if dries_faster { "faster" } else { "slower" }
-                ),
-                evidence: ev,
                 confidence: confidence.to_string(),
-            });
+                ..Default::default()
+            };
+            return CheckOutcome::Recommend(recommendation.saying(headline, evidence));
         }
     }
     // Texture step: drying faster than modeled means the real bucket is
@@ -979,22 +1010,22 @@ pub fn check_probe_drift(slug: &str, inp: &DriftInputs<'_>) -> CheckOutcome {
     };
     let suggested = json!(texture_slug(next));
     let id = recommendation_id(slug, "soil_texture", &suggested);
-    CheckOutcome::Recommend(TuningRecommendation {
+    let headline = say!(
+        "The probe dries {} than the model expects; {} matches the measured drying \
+         better than {}.",
+        if dries_faster { "faster" } else { "slower" },
+        texture_label(next),
+        texture_label(inp.soil_texture)
+    );
+    let recommendation = TuningRecommendation {
         id,
         field: "soil_texture".to_string(),
         current_value: json!(texture_slug(inp.soil_texture)),
         suggested_value: suggested,
-        companion_fields: Vec::new(),
-        headline: format!(
-            "The probe dries {} than the model expects; {} matches the measured drying \
-             better than {}.",
-            if dries_faster { "faster" } else { "slower" },
-            texture_label(next),
-            texture_label(inp.soil_texture)
-        ),
-        evidence,
         confidence: confidence.to_string(),
-    })
+        ..Default::default()
+    };
+    CheckOutcome::Recommend(recommendation.saying(headline, evidence))
 }
 
 // ---------------------------------------------------------------------
@@ -1067,10 +1098,12 @@ pub fn check_precip_backout(slug: &str, inp: &BackoutInputs<'_>) -> CheckOutcome
     let rates = backout_rates(inp);
     let n = rates.len();
     if n < BACKOUT_MIN_EVENTS {
-        return CheckOutcome::Insufficient(format!(
-            "Need at least {BACKOUT_MIN_EVENTS} watering events with a clean probe rise (no \
+        return CheckOutcome::Insufficient(say!(
+            "Need at least {} watering events with a clean probe rise (no \
              rain that day, readings before and after) to back out the sprinkler rate; found \
-             {n}."
+             {}.",
+            BACKOUT_MIN_EVENTS,
+            n
         ));
     }
     let median = median_of(rates).expect("n >= BACKOUT_MIN_EVENTS implies a median");
@@ -1079,7 +1112,7 @@ pub fn check_precip_backout(slug: &str, inp: &BackoutInputs<'_>) -> CheckOutcome
         return CheckOutcome::Insufficient(
             "The zone's configured delivery rate is zero, so the measured rate has no \
              baseline to compare against."
-                .to_string(),
+                .into(),
         );
     }
     let rel = (median - effective).abs() / effective;
@@ -1094,7 +1127,29 @@ pub fn check_precip_backout(slug: &str, inp: &BackoutInputs<'_>) -> CheckOutcome
     // Capped at medium: the rise-to-mm conversion inherits the probe's
     // uncalibrated percent scale, so no event count earns "high" here.
     let confidence = "medium";
-    CheckOutcome::Recommend(TuningRecommendation {
+    let headline = say!(
+        "Set this zone's sprinkler rate to the measured {}; runs \
+         are planned as if it were {}.",
+        RainRate::mm_per_hour(suggested_rate).tenths_mm(),
+        RainRate::mm_per_hour(effective).tenths_mm()
+    );
+    let evidence: Vec<Text> = vec![
+        say!(
+            "Median rate backed out of {} clean watering events: {} vs \
+             the configured {} ({:.0}% apart).",
+            n,
+            RainRate::mm_per_hour(median).tenths_mm(),
+            RainRate::mm_per_hour(effective).tenths_mm(),
+            rel * 100.0
+        ),
+        "Each event's rate comes from the probe's rise between the last reading before \
+         the run and the first settled reading after it."
+            .into(),
+        "Assumes the probe's 0 to 100% span matches the configured water bucket; a probe \
+         scale error of 1.3x or more alone reproduces this signal."
+            .into(),
+    ];
+    let recommendation = TuningRecommendation {
         id,
         field: "precip_rate_mm_hr".to_string(),
         current_value: inp
@@ -1106,25 +1161,10 @@ pub fn check_precip_backout(slug: &str, inp: &BackoutInputs<'_>) -> CheckOutcome
             field: "precip_rate_source".to_string(),
             value: json!("measured"),
         }],
-        headline: format!(
-            "Set this zone's sprinkler rate to the measured {suggested_rate:.1} mm/hr; runs \
-             are planned as if it were {effective:.1} mm/hr."
-        ),
-        evidence: vec![
-            format!(
-                "Median rate backed out of {n} clean watering events: {median:.1} mm/hr vs \
-                 the configured {effective:.1} mm/hr ({:.0}% apart).",
-                rel * 100.0
-            ),
-            "Each event's rate comes from the probe's rise between the last reading before \
-             the run and the first settled reading after it."
-                .to_string(),
-            "Assumes the probe's 0 to 100% span matches the configured water bucket; a probe \
-             scale error of 1.3x or more alone reproduces this signal."
-                .to_string(),
-        ],
         confidence: confidence.to_string(),
-    })
+        ..Default::default()
+    };
+    CheckOutcome::Recommend(recommendation.saying(headline, evidence))
 }
 
 // ---------------------------------------------------------------------
@@ -1353,28 +1393,29 @@ pub fn assemble_zone(
     has_any_window_data: bool,
     binding: SoilBinding,
     outcomes: &ZoneCheckOutcomes,
-    balance_lines: &[String],
+    balance_lines: &[Text],
     silenced: &[SilencedRec],
     now_epoch: i64,
     cal: crate::engine::calendar::Calendar,
 ) -> ZoneTuning {
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<Text> = Vec::new();
     if run_day_count > 0 {
-        lines.push(format!(
-            "Watered {} in the last {window_days} days.",
-            counted(run_day_count, "time")
+        lines.push(say!(
+            "Watered {} in the last {} days.",
+            counted(run_day_count, "time"),
+            window_days
         ));
     }
     match binding {
         SoilBinding::None => lines.push(
             "A soil probe would unlock the drying-rate and sprinkler-rate checks for this \
              zone."
-                .to_string(),
+                .into(),
         ),
         SoilBinding::HaEntity => lines.push(
             "History is not available for this probe binding (live Home Assistant entity), so \
              the drying-rate and sprinkler-rate checks are unavailable."
-                .to_string(),
+                .into(),
         ),
         SoilBinding::SourceChannel => {}
     }
@@ -1402,7 +1443,7 @@ pub fn assemble_zone(
                     continue;
                 }
                 if recommendation.is_none() {
-                    recommendation = Some(r.clone());
+                    recommendation = Some((**r).clone());
                 }
             }
             // Dedupe: the probe-scale cross-check hands drift and backout
@@ -1435,7 +1476,7 @@ pub fn assemble_zone(
             },
             hits => format!("{} suggestions dismissed or snoozed", hits.len()),
         };
-        lines.push(line);
+        lines.push(line.into());
     }
 
     let status = if recommendation.is_some() {
@@ -1445,11 +1486,13 @@ pub fn assemble_zone(
     } else {
         "insufficient_data"
     };
+    let (lines, lines_text) = Text::list(lines);
     ZoneTuning {
         slug: slug.to_string(),
         display_name: display_name.to_string(),
         status: status.to_string(),
         lines,
+        lines_text,
         recommendation,
         dismissed,
         dismissed_fields,
@@ -1514,100 +1557,90 @@ pub fn soil_comparison_line(
     }
 }
 
+/// A depth in the balance lines: `0.25 in`.
+fn balance_depth(depth: Depth) -> Said {
+    depth.hundredths().spelled()
+}
+
 /// One line per balance term: value, source rung, window, and the
 /// specific insufficiency when a rung was skipped. Plain fact; the
 /// assembly appends these to the zone's lines. `day_total_upsell` adds
 /// the one informational line for US installs whose observed term has
 /// no gauge or radar day totals.
-/// A depth from MILLIMETERS for the balance lines, in the household's
-/// units. These lines are assembled server side, where a per-device
-/// override is not knowable, so they follow the deployment's configured
-/// units. They were baked in inches for everyone before this, which put
-/// inches in front of every metric household on the one panel that
-/// explains the watering arithmetic.
-fn balance_depth(mm: f64, rain_mm: bool) -> String {
-    if rain_mm {
-        format!("{mm:.1} mm")
-    } else {
-        format!("{:.2} in", crate::units::mm_to_in(mm))
-    }
-}
-
-pub fn balance_term_lines(
-    b: &crate::model::WaterBudget,
-    day_total_upsell: bool,
-    rain_mm: bool,
-) -> Vec<String> {
-    let mut lines = Vec::new();
+pub fn balance_term_lines(b: &crate::model::WaterBudget, day_total_upsell: bool) -> Vec<Text> {
+    let mut lines: Vec<Text> = Vec::new();
     // Appended only when the per-day soil cap actually clipped a day
     // (credited equals raw bit-for-bit otherwise), so an unclipped
     // install sees the identical line it always saw.
     let cap_suffix =
         if b.rain_credit_cap_mm > 0.0 && b.observed_rain_credited_mm < b.observed_rain_mm {
-            format!(
+            say!(
                 "; {} counted after the per-day rain cap",
-                balance_depth(b.observed_rain_credited_mm, rain_mm)
+                balance_depth(Depth::mm(b.observed_rain_credited_mm))
             )
         } else {
-            String::new()
+            Text::default()
         };
+    let observed = balance_depth(Depth::mm(b.observed_rain_mm));
     match b.observed_rain_source.as_str() {
-        "gauge" => lines.push(format!(
-            "Observed rain: {} over the last 7 days (gauge){cap_suffix}.",
-            balance_depth(b.observed_rain_mm, rain_mm)
+        "gauge" => lines.push(say!(
+            "Observed rain: {} over the last 7 days (gauge){}.",
+            observed,
+            cap_suffix
         )),
-        "radar" => lines.push(format!(
-            "Observed rain: {} over the last 7 days (radar day totals){cap_suffix}.",
-            balance_depth(b.observed_rain_mm, rain_mm)
+        "radar" => lines.push(say!(
+            "Observed rain: {} over the last 7 days (radar day totals){}.",
+            observed,
+            cap_suffix
         )),
-        "model_archive" => lines.push(format!(
+        "model_archive" => lines.push(say!(
             "Observed rain: {} over the last 7 days (model archive; no gauge or radar \
-             day totals on this install){cap_suffix}.",
-            balance_depth(b.observed_rain_mm, rain_mm)
+             day totals on this install){}.",
+            observed,
+            cap_suffix
         )),
         _ => lines.push(
-            "No observed-rain source; the balance runs on the corrected forecast alone."
-                .to_string(),
+            "No observed-rain source; the balance runs on the corrected forecast alone.".into(),
         ),
     }
     if day_total_upsell {
         lines.push(
             "A rain source that reports day totals unlocks the observed-rain credit; NOAA \
              MRMS day-total products qualify."
-                .to_string(),
+                .into(),
         );
     }
     if b.applied_mm > 0.0 {
-        lines.push(format!(
+        lines.push(say!(
             "Irrigation applied: {} over the last 7 days; {} of {} sessions remain.",
-            balance_depth(b.applied_mm, rain_mm),
+            balance_depth(Depth::mm(b.applied_mm)),
             b.remaining_sessions,
             b.sessions_per_week
         ));
     } else {
-        lines.push("No completed watering in the last 7 days.".to_string());
+        lines.push("No completed watering in the last 7 days.".into());
     }
     match b.forecast_credit_source.as_str() {
         "bias_forecast" => {
             if (b.bias_sample_count as usize) >= crate::engine::forecast_bias::MIN_OBSERVATIONS {
-                lines.push(format!(
+                lines.push(say!(
                     "Forecast credit: {} until the next session (bias {:.2}x from {} \
                      days).",
-                    balance_depth(b.forecast_credit_mm, rain_mm),
+                    balance_depth(Depth::mm(b.forecast_credit_mm)),
                     b.bias_multiplier,
                     b.bias_sample_count
                 ));
             } else {
-                lines.push(format!(
+                lines.push(say!(
                     "Forecast credit: {} until the next session (no bias correction: \
                      need {} rain days this month, have {}).",
-                    balance_depth(b.forecast_credit_mm, rain_mm),
+                    balance_depth(Depth::mm(b.forecast_credit_mm)),
                     crate::engine::forecast_bias::MIN_OBSERVATIONS,
                     b.bias_sample_count
                 ));
             }
         }
-        _ => lines.push("No forward rain credit; the next session is due now.".to_string()),
+        _ => lines.push("No forward rain credit; the next session is due now.".into()),
     }
     lines
 }
@@ -1618,21 +1651,21 @@ pub fn balance_term_lines(
 /// day (equal to the raw sum otherwise): this line audits the
 /// arithmetic, and the remainder it prints derives from the credited
 /// term; the raw depth and the clip live in `balance_term_lines`.
-pub fn balance_breakdown_line(b: &crate::model::WaterBudget) -> String {
+pub fn balance_breakdown_line(b: &crate::model::WaterBudget) -> Text {
     let rain_mm = if b.rain_credit_cap_mm > 0.0 && b.observed_rain_credited_mm < b.observed_rain_mm
     {
         b.observed_rain_credited_mm
     } else {
         b.observed_rain_mm
     };
-    format!(
-        "Water balance: target {:.2} in; rain {:.2} in; applied {:.2} in; forecast credit \
-         {:.2} in; remainder {:.2} in across {}.",
-        b.weekly_budget_in,
-        crate::units::mm_to_in(rain_mm),
-        crate::units::mm_to_in(b.applied_mm),
-        crate::units::mm_to_in(b.forecast_credit_mm),
-        crate::units::mm_to_in(b.needed_mm),
+    say!(
+        "Water balance: target {}; rain {}; applied {}; forecast credit \
+         {}; remainder {} across {}.",
+        balance_depth(Depth::inches(b.weekly_budget_in)),
+        balance_depth(Depth::mm(rain_mm)),
+        balance_depth(Depth::mm(b.applied_mm)),
+        balance_depth(Depth::mm(b.forecast_credit_mm)),
+        balance_depth(Depth::mm(b.needed_mm)),
         counted(b.remaining_sessions, "remaining session")
     )
 }
@@ -2013,6 +2046,7 @@ mod tests {
         let CheckOutcome::Insufficient(line) = out else {
             panic!("expected the restriction line, got {out:?}");
         };
+        let line = line.canonical();
         assert!(line.contains("watering restriction"), "{line}");
         assert!(line.contains("30 minutes"), "{line}");
 
@@ -2028,6 +2062,7 @@ mod tests {
         let CheckOutcome::Insufficient(line) = out else {
             panic!("expected the restriction line, got {out:?}");
         };
+        let line = line.canonical();
         assert!(line.contains("watering restriction"), "{line}");
 
         // A configured limit that already covers the run still reads Pass
@@ -2091,6 +2126,7 @@ mod tests {
         let CheckOutcome::Insufficient(line) = check_cap_clamped("back_yard", &inp) else {
             panic!("expected the informational fallback line");
         };
+        let line = line.canonical();
         assert!(line.contains("maximum run duration"), "{line}");
         assert!(line.contains("do not shape this refill"), "{line}");
 
@@ -2200,10 +2236,9 @@ mod tests {
         }
     }
 
-    /// A metric household reads the balance panel in millimetres. These
-    /// lines are assembled server side and were baked in inches for
-    /// everyone, so the one panel that explains the watering arithmetic
-    /// spoke imperial to every metric yard.
+    /// A metric reader sees the balance panel in millimeters. These lines
+    /// were written in inches for everyone, so the one panel that explains
+    /// the watering arithmetic spoke imperial to every metric yard.
     #[test]
     fn the_balance_lines_speak_the_households_units() {
         let b = crate::model::WaterBudget {
@@ -2217,11 +2252,15 @@ mod tests {
             remaining_sessions: 1,
             ..Default::default()
         };
-        let imperial = balance_term_lines(&b, false, false).join(" ");
+        let shown = |p| {
+            let lines = balance_term_lines(&b, false);
+            lines.iter().map(|l| l.show(p)).collect::<Vec<_>>()
+        };
+        let imperial = shown(crate::units::IMPERIAL).join(" ");
         assert!(imperial.contains("1.00 in"), "{imperial}");
         assert!(!imperial.contains("mm"), "{imperial}");
 
-        let metric = balance_term_lines(&b, false, true).join(" ");
+        let metric = shown(crate::units::METRIC).join(" ");
         assert!(metric.contains("25.4 mm"), "{metric}");
         assert!(
             !metric.contains(" in "),
@@ -2229,8 +2268,8 @@ mod tests {
         );
         // Same sentences, same order: only the numbers change.
         assert_eq!(
-            balance_term_lines(&b, false, false).len(),
-            balance_term_lines(&b, false, true).len()
+            shown(crate::units::IMPERIAL).len(),
+            shown(crate::units::METRIC).len()
         );
     }
 
@@ -2581,6 +2620,7 @@ mod tests {
     fn crosscheck_fires_when_ratios_agree_in_direction() {
         // Both read ~2x high in the same direction: probe scale suspected.
         let line = probe_scale_crosscheck(Some(2.0), Some(2.1)).expect("should fire");
+        let line = line.canonical();
         assert!(line.contains("Probe calibration suspected"), "{line}");
         assert!(line.contains("2.1x") || line.contains("2.0x"), "{line}");
         // Both low works too.
@@ -2744,17 +2784,15 @@ mod tests {
 
     // ---- ranking / assembly ----
 
-    fn rec_for(field: &str) -> TuningRecommendation {
-        TuningRecommendation {
+    fn rec_for(field: &str) -> Box<TuningRecommendation> {
+        Box::new(TuningRecommendation {
             id: recommendation_id("z", field, &json!(1)),
             field: field.to_string(),
-            current_value: Value::Null,
             suggested_value: json!(1),
-            companion_fields: Vec::new(),
             headline: format!("set {field}"),
-            evidence: vec![],
             confidence: "medium".to_string(),
-        }
+            ..Default::default()
+        })
     }
 
     #[test]
@@ -3069,7 +3107,7 @@ mod tests {
             drift: None,
             backout: None,
         };
-        let balance = ["Observed rain: 0.00 in over the last 7 days (gauge).".to_string()];
+        let balance = ["Observed rain: 0.00 in over the last 7 days (gauge).".into()];
         let z = assemble_zone(
             "z",
             "Zone",
@@ -3102,16 +3140,13 @@ mod tests {
             observed_rain_source: "gauge".into(),
             ..Default::default()
         };
-        let lines = balance_term_lines(&unclipped, false, false);
+        let lines = balance_term_lines(&unclipped, false);
         assert_eq!(
-            lines[0],
+            lines[0].canonical(),
             "Observed rain: 0.40 in over the last 7 days (gauge)."
         );
-        assert!(
-            balance_breakdown_line(&unclipped).contains("rain 0.40 in"),
-            "{}",
-            balance_breakdown_line(&unclipped)
-        );
+        let audit = balance_breakdown_line(&unclipped).canonical();
+        assert!(audit.contains("rain 0.40 in"), "{audit}");
 
         let clipped = crate::model::WaterBudget {
             observed_rain_mm: 1.2 * 25.4,
@@ -3120,17 +3155,14 @@ mod tests {
             observed_rain_source: "gauge".into(),
             ..Default::default()
         };
-        let lines = balance_term_lines(&clipped, false, false);
+        let lines = balance_term_lines(&clipped, false);
         assert_eq!(
-            lines[0],
+            lines[0].canonical(),
             "Observed rain: 1.20 in over the last 7 days (gauge); 0.35 in counted after \
              the per-day rain cap."
         );
-        assert!(
-            balance_breakdown_line(&clipped).contains("rain 0.35 in"),
-            "{}",
-            balance_breakdown_line(&clipped)
-        );
+        let audit = balance_breakdown_line(&clipped).canonical();
+        assert!(audit.contains("rain 0.35 in"), "{audit}");
 
         // A legacy row (cap 0 = unknown) never grows the suffix.
         let legacy = crate::model::WaterBudget {
@@ -3138,9 +3170,9 @@ mod tests {
             observed_rain_source: "gauge".into(),
             ..Default::default()
         };
-        let lines = balance_term_lines(&legacy, false, false);
+        let lines = balance_term_lines(&legacy, false);
         assert_eq!(
-            lines[0],
+            lines[0].canonical(),
             "Observed rain: 1.20 in over the last 7 days (gauge)."
         );
     }

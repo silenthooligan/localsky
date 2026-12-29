@@ -18,6 +18,7 @@ use crate::engine::sizing::{force_run_floor, seasonal_cap_binds, seasonal_capped
 use crate::engine::skip_rules::{heat_index_f, Inputs};
 use crate::engine::skip_rules::{LiveReadings, ZoneSoil};
 use crate::forecast::snapshot::ForecastSnapshot;
+use crate::measure::Text;
 use crate::model::{Forecast, IrrigationSnapshot, SoilProbeFault, ZoneState};
 use crate::refresher::{
     budget_zones_for_active, sprinkler_prefix, BalanceTick, SoilTickEvidence, WateringPolicy,
@@ -138,6 +139,7 @@ fn align_today_verdict(
     };
     cell.verdict.clone_from(&snap.skip_check.verdict);
     cell.reason.clone_from(&snap.skip_check.reason);
+    cell.reason_text.clone_from(&snap.skip_check.reason_text);
     cell.reason_code.clone_from(&snap.skip_check.reason_code);
     cell.mixed_hold = snap.zone_verdicts.iter().any(|z| z.verdict == "skip")
         && snap
@@ -194,24 +196,30 @@ fn set_next_run(
         _ => None,
     };
     if !snap.water_plan.is_empty() && matches!(nr, NextRun::At { .. }) {
-        if let Some(day) = snap.water_plan.iter().find(|day| {
-            day.start_epoch.is_some_and(|start| start > now_epoch)
-                && day.zones.iter().any(|zone| zone.planned_seconds > 0)
-        }) {
-            snap.next_run_epoch = day.start_epoch.unwrap_or(0);
-            snap.next_run_day_offset = Some(day.day_offset);
-            snap.next_run_total_minutes = day
-                .zones
-                .iter()
-                .map(|z| f64::from(z.planned_seconds))
-                .sum::<f64>()
-                / 60.0;
-        } else {
-            snap.next_run_epoch = 0;
-            snap.next_run_day_offset = None;
-            snap.next_run_total_minutes = 0.0;
-            snap.next_run_state = NextRunState::NoWaterPlanned;
-        }
+        next_run_of_plan(snap, now_epoch);
+    }
+}
+
+/// The next run is the first morning ahead on which the plan waters anything.
+/// The demo has it from here too, so every page names the same time.
+pub(crate) fn next_run_of_plan(snap: &mut IrrigationSnapshot, now_epoch: i64) {
+    if let Some(day) = snap.water_plan.iter().find(|day| {
+        day.start_epoch.is_some_and(|start| start > now_epoch)
+            && day.zones.iter().any(|zone| zone.planned_seconds > 0)
+    }) {
+        snap.next_run_epoch = day.start_epoch.unwrap_or(0);
+        snap.next_run_day_offset = Some(day.day_offset);
+        snap.next_run_total_minutes = day
+            .zones
+            .iter()
+            .map(|z| f64::from(z.planned_seconds))
+            .sum::<f64>()
+            / 60.0;
+    } else {
+        snap.next_run_epoch = 0;
+        snap.next_run_day_offset = None;
+        snap.next_run_total_minutes = 0.0;
+        snap.next_run_state = crate::model::NextRunState::NoWaterPlanned;
     }
 }
 
@@ -1514,16 +1522,21 @@ pub(crate) fn prepare_soil_schedule(
                         == Some(crate::engine::soil_schedule::SoilDeferKind::Dormant)
                     {
                         b.today_seconds = 0;
-                        b.today_reason = plan
+                        (b.today_reason, b.today_reason_text) = plan
                             .deferred_reason
                             .clone()
-                            .unwrap_or_else(|| "Planting is dormant; watering skipped".into());
+                            .unwrap_or_else(|| "Planting is dormant; watering skipped".into())
+                            .fields();
                         b.dormant = true;
                         b.soil_deferred_kind = plan.deferred_kind;
-                        b.soil_deferred_reason = plan.deferred_reason.clone();
+                        (b.soil_deferred_reason, b.soil_deferred_reason_text) =
+                            Text::optional(plan.deferred_reason.clone());
                     } else {
-                        b.today_reason
-                            .push_str("; soil estimate not established, using the weekly target");
+                        Text::add(
+                            &mut b.today_reason,
+                            &mut b.today_reason_text,
+                            "; soil estimate not established, using the weekly target",
+                        );
                     }
                 }
             }
@@ -1551,7 +1564,8 @@ pub(crate) fn prepare_soil_schedule(
             b.dormant =
                 plan.deferred_kind == Some(crate::engine::soil_schedule::SoilDeferKind::Dormant);
             b.soil_planned_seconds = plan.planned_seconds;
-            b.soil_deferred_reason = plan.deferred_reason.clone();
+            (b.soil_deferred_reason, b.soil_deferred_reason_text) =
+                Text::optional(plan.deferred_reason.clone());
             b.soil_deferred_kind = plan.deferred_kind;
             b.soil_ceiling_binding = plan.ceiling_binding;
             // The plan's confidence signal rides the wire with the block:
@@ -1624,7 +1638,7 @@ pub(crate) fn apply_soil_plans(
             crate::engine::soil_schedule::today_row(plan, cap_minutes);
         if let Some(b) = snap.water_budgets.iter_mut().find(|b| &b.zone_slug == slug) {
             b.today_seconds = today_seconds;
-            b.today_reason = today_reason;
+            (b.today_reason, b.today_reason_text) = today_reason.fields();
             b.session_capped = session_capped;
         }
         // Admission candidates: due, cleared the defer and ceiling
@@ -1796,12 +1810,13 @@ pub(crate) fn apply_soil_plans(
                     .find(|b| b.zone_slug == deferred.slug)
                 {
                     b.today_seconds = 0;
-                    b.today_reason = deferred.reason.clone();
+                    (b.today_reason, b.today_reason_text) = deferred.reason.clone().fields();
                     // The wire's soil block reflects the post-admission
                     // plan: nothing runs today, and the window reason is
                     // the hold.
                     b.soil_planned_seconds = 0;
-                    b.soil_deferred_reason = Some(deferred.reason.clone());
+                    b.soil_deferred_reason = Some(b.today_reason.clone());
+                    b.soil_deferred_reason_text = b.today_reason_text.clone();
                     b.soil_deferred_kind =
                         Some(crate::engine::soil_schedule::SoilDeferKind::Window);
                 }

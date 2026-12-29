@@ -14,7 +14,7 @@ use leptos::prelude::*;
 #[component]
 pub fn HelpHint(
     /// Topic key from the static lookup table in help_topic. Also used
-    /// as the slug for the "Read full doc" link, which `doc_url` resolves
+    /// as the slug for the "More in the guide" link, which `doc_url` resolves
     /// to an app-local, ingress-aware, same-origin /docs/<topic> path
     /// (e.g. topic="verdict-strip" -> /docs/verdict-strip) served from
     /// the docs bundled into the image. The pages are authored; each
@@ -40,7 +40,7 @@ pub fn HelpHint(
                     target="_blank"
                     rel="noopener noreferrer"
                 >
-                    "Read full doc \u{2192}"
+                    "More in the guide"
                 </a>
             </div>
         </details>
@@ -51,56 +51,81 @@ pub fn HelpHint(
 /// so the popover doesn't dominate the panel it explains.
 pub fn help_topic(topic: &str) -> &'static str {
     match topic {
-        "verdict-strip" =>
-            "Forecast-driven view of whether each of the next 7 days will water, skip, or run extended, using the same skip-check that fires every morning.",
-        "water-budget" =>
-            "How much water this week's rain + irrigation has put down vs. what the lawn is reckoned to have needed. Negative means the lawn ran short.",
-        "soil-sensors" =>
-            "Live soil-moisture percentages from each zone's probe. Watering is skipped entirely when every zone is at or above its saturation threshold.",
-        "first-soil-sensor" =>
-            "Three ways to add a soil probe: an Ecowitt gateway on the LAN (native), any MQTT-published probe, or a Home Assistant soil entity. Then bind it to a zone.",
-        "forecast" =>
-            "Next-rain probability, expected amounts, and the heat-stress + wind metrics the skip rules check. Live, refreshed every 30 minutes.",
-        "skip-breakdown" =>
-            "Each row compares a current input with its threshold. Read the rule result and final decision together; exemptions can change whether a rule stops watering.",
-        "advisor" =>
-            "Optional AI explanations. A language model reads the same inputs the decision uses and explains the result in plain words. Off by default. Set it up under Settings, AI explanations.",
-        "location" =>
-            "Where this deployment sits. Latitude, longitude, and elevation feed the solar + ET math; the timezone sets when the next run is judged.",
-        "llm" =>
-            "Connect a language model (Ollama, llama.cpp, or any OpenAI-compatible endpoint) for AI explanations of a decision. Leave blank to keep it off.",
-        "notifications" =>
-            "Outbound channels for run/skip alerts: Web Push, MQTT discovery, ntfy, and Slack. Each is independent; fill in only the ones you use.",
-        "history" =>
-            "What actually happened: completed runs and skipped days over the selected window. The timeline plots every run per zone; per-zone cards break down minutes, cadence, and recent events.",
-        "radar" =>
-            "Animated precipitation on your station, plus optional alert, storm, lightning, and wind overlays. The map offers the radar sources that cover your location (Recommended); switch to Custom to pick your own.",
-        "restrictions" =>
-            "Encode local watering rules: allowed days by address parity, forbidden hours, seasonal windows, and a per-zone minute cap. They gate the verdict before the weather rules.",
-        "advanced" =>
-            "Debug and recovery: Nerd mode shows the raw engine math, Kiosk mode hides controls on shared screens, plus config-rollback snapshots and full backup/restore.",
-        "controllers" =>
-            "The hardware that fires your valves. OpenSprinkler talks direct on the LAN; a DIY ESP32 board works over a simple HTTP contract or MQTT; Rachio, Hydrawise, B-hyve and Rain Bird use cloud APIs; HA covers the rest.",
-        "devices" =>
-            "Every controller, source, and sensor LocalSky uses, native or mirrored from Home Assistant. Add a source or controller here, or scan the LAN to adopt a gateway.",
-        "schedules" =>
-            "Fire a zone at a fixed weekday and time. Override replaces automatic watering for that zone; Floor fires alongside it. Restrictions still gate and cap each run.",
-        "skip-rules" =>
-            "The checks that run before every watering: rain already fallen + forecast, freeze, wind, and heat-stress. Cross any threshold and the next run is skipped. The defaults suit most lawns; tune only if your climate needs it.",
-        "sources" =>
-            "Where weather data comes in: a local station (Tempest, Ecowitt), a cloud service (Open-Meteo, WeatherKit, NWS), MQTT, or Home Assistant. When several report the same reading, the higher-priority source wins. Add and edit these in Devices.",
-        "zones" =>
-            "A zone is one chunk of yard on one valve. Its grass species, soil texture, and area drive how much water is scheduled; everything else has a sensible default under Advanced.",
-        "theme" =>
-            "Choose Field Green, Slate, or Classic Blue, then Light, Dark, Auto, or High contrast. Choices apply instantly and stay in this browser.",
-        "irrigation-engine" =>
-            "How a run is sized: soil or weekly watering, cycle-and-soak pacing, and the seasonal water budget. The thresholds that skip a run live on Skip rules.",
-        "zone-math" =>
-            "How this morning's minutes were worked out: the deficit or the weekly target, this zone's throughput, the seasonal adjustment, and any limit on run time.",
-        "sensors" =>
-            "Every weather and soil reading LocalSky holds, and which source each one came from. A receiver shows its readings the moment they arrive.",
-        "units" =>
-            "Imperial or Metric for what you see (temperature, rain, wind, area). LocalSky works in metric internally, so switching mostly changes what you read. Zone area is the exception: you enter it, so its unit feeds the water math.",
+        "verdict-strip" => {
+            "Whether each of the next 7 days waters, waits, or counts as a hot day. The same checks decide it that run every morning."
+        }
+        "water-budget" => {
+            "The water your lawn got from rain and sprinklers against what it needed. Below zero it ran short."
+        }
+        "soil-sensors" => {
+            "How wet the soil of each zone is. A zone that is wet enough is not watered."
+        }
+        "first-soil-sensor" => {
+            "A probe can come from an Ecowitt gateway, from MQTT or from Home Assistant. Then you choose it in the form of its zone."
+        }
+        "forecast" => {
+            "How likely rain is and how much, with the heat and the wind the watering rules look at."
+        }
+        "skip-breakdown" => {
+            "Every rule with the reading it looked at and its limit. One rule can hold the water although all others are fine."
+        }
+        "advisor" => {
+            "A language model can put a decision into other words. It never decides anything. Off unless you set it up under Settings, AI explanations."
+        }
+        "location" => {
+            "The sun and the weather depend on the place and its height, and the morning on its time zone."
+        }
+        "llm" => {
+            "The language model that puts decisions into words: one you run yourself, or a service. Leave it empty to keep this off."
+        }
+        "notifications" => {
+            "Where LocalSky tells you about watering: on this device, by ntfy, by Slack, or through Home Assistant. Use as many as you like."
+        }
+        "history" => {
+            "The runs that finished and the days without watering. Choose a zone for its own runs and minutes."
+        }
+        "radar" => {
+            "Rain on the map, with warnings, storms, lightning and wind if you want them. The sources offered are the ones for your area."
+        }
+        "restrictions" => {
+            "The watering rules of your town: which days, which hours, how long. They come before everything else."
+        }
+        "advanced" => {
+            "Screens without buttons, more detail on every page, and older settings to go back to."
+        }
+        "controllers" => {
+            "What opens your valves: OpenSprinkler, ESPHome or a board of your own on your network, or Rachio, Hydrawise, B-hyve and Rain Bird through their services."
+        }
+        "devices" => {
+            "Every controller, weather source and probe LocalSky uses. Add one here, or let LocalSky look for them on your network."
+        }
+        "schedules" => {
+            "Water a zone on fixed days at a fixed time, instead of LocalSky's own watering or on top of it. Local watering rules still hold."
+        }
+        "skip-rules" => {
+            "What holds the water: rain, frost, wind, or soil that is wet enough. The limits suit most lawns."
+        }
+        "sources" => {
+            "Where the weather comes from: your own station, a weather service, MQTT or Home Assistant. When two report the same reading, the higher one counts."
+        }
+        "zones" => {
+            "A zone is the part of the yard one valve waters. Its plants, its soil and its size decide how much water it gets."
+        }
+        "theme" => {
+            "The colors of LocalSky and how bright they are. Your choice stays in this browser."
+        }
+        "irrigation-engine" => {
+            "How long the sprinklers run: by what the soil lacks or by a weekly amount, with pauses for the water to sink in."
+        }
+        "zone-math" => {
+            "How this morning's minutes came about: what the zone lacks, how fast its sprinklers water, and the longest run you allow."
+        }
+        "sensors" => {
+            "Every reading LocalSky has right now, and where each one comes from."
+        }
+        "units" => {
+            "What you see: temperature, rain, wind and area. What is stored does not change."
+        }
         _ => "(no help topic configured)",
     }
 }

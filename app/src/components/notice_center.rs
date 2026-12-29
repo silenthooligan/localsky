@@ -150,7 +150,7 @@ pub(crate) fn build_queue(
                 kind: NoticeKind::HaAdoption,
                 key,
                 title: ADOPTION_TITLE,
-                lines: ha_adoption_banner::lines(snap),
+                lines: ha_adoption_banner::lines(snap, prefs),
                 link_href: "/settings/skip-rules",
                 link_label: "Open Settings",
                 can_snooze: false,

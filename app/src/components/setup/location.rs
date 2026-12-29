@@ -11,12 +11,8 @@ use leptos::prelude::*;
 use crate::components::geo_search::{GeoPick, GeoSearch};
 use crate::components::setup::shell::SetupFooter;
 use crate::components::ui::{FormField, HelpHint};
-use crate::components::units_fmt::use_unit_prefs;
-
-/// Meters per foot. Elevation is stored in meters (Open-Meteo and the
-/// elevation_m config field are both meters) but shown/entered in the user's
-/// selected length unit, so imperial users never type or read a metric value.
-const M_PER_FT: f64 = 0.3048;
+use crate::components::units_fmt::{elevation_unit, use_unit_prefs};
+use crate::units::{ft_to_m, m_to_ft};
 
 #[component]
 pub fn LocationStep() -> impl IntoView {
@@ -37,10 +33,10 @@ pub fn LocationStep() -> impl IntoView {
     // elevation field always stores meters internally regardless.
     let prefs = use_unit_prefs();
     let elev_metric = move || prefs.get().distance_metric;
-    let elev_unit = move || if elev_metric() { "m" } else { "ft" };
+    let elev_unit = move || elevation_unit(prefs.get()).0;
     // Meters (stored) -> the displayed unit, and back.
-    let m_to_display = move |m: f64| if elev_metric() { m } else { m / M_PER_FT };
-    let display_to_m = move |v: f64| if elev_metric() { v } else { v * M_PER_FT };
+    let m_to_display = move |m: f64| if elev_metric() { m } else { m_to_ft(m) };
+    let display_to_m = move |v: f64| if elev_metric() { v } else { ft_to_m(v) };
 
     let draft = RwSignal::new(serde_json::Value::Null);
     let loaded = RwSignal::new(false);
@@ -390,7 +386,7 @@ pub fn LocationStep() -> impl IntoView {
                         step="1"
                         class="ui-input"
                         style="flex:1"
-                        placeholder=move || if elev_metric() { "meters" } else { "feet" }
+                        placeholder=move || elevation_unit(prefs.get()).1
                         prop:value=move || {
                             // Stored meters -> the displayed unit, rounded for a
                             // clean field; empty when unset.

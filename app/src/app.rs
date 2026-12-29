@@ -807,10 +807,10 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     // Short verdict word, colored by the shared verdict token.
     let word = move || match state() {
-        "loading" => "CHECKING".to_string(),
-        "off" => "OFFLINE".to_string(),
-        "run-now" => "WATERING NOW".to_string(),
-        "paused" => "PAUSED".to_string(),
+        "loading" => "Checking".to_string(),
+        "off" => "Offline".to_string(),
+        "run-now" => "Watering now".to_string(),
+        "paused" => "Paused".to_string(),
         // A skip state reads SKIP regardless of the morning skip_check.verdict
         // (which may say WATER for a slot that already ran this morning while
         // the NEXT slot skips); the state() ladder already decided this is a
@@ -837,7 +837,7 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         let s = snap.get();
         match state() {
             "loading" => "Waiting for the first update".to_string(),
-            "off" => "Irrigation backend unreachable".to_string(),
+            "off" => "No answer from the sprinkler controller".to_string(),
             "run-now" => {
                 if let Some(z) = s.zones.iter().find(|z| z.is_running()) {
                     format!("{} running now", z.name)
@@ -906,8 +906,7 @@ fn HomeWateringVerdict(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let glyph_style = move || format!("flex:none;display:flex;color:{c};", c = word_color());
     let word_style = move || {
         format!(
-            "flex:none;font-family:var(--font-mono);font-weight:700;\
-             letter-spacing:0.04em;font-size:var(--text-body-sm);color:{c};",
+            "flex:none;font-weight:700;font-size:var(--text-body-sm);color:{c};",
             c = word_color()
         )
     };

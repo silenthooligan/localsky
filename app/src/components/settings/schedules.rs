@@ -13,7 +13,7 @@
 // submit the matching entry in the Vec is replaced in-place.
 //
 // This page also owns the UI half of the per-schedule weather waiver
-// (`ignore_weather_safety`): the checkbox that arms it, the ConfirmSheet
+// (`ignore_weather_safety`): the switch that arms it, the ConfirmSheet
 // that gates arming it, and the danger badge that keeps an armed
 // schedule visible in the list without opening its editor. The other
 // half, letting a waived schedule dispatch past the freeze, wind,
@@ -25,20 +25,28 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
 
 use super::page::SettingsPage;
-use crate::components::config_rows::{sanitize_name, ConfigRows};
+use super::zones::{zone_name, zone_options};
+use crate::components::config_rows::{new_row_id, row_name, sanitize_name, ConfigRows};
 use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsCard, SettingsKv};
 use crate::components::ui::{
-    row_style, Button, ConfirmSheet, FormField, Panel, SegmentedControl, Sheet, SheetVariant,
-    SkeletonRows, Toggle,
+    day_short, fixed, row_style, Button, Choice, ConfirmSheet, Days, FormActions, FormField,
+    NumberInput, Panel, Sheet, SheetVariant, SkeletonRows, Toggle,
 };
+use crate::timefmt::{hhmm_minute, minute_hhmm, minute_label};
 
 /// Where the schedules are in the configuration.
 const LIST: &str = "/manual_schedules";
 
 /// Config key for the per-schedule weather waiver. Named once so the
-/// checkbox that writes it and the list badge that reads it cannot drift
+/// switch that writes it and the list badge that reads it cannot drift
 /// apart, and so a rename is one edit.
 const WAIVER_KEY: &str = "ignore_weather_safety";
+
+/// What LocalSky's own plan does for the zone on the days of a schedule.
+const MODES: &[(&str, &str)] = &[
+    ("override", "Off for this zone"),
+    ("floor", "Adds what is still missing"),
+];
 
 /// The badge an armed schedule wears in the list.
 const WAIVER_BADGE: &str = "Ignores weather";
@@ -69,7 +77,7 @@ fn waiver_badge_label(schedule: &serde_json::Value) -> Option<&'static str> {
     }
 }
 
-/// Does moving the waiver checkbox from `current` to `requested` need
+/// Does moving the waiver switch from `current` to `requested` need
 /// the confirmation sheet?
 ///
 /// Only arming it does. Turning it back off makes the schedule safer,
@@ -87,12 +95,12 @@ fn stamp_waiver(entry: &mut serde_json::Value, waived: bool) {
     entry[WAIVER_KEY] = serde_json::Value::Bool(waived);
 }
 
-/// The "Weather gates" details row for a schedule card.
+/// The "Weather" details row for a schedule card.
 fn waiver_effect_line(waived: bool) -> &'static str {
     if waived {
-        "WAIVED - fires in freeze, wind, rain, and with no live weather data"
+        "Waters even in a freeze, wind or rain, and without live weather"
     } else {
-        "Freeze, wind, rain and missing data can stop this schedule"
+        "A freeze, wind, rain or missing weather data can stop it"
     }
 }
 
@@ -205,36 +213,25 @@ pub fn SettingsSchedules() -> impl IntoView {
             help="schedules"
             intro="Runs at a fixed day and time, beside the watering LocalSky plans itself."
         >
-            <Panel title="Configured schedules" badge=view! {
-                <Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
-                    on_click=Callback::new(move |_| {
-                        let now_open = add_open.get();
-                        add_open.set(!now_open);
-                        if now_open {
-                            reset_schedule_draft(
-                                editing_id,
-                                new_id,
-                                new_name,
-                                new_weekdays,
-                                new_duration,
-                                new_start_hour,
-                                new_start_minute,
-                                new_mode,
-                                new_ignore_weather,
-                            );
-                        }
-                    })>
-                    {move || {
-                        if add_open.get() {
-                            if editing_id.get().is_some() {
-                                "Cancel edit"
-                            } else {
-                                "Cancel add"
-                            }
-                        } else {
-                            "+ Add schedule"
-                        }
-                    }}
+            <Panel title="Your schedules" badge=view! {
+                <Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm" on_click=Callback::new(move |_| {
+                    // An edit that was dismissed leaves what it held behind.
+                    if editing_id.get_untracked().is_some() {
+                        reset_schedule_draft(
+                            editing_id,
+                            new_id,
+                            new_name,
+                            new_weekdays,
+                            new_duration,
+                            new_start_hour,
+                            new_start_minute,
+                            new_mode,
+                            new_ignore_weather,
+                        );
+                    }
+                    add_open.set(true);
+                })>
+                    "+ Add schedule"
                 </Button>
             }.into_any()>
                 <ul class="settings-card-list">{schedules_view}</ul>
@@ -243,7 +240,7 @@ pub fn SettingsSchedules() -> impl IntoView {
             <Sheet
                 open=add_open
                 title=Signal::derive(move || match editing_id.get() {
-                    Some(id) => format!("Editing {id}"),
+                    Some(id) => format!("Edit {}", config_json.with(|cfg| schedule_name(cfg, &id))),
                     None => "Add a schedule".to_string(),
                 })
                 variant=SheetVariant::Drawer
@@ -271,9 +268,19 @@ pub fn SettingsSchedules() -> impl IntoView {
     }
 }
 
+/// What people call the schedule with this id.
+fn schedule_name(cfg: &serde_json::Value, id: &str) -> String {
+    cfg.pointer(LIST)
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("id").and_then(|v| v.as_str()) == Some(id))
+        .map_or_else(|| id.to_string(), |row| sanitize_name(row_name(row)))
+}
+
 /// Add/edit form for a single manual schedule, extracted out of the page
 /// component so the page is a thin shell (header + list + save bar) and
-/// this whole `<Panel>` view tree compiles inside its own
+/// this whole view tree compiles inside its own
 /// monomorphization boundary instead of nesting into the page. Owns the
 /// "add to in-memory config" handler and the zone-picker options derived
 /// from config_json; the page still owns the load (Effect) and the
@@ -295,54 +302,48 @@ fn ScheduleForm(
     add_open: RwSignal<bool>,
     rows: ConfigRows,
 ) -> impl IntoView {
-    let (result_msg, result_ok) = (rows.result_msg, rows.result_ok);
-    let zone_options = move || {
-        let cfg = config_json.get();
-        let zones = cfg.get("zones").and_then(|v| v.as_object()).cloned();
-        match zones {
-            Some(m) => m
-                .keys()
-                .map(|k| (k.clone(), k.replace('_', " ")))
-                .collect::<Vec<_>>(),
-            None => Vec::new(),
+    // Why it cannot be saved as it is. It is gone when the drawer closes.
+    let why = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if !add_open.get() {
+            why.set(String::new());
         }
+    });
+    // What a schedule without a name of its own is called.
+    let automatic_name = move || {
+        let zone = config_json.with(|cfg| zone_name(cfg, &new_zone.get()));
+        let start = minute_hhmm(new_start_hour.get() * 60 + new_start_minute.get());
+        format!("{zone} {start}").trim().to_string()
     };
 
     // The waiver's confirmation, on the shared ConfirmSheet idiom: the
     // sheet is always mounted at the bottom of this form and its
-    // visibility is owned here. The checkbox only opens it; `arm_waiver`
+    // visibility is owned here. The switch only opens it; `arm_waiver`
     // is the single thing that turns the draft flag on, and it runs from
     // the sheet's Confirm.
     let waiver_confirm = RwSignal::new(false);
     let arm_waiver = Callback::new(move |()| new_ignore_weather.set(true));
 
     let on_add = move |_| {
-        let id = crate::text::slugify(&new_id.get());
-        if id.is_empty() {
-            result_ok.set(false);
-            result_msg.set("ID is required (snake_case)".into());
-            return;
-        }
+        let refuse = |reason: &str| why.set(reason.to_string());
         if new_zone.get().is_empty() {
-            result_ok.set(false);
-            result_msg
-                .set("Pick a zone (add one under Settings, Zones first if there is none)".into());
-            return;
+            return refuse("Choose a zone. With none in the list, add one under Settings, Zones.");
         }
         if new_weekdays.get().is_empty() {
-            result_ok.set(false);
-            result_msg.set("Pick at least one weekday".into());
-            return;
+            return refuse("Choose at least one day.");
         }
         if new_duration.get() == 0 {
-            result_ok.set(false);
-            result_msg.set("Duration must be at least 1 minute".into());
-            return;
+            return refuse("Enter how many minutes it runs.");
         }
-        let name = if new_name.get().is_empty() {
-            id.clone()
-        } else {
-            new_name.get()
+        let name = match new_name.get().trim() {
+            "" => automatic_name(),
+            name => name.to_string(),
+        };
+        // The id is made from the name once, and stays when the name changes:
+        // the runs in History are stored under it.
+        let id = match editing_id.get() {
+            Some(id) => id,
+            None => config_json.with(|cfg| new_row_id(cfg, LIST, &name, "schedule")),
         };
         let mut entry = serde_json::json!({
             "id": id,
@@ -416,169 +417,87 @@ fn ScheduleForm(
 
     view! {
         <div id="schedule-form-panel">
-            <FormField
-                label="ID"
-                helptext="Lower case, with underscores. It stays the same once added."
-            >
+            <FormField label="Name">
                 <input
                     type="text"
                     class="ui-input"
-                    placeholder="back_yard_morning"
-                    prop:value=move || new_id.get()
-                    prop:disabled=move || editing_id.get().is_some()
-                    on:input=move |ev| new_id.set(event_target_value(&ev))
-                />
-            </FormField>
-
-            <FormField
-                label="Display name"
-                helptext="Shown with its runs. Blank uses the ID."
-            >
-                <input
-                    type="text"
-                    class="ui-input"
-                    placeholder="Back Yard 5am"
+                    placeholder=automatic_name
                     prop:value=move || new_name.get()
                     on:input=move |ev| new_name.set(event_target_value(&ev))
                 />
             </FormField>
 
-            <FormField
-                label="Zone"
-            >
-                <SegmentedControl
+            <FormField label="Zone">
+                <Choice
                     value=new_zone
-                    options=zone_options()
-                    aria_label="Zone".to_string()
+                    options=Signal::derive(move || config_json.with(zone_options))
                 />
+            </FormField>
+
+            <FormField label="Days">
+                <Days value=new_weekdays name="Days"/>
+            </FormField>
+
+            <div class="u-grid-two">
+                <FormField label="Starts at">
+                    <input
+                        type="time"
+                        class="ui-input"
+                        prop:value=move || minute_hhmm(new_start_hour.get() * 60 + new_start_minute.get())
+                        on:input=move |ev| {
+                            // Half a time gives nothing; what is stored waits
+                            // for the rest.
+                            if let Some(minute) = hhmm_minute(&event_target_value(&ev)) {
+                                new_start_hour.set(minute / 60);
+                                new_start_minute.set(minute % 60);
+                            }
+                        }
+                    />
+                </FormField>
+                <FormField label="Runs for (minutes)">
+                    <NumberInput
+                        value=Signal::derive(move || Some(f64::from(new_duration.get())).filter(|v| *v > 0.0))
+                        on_input=Callback::new(move |v: Option<f64>| {
+                            new_duration.set(v.map_or(0, |v| v.round().max(0.0) as u32))
+                        })
+                        min=1.0
+                        step=1.0
+                    />
+                </FormField>
+            </div>
+            <p class="form-effect">"A watering restriction can still stop a run or cut it short."</p>
+
+            <FormField label="LocalSky\u{2019}s own watering on these days">
+                <Choice value=new_mode options=fixed(MODES)/>
             </FormField>
 
             <Toggle
                 checked=new_enabled
-                label="Fire this schedule"
+                label="Switched on"
                 helptext="Off keeps it in the list without running it."
             />
 
-            <FormField
-                label="Weekdays"
-            >
-                {weekday_checkboxes(new_weekdays)}
-            </FormField>
-
-            <div class:u-grid-two=true>
-                <FormField
-                    label="Start hour (0-23, local time)"
-                    helptext="A watering restriction can still block it; the run is then listed as skipped."
-                >
-                    <input
-                        type="number"
-                        min="0"
-                        max="23"
-                        class="ui-input"
-                        prop:value=move || new_start_hour.get() as f64
-                        on:input=move |ev| {
-                            if let Ok(v) = event_target_value(&ev).parse::<u32>() {
-                                if v < 24 {
-                                    new_start_hour.set(v);
-                                }
-                            }
-                        }
-                    />
-                </FormField>
-
-                <FormField
-                    label="Start minute (0-59)"
-                >
-                    <input
-                        type="number"
-                        min="0"
-                        max="59"
-                        class="ui-input"
-                        prop:value=move || new_start_minute.get() as f64
-                        on:input=move |ev| {
-                            if let Ok(v) = event_target_value(&ev).parse::<u32>() {
-                                if v < 60 {
-                                    new_start_minute.set(v);
-                                }
-                            }
-                        }
-                    />
-                </FormField>
-            </div>
-
-            <FormField
-                label="Duration (minutes)"
-                helptext="Shorter where a watering restriction caps a run."
-            >
-                <input
-                    type="number"
-                    min="1"
-                    class="ui-input"
-                    prop:value=move || new_duration.get() as f64
-                    on:input=move |ev| {
-                        if let Ok(v) = event_target_value(&ev).parse::<u32>() {
-                            new_duration.set(v);
-                        }
+            // The weather waiver. The only control on this page that can open a
+            // valve into a freeze, so the only one with a question in front of
+            // it: the switch asks, the sheet decides. Turning it off makes the
+            // schedule safer and is never worth an interruption.
+            <Toggle
+                checked=new_ignore_weather
+                label="Water even in freezing or windy weather"
+                helptext="Weather normally stops a schedule. Only for one that must run regardless."
+                on_press=Callback::new(move |()| {
+                    let on = new_ignore_weather.get_untracked();
+                    if waiver_needs_confirm(on, !on) {
+                        waiver_confirm.set(true);
+                    } else {
+                        new_ignore_weather.set(!on);
                     }
-                />
-            </FormField>
+                })
+            />
 
-            <FormField
-                label="Mode"
-                helptext="Override replaces LocalSky's own watering on these days. Floor runs as well, and LocalSky adds what is missing."
-            >
-                <SegmentedControl
-                    value=new_mode
-                    options=vec![
-                        ("override".into(), "Override (default)".into()),
-                        ("floor".into(), "Floor".into()),
-                    ]
-                    aria_label="Schedule mode".to_string()
-                />
-            </FormField>
-
-            // The weather waiver. Last field in the form, and the only
-            // control on this page that can open a valve into a freeze,
-            // so it is the only one with a confirmation in front of it.
-            <FormField
-                label="Weather checks"
-                helptext="Weather normally stops this schedule. Check the box only if it must run regardless."
-            >
-                <label class:u-touch-row=true>
-                    <input
-                        type="checkbox"
-                        prop:checked=move || {
-                            // Reading the sheet's signal here is what snaps
-                            // the box back off when a turn-on is cancelled:
-                            // the click checked the DOM element without
-                            // changing the draft, so this property has to be
-                            // rewritten every time the sheet opens or closes.
-                            // The box therefore reads OFF while the question
-                            // is on screen, which is the truth: nothing has
-                            // been armed yet.
-                            let _asking = waiver_confirm.get();
-                            new_ignore_weather.get()
-                        }
-                        on:change=move |ev| {
-                            let requested = event_target_checked(&ev);
-                            if waiver_needs_confirm(new_ignore_weather.get_untracked(), requested) {
-                                // The box asks; the sheet decides. Nothing
-                                // is armed on this path.
-                                waiver_confirm.set(true);
-                            } else {
-                                // Clearing it, or a no-op. Making a schedule
-                                // safer is never worth an interruption.
-                                new_ignore_weather.set(requested);
-                            }
-                        }
-                    />
-                    "Water even in freezing or windy weather"
-                </label>
-            </FormField>
-
-            <div class="settings-form-actions">
+            <FormActions why=why>
                 <Button
-                    variant="ghost"
+                    variant="secondary"
                     on_click=Callback::new(on_cancel)
                 >
                     "Cancel"
@@ -593,10 +512,10 @@ fn ScheduleForm(
                         "Add schedule"
                     }}
                 </Button>
-            </div>
+            </FormActions>
 
             // Arming the waiver is a two-step. Cancel leaves the draft
-            // (and the box) off; only Confirm arms it. Clearing the
+            // (and the switch) off; only Confirm arms it. Clearing the
             // waiver never opens this sheet.
             <ConfirmSheet
                 visible=waiver_confirm
@@ -647,69 +566,6 @@ fn reset_schedule_draft(
     new_ignore_weather.set(false);
 }
 
-fn weekday_short(d: u8) -> &'static str {
-    match d {
-        0 => "Sun",
-        1 => "Mon",
-        2 => "Tue",
-        3 => "Wed",
-        4 => "Thu",
-        5 => "Fri",
-        6 => "Sat",
-        _ => "?",
-    }
-}
-
-fn weekday_checkboxes(value: RwSignal<Vec<u8>>) -> impl IntoView {
-    let labels: [(u8, &'static str); 7] = [
-        (0, "Sun"),
-        (1, "Mon"),
-        (2, "Tue"),
-        (3, "Wed"),
-        (4, "Thu"),
-        (5, "Fri"),
-        (6, "Sat"),
-    ];
-    view! {
-        <div class:u-wrap-row=true>
-            {labels
-                .iter()
-                .map(|(idx, label)| {
-                    let idx = *idx;
-                    let label = *label;
-                    let checked = move || value.get().contains(&idx);
-                    let class = move || {
-                        if checked() {
-                            "weekday-chip is-on"
-                        } else {
-                            "weekday-chip"
-                        }
-                    };
-                    view! {
-                        <button
-                            type="button"
-                            class=class
-                            aria-pressed=checked
-                            on:click=move |_| {
-                                value.update(|v| {
-                                    if let Some(pos) = v.iter().position(|x| *x == idx) {
-                                        v.remove(pos);
-                                    } else {
-                                        v.push(idx);
-                                        v.sort_unstable();
-                                    }
-                                });
-                            }
-                        >
-                            {label}
-                        </button>
-                    }
-                })
-                .collect_view()}
-        </div>
-    }
-}
-
 /// Single manual-schedule row. Own component so its view tree is
 /// contained inside one monomorphization boundary.
 #[component]
@@ -738,11 +594,15 @@ fn ScheduleCard(
         .unwrap_or(&id)
         .to_string();
     let name = sanitize_name(&raw_name);
-    let zone = schedule
-        .get("zone_slug")
-        .and_then(|v| v.as_str())
-        .unwrap_or("?")
-        .to_string();
+    let zone = rows.config.with_untracked(|cfg| {
+        zone_name(
+            cfg,
+            schedule
+                .get("zone_slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default(),
+        )
+    });
     let enabled = schedule
         .get("enabled")
         .and_then(|v| v.as_bool())
@@ -774,45 +634,42 @@ fn ScheduleCard(
         .map(|a| {
             a.iter()
                 .filter_map(|x| x.as_u64())
-                .map(|x| weekday_short(x as u8))
+                .map(|x| day_short(x as u8))
                 .collect::<Vec<_>>()
                 .join(", ")
         })
         .unwrap_or_default();
-    let subtitle =
-        format!("{zone} \u{00b7} {weekdays} @ {h:02}:{m:02} \u{00b7} {dur} min \u{00b7} {mode}");
+    let start = minute_label((h * 60 + m) as u32);
+    let subtitle = format!("{zone} \u{00b7} {weekdays} \u{00b7} {start} \u{00b7} {dur} min");
     let zone_kv = zone.clone();
     let weekdays_kv = if weekdays.is_empty() {
-        "(none)".to_string()
+        "None".to_string()
     } else {
         weekdays.clone()
     };
-    let time_kv = format!("{h:02}:{m:02}");
+    let time_kv = start;
     let dur_kv = format!("{dur} min");
-    let mode_kv = mode.clone();
     let waiver_kv = waiver_effect_line(waives_weather).to_string();
     // An Override schedule suppresses smart watering for its zone on its
     // days. That was the unlabelled default and nothing said it out loud,
     // so a schedule added as a workaround silently locked smart out.
     let suppression_kv = if enabled && mode == "override" && !weekdays.is_empty() {
-        format!("Automatic watering is off for {zone} on {weekdays}")
+        format!("Off for {zone} on {weekdays}")
     } else if enabled && mode == "floor" {
-        // A Floor run is watering evidence like any other: it feeds the
-        // weekly balance AND resets the session-spacing anchor. The old
-        // flat "Smart watering still runs" was false for a zone whose
-        // schedule fires as often as its own session cadence, which is
-        // every 1-session-a-week bed on a weekly schedule.
-        format!(
-            "Automatic watering may add runs for {zone}, but not until the zone's session spacing              has passed since this run"
-        )
+        // A run of this kind feeds the weekly balance and starts the zone's
+        // pause between runs like any other, so a schedule that runs as often
+        // as the zone's own sessions leaves no morning to add water on.
+        "Adds what is still missing, after the zone\u{2019}s usual pause between runs".to_string()
     } else {
-        "Nothing suppressed (schedule disabled)".to_string()
+        "Not changed by this schedule".to_string()
     };
     let id_kv = id.clone();
     let id_for_edit = id.clone();
     let id_for_delete = id.clone();
-    let id_for_edit_label = id.clone();
-    let id_for_delete_label = id.clone();
+    let (edit_label, delete_label) = (
+        format!("Edit schedule {name}"),
+        format!("Delete schedule {name}"),
+    );
     let s_for_edit = schedule.clone();
 
     let on_edit = move |_| {
@@ -872,9 +729,9 @@ fn ScheduleCard(
                 subtitle=subtitle
                 badges=Box::new(move || view! {
                     {if enabled {
-                        view! { <SettingsBadge label="Enabled".into() tone=BadgeTone::Good/> }.into_any()
+                        view! { <SettingsBadge label="On".into() tone=BadgeTone::Good/> }.into_any()
                     } else {
-                        view! { <SettingsBadge label="Disabled".into() tone=BadgeTone::Muted/> }.into_any()
+                        view! { <SettingsBadge label="Off".into() tone=BadgeTone::Muted/> }.into_any()
                     }}
                     // The waiver's persistent marker. It rides the card
                     // itself, not the editor, so a schedule armed to
@@ -884,26 +741,25 @@ fn ScheduleCard(
                     })}
                 }.into_any())
                 details=Box::new(move || view! {
-                    <SettingsKv label="ID" value=id_kv/>
                     <SettingsKv label="Zone" value=zone_kv/>
                     <SettingsKv label="Days" value=weekdays_kv/>
-                    <SettingsKv label="Start time" value=time_kv/>
-                    <SettingsKv label="Duration" value=dur_kv/>
-                    <SettingsKv label="Mode" value=mode_kv/>
-                    <SettingsKv label="Weather gates" value=waiver_kv/>
-                    <SettingsKv label="Automatic watering" value=suppression_kv/>
+                    <SettingsKv label="Starts at" value=time_kv/>
+                    <SettingsKv label="Runs for" value=dur_kv/>
+                    <SettingsKv label="LocalSky\u{2019}s own watering" value=suppression_kv/>
+                    <SettingsKv label="Weather" value=waiver_kv/>
+                    <SettingsKv label="Stored as" value=id_kv/>
                 }.into_any())
                 actions=Box::new(move || view! {
                     <Button
                         variant="ghost"
-                        aria_label=format!("Edit schedule {id_for_edit_label}")
+                        aria_label=edit_label
                         on_click=Callback::new(on_edit)
                     >
                         "Edit"
                     </Button>
                     <Button
                         variant="ghost"
-                        aria_label=format!("Delete schedule {id_for_delete_label}")
+                        aria_label=delete_label
                         disabled=rows.busy
                         on_click=Callback::new(on_delete)
                     >
@@ -959,11 +815,11 @@ mod waiver_tests {
     fn an_armed_schedule_is_marked_in_the_list() {
         let armed = serde_json::json!({ "id": "back_yard", "ignore_weather_safety": true });
         assert_eq!(waiver_badge_label(&armed), Some(WAIVER_BADGE));
-        assert!(waiver_effect_line(true).starts_with("WAIVED"));
+        assert!(waiver_effect_line(true).starts_with("Waters even in a freeze"));
 
         let normal = serde_json::json!({ "id": "back_yard" });
         assert_eq!(waiver_badge_label(&normal), None);
-        assert!(!waiver_effect_line(false).contains("WAIVED"));
+        assert!(waiver_effect_line(false).contains("can stop it"));
     }
 
     /// Arming asks; disarming does not.

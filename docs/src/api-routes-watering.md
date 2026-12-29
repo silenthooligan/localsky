@@ -291,6 +291,14 @@ One day.
 | `observed_in` | number or null | The rain that fell. |
 | `assessment` | string | What can be said about it, as a sentence. |
 | `correct` | boolean or null | Whether it was right; null when that cannot be said. |
+| `assessment_text` | [`Text`](#text) | `assessment` with its values in it, for the reader's units. Not always there. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
+
+### `Text`
+
+A sentence with its values.
+
+String.
 
 ### `WateringAction`
 
@@ -418,6 +426,7 @@ The decision changed to this.
 | `verdict` | string | What it became. |
 | `reason` | string | Why, as a sentence. |
 | `trace` | [`DecisionTrace`](#decisiontrace) or null | How it came about, where that was kept. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `DecisionTrace`
 
@@ -430,6 +439,7 @@ How a watering decision came about.
 | `degraded` | boolean | The station gave no fresh reading, so the forecast stood in or nothing did. |
 | `reason_code` | string | The `id` of the rule that decided; `run` when none stopped the watering. |
 | `rules` | list of [`RuleEval`](#ruleeval) | Every rule, in the order it is asked. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `RuleEval`
 
@@ -450,6 +460,9 @@ One rule and what came of it.
 | `unit_kind` | string or null | What `value` and `threshold` measure and in which unit, such as `rain_in`. |
 | `overridden_by` | string or null | What set this rule aside after it fired; null when nothing did. |
 | `overridden_detail` | string or null | Why it was set aside. |
+| `detail_text` | [`Text`](#text) | `detail` with its values in it, for the reader's units. Not always there. |
+| `margin_text` | [`Text`](#text) | `margin_label` with its values in it, for the reader's units. Not always there. |
+| `overridden_text` | [`Text`](#text) | `overridden_detail` with its values in it, for the reader's units. Not always there. |
 
 ### `Advice_string`
 
@@ -492,6 +505,7 @@ A run of one zone.
 | `note` | string or null | More about it, such as why it ended early. |
 | `cycle_index` | integer or null | Which part of a run in parts this is, from 0. |
 | `cycle_count` | integer or null | How many parts there are. |
+| `skip_reason_text` | [`Text`](#text) | `skip_reason` with its values in it, for the reader's units. Not always there. |
 
 ### `HistoryWindow`
 
@@ -528,6 +542,8 @@ What was planned for a zone that morning.
 | `reason_code` | string | The stable name of the reason. |
 | `reason` | string | The reason as a sentence. |
 | `water_need` | string | How much water it needed, as a sentence. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
+| `water_need_text` | [`Text`](#text) | `water_need` with its values in it, for the reader's units. Not always there. |
 
 ### `NotifiedRun`
 
@@ -706,6 +722,7 @@ Everything about the watering at one moment: the zones, the decision for the nex
 | `answering_controllers` | list of string | The ids of the controllers that answer. One in neither list was not asked, or cannot say how it is. Absent when none do. Not always there. |
 | `changes_waiting` | list of string | The saved changes that LocalSky puts to use by itself, and what they wait for. Absent when none. Not always there. |
 | `engine_scheduling_model` | string | How zones plan that do not say so themselves. One of `weekly`, `soil`. Not always there. |
+| `force_overrode_guard_text` | [`Text`](#text) | `force_overrode_guard` with its values in it, for the reader's units. Not always there. |
 | `silent_controllers` | list of [`SilentController`](#silentcontroller) | The controllers that do not answer. Absent when all do. Not always there. |
 | `water_plan` | list of [`WaterPlanDay`](#waterplanday) | What the coming days would water if the forecast is right. Absent without a plan. Not always there. |
 
@@ -825,6 +842,7 @@ One day: water or skip.
 | `reason` | string | Why, as a sentence; empty for a plain run. |
 | `reason_code` | string | The stable name of the rule that decides. |
 | `mixed_hold` | boolean | Only the zones with a weekly plan skip; those that follow the soil water. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `SilentController`
 
@@ -868,6 +886,7 @@ The decision for the yard and every number it used. The zones' soil readings sta
 | `rain_skip_in` | number | The setting: skip from this much rain. |
 | `already_wet_in` | number | The setting: from this much rain the yard counts as wet. |
 | `rain_next_4h_skip_in` | number | The setting: skip when this much rain comes within 4 hours. |
+| `rain_3day_skip_in` | number | Skip when this much rain comes within 3 days, each day times its chance. |
 | `wind_forecast_slack_mph` | number | The setting: how far above the limit the forecast wind may be. |
 | `rain_observed_window_days` | integer | The setting: how many days back rain counts. |
 | `soil_probe_configured` | object from name to boolean | Which zones have a soil probe. |
@@ -883,6 +902,7 @@ The decision for the yard and every number it used. The zones' soil readings sta
 | `verdict` | string | What was decided. One of `skip`, `run`, `run_extended`. |
 | `reason` | string | Why, as a sentence. |
 | `reason_code` | string | The stable name of the rule that decided; `run` when none did. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `WindowKind`
 
@@ -980,10 +1000,12 @@ The water of one zone over a week.
 | `dormant` | boolean | The soil is too cold for the plants to grow. |
 | `soil_deferred_kind` | [`SoilDeferKind`](#soildeferkind) or null | The same reason as a name. |
 | `soil_ceiling_binding` | boolean | The weekly target made the run shorter. |
+| `soil_deferred_reason_text` | [`Text`](#text) | `soil_deferred_reason` with its values in it, for the reader's units. Not always there. |
 | `soil_depletion_range_mm` | (number, number) or null | The least and the most it can be until then. Not always there. |
 | `soil_evidence_days` | integer | On how many days the calculation knows something. Absent when it is 0. Not always there. |
 | `soil_fallback_days` | integer | On how many days it had to assume the usual loss. Absent when it is 0. Not always there. |
 | `soil_hold_is_forecast_rain` | boolean | Without the expected rain the zone would water. Absent when it is false. Not always there. |
+| `today_reason_text` | [`Text`](#text) | `today_reason` with its values in it, for the reader's units. Not always there. |
 
 ### `SoilDeferKind`
 
@@ -1033,6 +1055,8 @@ A zone on that day.
 | `demand_source` | string | Where that number comes from. |
 | `model` | string | How the zone plans: `weekly` or `soil`. |
 | `session_capped` | boolean | It would run longer if it were allowed to. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
+| `water_need_text` | [`Text`](#text) | `water_need` with its values in it, for the reader's units. Not always there. |
 
 ### `ZoneVerdict`
 
@@ -1049,6 +1073,7 @@ The decision for one zone.
 | `reason_code` | string | The stable name of the rule that decided. |
 | `value` | number or null | The soil moisture the decision saw, in percent. |
 | `threshold` | number or null | The limit it was held against. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `Zone`
 
@@ -1183,6 +1208,7 @@ One zone.
 | `recommendation` | [`TuningRecommendation`](#tuningrecommendation) or null | The one change that would help most; null when there is none. |
 | `dismissed` | boolean | Somebody dismissed a suggestion for this zone. |
 | `dismissed_fields` | list of string | The settings it was about. |
+| `lines_text` | list of [`Text`](#text) | `lines` with their values in them, one entry for each line, for the reader's units. Not always there. |
 
 ### `TuningRecommendation`
 
@@ -1198,6 +1224,8 @@ A change of one setting.
 | `headline` | string | The suggestion as a sentence. |
 | `evidence` | list of string | What it rests on, as sentences. |
 | `confidence` | string | How sure it is. One of `low`, `medium`, `high`. |
+| `evidence_text` | list of [`Text`](#text) | `evidence` with their values in them, one entry for each line, for the reader's units. Not always there. |
+| `headline_text` | [`Text`](#text) | `headline` with its values in it, for the reader's units. Not always there. |
 
 ### `TuningCompanionField`
 

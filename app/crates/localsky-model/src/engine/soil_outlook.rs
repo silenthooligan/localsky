@@ -4,6 +4,8 @@
 //! rain, or a refill when rain cannot help. Daily demand and legal opportunities
 //! are inputs, so climate, season, roots and location determine the result.
 use super::soil_schedule::{rain_effectiveness, size_refill, SoilZonePlan, ZoneSoilParams};
+use crate::measure::{Depth, Text};
+use crate::say;
 
 #[derive(Debug, Clone)]
 pub struct OutlookDay {
@@ -40,8 +42,16 @@ pub fn apply(
             wet.planning_reason = Some("The soil estimate crosses the watering threshold. Automatic watering needs more evidence from rain, watering history or a calibrated reading.".into());
         }
         wet.initial_uncertainty_mm = uncertainty;
-        wet.planning_reason = Some(format!("{} Estimated depletion is {:.1} to {:.1} mm; the starting soil state is not yet fully resolved.",
-            wet.planning_reason.as_deref().unwrap_or("Water need estimated from the root-zone balance."), lower, lower + uncertainty));
+        let need = wet
+            .planning_reason
+            .take()
+            .unwrap_or_else(|| "Water need estimated from the root-zone balance.".into());
+        wet.planning_reason = Some(say!(
+            "{} Estimated depletion is {} to {}; the starting soil state is not yet fully resolved.",
+            need,
+            Depth::mm(lower).tenths_mm().bare(),
+            Depth::mm(lower + uncertainty).tenths_mm()
+        ));
         *plan = wet;
         return;
     }
@@ -62,7 +72,7 @@ pub fn apply(
         .take(opportunity)
         .any(|day| day.rain_mm.is_none())
     {
-        let reason = "Rain coverage is incomplete before the next permitted watering morning; automatic watering cannot start".to_string();
+        let reason = Text::from("Rain coverage is incomplete before the next permitted watering morning; automatic watering cannot start");
         plan.planned_seconds = 0;
         plan.deferred_kind = Some(super::soil_schedule::SoilDeferKind::ForecastUnavailable);
         plan.deferred_reason = Some(reason.clone());
@@ -92,9 +102,10 @@ pub fn apply(
             .collect();
         plan.hold_is_forecast_rain =
             peak_after(plan, params, &dry, opportunity, 0.0) > plan.raw_mm + 1e-9;
-        plan.planning_reason = Some(format!(
-            "No watering needed: root-zone depletion is {:.1} mm; projected demand and rain keep it below the {:.1} mm trigger until the next legal morning",
-            plan.depletion_mm, plan.raw_mm,
+        plan.planning_reason = Some(say!(
+            "No watering needed: root-zone depletion is {}; projected demand and rain keep it below the {} trigger until the next legal morning",
+            Depth::mm(plan.depletion_mm).tenths_mm(),
+            Depth::mm(plan.raw_mm).tenths_mm(),
         ));
         return;
     }
@@ -138,17 +149,21 @@ pub fn apply(
     plan.session_capped = sized.session_capped;
     plan.ceiling_binding = sized.ceiling_binding;
     plan.ceiling_reason = sized.ceiling_reason;
-    plan.planning_reason = Some(if bridge.is_some() {
-        format!("Rain is forecast, but waiting without water would cross the {:.1} mm stress trigger; {:.1} mm net bridges the gap while leaving storage for rain", plan.raw_mm, refill)
+    let trigger = Depth::mm(plan.raw_mm).tenths_mm();
+    let depth = Depth::mm(refill).tenths_mm();
+    let mut reason = if bridge.is_some() {
+        say!("Rain is forecast, but waiting without water would cross the {} stress trigger; {} net bridges the gap while leaving storage for rain", trigger, depth)
     } else {
-        format!("Projected demand would cross the {:.1} mm trigger before the next legal morning; refill {:.1} mm of root-zone depletion", plan.raw_mm, refill)
-    });
+        say!("Projected demand would cross the {} trigger before the next legal morning; refill {} of root-zone depletion", trigger, depth)
+    };
     if best_peak > plan.raw_mm + 1e-6 {
-        plan.planning_reason = Some(format!(
-            "{} Even a full refill leaves projected depletion at {:.1} mm before the next legal morning, above the {:.1} mm trigger. Available root-zone storage and permitted watering frequency cannot cover the demand; more water now would drain below the roots.",
-            plan.planning_reason.as_deref().unwrap_or_default(), best_peak, plan.raw_mm,
+        reason.push(say!(
+            " Even a full refill leaves projected depletion at {} before the next legal morning, above the {} trigger. Available root-zone storage and permitted watering frequency cannot cover the demand; more water now would drain below the roots.",
+            Depth::mm(best_peak).tenths_mm(),
+            trigger,
         ));
     }
+    plan.planning_reason = Some(reason);
 }
 
 fn captured_rain(params: &ZoneSoilParams, day: &OutlookDay) -> f64 {
@@ -383,7 +398,8 @@ mod tests {
             0.0,
         );
         assert!(wet.planned_seconds > 0 && wet.planned_seconds < dry.planned_seconds);
-        assert!(wet.planning_reason.unwrap().contains("5.0 mm net bridges"));
+        let reason = wet.planning_reason.unwrap().canonical();
+        assert!(reason.contains("5.0 mm net bridges"));
     }
     #[test]
     fn a_filling_storm_erases_irrigation_credit_before_a_later_legal_gap() {
@@ -397,7 +413,7 @@ mod tests {
         assert!(minimum_refill(&p, &params(), &days, 3).is_none());
         assert!((peak_after(&p, &params(), &days, 3, 9.0) - 14.0).abs() < 1e-6);
         apply(&mut p, &params(), &days, 0.0);
-        let reason = p.planning_reason.unwrap();
+        let reason = p.planning_reason.unwrap().canonical();
         assert!(reason.contains("2.0 mm net bridges"));
         assert!(reason.contains("storage and permitted watering frequency cannot cover"));
     }

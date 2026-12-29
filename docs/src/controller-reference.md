@@ -14,7 +14,7 @@ kind = "opensprinkler_direct"
 [controllers.config]
 host = "192.0.2.10"
 port = 80
-password_md5 = "<md5 of plaintext password>"
+password_md5 = "<the password, or its md5>"
 poll_interval_s = 10
 ```
 

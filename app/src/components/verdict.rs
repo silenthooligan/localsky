@@ -14,9 +14,9 @@ pub fn verdict_token(verdict: &str) -> &'static str {
 /// Short uppercase label for a verdict string.
 pub fn verdict_label(verdict: &str) -> &'static str {
     match verdict {
-        "run" => "WATER",
-        "run_extended" => "WATER +",
-        _ => "SKIP",
+        "run" => "Water",
+        "run_extended" => "Water longer",
+        _ => "Skip",
     }
 }
 
@@ -162,23 +162,15 @@ mod copy_guards {
 
     /// Helptext is a hint, not a paragraph.
     ///
-    /// A ratchet: these are the numbers the tree has today, so the copy
-    /// may only get shorter and a new string may not arrive longer than
-    /// the worst one already here. The target was an average under
-    /// eleven words; the settings rewrite reached 10.8, so the ratchet
-    /// now holds that instead of aiming at it.
+    /// A ratchet: close to the numbers the tree has today, so the copy may
+    /// only get shorter and a new hint may not arrive longer than the worst
+    /// one already here.
     #[test]
     fn helptext_stays_short() {
         /// Words in the longest helptext in the tree today.
-        const LONGEST: usize = 28;
+        const LONGEST: usize = 20;
         /// Ten times the mean, so the check needs no floating point.
-        /// Moved 108 -> 109 on 2026-09-09, and the reason is recorded
-        /// rather than absorbed: the manual-schedule weather waiver added a
-        /// field, and a new field longer than the current mean moves the
-        /// mean. The alternative was trimming unrelated copy to make room,
-        /// which games the guard instead of respecting it. LONGEST is
-        /// untouched at 28, which is the half that protects the reader.
-        const MEAN_X10: usize = 109;
+        const MEAN_X10: usize = 95;
         let mut counts = Vec::new();
         let mut worst = Vec::new();
         for path in crate::engine::clock::rust_sources(&components_root()) {
@@ -196,7 +188,9 @@ mod copy_guards {
                 }
             }
         }
-        assert!(counts.len() > 100, "the walk found the helptext");
+        // Fields whose hint only repeated the label have lost it, so there are
+        // fewer than there were; this only proves that the walk reads the tree.
+        assert!(counts.len() > 60, "the walk found the helptext");
         assert!(
             worst.is_empty(),
             "helptext got longer:\n{}",

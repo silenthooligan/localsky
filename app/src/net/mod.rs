@@ -324,6 +324,17 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// For a test: an address of this computer that refuses every connection while
+/// the socket is held. A port that was opened and closed again may belong to
+/// another test a moment later, and then somebody answers.
+#[cfg(test)]
+pub(crate) fn nobody_listens() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = held.local_addr().unwrap();
+    (held, address)
+}
+
 #[cfg(test)]
 #[path = "../../tests/support/tls_server.rs"]
 pub(crate) mod tls_server;

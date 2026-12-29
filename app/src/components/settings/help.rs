@@ -24,9 +24,9 @@ pub fn SettingsHelp() -> impl IntoView {
                     <ChartKey label="Soil moisture" color="var(--chart-soil)"/>
                     <ChartKey label="Wind speed" color="var(--chart-wind)"/>
                     <ChartKey label="Pressure" color="var(--chart-pressure)"/>
-                    <ChartKey label="Plant water use (ET)" color="var(--chart-et)"/>
+                    <ChartKey label="Water the plants use" color="var(--chart-et)"/>
                 </div>
-                <p>"Rain is teal before the threshold and amber beyond it. Rain beyond the ET goal is green. The watering status explains the final decision."</p>
+                <p>"Rain is teal up to the amount that skips a watering and amber beyond it. Rain beyond what the plants need is green."</p>
                 <p>"Blue: watering. Green: completed. Amber: skipped or paused. Gray: off or unknown. Red: a device fault."</p>
                 <p>"Forecasts and projections are estimates. A missing reading is not zero. Radar and UV use their own labeled weather scales."</p>
                 <p>"Explore History charts with a pointer or focus the plot and use the arrow keys. Home and End jump to the first and last day."</p>

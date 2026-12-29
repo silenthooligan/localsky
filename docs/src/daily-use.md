@@ -12,11 +12,11 @@ If a number surprises you, look at where it comes from: a station in your yard m
 
 ## Irrigation
 
-<figure><a href="img/irrigation.png"><img src="img/irrigation.png" alt="The Irrigation page with the 7-Day Verdict strip, the Today and Tomorrow card and the watering controls"></a><figcaption>The Irrigation page. Start with the large card: today on one side, tomorrow on the other.</figcaption></figure>
+<figure><a href="img/irrigation.png"><img src="img/irrigation.png" alt="The Irrigation page with the strip of the next 7 days, the Today and Tomorrow card and the watering controls"></a><figcaption>The Irrigation page. Start with the large card: today on one side, tomorrow on the other.</figcaption></figure>
 
 The large card has two parts:
 
-- **TODAY** is what happened this morning: **Watered today**, or the reason it did not. A zone you started by hand does not count here; it is under [History](history.md).
+- **Today** is what happened this morning: **Watered today**, or the reason it did not. A zone you started by hand does not count here; it is under [History](history.md).
 - **TOMORROW** is the plan as it looks now: **Watering expected** with the number of zones, the minutes and the start time, or **Not watering** with the reason. The plan can change with the forecast. LocalSky decides in the morning, on that day's weather.
 
 Below it are the controls to [pause or skip](pause-and-skip.md) and to stop all zones. Above it, <kbd>Quick Run</kbd> gives a zone [some water right now](first-zone.md).
@@ -35,7 +35,7 @@ Choose **Watering decisions** on the card to see the plan for each zone, the day
 
 <figure><a href="img/irrigation-phone.png"><img src="img/irrigation-phone.png" alt="The Irrigation page on a phone, with the Today and Tomorrow card and the bar of pages at the bottom"></a><figcaption>The same page on a phone. The bar at the bottom has the pages you need most; the rest are under More.</figcaption></figure>
 
-The phone shows the same card. The 7-Day Verdict strip is only on a wider screen; the week is under <kbd>More</kbd>, **Week**.
+The phone shows the same card. The strip of the next 7 days is only on a wider screen; the week is under <kbd>More</kbd>, **Week**.
 
 ## Where to change things
 

@@ -28,12 +28,15 @@
 // ── Condition builder ──
 .rulelab-conditions { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5); background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-1); }
 .rulelab-conditions__head { display: flex; align-items: center; gap: var(--space-3) var(--space-5); flex-wrap: wrap; }
-.cond-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); max-width: 48rem; }
-.cond-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); background: var(--elev-2); border: 1px solid var(--elev-border); border-radius: var(--radius-md); }
+.cond-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-width: 48rem; }
+.cond-row {
+  display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0;
+  &:not(:last-child) { border-bottom: 1px solid var(--elev-line); }
+}
 .cond-row__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-online); flex: none; }
 .cond-row__text { display: flex; flex-direction: column; gap: 1px; margin-right: auto; min-width: 0; }
 .cond-row__name { font-weight: 700; color: var(--text-bright); }
-.cond-row__sum { font-size: var(--text-meta); color: var(--text-faint); font-family: var(--font-mono); }
+.cond-row__sum { font-size: var(--text-body-sm); color: var(--text-dim); line-height: 1.45; }
 
 // Wizard controller rows: identity line + Test / Scan actions, with the
 // scan-import checklist stacking underneath.
@@ -45,7 +48,6 @@
 // a scan panel has no dot, so flush it left instead of indenting under nothing.
 .scan-panel .setup-test-result { padding-left: 0; }
 .setup-reentry { display: flex; gap: var(--space-3); flex-wrap: wrap; margin: var(--space-5) 0 var(--space-4); }
-.setup-reentry .setup-footer__btn { margin: 0; }
 .setup-step .setup-reentry + .sensors-section__hint { margin-top: 0; max-width: 70ch; line-height: 1.55; }
 .setup-test-result.is-ok { color: var(--status-online); }
 .setup-test-result.is-err { color: var(--verdict-skip); }
@@ -54,13 +56,15 @@
 .setup-scan__row { --control-h: var(--control-h-dense); display: flex; align-items: center; gap: var(--space-2); min-height: 32px; font-size: var(--text-body-sm); color: var(--text); cursor: pointer; }
 .setup-scan__row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
 
-// BULK BIND table (controller editor, after a Scan zones). Same geometry
-// family as .setup-scan so the two scan surfaces read as one, but a control
-// tray rather than a list of clickable rows: the container holds live
-// controls and is not itself clickable, so no pointer cue and no wizard
-// indent. Per the affordance grammar above, this is .is-control.
-.zone-bind-list { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); background: var(--surface-control-bg); border: 1px solid var(--elev-border); border-radius: var(--radius-md); list-style: none; margin: 0; cursor: default; }
-.zone-bind-row { --control-h: var(--control-h-dense); background: var(--surface-static-bg); display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(0, 1.2fr) auto minmax(8rem, 1fr); align-items: center; gap: var(--space-2); min-height: 40px; font-size: var(--text-body-sm); color: var(--text); }
+// Which station of a controller waters which zone (controller editor, after
+// "Scan zones"): one line a station, a hairline between them.
+.zone-bind-list { display: flex; flex-direction: column; list-style: none; margin: 0 0 var(--space-3); padding: 0; }
+.zone-bind-row {
+  --control-h: var(--control-h-dense);
+  display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(0, 1.2fr) auto minmax(8rem, 1fr); align-items: center; gap: var(--space-2);
+  padding: var(--space-2) 0; font-size: var(--text-body-sm); color: var(--text);
+  &:not(:last-child) { border-bottom: 1px solid var(--elev-line); }
+}
 .zone-bind-row__name { font-weight: 600; color: var(--text-bright); }
 .zone-bind-row__id { font-family: var(--font-mono); font-size: var(--text-meta); color: var(--text-dim); font-variant-numeric: tabular-nums; word-break: break-all; }
 // Identity fact, not a status: this row is already wired, so a blank row
@@ -71,27 +75,19 @@
   .zone-bind-row { grid-template-columns: 1fr; gap: var(--space-1); }
 }
 
-.cond-editor { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-4); background: var(--elev-2); border: 1px solid var(--elev-border-strong); border-radius: var(--radius-md); }
-.cond-editor__field { display: flex; flex-direction: column; gap: var(--space-1); }
-.cond-editor__field span { font-size: var(--text-meta); color: var(--text-dim); }
-.cond-editor__match { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-meta); color: var(--text-dim); }
-.cond-rows { display: flex; flex-direction: column; gap: var(--space-2); }
-.cond-rows__row { --control-h: var(--control-h-dense); display: flex; align-items: center; gap: var(--space-2); }
-.cond-rows__op { max-width: 4rem; }
-.cond-rows__val { max-width: 6rem; }
-.cond-rows__del { border: none; background: none; color: var(--text-faint); font-size: var(--text-h2); cursor: pointer; padding: 0 var(--space-2); }
-.cond-rows__del:hover { color: var(--verdict-skip); }
-@media (max-width: 600px) {
-  .cond-rows__row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px; }
-  .cond-rows__row > select:first-child { grid-column: 1 / -1; width: 100%; min-width: 0; }
-  .cond-rows__op, .cond-rows__val { max-width: none; width: 100%; min-width: 0; }
-  .cond-rows__del { min-height: 44px; }
+// A rule of one's own: the comparisons under each other, each the measurement
+// and, below it, how it compares, the limit and its unit.
+.cond-rows { display: flex; flex-direction: column; }
+.cond-rows__row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--elev-line);
+  > :first-child { grid-column: 1 / -1; }
+  &:first-child { padding-top: 0; }
 }
-.ui-input--inline { display: inline-block; width: auto; }
-.cond-editor__preview { margin-top: var(--space-1); }
-.cond-fire { font-size: var(--text-meta); font-weight: 700; font-family: var(--font-mono); color: var(--text-faint); }
-.cond-fire--yes { color: var(--verdict-skip); }
-.cond-fire--no { color: var(--status-online); }
+.cond-rows__limit { display: flex; align-items: center; gap: var(--space-2); min-width: 0; .ui-input { min-width: 0; } }
+.cond-rows__unit { flex: none; color: var(--text-dim); }
+.cond-rows__add { margin-top: var(--space-3); }
 
 .rulelab-layout {
   display: grid;
@@ -150,9 +146,6 @@
   max-width: 64rem; width: 100%;
   display: flex; flex-direction: column; gap: var(--space-4);
 }
-.wk-legend { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); font-size: var(--text-meta); color: var(--text-dim); }
-.wk-legend__item { display: inline-flex; align-items: center; gap: 6px; }
-.wk-legend__dot { width: 10px; height: 10px; border-radius: 50%; background: var(--wk-accent, var(--text-faint)); }
 // The rows share the list's columns, so the decisions stand under each other
 // whatever the widest weather is.
 .wk-list {
@@ -184,16 +177,16 @@
 .wk-row__plan { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .wk-row__badge { font-weight: 700; color: var(--wk-accent, var(--text-bright)); }
 .wk-row__reason { font-size: var(--text-body-sm); color: var(--text-dim); }
-// Weekly rows and their legend share blue watering and amber holds.
-.wk-row--run, .wk-legend__item--run { --wk-accent: var(--verdict-run); }
-.wk-row--rain, .wk-legend__item--rain { --wk-accent: var(--verdict-skip); }
-.wk-row--law, .wk-legend__item--law { --wk-accent: var(--verdict-skip); }
-.wk-row--freeze, .wk-legend__item--freeze { --wk-accent: var(--verdict-skip); }
-.wk-row--extended, .wk-legend__item--extended { --wk-accent: var(--verdict-run); }
+// Blue where it waters, amber where it does not.
+.wk-row--run { --wk-accent: var(--verdict-run); }
+.wk-row--rain { --wk-accent: var(--verdict-skip); }
+.wk-row--law { --wk-accent: var(--verdict-skip); }
+.wk-row--freeze { --wk-accent: var(--verdict-skip); }
+.wk-row--extended { --wk-accent: var(--verdict-run); }
 // Pause is a user-chosen off state and remains neutral.
 .wk-row--wind { --wk-accent: var(--verdict-skip); }
 .wk-row--pause { --wk-accent: var(--text-faint); }
-.wk-row--skip, .wk-legend__item--skip { --wk-accent: var(--verdict-skip); }
+.wk-row--skip { --wk-accent: var(--verdict-skip); }
 @media (max-width: 560px) {
   .wk-list { grid-template-columns: 6.75rem 1fr; }
   .wk-row { row-gap: var(--space-1); }
@@ -260,7 +253,7 @@
   .rule-row::before { left: 0.875rem; }
 }
 .rulelab-load-error { padding: var(--space-3); border-left: 3px solid var(--accent-warn); color: var(--text); background: var(--elev-2); }
-.cond-editor__fields { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: var(--space-3); }
+.cond-editor__fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 
 // ═══════════════════════════════════════════════════════════════════════
 // Simulator (marquee feature 1)
@@ -293,7 +286,7 @@
 
 // Collapsible Rhai help: variables + clickable templates.
 .rhai-help code { font-family: var(--font-mono); color: var(--accent); }
-.rhai-help__h { margin: var(--space-2) 0 0; font-weight: 700; color: var(--text-bright); text-transform: uppercase; letter-spacing: var(--tracking-eyebrow); font-size: var(--text-meta); }
+.rhai-help__h { margin: var(--space-2) 0 0; font-weight: 700; color: var(--text-bright); font-size: var(--text-meta); }
 .rhai-help__vars { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 3px; }
 .rhai-help__templates { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .rhai-help__templates li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
@@ -304,7 +297,7 @@
   &:hover { border-color: var(--accent); }
 }
 .rhai-help__desc { color: var(--text-faint); }
-.sim-slider__label { font-size: var(--text-meta); letter-spacing: var(--tracking-eyebrow); text-transform: uppercase; color: var(--text-faint); font-weight: 600; }
+.sim-slider__label { font-size: var(--text-meta); color: var(--text-faint); font-weight: 600; }
 .sim-inputs__reset { margin-top: var(--space-2); }
 
 .sim-result { position: sticky; top: calc(var(--watering-mode-offset) + var(--space-5)); }
@@ -321,7 +314,7 @@
 .sim-verdict__transition { display: flex; align-items: center; justify-content: center; gap: var(--space-4); }
 .sim-verdict__pill {
  font-weight: 800; font-size: var(--text-h2);
-  letter-spacing: 0.04em; color: var(--v);
+  color: var(--v);
   padding: 8px 16px; border-radius: var(--radius);
   background: color-mix(in oklab, var(--v) 16%, transparent);
 }
@@ -332,20 +325,20 @@
 // Captioned before/after states (shown only when the verdict actually flips).
 .sim-verdict__state { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .sim-verdict__caption {
-  font-size: var(--text-meta); letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase; color: var(--text-faint); font-weight: 700;
+  font-size: var(--text-meta);
+  color: var(--text-faint); font-weight: 700;
 }
 // No-change case: one prominent verdict + a plain-language note.
 .sim-verdict__single { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); }
-.sim-verdict__pill--lg { font-size: var(--text-h1); padding: 12px 28px; }
+.sim-verdict__pill--lg { font-size: var(--text-h1); padding: 0; background: none; }
 .sim-verdict__samenote { color: var(--text-dim); font-weight: 500; text-align: center; }
 
 .sim-diff { border-top: 1px solid var(--elev-line); padding-top: var(--space-4); }
-.sim-diff__title { margin: 0 0 var(--space-2); font-size: var(--text-meta); text-transform: uppercase; letter-spacing: var(--tracking-eyebrow); color: var(--text-faint); }
+.sim-diff__title { margin: 0 0 var(--space-2); font-size: var(--text-meta); color: var(--text-faint); }
 .sim-diff__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .sim-diff__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .sim-diff__label { color: var(--text); }
-.sim-diff__change { font-family: var(--font-mono); font-size: var(--text-meta); color: var(--accent); }
+.sim-diff__change { font-size: var(--text-meta); color: var(--accent); }
 .sim-verdict__link { align-self: center; color: var(--accent); text-decoration: none; font-weight: 600; font-size: var(--text-body-sm); }
 .sim-verdict__link:hover { text-decoration: underline; }
 
@@ -417,7 +410,7 @@ body:has(.hist-page) { overflow-anchor: none; }
 .scoreboard__mark { font-weight: 800; text-align: center; }
 .scoreboard__mark.is-ok { color: var(--accent-good); }
 .scoreboard__mark.is-miss { color: var(--accent-warm); }
-.scoreboard__date { font-family: var(--font-mono); color: var(--text-dim); font-size: var(--text-meta); }
+.scoreboard__date { color: var(--text-dim); font-size: var(--text-meta); }
 .scoreboard__assess { color: var(--text-bright); min-width: 0; }
 .scoreboard__rain { color: var(--text-dim); font-size: var(--text-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 560px) {
@@ -487,7 +480,7 @@ body:has(.hist-page) { overflow-anchor: none; }
 }
 .hist-zone-row__name { font-weight: 600; color: var(--text-bright); min-width: 0; overflow-wrap: anywhere; text-transform: capitalize; }
 .hist-zone-row__spark { min-width: 0; }
-.hist-zone-row__total { font-family: var(--font-mono); color: var(--text-dim); }
+.hist-zone-row__total { color: var(--text-dim); }
 
 @include phone {
   .hist-zone-row { grid-template-columns: 6rem 1fr auto; gap: var(--space-3); }
@@ -549,23 +542,22 @@ body:has(.hist-page) { overflow-anchor: none; }
 // Default detail pane: live system overview (version/uptime/status +
 // source freshness + controller list with jump links).
 .settings-overview { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-lg); }
-.settings-overview__stats { @include facts-across(3, 22rem); }
+.settings-overview__stats { --fact: 16rem; @include facts-across(2, 22rem); }
 
 .settings-overview__section { display: flex; flex-direction: column; gap: var(--space-2); }
 .settings-overview__section-head { display: flex; align-items: center; gap: var(--space-2); }
 .settings-overview__section-head h3 { margin: 0; font-size: var(--text-body); color: var(--text-bright); }
 .settings-overview__jump { border: none; background: none; color: var(--accent); font-size: var(--text-meta); font-weight: 600; cursor: pointer; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); }
-.settings-overview__list { list-style: none; margin: 0; padding: 0; @include row-columns(16rem, var(--space-1) var(--space-2)); }
-.settings-overview__row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--elev-2); border-radius: var(--radius-sm); font-size: var(--text-body-sm); }
+.settings-overview__list { list-style: none; margin: 0; padding: 0; @include row-columns(16rem, 0 var(--space-6)); }
+.settings-overview__row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--elev-border); font-size: var(--text-body-sm); }
 .settings-overview__row-name { color: var(--text); font-weight: 600; margin-right: auto; }
 .settings-overview__row-meta { color: var(--text-faint); font-size: var(--text-meta); }
 .settings-overview__dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .settings-overview__dot.is-fresh { background: var(--status-online); }
 .settings-overview__dot.is-stale { background: var(--verdict-wind); }
 .settings-overview__dot.is-offline { background: var(--verdict-skip); }
-.settings-overview__hint { margin: 0; color: var(--text-faint); font-size: var(--text-meta); line-height: 1.5; }
 
-// "Choose a section" is for the empty pane; an open section has its own title.
+// This title is for the overview; an open section has its own.
 .settings-shell.has-detail .settings-shell__detail > .settings-group__head { display: none; }
 
 @media (max-width: 980px) {
@@ -708,7 +700,6 @@ html[data-kiosk="true"] .beta-fb,
 // ------------------------------------------------------------------
 .hist-panel__sub { margin: var(--space-1) 0 var(--space-3); color: var(--text-faint); font-size: var(--text-body-sm); line-height: 1.45; }
 .runlog-days { display: flex; flex-direction: column; gap: var(--space-4); }
-.runlog-day { margin-bottom: var(--space-4); }
 .runlog-day__head {
   display: flex; flex-wrap: wrap; gap: 0 var(--space-3); align-items: baseline;
   // A scannable date anchor: a soft band, so the eye lands on each day in a
@@ -719,7 +710,7 @@ html[data-kiosk="true"] .beta-fb,
   margin: var(--space-3) 0 var(--space-1);
 }
 .runlog-day__date { font-weight: 700; color: var(--text-bright); }
-.runlog-day__total { font-family: var(--font-mono); font-size: var(--text-meta); color: var(--accent); }
+.runlog-day__total { font-size: var(--text-meta); color: var(--accent); }
 .runlog-row {
   display: grid;
   // Fixed columns, close together: the time, the zone, what happened, why.
@@ -733,11 +724,11 @@ html[data-kiosk="true"] .beta-fb,
 .runlog-session { margin-block: var(--space-1); }
 .ui-disclosure__row > .runlog-row { flex: 1; min-width: 0; padding: 0; }
 .runlog-row:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
-.runlog-row__time { font-family: var(--font-mono); font-size: var(--text-meta); color: var(--text-dim); }
+.runlog-row__time { font-size: var(--text-meta); color: var(--text-dim); }
 .runlog-row__zone { color: var(--text); font-weight: 600; min-width: 0; text-transform: capitalize; }
 .runlog-row__badge {
   justify-self: start;
-  font-size: var(--text-micro); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  font-size: var(--text-micro); font-weight: 700;
   padding: 1px 8px; border-radius: 999px;
   color: var(--verdict-run); background: color-mix(in oklab, var(--verdict-run) 12%, transparent);
 }
@@ -756,7 +747,7 @@ html[data-kiosk="true"] .beta-fb,
 .ui-line-chart__xaxis {
   display: flex; justify-content: space-between;
   margin-top: 2px; padding: 0 2px;
-  font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-faint);
+  font-size: var(--text-micro); color: var(--text-faint);
 }
 
 // ------------------------------------------------------------------
@@ -777,17 +768,13 @@ html[data-kiosk="true"] .beta-fb,
   .cond-row--rule .cond-row__arrow { width: 44px; height: 44px; }
   .cond-row--rule .cond-row__actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
-.rule-templates { margin-top: var(--space-5); }
-.rule-templates__title { margin: 0 0 var(--space-3); color: var(--text-bright); font-size: var(--text-body); }
-.rule-templates__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--space-3); }
-.rule-template {
-  display: flex; align-items: center; gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  background: var(--elev-1); border: 1px solid var(--elev-border); border-radius: var(--radius-md);
-}
+.rule-templates { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--elev-line); }
+.rule-templates__title { margin: 0 0 var(--space-2); color: var(--text-bright); font-size: var(--text-h3); }
+.rule-templates__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr)); gap: 0 var(--space-6); }
+.rule-template { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--elev-line); }
 .rule-template__text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rule-template__name { font-weight: 700; color: var(--text-bright); }
-.rule-template__desc { font-size: var(--text-body-sm); color: var(--text-faint); line-height: 1.4; }
+.rule-template__desc { font-size: var(--text-body-sm); color: var(--text-dim); line-height: 1.45; }
 
 .hist-panel__head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); flex-wrap: wrap; }
 .runlog-tools { --control-h: var(--control-h-dense); display: flex; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
@@ -815,7 +802,6 @@ html[data-kiosk="true"] .beta-fb,
   // A finger gets the full target back in the rows that opted down.
   .setup-scan__row,
   .zone-bind-row,
-  .cond-rows__row,
   .runlog-tools,
   .ui-slider__entry {
     --control-h: 44px;

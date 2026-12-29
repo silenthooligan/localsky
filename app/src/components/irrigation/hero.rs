@@ -68,11 +68,11 @@ mod test_support {
 pub fn no_run_eyebrow(state: crate::model::NextRunState) -> &'static str {
     use crate::model::NextRunState::*;
     match state {
-        NoLocation => "SETUP NEEDED",
-        NoWaterPlanned => "NO WATERING PLANNED",
-        NoLegalDay => "NOT A WATERING DAY",
-        NoSunrise => "NO SUNRISE",
-        At => "NO RUNS SCHEDULED",
+        NoLocation => "Setup needed",
+        NoWaterPlanned => "No watering planned",
+        NoLegalDay => "Not a watering day",
+        NoSunrise => "No sunrise",
+        At => "No runs scheduled",
     }
 }
 
@@ -80,7 +80,7 @@ pub fn no_run_headline(state: crate::model::NextRunState) -> &'static str {
     use crate::model::NextRunState::*;
     match state {
         NoLocation => "No location set",
-        NoWaterPlanned => "No watering in the current outlook",
+        NoWaterPlanned => "No watering planned",
         NoLegalDay => "None in 14 days",
         NoSunrise => "Sunrise schedule unavailable",
         At => "No run scheduled",
@@ -94,7 +94,9 @@ pub fn no_run_tag(state: crate::model::NextRunState) -> Option<&'static str> {
     use crate::model::NextRunState::*;
     match state {
         NoLocation => Some(crate::voice::next_run::NO_LOCATION),
-        NoWaterPlanned => Some("The current water balance and forecast do not call for a watering run. Conditions are evaluated continuously."),
+        NoWaterPlanned => Some(
+            "The soil has enough water for the days ahead. LocalSky checks again all the time.",
+        ),
         NoLegalDay => Some(crate::voice::next_run::NO_LEGAL_DAY),
         NoSunrise => Some(crate::voice::next_run::NO_SUNRISE),
         At => None,
@@ -372,14 +374,15 @@ pub fn NextRunHero(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
 #[component]
 pub fn WateringDecisions(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
+    let prefs = use_unit_prefs();
     view! {
         <div class="watering-decisions">
                 <super::plan::WateringPlan snap/>
-                {move || snap.get().force_overrode_guard.map(|guard| view! {
-                    <p class="hero-forced-warn" role="status">{format!("Force bypasses {guard}. Safety checks, watering restrictions, and pauses still apply.")}</p>
+                {move || super::overview::forced_past(&snap.get(), prefs.get()).map(|guard| view! {
+                    <p class="hero-forced-warn" role="status">{format!("{guard}. Force waters anyway; safety checks, watering restrictions and pauses still apply.")}</p>
                 })}
                 <section class="decision-live">
-                    <header class="decision-section-heading"><h2>"Current decision and zone needs"</h2><span class="plain-kind">"Live"</span><p>"Conditions now · today’s recorded outcome is above."</p></header>
+                    <header class="decision-section-heading"><h2>"Right now"</h2><p>"What each zone would do in the weather at this moment."</p></header>
                     <CurrentZoneNeeds snap/>
                     {view! { <DecisionExplainer snap/> }.into_any()}
                 </section>
@@ -396,26 +399,25 @@ fn CurrentZoneNeeds(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 let status = Memo::new(move |_| {
                     let z = zone.get();
                     let s = snap.get();
-                    if z.awaits_valve() { return ("off", "alert-triangle", "Checking valves", "Waiting for controller confirmation".to_string()); }
+                    if z.awaits_valve() { return ("off", "alert-triangle", "Checking valves", "Waiting for the controller".to_string()); }
                     if z.is_running_or_unconfirmed() {
-                        let who = if z.running_known { "Controller reports watering" } else { "LocalSky turned it on; the controller does not report it" };
+                        let who = if z.running_known { "The controller says it is running" } else { "LocalSky turned it on. The controller does not report it." };
                         return ("run", "sprinkler", "Watering now", who.into());
                     }
                     let verdict = z.verdict.as_ref().or_else(|| s.zone_verdicts.iter().find(|v| v.zone_slug == z.slug));
-                    let Some(verdict) = verdict else { return ("off", "info", "Awaiting decision", "No zone decision available".into()); };
-                    if s.zone_waters_next_run(&z) { return ("run", "sprinkler", "Watering planned", "Water balance calls for a run".into()); }
+                    let Some(verdict) = verdict else { return ("off", "info", "Not decided yet", "LocalSky decides in the morning.".into()); };
+                    if s.zone_waters_next_run(&z) { return ("run", "sprinkler", "Watering planned", "The soil needs water".into()); }
                     let (code, reason) = if verdict.verdict == "skip" { (verdict.reason_code.as_str(), verdict.reason.as_str()) }
                         else { ("water_balance", s.water_budgets.iter().find(|b| b.zone_slug == z.slug).map(|b| b.today_reason.as_str()).unwrap_or("Water need unavailable")) };
                     if crate::gates_catalog::GateFamily::of(code, reason) == crate::gates_catalog::GateFamily::NoData {
-                        return ("off", "alert-triangle", "Awaiting data", super::overview::short_reasons(std::iter::once((code, reason))));
+                        return ("off", "alert-triangle", "Waiting for data", super::overview::short_reasons(std::iter::once((code, reason))));
                     }
                     ("skip", "sprinkler-off", "Not watering", super::overview::short_reasons(std::iter::once((code, reason))))
                 });
                 view! {
                     <article class="decision-zone" data-watering=move || status.get().0>
-                        <div><h3>{move || zone.get().name}</h3><p>{move || status.get().3}</p></div>
+                        <div><h3><a href=move || crate::base::url(&format!("/zones/{}", zone.get().slug))>{move || zone.get().name}</a></h3><p>{move || status.get().3}</p></div>
                         <span class="watering-state">{move || view! { <crate::components::ui::Icon name=status.get().1 size=22/> }}{move || status.get().2}</span>
-                        <a href=move || crate::base::url(&format!("/zones/{}", zone.get().slug)) aria-label=move || format!("View {} zone details", zone.get().name)>"Zone details →"</a>
                     </article>
                 }
             }/>
@@ -466,13 +468,13 @@ fn DecisionExplainer(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         let degraded = e.degraded.then(|| {
             view! {
                 <p class="decision-explainer__degraded">
-                    "Decided on backup data, so this is lower-confidence until live data returns."
+                    "There is no live weather data at the moment, so this rests on the forecast."
                 </p>
             }
         });
         view! {
             <p class="decision-explainer__why">
-                <strong>"Current checks: "</strong>
+                <strong>"Now: "</strong>
                 {reason}
             </p>
             {checks}
@@ -490,7 +492,7 @@ fn DecisionExplainer(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             class="decision-explainer"
             style=move || if has_trace() { "" } else { "display:none" }
         >
-            <crate::components::ui::Disclosure label="System checks & calculations">
+            <crate::components::ui::Disclosure label="All checks and figures" quiet=true>
                 {explanation}
                 <HeroStats snap/>
                 <SkipBreakdown snap/>
@@ -584,7 +586,7 @@ fn HeroStats(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 <Fact label="Next run" value=format!("{planned} min")/>
                 <Fact label="Zones watering" value=watering/>
                 {water_label.map(|label| view! { <Fact label=label value=format!("{water}{water_unit}")/> })}
-                <Fact label="Soil deficit" value=deficit/>
+                <Fact label="Soil needs" value=deficit/>
             </dl>
         }
     }
@@ -644,7 +646,7 @@ pub fn breakdown_rows(
         .filter(|r| matches!(r.outcome.as_str(), "fired" | "passed" | "not_reached"))
         .map(|r| BreakdownRow {
             id: r.id.clone(),
-            label: r.label.clone(),
+            label: crate::gates_catalog::check_name(r),
             detail: if r.outcome == "not_reached" {
                 "not checked; an earlier rule decided".to_string()
             } else {
@@ -740,7 +742,7 @@ mod next_run_state_tests {
     /// module's tag, so the three are told apart on screen.
     #[test]
     fn no_location_reads_as_setup() {
-        assert_eq!(no_run_eyebrow(NextRunState::NoLocation), "SETUP NEEDED");
+        assert_eq!(no_run_eyebrow(NextRunState::NoLocation), "Setup needed");
         assert_eq!(no_run_headline(NextRunState::NoLocation), "No location set");
         assert_eq!(
             no_run_tag(NextRunState::NoLocation),
@@ -752,7 +754,7 @@ mod next_run_state_tests {
     fn no_legal_day_reads_as_a_rule() {
         assert_eq!(
             no_run_eyebrow(NextRunState::NoLegalDay),
-            "NOT A WATERING DAY"
+            "Not a watering day"
         );
         assert_eq!(no_run_headline(NextRunState::NoLegalDay), "None in 14 days");
         assert_eq!(
@@ -763,7 +765,7 @@ mod next_run_state_tests {
 
     #[test]
     fn no_sunrise_does_not_assume_polar_night() {
-        assert_eq!(no_run_eyebrow(NextRunState::NoSunrise), "NO SUNRISE");
+        assert_eq!(no_run_eyebrow(NextRunState::NoSunrise), "No sunrise");
         assert_eq!(
             no_run_headline(NextRunState::NoSunrise),
             "Sunrise schedule unavailable"
@@ -920,7 +922,7 @@ mod breakdown_tests {
         assert_eq!(rows.len(), shown.len());
         for (row, rule) in rows.iter().zip(shown) {
             assert_eq!(row.id, rule.id);
-            assert_eq!(row.label, rule.label);
+            assert_eq!(row.label, crate::gates_catalog::check_name(rule));
             assert_eq!(
                 row.tripped,
                 rule.outcome == "fired" || rule.over_line,

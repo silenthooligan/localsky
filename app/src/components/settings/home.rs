@@ -50,7 +50,7 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "devices",
                 label: "Devices",
-                helptext: "Weather sources, controllers, and sensor priorities",
+                helptext: "Stations, controllers and weather services",
                 icon: "controllers",
                 entity: None,
             },
@@ -73,7 +73,7 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "location",
                 label: "Location",
-                helptext: "Coordinates, elevation, and timezone",
+                helptext: "Where your yard is, and its time zone",
                 icon: "location",
                 entity: None,
             },
@@ -86,35 +86,35 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "skip-rules",
                 label: "Skip rules",
-                helptext: "Rain, wind, freeze, heat-advisory thresholds",
+                helptext: "How much rain, wind, cold or heat changes the plan",
                 icon: "rules",
                 entity: None,
             },
             SectionLink {
                 key: "engine",
                 label: "Watering method",
-                helptext: "Soil or weekly, soak pauses, and the seasonal adjustment",
+                helptext: "By the soil or by the week, with pauses to soak in",
                 icon: "droplet",
                 entity: None,
             },
             SectionLink {
                 key: "restrictions",
                 label: "Restrictions",
-                helptext: "Day-of-week limits, time windows, blackout dates",
+                helptext: "Days and hours your water rules allow",
                 icon: "ban",
                 entity: None,
             },
             SectionLink {
                 key: "schedules",
                 label: "Schedules",
-                helptext: "Custom watering programs",
+                helptext: "Your own watering times",
                 icon: "calendar",
                 entity: None,
             },
             SectionLink {
                 key: "llm",
                 label: "AI explanations",
-                helptext: "Optional. Ollama, llama.cpp, OpenAI-compatible",
+                helptext: "Optional, with a service you choose",
                 icon: "llm",
                 entity: None,
             },
@@ -127,21 +127,21 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "account",
                 label: "Account",
-                helptext: "Owner login and API tokens",
+                helptext: "Your sign-in, and access for other apps",
                 icon: "settings",
                 entity: None,
             },
             SectionLink {
                 key: "notifications",
                 label: "Notifications",
-                helptext: "Web Push, MQTT discovery, ntfy, Slack",
+                helptext: "What reaches your phone, and when",
                 icon: "bell",
                 entity: None,
             },
             SectionLink {
                 key: "units",
                 label: "Units",
-                helptext: "Metric or imperial; household and device preferences",
+                helptext: "Metric or imperial, for the home and for this device",
                 icon: "units",
                 entity: None,
             },
@@ -162,7 +162,7 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "help",
                 label: "Help & documentation",
-                helptext: "Installation guide, manual, migration, API",
+                helptext: "The guide, and how to read the charts",
                 icon: "info",
                 entity: None,
             },
@@ -176,7 +176,7 @@ pub(super) const GROUPS: &[SectionGroup] = &[
             SectionLink {
                 key: "advanced",
                 label: "Advanced",
-                helptext: "Source freshness, Nerd mode, kiosk, and backups",
+                helptext: "Backups, wall display, and the state of each source",
                 icon: "advanced",
                 entity: None,
             },
@@ -320,10 +320,7 @@ pub fn SettingsHome() -> impl IntoView {
                 // Mirrors the left column's group heads, so the overview
                 // top-aligns with the section cards.
                 <div class="settings-group__head">
-                    <h2 class="settings-group__title">"Configuration"</h2>
-                    <p class="settings-group__sub">
-                        "Choose a section to view its settings."
-                    </p>
+                    <h2 class="settings-group__title">"This installation"</h2>
                 </div>
 
                 {move || match pane.get().0 {
@@ -373,22 +370,10 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
             .and_then(|v| v.as_str())
             .unwrap_or("?")
             .to_string();
-        let status = h
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("?")
-            .to_string();
-        let uptime_s = h.get("uptime_s").and_then(|v| v.as_u64()).unwrap_or(0);
-        let uptime = if uptime_s >= 86_400 {
-            format!("{}d {}h", uptime_s / 86_400, (uptime_s % 86_400) / 3_600)
-        } else if uptime_s >= 3_600 {
-            format!("{}h {}m", uptime_s / 3_600, (uptime_s % 3_600) / 60)
-        } else {
-            format!("{}m", uptime_s / 60)
-        };
-        let status_tone = match status.as_str() {
-            "ok" => "is-good",
-            "degraded" => "is-warn",
+        let status = crate::components::about::status_label(&h).unwrap_or_else(|| "-".to_string());
+        let status_tone = match h["status"].as_str() {
+            Some("ok") => "is-good",
+            Some("degraded") => "is-warn",
             _ => "",
         };
 
@@ -536,7 +521,6 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                     <dl class="facts facts--columns settings-overview__stats">
                         <Fact label="Status" value=status tone=status_tone/>
                         <Fact label="Version" value=version/>
-                        <Fact label="Uptime" value=uptime/>
                     </dl>
                 </div>
 
@@ -586,10 +570,6 @@ fn SettingsOverview(go: Callback<&'static str>) -> impl IntoView {
                         </ul>
                     </div>
                 })}
-
-                <p class="settings-overview__hint">
-                    "See live readings in Sensors, or manage connections in Devices."
-                </p>
             </div>
         }
         .into_any()

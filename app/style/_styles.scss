@@ -160,7 +160,7 @@
 .theme-style-preview {
   background: #eeefe5; color: #182c2b; padding: var(--space-4); border-radius: var(--radius-sm);
   display: grid; gap: var(--space-3); margin-bottom: var(--space-3); text-align: left;
-  span { font: 700 var(--text-meta) var(--font-sans); letter-spacing: .05em; }
+  span { font: 700 var(--text-meta) var(--font-sans); }
   strong { font: 400 var(--text-stat)/2rem "Instrument Serif", Georgia, serif; }
   > div { display: flex; gap: var(--space-2); }
   i { display: block; height: 30px; flex: 1; background: #ffffff; border-top: 3px solid #006f66; }

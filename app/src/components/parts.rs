@@ -16,11 +16,13 @@ use leptos::prelude::*;
 use crate::components::settings_ui::{BadgeTone, SettingsBadge};
 use crate::components::ui::line_chart::SoilProjectionChart;
 use crate::components::ui::{
-    use_toast, Button, ChartKey, ConfirmSheet, Disclosure, EmptyState, Fact, FormField, HelpHint,
-    Icon, LineChart, LinkRow, PageHead, Panel, PhotoField, SaveBar, SecretInput, SegmentedControl,
-    Series, Sheet, SheetVariant, Skeleton, SkeletonRows, Slider, Sparkline, StatTile, Stepper,
-    Switch, TemperatureValue, Toggle, ViewSwitch,
+    fixed, use_toast, Button, ChartKey, Checks, Choice, ConfirmSheet, Days, Disclosure, EmptyState,
+    Fact, FormActions, FormField, FormPart, FormRow, HelpHint, Icon, LineChart, LinkRow,
+    NumberInput, Opt, PageHead, Panel, PhotoField, SaveBar, SecretInput, SegmentedControl, Series,
+    Sheet, SheetVariant, Skeleton, SkeletonRows, Slider, Sparkline, StatTile, Stepper, Switch,
+    TemperatureValue, Toggle, ViewSwitch,
 };
+use crate::components::units_fmt::Dimension;
 use crate::docs::doc_url;
 use crate::install_facts::InstallFacts;
 
@@ -114,6 +116,7 @@ pub fn PartsPage() -> impl IntoView {
                 <Buttons/>
                 <Switches/>
                 <Fields/>
+            <LongForm/>
                 <Readings/>
                 <Charts/>
                 <Sections/>
@@ -258,6 +261,67 @@ fn Fields() -> impl IntoView {
     }
 }
 
+/// A form as the side panels have it: fields under headings, no boxes.
+#[component]
+fn LongForm() -> impl IntoView {
+    let plant = RwSignal::new("fescue".to_string());
+    let unknown = RwSignal::new("clover".to_string());
+    let depth = RwSignal::new(Some(1.0));
+    let unit = RwSignal::new("mm".to_string());
+    view! {
+        <Panel title="A long form">
+            <FormField label="One out of a list">
+                <Choice
+                    value=plant
+                    options=Signal::stored(vec![
+                        Opt::of("Lawns", "bermuda", "Bermuda"),
+                        Opt::of("Lawns", "fescue", "Tall fescue"),
+                        Opt::of("Beds", "shrubs", "Shrubs"),
+                    ])
+                />
+            </FormField>
+            <FormPart title="A part of it" intro="A line under the heading, when the fields need one.">
+                <FormField label="A stored word the list does not have">
+                    <Choice value=unknown options=fixed(&[("fescue", "Tall fescue")])/>
+                </FormField>
+                <FormField label="A number in the viewer's unit">
+                    <NumberInput value=depth on_input=Callback::new(move |v| depth.set(v)) dim=Dimension::Depth/>
+                </FormField>
+                <p class="form-effect">"What the setting above does."</p>
+            </FormPart>
+            <FormPart title="More than one">
+                <FormField label="Days">
+                    <Days value=RwSignal::new(vec![1, 4]) name="Days"/>
+                </FormField>
+                <Checks
+                    value=RwSignal::new(vec!["front".to_string()])
+                    options=fixed(&[("front", "Front lawn"), ("back", "Back lawn"), ("beds", "Flower beds")])
+                    name="Zones"
+                />
+            </FormPart>
+            <FormPart title="Several of a kind">
+                <FormRow name="Rain today" on_remove=Callback::new(|()| {})>
+                    <FormField label="Topic">
+                        <input class="ui-input" type="text" value="yard/gauge/rain"/>
+                    </FormField>
+                    <FormField label="The device reports it in">
+                        <Choice value=unit options=fixed(&[("in", "in"), ("mm", "mm")])/>
+                    </FormField>
+                </FormRow>
+                <FormRow name="Soil moisture" on_remove=Callback::new(|()| {})>
+                    <FormField label="Topic">
+                        <input class="ui-input" type="text" value="yard/soil/bed"/>
+                    </FormField>
+                </FormRow>
+            </FormPart>
+            <FormActions why=Signal::stored("Choose at least one day.".to_string())>
+                <Button variant="secondary">"Cancel"</Button>
+                <Button variant="primary">"Add schedule"</Button>
+            </FormActions>
+        </Panel>
+    }
+}
+
 #[component]
 fn Readings() -> impl IntoView {
     view! {
@@ -351,6 +415,9 @@ fn Sections() -> impl IntoView {
                 </Disclosure>
                 <Disclosure label="Open" open=true>
                     <p>"An explanation, the evidence behind a decision, or one day of a log."</p>
+                </Disclosure>
+                <Disclosure label="Inside a panel" quiet=true>
+                    <p>"A line of text with its arrow."</p>
                 </Disclosure>
             </Sample>
             <Sample name="Rows that lead somewhere">

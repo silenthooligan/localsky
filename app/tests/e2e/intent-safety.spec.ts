@@ -77,13 +77,13 @@ async function fixture(page: Page, restartReasons?: string[]) {
   return writes;
 }
 
-test("address parity saves when selected without an unrelated restriction edit", async ({ page }) => {
+test("the house number saves when selected without an unrelated restriction edit", async ({ page }) => {
   const writes = await fixture(page);
   const read = page.waitForResponse(/\/api\/(v1\/)?config$/);
   await open(page, "/settings/restrictions");
-  const parity = page.getByRole("radiogroup", { name: "Address parity" });
+  const parity = page.getByRole("radiogroup", { name: "House number" });
   await expect(parity).toBeVisible();
-  await expect(page.getByRole("radio", { name: "N/A", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("radio", { name: "Does not matter", exact: true })).toHaveAttribute("aria-checked", "true");
   // Let the delayed config read complete before changing the form.
   await taken(page, read);
   await parity.getByRole("radio", { name: "Odd", exact: true }).click();
@@ -101,9 +101,9 @@ test("a pending runtime restart stays visible across navigation and another save
   await expect(notice).toContainText("Fixture controller bindings changed.");
   await expect(notice.getByRole("button", { name: /Dismiss/ })).toHaveCount(0);
   await page.locator(".sidebar").getByRole("link", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: /Restrictions.*Day-of-week/ }).click();
+  await page.getByRole("button", { name: /Restrictions.*Days and hours/ }).click();
   await expect(notice).toBeVisible();
-  await page.getByRole("radiogroup", { name: "Address parity" }).getByRole("radio", { name: "Odd", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "House number" }).getByRole("radio", { name: "Odd", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   // This unrelated fixture PUT says restart_required=false; the authoritative
   // runtime snapshot still holds watering and the global notice stays put.
@@ -112,7 +112,7 @@ test("a pending runtime restart stays visible across navigation and another save
   await expect(notice).toBeVisible();
 });
 
-test("HA entity prefix names the configured zone and saves only an explicit change", async ({ page }) => {
+test("the start of the Home Assistant names shows the configured zone and saves only an explicit change", async ({ page }) => {
   const writes = await fixture(page);
   await page.route("**/api/v1/health", async (route) => {
     if (route.request().method() !== "GET") return route.abort();
@@ -122,9 +122,9 @@ test("HA entity prefix names the configured zone and saves only an explicit chan
     return route.fulfill({ json: health });
   });
   await open(page, "/settings/home-assistant");
-  const prefix = page.getByRole("textbox", { name: "HA controller entity prefix", exact: true });
+  const prefix = page.getByRole("textbox", { name: "What the names start with", exact: true });
   await expect(prefix).toHaveValue("opensprinkler");
-  const save = page.getByRole("button", { name: "Save HA entity prefix", exact: true });
+  const save = page.getByRole("button", { name: "Save the name", exact: true });
   await expect(save).toBeDisabled();
   expect(writes).toHaveLength(0);
   await prefix.fill("switch.bad value");
@@ -241,7 +241,7 @@ test("Irrigation explains the recorded morning and uses water need instead of we
   await expect(overview.getByRole("heading", { level: 1 })).toHaveText("Skipped");
   await expect(overview.locator(".irrigation-overview__today")).toContainText("Soil has enough water");
   await expect(overview.locator(".irrigation-overview__tomorrow")).toContainText("Not watering");
-  await expect(overview.locator(".irrigation-overview__tomorrow")).toContainText("Projected");
+  await expect(overview.locator(".irrigation-overview__tomorrow")).toContainText("As it looks now");
   await expect(page.locator(".water-plan")).toHaveCount(0);
   await expect(overview).not.toContainText("06:53");
   expect((await overview.innerText()).split(/\s+/).length).toBeLessThan(65);
@@ -249,7 +249,7 @@ test("Irrigation explains the recorded morning and uses water need instead of we
   await expect(page).toHaveURL(/\/irrigation\/decisions$/);
   const plan = page.locator(".water-plan");
   await expect(plan.locator(".water-plan__heading h2")).toHaveText("No watering planned for tomorrow");
-  await expect(plan.locator(".water-plan__today")).toContainText("No automatic watering requested");
+  await expect(plan.locator(".water-plan__today")).toContainText("Nothing to water this morning");
   await expect(plan.locator(".water-plan__day").first()).toContainText("Recent rain keeps the roots below the watering trigger");
   await expect(plan).not.toContainText("Some zones may water");
   await expect(plan).not.toContainText("06:53");
@@ -273,9 +273,9 @@ test("Irrigation explains the recorded morning and uses water need instead of we
   await expect(evidence).toContainText("Updated evidence.");
   await expect(evidence).toHaveAttribute("open", "");
   await expect(day).toHaveAttribute("open", "");
-  await plan.getByText("How timing and water need are calculated", { exact: true }).click();
+  await plan.getByText("How the times and amounts come about", { exact: true }).click();
   await expect(plan).toContainText("finish 15 minutes before sunrise");
-  await expect(plan).toContainText("A zero-minute plan has no watering start");
+  await expect(plan).toContainText("Rain in the forecast counts by its chance");
   await page.getByRole("link", { name: "← Irrigation", exact: true }).click();
   await expect(page).toHaveURL(/\/irrigation$/);
   await expect(page.locator(".irrigation-overview")).toBeVisible();
@@ -302,7 +302,7 @@ test("All months restores older runs and the daily log includes waterless mornin
   });
   await open(page, "/history");
   await expect(page.locator(".hist-panel").first()).toContainText("old garden");
-  await page.getByRole("radiogroup", { name: "Run log range" }).getByRole("radio", { name: "7d", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "Run log range" }).getByRole("radio", { name: "7 days", exact: true }).click();
   await expect(page.locator(".hist-panel").first()).not.toContainText("old garden");
   await page.getByLabel("Jump to a month").selectOption("");
   await expect(page.locator(".hist-panel").first()).toContainText("old garden");
@@ -385,7 +385,7 @@ test("HA optional weather mappings save and reload with honest restart and rain 
   });
   await open(page, "/settings?section=devices");
   await page.getByRole("button", { name: "Edit Fixture HA", exact: true }).click();
-  await expect(page.getByText(/For HA WeatherFlow precipitation, choose Rain last minute/)).toBeVisible();
+  await expect(page.getByText(/The rain sensor of WeatherFlow in Home Assistant is Rain last minute/)).toBeVisible();
   const guide = page.getByRole("link", { name: "WeatherFlow setup guide" });
   const response = await page.request.get((await guide.getAttribute("href"))!);
   expect(response.ok()).toBeTruthy();
@@ -397,14 +397,14 @@ test("HA optional weather mappings save and reload with honest restart and rain 
     lightning_distance_mi: "sensor.weatherflow_lightning_distance",
   };
   for (const [field, entity] of Object.entries(additions)) {
-    await page.getByRole("button", { name: "+ Add a field mapping", exact: true }).click();
-    const row = page.locator(".soil-sub-card").last();
+    await page.getByRole("button", { name: "+ Add a reading", exact: true }).click();
+    const row = page.locator(".form-row").last();
     await row.getByRole("combobox", { name: "Reading", exact: true }).selectOption(field);
-    const fields = await page.locator(".soil-sub-card select").evaluateAll(nodes => nodes.map(n => (n as HTMLSelectElement).value));
+    const fields = await page.locator(".form-row select").evaluateAll(nodes => nodes.map(n => (n as HTMLSelectElement).value));
     const index = fields.indexOf(field);
     expect(index).toBeGreaterThanOrEqual(0);
-    await page.locator(".soil-sub-card").nth(index)
-      .getByRole("textbox", { name: "HA entity id", exact: true }).fill(entity);
+    await page.locator(".form-row").nth(index)
+      .getByRole("textbox", { name: "Entity ID", exact: true }).fill(entity);
   }
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -423,10 +423,10 @@ test("HA optional weather mappings save and reload with honest restart and rain 
   await page.getByRole("button", { name: "Edit Fixture HA", exact: true }).click();
   for (const [field, entity] of Object.entries(additions)) {
     // The saved map is sorted by field when it is reloaded.
-    const fields = await page.locator(".soil-sub-card select").evaluateAll(nodes => nodes.map(n => (n as HTMLSelectElement).value));
+    const fields = await page.locator(".form-row select").evaluateAll(nodes => nodes.map(n => (n as HTMLSelectElement).value));
     const index = fields.indexOf(field);
     expect(index).toBeGreaterThanOrEqual(0);
-    await expect(page.locator(".soil-sub-card").nth(index).getByRole("textbox", { name: "HA entity id", exact: true })).toHaveValue(entity);
+    await expect(page.locator(".form-row").nth(index).getByRole("textbox", { name: "Entity ID", exact: true })).toHaveValue(entity);
   }
   expect(unexpected).toEqual([]);
 });
@@ -474,9 +474,9 @@ for (const path of ["/settings/zones?edit=fixture_zone", "/settings?section=zone
     const writes = await fixture(page);
     await open(page, path);
     await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Fixture lawn");
-    const controllers = page.getByRole("radiogroup", { name: "Controller id", exact: true });
-    await expect(controllers.getByRole("radio")).toHaveCount(2);
-    await expect(controllers.getByRole("radio", { name: "fixture_a" })).toHaveAttribute("aria-checked", "true");
+    const controllers = page.getByRole("combobox", { name: "Controller", exact: true });
+    await expect(controllers.locator("option")).toHaveCount(2);
+    await expect(controllers).toHaveValue("fixture_a");
 
     // The field gains a select after a scan. Both native controls need a
     // name, including the input the previous document observer skipped.
@@ -485,7 +485,7 @@ for (const path of ["/settings/zones?edit=fixture_zone", "/settings?section=zone
     await expect(picker).toBeVisible();
     await picker.selectOption("fixture-station");
     await expect(page.getByRole("textbox", { name: "Controller station", exact: true })).toHaveValue("fixture-station");
-    await controllers.getByRole("radio", { name: "fixture_b" }).click();
+    await controllers.selectOption("fixture_b");
     await expect(page.getByRole("textbox", { name: "Controller station", exact: true })).toHaveValue("");
     await expect(picker).toHaveCount(0);
     expect(writes).toHaveLength(1); // the stubbed scan, never a save or run
@@ -509,10 +509,10 @@ for (const [path, selector, kind] of [
     await open(page, path);
     const control = page.locator(selector).first();
     await control.getByRole("button", { name: "Force", exact: true }).click();
-    const confirmation = page.getByRole("dialog", { name: "Force scheduled watering?" });
+    const confirmation = page.getByRole("dialog", { name: "Water whatever the weather?" });
     await expect(confirmation).toBeVisible();
-    await expect(confirmation).toContainText("overwater plants and waste water");
-    await expect(confirmation).toContainText("no valve starts now");
+    await expect(confirmation).toContainText("too much for the plants");
+    await expect(confirmation).toContainText("No valve opens now");
     // The SSE fixture reconnects with fresh snapshots. A card can rebuild
     // while its page-owned confirmation remains open.
     await taken(page, page.waitForResponse(LIVE));
@@ -521,10 +521,10 @@ for (const [path, selector, kind] of [
     await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
     expect(writes).toEqual([]);
     await control.getByRole("button", { name: "Force", exact: true }).click();
-    await confirmation.getByRole("button", { name: "Enable Force", exact: true }).click();
+    await confirmation.getByRole("button", { name: "Turn on Force", exact: true }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]).toMatchObject({ kind, mode: "run" });
-    await expect(control).toContainText("Force stays on until Auto");
+    await expect(control).toContainText("until you choose Auto");
   });
 }
 

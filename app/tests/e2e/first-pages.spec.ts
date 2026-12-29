@@ -101,8 +101,8 @@ for (const screen of [
     await expect(wind.locator(".wind-bar-mid .wind-bar-value")).toHaveText("7 mph");
     // No card and no row that only a station fills.
     await expect(page.locator(".panel.lightning")).toHaveCount(0);
-    await expect(page.locator(".panel.rain")).not.toContainText("last min");
-    await expect(page.locator(".panel.solar")).not.toContainText("illuminance");
+    await expect(page.locator(".panel.rain")).not.toContainText("Last minute");
+    await expect(page.locator(".panel.solar")).not.toContainText("Brightness");
     await expect(page.locator(".panel.pressure .trend")).toHaveCount(0);
     await expect(page.getByText(WAITING)).toHaveCount(0);
     // The readings it does have stay.
@@ -128,7 +128,7 @@ for (const screen of [
     await open(page, "/sensors");
     const list = page.getByRole("complementary", { name: "Sensors", exact: true });
     await expect(list.locator(".sensors-list__group").first()).toHaveText("Right now");
-    await expect(list.locator(".sensor-row").first()).toContainText("from weather services");
+    await expect(list.locator(".sensor-row").first()).toContainText("From weather services");
     await expect(list).toContainText("National Weather Service");
     await expect(list).not.toContainText(/open_meteo|\bnws\b|tempest/i);
     await expect(page.locator("main")).not.toContainText("no packet yet");
@@ -172,8 +172,8 @@ for (const screen of [
       for (const bar of ["cool", "mid", "hot", "live"]) {
         await expect(page.locator(`.wind-bar-${bar} .wind-bar-value`)).toHaveText(/\d/);
       }
-      await expect(page.locator(".panel.rain")).toContainText("last min");
-      await expect(page.locator(".panel.solar")).toContainText("illuminance");
+      await expect(page.locator(".panel.rain")).toContainText("Last minute");
+      await expect(page.locator(".panel.solar")).toContainText("Brightness");
       await expect(page.locator(".panel.pressure .trend")).toBeVisible();
       await expect(page.locator(".station-offer")).toHaveCount(0);
       await expect(page.getByText(WAITING)).toHaveCount(0);
@@ -247,10 +247,10 @@ test("a station that stopped an hour ago is not called live", async ({ page }) =
   await answer(page, answers);
   const chip = page.locator(".sensor-row").first().locator(".status-chip");
   await open(page, "/sensors");
-  await expect(chip).toHaveText("live");
+  await expect(chip).toHaveText("Live");
   answers["/api/snapshot"].last_packet_epoch = NOW - 2 * HOUR;
   await open(page, "/sensors");
-  await expect(chip).toHaveText("not reporting");
+  await expect(chip).toHaveText("Not reporting");
 });
 
 test("sprinklers without a station are not offered a controller", async ({ page }) => {

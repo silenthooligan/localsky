@@ -307,16 +307,11 @@ pub fn apply_zone_rules(rules: &[ConditionRule], ctx: &ConditionCtx) -> Conditio
             } else {
                 None
             },
-            margin_label: None,
             // P1: custom condition rules have a user-defined metric, so they carry
             // no canonical engine operands (value/threshold/unit_kind stay None).
-            value: None,
-            threshold: None,
-            unit_kind: None,
             // Override provenance is stamped later, if a better-scoped
             // resolution sets this row aside; producers never pre-set it.
-            overridden_by: None,
-            overridden_detail: None,
+            ..Default::default()
         });
         if fired {
             match &rule.action {

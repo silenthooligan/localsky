@@ -8,6 +8,7 @@
 use leptos::prelude::*;
 
 use crate::components::settings::notification_test::same_address;
+use crate::components::setup::fields::StepFields;
 use crate::components::setup::shell::{use_setup, SetupFooter};
 use crate::components::ui::{FormField, HelpHint, Panel, Toggle};
 
@@ -212,6 +213,7 @@ pub fn NotificationsStep() -> impl IntoView {
                 }}
             </p>
 
+            <StepFields loaded>
             <Panel title="Your phone or computer".to_string()>
                 <Toggle
                     checked=push_enabled
@@ -288,6 +290,7 @@ pub fn NotificationsStep() -> impl IntoView {
                     />
                 </FormField>
             </Panel>
+            </StepFields>
 
             <SetupFooter step="notifications"/>
         </div>

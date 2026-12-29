@@ -51,7 +51,7 @@ pub fn DailyForecast(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
                                 </a>
                             }.into_any()
                         } else {
-                            view! { <span>{format!("{label} · {}", s.timezone)}</span> }.into_any()
+                            view! { <span>{label}<span class="nerd-only">{format!(" · {}", s.timezone)}</span></span> }.into_any()
                         }
                     }}
                 </span>

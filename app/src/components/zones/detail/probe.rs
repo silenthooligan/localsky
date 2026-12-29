@@ -105,7 +105,7 @@ pub(super) fn ProbePanel(zone: ZoneSource, prefs: Signal<UnitPrefs>, alone: bool
                     })}
                     {move || outlook.get().map(|points| view! {
                         <div class="zone-soil__forecast">
-                            <span class="zone-soil__forecast-label">"Soil moisture outlook"</span>
+                            <span class="zone-soil__forecast-label">"Soil moisture ahead"</span>
                             <SoilProjectionChart points/>
                         </div>
                     })}

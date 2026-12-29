@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::components::config_client::{
     adopt, change, get_config, or_save_again, rebased, save_change,
 };
-use crate::components::config_rows::{use_came_back, Removed, RestartNote};
+use crate::components::config_rows::{entry_ids, use_came_back, Removed, RestartNote};
 use crate::components::connection::since_text;
 use crate::components::controllers_form::{
     apply_zone_binds, bind_message, BindOutcome, ControllerEditorPanel, ZoneBind,
@@ -210,11 +210,11 @@ async fn fetch_services() -> Result<Vec<String>, String> {
 /// Human label for a device kind (the row's second word).
 fn kind_label(kind: &str) -> &'static str {
     match kind {
-        "weather_gateway" => "LAN weather gateway",
-        "weather_cloud" => "Cloud weather service",
+        "weather_gateway" => "Weather gateway at home",
+        "weather_cloud" => "Online weather service",
         "irrigation_controller" => "Irrigation controller",
-        "ha_bridge" => "Home Assistant bridge",
-        _ => "Data feed",
+        "ha_bridge" => "Through Home Assistant",
+        _ => "Readings",
     }
 }
 
@@ -300,22 +300,6 @@ fn rename_entry(cfg: &mut serde_json::Value, array: &str, old: &str, new: &str) 
         }
     }
     !taken
-}
-
-/// The ids of every source EXCEPT `exclude_id`, so the editor can reject a
-/// rename that collides with a sibling before it corrupts anything.
-fn ids_except(config: &serde_json::Value, array: &str, exclude_id: &str) -> Vec<String> {
-    config
-        .get(array)
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|e| e.get("id").and_then(|v| v.as_str()))
-                .filter(|id| *id != exclude_id)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// What the server answers to a save, for the editor it came from. The
@@ -674,14 +658,12 @@ pub fn SettingsDevices() -> impl IntoView {
             #[cfg(feature = "hydrate")]
             wasm_bindgen_futures::spawn_local(async move {
                 match save_change(&before, &cfg).await {
-                    // `saved`, not `outcome`: the enclosing closure's `outcome`
-                    // is the BindOutcome from apply_zone_binds above.
                     Ok((stored, saved)) => {
                         adopt(config, &cfg, stored);
                         crate::components::settings_ui::toast_saved(
                             result_msg,
                             result_ok,
-                            "Zones bound. A new binding takes effect on the next start.",
+                            &saved.confirmation(&bind_message(&outcome)),
                         );
                         restart_dismissed.set(false);
                         restart_reasons.set(saved.restart_reasons);
@@ -898,9 +880,9 @@ pub fn SettingsDevices() -> impl IntoView {
                         result_msg,
                         result_ok,
                         if zone_slug.is_empty() {
-                            "Probe unbound. The zone waters on schedule and forecast."
+                            "The zone waters without this probe now."
                         } else {
-                            "Probe bound to the zone."
+                            "The probe counts for this zone now."
                         },
                     );
                     restart_dismissed.set(false);
@@ -1034,9 +1016,9 @@ pub fn SettingsDevices() -> impl IntoView {
                 // already knows it.
                 <div class="entity-pipeline" aria-hidden="true">
                     <span class="entity-pipeline__part entity-stripe--source">"Source"</span>
-                    "carries"
+                    "brings"
                     <span class="entity-pipeline__part entity-stripe--sensor">"Sensors"</span>
-                    "bound to"
+                    "in"
                     <span class="entity-pipeline__part entity-stripe--zone">"Zones"</span>
                     "run by"
                     <span class="entity-pipeline__part entity-stripe--controller">"Controller"</span>
@@ -1140,7 +1122,7 @@ pub fn SettingsDevices() -> impl IntoView {
         }
         let list = discovered.get();
         if list.is_empty() {
-            return view! { <p class="empty-note" role="status">"No gateways found on the LAN."</p> }
+            return view! { <p class="empty-note" role="status">"No gateway found on your network."</p> }
                 .into_any();
         }
         view! {
@@ -1187,7 +1169,7 @@ pub fn SettingsDevices() -> impl IntoView {
         });
         match sel.get() {
         Sel::AddSource => view! {
-            <SourceEditorPanel zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
+            <SourceEditorPanel sibling_ids=entry_ids(&config.get_untracked(), "sources", "") zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
         }
         .into_any(),
         Sel::EditSource(entry) => {
@@ -1199,7 +1181,7 @@ pub fn SettingsDevices() -> impl IntoView {
             // Read UNTRACKED: a save writes the config, and a tracked read here
             // would build the form again and drop what was typed when the
             // server refuses it.
-            let siblings = ids_except(&config.get_untracked(), "sources", &cur_id);
+            let siblings = entry_ids(&config.get_untracked(), "sources", &cur_id);
             let saved = find_entry(&config.get_untracked(), "sources", &cur_id);
             view! {
                 <SourceEditorPanel existing=Some(entry) saved=saved sibling_ids=siblings zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
@@ -1207,14 +1189,14 @@ pub fn SettingsDevices() -> impl IntoView {
             .into_any()
         }
         Sel::AdoptGateway(prefill) => view! {
-            <SourceEditorPanel existing=Some(prefill) zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
+            <SourceEditorPanel existing=Some(prefill) sibling_ids=entry_ids(&config.get_untracked(), "sources", "") zone_slugs=zone_slugs problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
         }
         .into_any(),
         Sel::AddController => view! {
             // No bulk-bind table while ADDING: the controller has no id in
             // the config yet, so there is nothing for a zone to point at.
             // Save it, then reopen it to bind.
-            <ControllerEditorPanel problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
+            <ControllerEditorPanel sibling_ids=entry_ids(&config.get_untracked(), "controllers", "") zones=zone_slugs.get_untracked() problem=problem saving=saving on_commit=on_commit on_cancel=on_cancel/>
         }
         .into_any(),
         Sel::EditController(entry) => {
@@ -1228,7 +1210,7 @@ pub fn SettingsDevices() -> impl IntoView {
             // inside this panel, and a tracked read here would re-run this
             // arm and remount the editor, throwing away the scan results the
             // moment they were used.
-            let siblings = ids_except(&config.get_untracked(), "controllers", &cur_id);
+            let siblings = entry_ids(&config.get_untracked(), "controllers", &cur_id);
             let zone_opts = zone_options(&config.get_untracked());
             let bind_problem = RwSignal::new(String::new());
             view! {
@@ -1240,6 +1222,7 @@ pub fn SettingsDevices() -> impl IntoView {
                     on_commit=on_commit
                     on_cancel=on_cancel
                     zone_options=zone_opts
+                    zones=zone_slugs.get_untracked()
                     bind_problem=bind_problem
                     on_bind_zones=bind_zones_for(cur_id, bind_problem)
                 />
@@ -1320,10 +1303,11 @@ pub fn SettingsDevices() -> impl IntoView {
             editing=editing
         >
             <crate::components::settings::RestartBanner reasons=restart_reasons dismissed=restart_dismissed/>
-            {detail}
+            // An editor stands on a panel of its own, the list brings its panels.
+            <div class="devices-detail" class:panel=editing>{detail}</div>
             <Sheet open=add_open title="Add a device">
                 <ul class="device-choices">
-                    {add_choice("Weather source", "A station, gauge, gateway or feed that brings readings in.", Callback::new(move |()| {
+                    {add_choice("Weather source", "A station, a gauge, a gateway or a service with readings.", Callback::new(move |()| {
                         add_open.set(false);
                         sel.set(Sel::AddSource);
                     }))}
@@ -1359,7 +1343,7 @@ fn found_row(gw: DiscoveredGateway, on_adopt: Callback<String>) -> impl IntoView
             </div>
             <div class="device-row__control">
                 <Button variant="secondary" size="sm" on_click=Callback::new(move |_| on_adopt.run(host.clone()))>
-                    "Adopt as source"
+                    "Add it"
                 </Button>
             </div>
         </li>
@@ -1841,10 +1825,10 @@ fn probe_row(
         view! {
             <select
                 class="device-row__zone"
-                aria-label="Bind probe to a zone"
+                aria-label="Zone of this probe"
                 on:change=move |ev| on_bind_soil.run((pid.clone(), event_target_value(&ev)))
             >
-                <option value="" selected=bound.is_none()>"Not bound"</option>
+                <option value="" selected=bound.is_none()>"No zone"</option>
                 {zones
                     .into_iter()
                     .map(|(slug, name)| {

@@ -21,6 +21,7 @@
 
 use leptos::prelude::*;
 
+use crate::components::units_fmt::{distance_unit, use_unit_prefs};
 use crate::radar_catalog;
 
 /// Everything the panel needs from config: station coords + zoom, the
@@ -317,6 +318,7 @@ fn credits_html(providers: &[&radar_catalog::RadarProvider]) -> String {
 #[component]
 pub fn RadarPanel() -> impl IntoView {
     let inputs = panel_inputs();
+    let prefs = use_unit_prefs();
     // Resolve the configured menu (or the region recommendation) to
     // descriptors once, server-side; radar.js builds the overlay menu
     // from the serialized JSON and never needs the catalog itself.
@@ -337,7 +339,7 @@ pub fn RadarPanel() -> impl IntoView {
     let credits = credits_html(&effective);
     view! {
         <section class="panel radar-panel">
-            <h2 class="panel-title">"Live Radar"</h2>
+            <h2 class="panel-title">"Radar"</h2>
             // Positioned shell for the JS-built Layers chip + drawer
             // (public/radar.js): they anchor here, OUTSIDE #radar-map,
             // because the map div's role="img" makes its descendants
@@ -356,6 +358,7 @@ pub fn RadarPanel() -> impl IntoView {
                     data-lon=inputs.lon.to_string()
                     data-zoom=inputs.zoom.to_string()
                     data-located=if inputs.located { "yes" } else { "no" }
+                    data-distance-unit=move || distance_unit(prefs.get())
                     data-radar-providers=providers_attr
                     data-radar-features=features_attr
                     data-default-layers=layers_attr
@@ -363,7 +366,7 @@ pub fn RadarPanel() -> impl IntoView {
                 </div>
             </div>
             <div class="radar-controls">
-                <crate::components::ui::Button id="radar-play" class="radar-btn" variant="secondary" size="sm">"⏸ pause"</crate::components::ui::Button>
+                <crate::components::ui::Button id="radar-play" class="radar-btn" variant="secondary" size="sm">"Pause"</crate::components::ui::Button>
                 <span id="radar-time" class="radar-time"></span>
                 <span id="radar-attributions" class="radar-attr" inner_html=credits></span>
             </div>

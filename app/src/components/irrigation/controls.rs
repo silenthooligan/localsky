@@ -70,15 +70,15 @@ pub fn StopAllPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                             let u = unconfirmed_count.get();
                             let note = if u > 0 {
                                 format!(
-                                    " {u} of them on a controller that cannot confirm; LocalSky commanded it on and this closes it."
+                                    " The controller cannot confirm {u} of them; this closes them too."
                                 )
                             } else {
                                 String::new()
                             };
                             match n {
-                                0 => "All zones idle. Arms by itself the moment anything runs.".to_string(),
-                                1 => format!("1 zone is running. Stops it instantly.{note}"),
-                                n => format!("{n} zones are running. Stops every active station instantly.{note}"),
+                                0 => "Nothing is running.".to_string(),
+                                1 => format!("1 zone is running. This closes it at once.{note}"),
+                                n => format!("{n} zones are running. This closes them all at once.{note}"),
                             }
                         }}
                     </p>
@@ -90,7 +90,7 @@ pub fn StopAllPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     on_click=Callback::new(on_click)
     disabled=Signal::derive(move || !any_running())
     class="stop-all-btn">
-                "STOP ALL ZONES"
+                "Stop all zones"
             </crate::components::ui::Button>
             <StopAllConfirm visible=confirm_open running_count/>
         </section>
@@ -319,17 +319,17 @@ pub(crate) fn provide_override_actions() -> impl IntoView {
     view! {
         <crate::components::ui::ConfirmSheet
             visible=force_open
-            title="Force scheduled watering?"
+            title="Water whatever the weather?"
             body=Signal::derive(move || {
-                let scope = force_target.get().map(|slug| format!("zone {slug}"))
-                    .unwrap_or_else(|| "the yard".to_string());
+                let scope = force_target.get().map(|slug| slug.replace(['_', '-'], " "))
+                    .unwrap_or_else(|| "every zone".to_string());
                 format!(
-                    "Force scheduled watering for {scope} despite rain, soil, and condition-rule recommendations. \
-                     This can overwater plants and waste water. Safety checks, watering restrictions, \
-                     active pauses, and script rules still apply. It stays on until you choose Auto; no valve starts now."
+                    "The schedule waters {scope} even when it rains or the soil is wet, until you choose Auto. \
+                     That can be too much for the plants. Safety checks, watering restrictions and \
+                     pauses still count. No valve opens now."
                 )
             })
-            confirm_label=Signal::derive(|| "Enable Force".to_string())
+            confirm_label=Signal::derive(|| "Turn on Force".to_string())
             danger=true
             on_confirm=Callback::new(move |()| request.run((force_target.get_untracked(), "run".to_string())))
         />
@@ -428,7 +428,7 @@ pub fn OverrideControl(
                 {seg}
                 {move || is("run").then(|| view! {
                     <p class="override-panel__help" role="status">
-                        "Force stays on until Auto. Safety checks and pauses still apply."
+                        "Stays on until you choose Auto. Safety checks and pauses still count."
                     </p>
                 })}
             </div>
@@ -439,10 +439,10 @@ pub fn OverrideControl(
         // override is unmistakable when active.
         let status = move || {
             match mode.get().as_str() {
-            "skip" => "Skipping every zone until you switch back to Auto.".to_string(),
-            "run" => "Force stays on until Auto, bypassing rain, soil, and condition-rule recommendations. Safety checks, restrictions, pauses, and script rules still apply."
+            "skip" => "Skips every zone until you choose Auto.".to_string(),
+            "run" => "Waters on schedule whatever the rain and the soil, until you choose Auto. Safety checks, restrictions and pauses still count."
                 .to_string(),
-            _ => "Following the schedule. Set Skip or Force to take manual control.".to_string(),
+            _ => "Follows the schedule. Choose Skip or Force to decide yourself.".to_string(),
         }
         };
         view! {

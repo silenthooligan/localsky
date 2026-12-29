@@ -19,20 +19,20 @@ A day without an entry is not a skipped day. It means that LocalSky recorded not
 
 ## Read the figures
 
-**Watering insights** sums up the last 30 days, 90 days or year.
+**How it adds up** sums up the last 30 days, 90 days or year.
 
 | Figure | Meaning |
 |---|---|
 | Watering time | How long valves were open, without the soaking pauses |
 | Watering sessions | How many times it watered |
-| Skipped zone mornings | How many times a zone was skipped in the morning |
+| Times a zone was skipped | How many times a zone was skipped in the morning |
 | Watering calendar | A square for each day; deeper blue means more watering |
 
 These are minutes, not gallons. Gallons need a [flow meter](sensors.md#flow-meters).
 
 ## Compare the rain forecast with the rain
 
-Open **Rain forecast review** below the figures. For each finished day it compares the forecast rain with the rain that fell. Today is not in it, because the day is not over.
+Open **Was the rain forecast right?** below the figures. For each finished day it compares the forecast rain with the rain that fell. Today is not in it, because the day is not over.
 
 ## Save or print
 

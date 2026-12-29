@@ -730,22 +730,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_silent_address_is_named_by_host_and_port() {
-        // Bound and closed again, so nothing listens there.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let (_held, address) = crate::net::nobody_listens();
         let (status, body) = press(
             store("silent", None).await,
             json!({ "channel": "ntfy", "ntfy": {
-                "base_url": format!("http://user:pass@127.0.0.1:{port}"), "topic": "lawn" } }),
+                "base_url": format!("http://user:pass@{address}"), "topic": "lawn" } }),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         let detail = body["detail"].as_str().unwrap();
         assert!(
-            detail.starts_with(&format!("127.0.0.1:{port} did not answer.")),
+            detail.starts_with(&format!("{address} did not answer.")),
             "{detail}"
         );
         assert!(!body.to_string().contains("pass@"));

@@ -29,9 +29,9 @@
 // (where #ffffff on the danger fill was also failing) and white in
 // light. Nothing here needed a theme-scoped patch any more.
 //
-// .btn--danger and .setup-footer__btn--danger were deliberately never in
-// that list and still are not: they paint red TEXT on a near-black
-// tinted fill, so a black foreground would erase the label.
+// .btn--danger was deliberately never in that list and still is not: it
+// paints red TEXT on a near-black tinted fill, so a black foreground
+// would erase the label.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cloud weather (no hardware): the honest no-station customer experience. The
@@ -254,8 +254,6 @@
   }
   &__field-name {
     color: var(--text-faint);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
   }
 
   // The arrow chain itself: a wrapping run of source names joined by arrows.

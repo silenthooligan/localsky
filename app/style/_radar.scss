@@ -210,6 +210,8 @@
 .sheet__body {
   padding-top: 0.85rem;
   overflow-y: auto;
+  // The keyboard brings a field into view above the buttons, not beneath them.
+  &:has(.settings-form-actions) { scroll-padding-bottom: 6rem; }
 }
 
 // ---- .ui-toggle ----
@@ -283,7 +285,7 @@
   flex: none;
 }
 .ui-slider__num {
-  font-family: var(--font-mono);
+  font-family: inherit;
   color: var(--accent);
   width: 4.5em;
   text-align: right;
@@ -304,7 +306,6 @@
   outline-offset: 1px;
 }
 .ui-slider__suffix {
-  font-family: var(--font-mono);
   color: var(--text-dim);
   white-space: pre;
   margin-left: 0.15rem;
@@ -350,13 +351,15 @@
   background: color-mix(in oklab, var(--accent) 8%, transparent);
 }
 
-// ---- .weekday-chip ----
-// The days of a schedule or a restriction. More than one can be chosen, so
-// each is its own button and a chosen one reads like any other choice.
-.weekday-chip {
-  min-width: 3rem;
+// ---- .days ----
+// The days of a schedule or a restriction, all seven on one line at every
+// width. More than one can be chosen, so each is its own button and a chosen
+// one reads like any other choice.
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-1); }
+.days__day {
+  min-width: 0;
   min-height: 44px;
-  padding: 0 var(--space-3);
+  padding: 0;
   background: var(--input-bg);
   border: 1px solid var(--input-border);
   border-radius: var(--radius-sm);
@@ -367,6 +370,65 @@
   &:hover:not(.is-on) { color: var(--text); border-color: var(--accent); }
   &:focus-visible { @include focus-ring(2px); }
   &.is-on { @include selected; }
+}
+
+// ---- .checks ----
+// Any number out of a list: a box and its words, in as many columns as fit.
+.checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(11rem, 100%), 1fr));
+  gap: 0 var(--space-4);
+}
+.checks__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  color: var(--text);
+  cursor: pointer;
+  input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  span { min-width: 0; overflow-wrap: anywhere; }
+  &:hover { color: var(--text-bright); }
+}
+
+// Below the list of stations, for one it does not have.
+.station-by-hand { display: flex; gap: var(--space-2); > .ui-input { min-width: 0; } }
+.ui-input + .station-by-hand { margin-top: var(--space-2); }
+
+// ---- .form-part ----
+// Fields that belong together, on the page or in the sheet as they are: a
+// hairline and a heading, no box.
+.form-part {
+  margin-top: var(--space-5);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--elev-line);
+  > :last-child { margin-bottom: 0; }
+}
+.form-part__title { margin: 0 0 var(--space-4); color: var(--text-bright); font-size: var(--text-h3); }
+.form-part__title:has(+ .form-part__intro) { margin-bottom: var(--space-1); }
+.form-part__intro { margin: 0 0 var(--space-4); color: var(--text-dim); font-size: var(--text-body-sm); line-height: 1.5; }
+
+// ---- .form-row ----
+// One of several alike things in a part, set apart from the next by a hairline.
+// Its fields stand side by side while there is room for a second column.
+.form-row {
+  margin-bottom: var(--space-4);
+  & + & { padding-top: var(--space-4); border-top: 1px solid var(--elev-line); }
+}
+.form-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  max-width: 44rem;
+  margin-bottom: var(--space-2);
+}
+.form-row__name { margin: 0; min-width: 0; color: var(--text-bright); font-size: var(--text-body); overflow-wrap: anywhere; }
+.form-row__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  column-gap: var(--space-4);
+  max-width: 44rem;
 }
 
 // ---- .ui-form-field ----
@@ -457,7 +519,7 @@
   border-radius: var(--radius-sm);
   dt { font-size: var(--text-body-sm); font-weight: 600; }
   small { display: block; margin-top: var(--space-1); font-size: var(--text-meta); color: var(--text-dim); font-weight: 400; }
-  dd { margin: auto 0 0; padding-top: var(--space-3); font: 700 var(--text-stat)/1 var(--font-mono); color: var(--text-bright); }
+  dd { margin: auto 0 0; padding-top: var(--space-3); font: 700 var(--text-stat)/1 var(--font-sans); color: var(--text-bright); }
 }
 .condition-card__details { margin-top: auto; }
 .condition-card.is-alert {
@@ -627,7 +689,11 @@
   margin: 0.5rem 0 0;
   font-size: var(--text-body-sm);
   color: var(--text-dim);
+  line-height: 1.5;
 }
+// Right under the field it is about.
+.ui-form-field + .form-effect { margin: calc(-1 * var(--space-2)) 0 var(--space-4); }
+.form-effect--warn { color: var(--accent-warn); }
 
 // A page's own buttons, below its panels.
 .settings-actions {
@@ -797,19 +863,6 @@
   text-decoration: underline;
 }
 
-// The cloud-service descriptor line under the wizard kind picker (the shared
-// free/paid + key + coverage facts), set off with the tier chip.
-.source-pick__cloud {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  margin: var(--space-2) 0 0;
-  color: var(--text-dim);
-  font-size: var(--text-meta);
-  line-height: var(--leading-normal);
-}
-
 .settings-group__title {
   margin: 0;
   font-size: var(--text-h3);
@@ -941,21 +994,10 @@
   color: var(--accent-rain);
 }
 
-// P2-4: inline "presets show their work" facts (species FAO-56 params, precip
-// estimate) under the relevant zone-form field.
-.zone-form__facts {
-  margin: calc(-1 * var(--space-2)) 0 var(--space-4);
-  color: var(--text-dim);
-  font-size: var(--text-body-sm);
-  line-height: 1.5;
-}
-
-// The fine-tuning at the end of the zone form, on the page like the rest.
-.zone-form__advanced {
-  margin-top: var(--space-5);
-  > h3 { margin: 0 0 var(--space-1); color: var(--text-bright); font-size: var(--text-h3); }
-  > h3 + p { margin: 0 0 var(--space-4); color: var(--text-dim); font-size: var(--text-body-sm); line-height: 1.5; }
-}
+// The list brings its own panels, an editor stands on the one of this section.
+.devices-detail:not(.panel) { display: contents; }
+// `clip`, not `hidden`: the save bar sticks to the window, not to the panel.
+.devices-detail.panel { overflow: clip; }
 
 // Settings, Devices: the view control and, on Your devices, the one main action.
 .devices-bar {
@@ -1177,7 +1219,6 @@
 .settings-card__subtitle {
   color: var(--text-dim);
   font-size: var(--text-body-sm);
-  letter-spacing: 0.02em;
 }
 
 .settings-card__badges {
@@ -1236,8 +1277,6 @@
   padding: 2px var(--space-2);
   font-size: var(--text-micro);
   font-weight: 700;
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
   border-radius: 999px;
   background: color-mix(in oklab, var(--text-bright) 6%, transparent);
   color: var(--text-dim);
@@ -1446,17 +1485,6 @@
     max-width: 62ch;
   }
 }
-// Per-source capability summary shown under the kind picker (and on each
-// added source): what the source provides; the note frames
-// the mixed-device -> zones flow. Capability text comes from kind_caps().
-.source-caps {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.4rem 0.55rem;
-  margin: 0.5rem 0 0;
-}
-
 // ---- Grouped source-kind picker ----
 //
 // The 24 source kinds, grouped by the user's mental model (forecast / local
@@ -1568,14 +1596,6 @@
   white-space: nowrap;
   &:hover { text-decoration: underline; }
 }
-.setup-step__hint {
-  margin-top: 0.6rem;
-  color: var(--accent-warm);
-  font-size: var(--text-body-sm);
-  opacity: 0;
-  transition: opacity 0.15s ease;
-}
-
 .setup-footer {
   display: flex;
   flex-wrap: wrap;
@@ -1584,12 +1604,6 @@
   padding-top: 1.25rem;
   border-top: 1px solid var(--elev-border);
 }
-// Legacy button family, now visually unified with the canonical .btn system
-// (same gradient primary, secondary/ghost/danger treatments, focus halo). Kept
-// as separate selectors so existing call sites need no markup change; new code
-// should still prefer <Button>.
-.setup-footer__btn { min-height: 44px; }
-
 // Action row at the bottom of a settings *form panel* (add/edit form).
 // Cancel sits on the left, the primary commit (Add to list / Save X
 // changes) on the right, paired so the user does not have to scroll
@@ -1602,4 +1616,20 @@
   gap: 0.6rem;
   flex-wrap: wrap;
   margin-top: var(--space-4);
+}
+.settings-form-actions__why {
+  flex: 0 0 100%;
+  margin: 0;
+  color: var(--accent-danger);
+  line-height: 1.5;
+}
+// In a side panel the form is longer than the window. Its buttons stay in view.
+.sheet__body .settings-form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-raised);
+  margin-top: var(--space-5);
+  padding: var(--space-3) 0 2px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--elev-line);
 }

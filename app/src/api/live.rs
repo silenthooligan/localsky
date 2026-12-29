@@ -64,7 +64,7 @@ fn live_events(
                 yield ("weather", json(&stores.weather_now(chrono::Utc::now().timestamp())));
             }
             if due.irrigation {
-                yield ("irrigation", json(&*stores.irrigation.snapshot()));
+                yield ("irrigation", json(&stores.irrigation_now()));
             }
             if due.forecast {
                 yield ("forecast", json(&stores.forecast_today()));

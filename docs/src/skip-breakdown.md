@@ -6,18 +6,18 @@ When LocalSky does not water, it gives a reason. This page says what each reason
 
 1. Open <kbd>Irrigation</kbd> and choose **Watering decisions**.
 2. Find the zone and read the line under its name.
-3. For more, open **System checks & calculations** at the end of the page.
+3. For more, open **All checks and figures** at the end of the page.
 
 ## What the reasons mean
 
 | Reason | What it means | What you can do |
 |---|---|---|
 | Soil has enough water | The zone does not need water yet. | Nothing. If it looks dry, check soil, plants and sprinkler rate under [Zones](zones.md). |
-| Water balance calls for no run | The rain and the last runs cover the need. | Nothing. |
+| No water needed | The rain and the last runs cover the need. | Nothing. |
 | Recent rain | It rained enough. | If it did not rain at your home, choose [a nearer source](sources.md). |
-| Rain forecasted | Rain is on its way and the zone can wait. | Change **Rain skip threshold** if you want to wait less often. |
+| Rain in the forecast | Rain is on its way and the zone can wait. | Change **Rain skip threshold** if you want to wait less often. |
 | Wind or cold | Water would blow away or freeze. | Change the limits only if they do not fit your sprinklers. |
-| Outside allowed watering days | One of your [restrictions](restrictions.md) forbids it. | Check the days, the hours and **Address parity**. |
+| Outside allowed watering days | One of your [restrictions](restrictions.md) forbids it. | Check the days, the hours and the **House number**. |
 | Weather or sensor data unavailable | A forecast or a probe is missing. LocalSky does not guess. | Look for a source that is offline under Settings, **Devices**. |
 | Paused | A rain delay, a pause or **Skip** is on. | [End it](pause-and-skip.md). |
 | Saved settings | A saved change is not in use yet. | A notice at the top of the page says what it waits for. If it has <kbd>Restart now</kbd>, press it. Otherwise LocalSky goes on by itself. |

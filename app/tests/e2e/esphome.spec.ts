@@ -61,14 +61,12 @@ test("an ESPHome device is added with its address and key, and lists its zones",
   await expect(field("Encryption key")).toContainText("under api, encryption, key");
   await expect(field("Port").locator("input")).toHaveValue("6053");
 
-  await page.getByPlaceholder("e.g. os_main").fill("garden_board");
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("garden_board");
   await field("Address").locator("input").fill("192.0.2.60");
   await field("Encryption key").locator("input").fill(KEY);
 
   // The scan asks the device with what is in the form, before it is saved.
-  await page.getByRole("button", {
-    name: "Probe the controller and list its zones/stations (no save needed)",
-  }).click();
+  await page.getByRole("button", { name: "Scan zones", exact: true }).click();
   await expect(page.getByText("Front Lawn")).toBeVisible();
   await expect(page.getByText("valve.garden_beds")).toBeVisible();
   expect(asked.controller.kind).toBe("esphome_native");
@@ -115,7 +113,7 @@ test("a zone is bound to a switch the ESPHome device reported", async ({ page })
     route.fulfill({ json: { zones: FOUND } }));
 
   await page.goto("/settings/zones?edit=front_yard", { waitUntil: "networkidle" });
-  await expect(page.getByText("Unbound").first()).toBeVisible();
+  await expect(page.getByText("No station", { exact: true }).first()).toBeVisible();
 
   const station = page.locator('.ui-form-field:has(label:text-is("Controller station"))');
   await station.locator("input").click();
@@ -127,5 +125,5 @@ test("a zone is bound to a switch the ESPHome device reported", async ({ page })
   expect(stored.zones.front_yard.controller_zone_name).toBe("Front Lawn");
 
   await page.reload({ waitUntil: "networkidle" });
-  await expect(page.getByText("Unbound")).toHaveCount(0);
+  await expect(page.getByText("No station", { exact: true })).toHaveCount(0);
 });

@@ -78,17 +78,20 @@ impl PageStores {
         FirstFrame {
             now_epoch,
             phone: is_phone(&parts.headers),
-            units: cookie(&parts.headers, crate::components::units_fmt::UNITS_COOKIE)
-                .and_then(DeviceUnits::from_cookie)
-                .unwrap_or_default(),
+            units: device_units(&parts.headers),
             signed_out: signed_out(parts),
             rows: live.as_ref().and(rows).cloned(),
             live: live.map(Box::new),
         }
     }
 
+    /// The irrigation snapshot as its own route serves it.
+    pub(crate) fn irrigation_now(&self) -> crate::model::IrrigationSnapshot {
+        (*self.irrigation.snapshot()).clone().for_the_household()
+    }
+
     fn live(&self, now_epoch: i64, site: Option<(f64, f64)>) -> Option<Live> {
-        let irrigation = (*self.irrigation.snapshot()).clone();
+        let irrigation = self.irrigation_now();
         // Without a zone, times are written in the viewer's own, which
         // the server cannot know. That is an install without a place, or
         // the seconds before the first refresh.
@@ -138,11 +141,12 @@ impl RowStores {
     /// The rows of the page at this address, if it lists any.
     async fn read(&self, path: &str, search: &str) -> Option<PageRows> {
         if path.trim_end_matches('/') == "/history" {
-            let timezone = self.irrigation.snapshot().timezone.clone();
+            let live = self.irrigation.snapshot();
+            let (timezone, units) = (live.timezone.clone(), live.units);
             let ask = LogAsk::of(search);
             let days = LogRows::reach(&ask, &timezone, chrono::Utc::now().timestamp());
             let window =
-                crate::api::irrigation::read_history(self.history.clone()?, days, ask.daily)
+                crate::api::irrigation::read_history(self.history.clone()?, days, ask.daily, units)
                     .await
                     .ok()?;
             return Some(PageRows::History(LogRows::first_of(window, &ask, timezone)));
@@ -155,7 +159,9 @@ impl RowStores {
                     .ok()
             };
             let days = TodayRows::DAYS;
-            let history = crate::api::irrigation::read_history(self.history.clone()?, days, true);
+            let units = self.irrigation.snapshot().units;
+            let history =
+                crate::api::irrigation::read_history(self.history.clone()?, days, true, units);
             let (history, suggestions) = tokio::join!(history, suggestions);
             return Some(PageRows::Irrigation(TodayRows::new(
                 history.ok()?,
@@ -187,14 +193,16 @@ impl RowStores {
                 let config = crate::api::config::as_shown(&config).ok()?;
                 return Some(PageRows::Rules(RuleRows::of_config(&config)));
             }
-            let timezone = self.irrigation.snapshot().timezone.clone();
+            let live = self.irrigation.snapshot();
+            let (timezone, units) = (live.timezone.clone(), live.units);
             let to = chrono::Utc::now().timestamp();
             let from = to - RuleRows::DAYS * 86_400;
             let decided = crate::persistence::VerdictHistoryStore::new(self.history.clone()?)
                 .window(from, to)
                 .await
                 .ok()?;
-            let decided = decided.into_iter().rev().map(Into::into).collect();
+            let mut decided = crate::api::irrigation::household_decisions(decided, units);
+            decided.reverse();
             return Some(PageRows::Rules(RuleRows::of_decisions(decided, &timezone)));
         }
         if path.trim_end_matches('/') == "/about" {
@@ -259,6 +267,13 @@ fn signed_out(parts: &Parts) -> bool {
         ),
         (Some(AuthRequired(true)), Some(RequestIdentity::Anonymous))
     )
+}
+
+/// What the device that asks chose for itself in Settings, Units.
+pub(crate) fn device_units(headers: &HeaderMap) -> DeviceUnits {
+    cookie(headers, crate::components::units_fmt::UNITS_COOKIE)
+        .and_then(DeviceUnits::from_cookie)
+        .unwrap_or_default()
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

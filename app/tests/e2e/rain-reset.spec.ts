@@ -69,7 +69,7 @@ async function fixture(page: Page, source: any, fell: number | null = null) {
   };
   const edit = async () => {
     await page.getByRole("button", { name: "Edit Paddock gauge", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Edit weather source", exact: true })).toBeVisible();
+    await expect(page.locator(".source-editor__title")).toBeVisible();
     await expect(save(page)).toHaveCount(0); // it comes with the first change
   };
   return { writes, unexpected, errors, open, edit };
@@ -95,12 +95,15 @@ for (const width of [1280, 390]) {
     await expect(resetTime(page)).toHaveValue("09:00");
     await expect(resetTime(page)).toBeFocused();
     // Scrolled to the middle of the room above the save bar, which the page
-    // keeps free as scroll padding, and not under a bar or another control.
+    // keeps free as scroll padding, or as far as the page goes, and not under a
+    // bar or another control.
     await expect.poll(() => resetTime(page).evaluate(el => {
       const box = el.getBoundingClientRect();
       const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
       const room = innerHeight - (parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0);
-      return Math.abs(y - room / 2) < 5 && document.elementFromPoint(x, y) === el;
+      const atTheEnd = scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+      const there = Math.abs(y - room / 2) < 5 || (atTheEnd && y > room / 2 && box.bottom < room);
+      return there && document.elementFromPoint(x, y) === el;
     })).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`rain-filled-view-${width}.jpg`), type: "jpeg", quality: 75 });
     expect(f.writes).toHaveLength(0); // the user confirms with Save
@@ -123,11 +126,11 @@ for (const width of [1280, 390]) {
     await f.open();
     await f.edit();
     // Two mappings, and only Rain today has the field.
-    await expect(page.locator(".soil-sub-card")).toHaveCount(2);
+    await expect(page.locator(".form-row")).toHaveCount(2);
     await expect(resetsAt(page)).toHaveCount(1);
     await expect(resetsAt(page)).toHaveValue("midnight");
     await expect(resetTime(page)).toHaveCount(0);
-    const reading = page.locator(".soil-sub-card").nth(1).getByRole("combobox", { name: "Reading", exact: true });
+    const reading = page.locator(".form-row").nth(1).getByRole("combobox", { name: "Reading", exact: true });
     await reading.selectOption("wind_mph");
     await expect(resetsAt(page)).toHaveCount(0);
     await reading.selectOption("rain_today_in");

@@ -23,6 +23,7 @@ use crate::engine::tuning::{
 };
 use crate::forecast_feed::ForecastStore;
 use crate::history::types::{TuningReport, TuningScorecard};
+use crate::measure::{Sentences, Text};
 use crate::persistence::verdict_history::classify_reason_code;
 use crate::persistence::{Database, ForecastObservationsStore, RunsStore, SensorHistoryStore};
 use crate::ports::config_store::{ConfigStore, ConfigStoreError};
@@ -352,9 +353,9 @@ pub async fn generate_report_with(
             // arm advises on falls back to 0.70 on a non-positive
             // config value, and a target sized against the 0.05 floor
             // would run up to 14x the refill's own arithmetic.
-            soil_weekly_demand_in: mean_daily_etc_mm
-                .filter(|_| soil_governed)
-                .map(|etc| etc * 7.0 / policy.effective_capture_efficiency() / 25.4),
+            soil_weekly_demand_in: mean_daily_etc_mm.filter(|_| soil_governed).map(|etc| {
+                crate::units::mm_to_in(etc * 7.0 / policy.effective_capture_efficiency())
+            }),
             soil_depletion_mm: budget
                 .filter(|_| soil_governed)
                 .and_then(|b| b.soil_depletion_mm),
@@ -494,16 +495,11 @@ pub async fn generate_report_with(
         };
         // Balance provenance: one line per term (value + source rung +
         // window; the specific insufficiency when a rung was skipped).
-        let mut balance_lines: Vec<String> = budget
+        let mut balance_lines: Vec<Text> = budget
             .map(|b| {
                 let upsell =
                     is_us_install && !matches!(b.observed_rain_source.as_str(), "gauge" | "radar");
-                // The household's units: this panel is assembled here,
-                // where a per-device override is not knowable, so it
-                // follows the deployment setting rather than showing
-                // every metric household inches.
-                let rain_mm = cfg.deployment.units == crate::config::schema::Units::Metric;
-                tuning::balance_term_lines(b, upsell, rain_mm)
+                tuning::balance_term_lines(b, upsell)
             })
             .unwrap_or_default();
         // The soil-vs-weekly comparison, on every zone the weekly plan
@@ -520,7 +516,7 @@ pub async fn generate_report_with(
             if !soil_governed && b.soil_depletion_mm.is_some() {
                 let (line, _diverges) =
                     tuning::soil_comparison_line(b.soil_planned_seconds, b.today_seconds);
-                balance_lines.push(line);
+                balance_lines.push(line.into());
             }
         }
         // Operator silencing for THIS zone, handed into the ranked pick:
@@ -557,7 +553,7 @@ pub async fn generate_report_with(
         // evidence so its numbers are auditable in place.
         if let Some(b) = budget {
             if let Some(rec) = zt.recommendation.as_mut() {
-                rec.evidence.push(tuning::balance_breakdown_line(b));
+                rec.add_evidence(tuning::balance_breakdown_line(b));
             }
         }
         zones.push(zt);
@@ -566,7 +562,9 @@ pub async fn generate_report_with(
     Ok(TuningReport {
         generated_epoch: now,
         window_days: days,
-        zones,
+        // The plain lines leave in the household's units; a page has the
+        // `Text` beside each for a device with its own.
+        zones: zones.for_household(cfg.deployment.units),
         scorecard,
     })
 }

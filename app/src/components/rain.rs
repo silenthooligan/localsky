@@ -11,9 +11,9 @@ pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     // Only a station counts rain by the minute.
     let has_station = move || snap.with(Snapshot::has_station);
     let kind = move || match snap.get().precip_type {
-        1 => "rain",
-        2 => "hail",
-        _ => "none",
+        1 => ("rain", "Rain"),
+        2 => ("hail", "Hail"),
+        _ => ("none", "Dry"),
     };
     // Cap the visual gauge at 1 in/hr, heavier than that pegs the meter.
     // Threshold math stays in inches (the stored/internal unit).
@@ -22,7 +22,7 @@ pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
     view! {
         <section class="panel rain">
             <h2 class="panel-title">"Rain"</h2>
-            <div class={move || format!("rain-pill kind-{}", kind())}>{kind}</div>
+            <div class={move || format!("rain-pill kind-{}", kind().0)}>{move || kind().1}</div>
             <div class="rain-rate">
                 <div class="big-number">
                     {move || fmt_rain_rate(snap.get().rain_intensity_in_hr, prefs.get())}
@@ -33,9 +33,9 @@ pub fn RainPanel(snap: ReadSignal<Snapshot>) -> impl IntoView {
                 </div>
             </div>
             <div class="panel-substats">
-                <StatTile label="today" value=Signal::derive(move || fmt_rain_amount(snap.get().rain_in_today, prefs.get()))/>
+                <StatTile label="Today" value=Signal::derive(move || fmt_rain_amount(snap.get().rain_in_today, prefs.get()))/>
                 <Show when=has_station>
-                    <StatTile label="last min" value=Signal::derive(move || fmt_rain_amount(snap.get().rain_in_last_min, prefs.get()))/>
+                    <StatTile label="Last minute" value=Signal::derive(move || fmt_rain_amount(snap.get().rain_in_last_min, prefs.get()))/>
                 </Show>
             </div>
         </section>

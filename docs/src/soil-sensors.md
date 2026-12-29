@@ -4,9 +4,9 @@ Tell LocalSky which readings of a probe mean dry and which mean wet enough, so t
 
 ## Set the limits of a zone
 
-1. Open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> on the zone and open **Advanced**.
-2. Set **Healthy band low %**. Below it, the zone reads "dry" on the Sensors page.
-3. Set **Saturation % (skip at/above)**. From this value on, the zone is not watered.
+1. Open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> on the zone and find **Soil probes**.
+2. Set **Dry below (%)**. Under it, the zone reads "dry" on the Sensors page.
+3. Set **Wet enough at (%)**. From this value up, the zone is not watered.
 4. Press <kbd>Save zone changes</kbd>.
 
 To find good values, look at the probe the morning after a good rain and again when the lawn starts to look dry. The probe must be connected first: [Connect a soil probe](first-soil-sensor.md).
@@ -17,23 +17,23 @@ A probe's percentage is its own scale. Without a calibration, LocalSky shows it 
 
 - A zone that is wet enough is skipped. The other zones go on.
 - A zone that is clearly dry can be watered although some rain is forecast.
-- An old, broken or excluded probe does not count.
+- An old or broken reading does not count, nor does a probe you switched off.
 - When none of a zone's probes is usable, the zone is not watered.
 - A zone without a probe waters by the weather and the soil you entered.
 
 ## Several probes in one zone
 
-Under **Combine readings**, choose how they count together:
+Under **Several probes count as**, choose how they count together:
 
 | Choice | Meaning |
 |---|---|
-| **Median** | The middle value. The usual choice. |
-| **Average** | All probes count the same. |
-| **Lowest** | The driest probe decides. |
+| **The one in the middle** | The usual choice. One odd reading does not mislead it. |
+| **Their average** | All probes count the same. |
+| **The driest one** | The driest probe decides. |
 
-**Stale after (seconds)** says how old a reading may be. The default is 86400, which is a day. A probe that reports every five minutes can use 900, so that a fault shows after three missed reports.
+**A reading counts for** says how old a reading may be. It is a day unless you change it. A probe that reports every five minutes can use 15 minutes, so that a fault shows after three missed reports.
 
-**Exclude from decisions** keeps a probe and its history but does not count it. If every probe is excluded, the zone is not watered. To water by the weather again, remove the probes from the zone.
+Switch off **Counts for this zone** to keep a probe and its history without counting it. If no probe counts, the zone is not watered. To water by the weather again, remove the probes from the zone.
 
 > [!NOTE]
 > For MQTT, each probe needs its own exact topic. A stored ("retained") message does not count as a new reading; LocalSky waits for the next one.

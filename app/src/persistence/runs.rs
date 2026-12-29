@@ -66,6 +66,8 @@ impl From<RunRow> for crate::history::types::RunRecord {
             // complete.
             duration_s: r.duration_s.unwrap_or(0) as i64,
             skip_reason: r.skip_reason,
+            // The row holds the plain words; `read_history` knows more.
+            skip_reason_text: Default::default(),
             source: r.source,
             status: r.status,
             // The historical placeholder is not an attribution.

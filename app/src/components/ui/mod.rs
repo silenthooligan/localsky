@@ -12,7 +12,12 @@
 //   toggle.rs     - iOS-style switch with label + helptext
 //   slider.rs     - range + value chip with suffix
 //   stepper.rs    - +/- integer-ish spinner
-//   segmented.rs  - horizontal pill picker (radiogroup)
+//   segmented.rs  - up to four short choices on one line (radiogroup)
+//   choice.rs     - a list to choose from: one line, several, or weekdays
+//   number_input.rs - a number, stored in one unit and typed in the viewer's
+//   form_part.rs  - the fields that belong together, under a heading
+//   form_actions.rs - the buttons that end a form, and what stopped a save
+//   form_row.rs   - one of several alike things in such a part
 //   form_field.rs - label + helptext + error wrapper
 //   empty_state.rs - icon + title + body + CTA for empty pages
 //   skeleton.rs   - shimmering ghost placeholders for first-load states
@@ -28,17 +33,22 @@
 
 pub mod button;
 pub mod chart_key;
+pub mod choice;
 pub mod confirm_sheet;
 pub mod diagnostic_details;
 pub mod disclosure;
 pub mod empty_state;
 pub mod facts;
 pub mod field_labels;
+pub mod form_actions;
 pub mod form_field;
+pub mod form_part;
+pub mod form_row;
 pub mod help_hint;
 pub mod icon;
 pub mod line_chart;
 pub mod link_row;
+pub mod number_input;
 pub mod page_head;
 pub mod panel;
 pub mod photo_field;
@@ -58,15 +68,20 @@ pub mod transition;
 
 pub use button::Button;
 pub use chart_key::ChartKey;
+pub use choice::{day_short, fixed, Checks, Choice, Days, Opt};
 pub use confirm_sheet::ConfirmSheet;
 pub use disclosure::Disclosure;
 pub use empty_state::EmptyState;
 pub use facts::Fact;
+pub use form_actions::FormActions;
 pub use form_field::FormField;
+pub use form_part::FormPart;
+pub use form_row::FormRow;
 pub use help_hint::HelpHint;
 pub use icon::Icon;
 pub use line_chart::{LineChart, Series};
 pub use link_row::LinkRow;
+pub use number_input::{number_text, text_number, NumberInput};
 pub use page_head::{tab_title, LiveTab, PageHead};
 pub use panel::Panel;
 pub use photo_field::PhotoField;

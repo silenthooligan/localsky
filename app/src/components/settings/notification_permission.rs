@@ -118,7 +118,7 @@ mod browser {
         if window().is_secure_context() && (agent.contains("iPhone") || agent.contains("iPad")) {
             "On an iPhone or iPad, notifications need LocalSky on the home screen. In Safari, tap Share, then Add to Home Screen, and open it from there."
         } else {
-            "Use the installed PWA or an HTTPS browser"
+            "Notifications need a secure address. Open LocalSky by its https address."
         }
     }
 

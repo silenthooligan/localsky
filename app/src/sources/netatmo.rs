@@ -50,8 +50,7 @@ use crate::ports::weather_source::{
 };
 use crate::sources::auth::{with_reauth, TokenCache};
 use crate::sources::poll::{run_polling, Poll};
-use crate::units::c_to_f;
-use crate::units::{hpa_to_inhg, kph_to_mph};
+use crate::units::{c_to_f, hpa_to_inhg, kph_to_mph, mm_to_in};
 use serde::Serialize;
 
 const API_BASE: &str = "https://api.netatmo.com";
@@ -314,10 +313,10 @@ fn extract_fields(station: &Value) -> Vec<(WeatherField, f64)> {
                     // Rain: sum_rain_1 (mm/1h) -> RainIntensityInHr;
                     //       sum_rain_24 (mm/24h) -> RainTodayIn.
                     if let Some(r) = d.get("sum_rain_1").and_then(|v| v.as_f64()) {
-                        out.push((WeatherField::RainIntensityInHr, r * 0.03937));
+                        out.push((WeatherField::RainIntensityInHr, mm_to_in(r)));
                     }
                     if let Some(r) = d.get("sum_rain_24").and_then(|v| v.as_f64()) {
-                        out.push((WeatherField::RainTodayIn, r * 0.03937));
+                        out.push((WeatherField::RainTodayIn, mm_to_in(r)));
                     }
                 }
                 "NAModule2" => {

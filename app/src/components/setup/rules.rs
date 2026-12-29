@@ -7,8 +7,9 @@
 
 use leptos::prelude::*;
 
+use crate::components::setup::fields::StepFields;
 use crate::components::setup::shell::SetupFooter;
-use crate::components::ui::{HelpHint, Panel, SegmentedControl};
+use crate::components::ui::{Choice, HelpHint, Opt, Panel, SegmentedControl};
 
 /// The three starters the Settings page offers, as the wizard's own
 /// choices. Each is the exact rule the Settings page would add.
@@ -183,6 +184,7 @@ pub fn RulesStep() -> impl IntoView {
                 "Choose a starting rule for your water district or HOA. Check its days and hours below; adjust them in Settings to match your local requirements."
             </p>
 
+            <StepFields loaded>
             <Panel title="Your house number".to_string()>
                 <p class="sensors-section__hint">
                     "Many rules give odd-numbered and even-numbered addresses different days."
@@ -190,25 +192,16 @@ pub fn RulesStep() -> impl IntoView {
                 <SegmentedControl
                     value=parity
                     options=vec![
-                        ("not_applicable".into(), "Not used here".into()),
+                        ("not_applicable".into(), "Does not matter".into()),
                         ("odd".into(), "Odd".into()),
                         ("even".into(), "Even".into()),
                     ]
-                    aria_label="House number parity".to_string()
+                    aria_label="House number".to_string()
                 />
             </Panel>
 
             <Panel title="The rule".to_string()>
-                <SegmentedControl
-                    value=choice
-                    options=vec![
-                        ("none".into(), "No rule".into()),
-                        ("no_midday".into(), "No midday watering".into()),
-                        ("two_days".into(), "Two days a week".into()),
-                        ("odd_even".into(), "Odd/even days".into()),
-                    ]
-                    aria_label="Watering rule".to_string()
-                />
+                <Choice value=choice options=Signal::derive(move || offered(&choice.get())) name="Watering rule"/>
                 <p class="sensors-section__hint">
                     {move || match choice.get().as_str() {
                         "none" => "LocalSky waters any day the weather allows.".to_string(),
@@ -219,10 +212,25 @@ pub fn RulesStep() -> impl IntoView {
                     }}
                 </p>
             </Panel>
+            </StepFields>
 
             <SetupFooter step="rules"/>
         </div>
     }
+}
+
+/// The starting rules, and the person's own where one is in place.
+fn offered(now: &str) -> Vec<Opt> {
+    let mut rules = vec![
+        Opt::new("none", "No rule"),
+        Opt::new("no_midday", "No midday watering"),
+        Opt::new("two_days", "Two days a week"),
+        Opt::new("odd_even", "Odd and even house numbers on their own days"),
+    ];
+    if now == "custom" {
+        rules.push(Opt::new("custom", "Your own rule"));
+    }
+    rules
 }
 
 #[cfg(test)]

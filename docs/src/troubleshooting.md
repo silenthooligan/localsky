@@ -45,7 +45,7 @@ A 500 from HA's `/api/states` is an upstream failure, not proof that a mapped en
 
 If the mapped reading now works, the fallback recovered that input. It does not identify or repair the cause of HA's bulk-endpoint failure. Check HA's logs at the same timestamp for the exception and integration involved. Include LocalSky's operation, upstream status, error code, and request ID when reporting continued failures.
 
-For a single unavailable entity, verify the exact entity ID, its current state, unit, and mapping in LocalSky. Do not map a preceding-minute rain reading as a daily total; use **Rain last minute (accumulate today)**.
+For a single unavailable entity, verify the exact entity ID, its current state, unit, and mapping in LocalSky. Do not map a preceding-minute rain reading as a daily total; use **Rain last minute**.
 
 ## Home Assistant shows LocalSky offline over MQTT
 
@@ -65,7 +65,7 @@ LocalSky calls OpenWeather One Call API (endpoint 3.0). It needs OpenWeather's s
 
 The local Tempest path listens for UDP broadcasts on port 50222. Confirm the source is enabled, the hub is on a reachable broadcast network, and Docker uses host networking where necessary.
 
-If HA already owns the local listener on the same host, use [HA passthrough](home-assistant.md#use-home-assistant-weather-sensors) or move ownership deliberately. Disabling or removing LocalSky's native source releases its listener within about 15 seconds.
+If HA already owns the local listener on the same host, use [Home Assistant as the source](home-assistant.md#use-home-assistant-weather-sensors) or move ownership deliberately. Disabling or removing LocalSky's native source releases its listener within about 15 seconds.
 
 A cloud Tempest connection is a separate path with its own credentials and internet requirement.
 

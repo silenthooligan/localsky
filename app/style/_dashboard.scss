@@ -109,8 +109,6 @@
   align-items: center;
   gap: 0.4rem;
   font-size: var(--text-meta);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--text-dim);
   .dot {
     width: 8px;
@@ -177,7 +175,6 @@
 }
 
 .hero-temp {
-  font-family: var(--font-mono);
   font-weight: 700;
   font-size: var(--text-display);
   line-height: var(--leading-tight);
@@ -187,13 +184,14 @@
 
 .hero-condition {
   font-size: var(--text-meta);
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
   color: var(--accent);
   font-weight: 600;
 }
 
-.hero-sky-evidence { margin-block: var(--space-2); }
+// Where the sky comes from: a quiet line under it, not a button.
+.hero-sky-evidence {
+  .ui-disclosure__row, .ui-disclosure__body { font-size: var(--text-meta); font-weight: 400; }
+}
 
 
 // Provenance chip on the hero headline: "via {source}". A SOURCE-identity
@@ -232,7 +230,6 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2) var(--space-5);
-  font-family: var(--font-mono);
   font-size: var(--text-body);
 }
 
@@ -243,9 +240,7 @@
   &__k {
     font-family: var(--font-sans);
     color: var(--text-faint);
-    text-transform: uppercase;
     font-size: var(--text-micro);
-    letter-spacing: var(--tracking-eyebrow);
   }
   &__v {
     color: var(--text);
@@ -264,7 +259,6 @@
   gap: var(--space-3) var(--space-6);
   padding-top: var(--space-3);
   border-top: 1px solid var(--border);
-  font-family: var(--font-mono);
   font-size: var(--text-body);
   font-variant-numeric: tabular-nums;
 }
@@ -345,7 +339,6 @@
 }
 
 .big-number {
-  font-family: var(--font-mono);
   font-size: var(--text-h1);
   font-weight: 600;
   letter-spacing: -0.02em;

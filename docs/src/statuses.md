@@ -14,21 +14,21 @@ Every status in LocalSky has a word and a color. The word is what counts; the co
 
 ## The week strip
 
-The badges under each day of the **7-Day Verdict**, and the words the **Week** page uses for the same day.
+The badges under each day of **The next 7 days**, and the words the **Week** page uses for the same day.
 
 | Badge | On the Week page | Meaning |
 |---|---|---|
-| **RUN** | Watering | The weather lets the zones water. Each zone still waters only if it needs it. |
-| **EXTEND** | Watering, extended for heat | It waters, and a heat wave is on the way. |
-| **RAIN** | Skipped, recent rain; Skipped, rain expected; Skipped, soil already wet | Rain or wet soil does the job. |
-| **WIND** | Skipped, too windy | The wind would blow the water away. |
-| **FREEZE** | Skipped, freeze risk | It is too cold to water. |
-| **RULES** | Blocked by watering rules | Your [restrictions](restrictions.md) do not allow this day. |
-| **PAUSE** | Paused | A rain delay or a pause is on, or LocalSky waits for a restart. |
-| **SOIL** | Watering | Rain is expected, and the zones already counted it. They water what is still missing. |
-| **PARTIAL** | | Some zones water and some wait. |
-| **NO DATA** | Skipped, required data unavailable | A forecast or a reading is missing, so LocalSky does not guess. |
-| **SKIP** | Skipped | Held for another reason. The Week page says which. |
+| **Water** | Watering | The weather lets the zones water. Each zone still waters only if it needs it. |
+| **Longer** | Watering, extended for heat | It waters, and a heat wave is on the way. |
+| **Rain** | Skipped, recent rain; Skipped, rain expected; Skipped, soil already wet | Rain or wet soil does the job. |
+| **Wind** | Skipped, too windy | The wind would blow the water away. |
+| **Freeze** | Skipped, freeze risk | It is too cold to water. |
+| **Rules** | Blocked by watering rules | Your [restrictions](restrictions.md) do not allow this day. |
+| **Paused** | Paused | A rain delay or a pause is on, or LocalSky waits for a restart. |
+| **Soil** | Watering | Rain is expected, and the zones already counted it. They water what is still missing. |
+| **Partly** | | Some zones water and some wait. |
+| **No data** | Skipped, required data unavailable | A forecast or a reading is missing, so LocalSky does not guess. |
+| **Skip** | Skipped | Held for another reason. The Week page says which. |
 
 ## The Today and Tomorrow card
 
@@ -52,14 +52,14 @@ The badges under each day of the **7-Day Verdict**, and the words the **Week** p
 
 | Word | Meaning |
 |---|---|
-| **RUNNING** | Water is on. |
-| **RUNNING, UNCONFIRMED** | LocalSky turned it on, but the controller cannot confirm it. |
-| **SCHEDULED** | It has minutes in the next run. |
-| **SKIPPING** | The weather or a rule holds it. The card says which. |
-| **SKIPPED** | It does not need water today, or a schedule covers it. |
-| **IDLE** | Nothing is planned. |
-| **WATER**, **WATER +**, **SKIP** | What today's check says for this zone. The plus sign means extended for heat. |
-| **SOIL**, **WEEKLY** | This zone plans in another way than the rest of the yard. [The two models](irrigation-engine.md) |
+| **Running** | Water is on. |
+| **Running, not confirmed** | LocalSky turned it on, but the controller cannot confirm it. |
+| **Scheduled** | It has minutes in the next run. |
+| **Skipping** | The weather or a rule holds it. The card says which. |
+| **Skipped** | It does not need water today, or a schedule covers it. |
+| **Idle** | Nothing is planned. |
+| **Water**, **Water longer**, **Skip** | What today's check says for this zone. Longer is for a heat wave. |
+| **Soil**, **Weekly** | This zone plans in another way than the rest of the yard. [The two models](irrigation-engine.md) |
 | **Suggestion** | LocalSky has a [tuning suggestion](tuning-report.md) for it. |
 
 ## The strip at the top while water runs
@@ -71,7 +71,7 @@ It says **Watering now** or **Quick Run in progress**, with <kbd>Stop</kbd>. If 
 Each chart has a key beside it. Blue is watering, teal is rain, ochre is temperature, green is soil moisture, and violet is pressure or the water plants use.
 
 - Bars in the hourly forecast show how **likely** rain is, not how much.
-- In the **Rain outlook** on Irrigation, the bar is teal up to the line where LocalSky skips, and amber beyond it. **Threshold met** says that the line is reached.
-- In the **Rain & today's ET budget** bar, teal fills toward what the plants use today, and green starts when rain has covered it.
+- In the **Rain outlook** on Irrigation, the bar is teal up to the line where LocalSky skips, and amber beyond it. **Enough to skip** says that the line is reached.
+- Under **Rain and what the plants need today**, the bar is teal up to what the plants use today, and green for rain beyond that.
 
 Radar and the UV index have their own scales. An empty place in a chart means no reading. It does not mean zero.

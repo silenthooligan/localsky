@@ -6,11 +6,14 @@
 
 use leptos::prelude::*;
 
-use crate::components::ui::{Button, FormField, Panel, SaveBar, Toggle};
+use crate::components::ui::{
+    Button, FormActions, FormField, FormPart, NumberInput, SaveBar, Toggle,
+};
 use crate::docs::doc_url;
 
 pub mod field_map_forms;
 pub mod field_schema;
+pub mod mapping;
 pub mod rain_reset;
 pub mod soil_forms;
 pub use field_map_forms::{
@@ -26,37 +29,24 @@ pub use soil_forms::{EcowittSoilCalibration, MqttSoilSubscriptions};
 /// lockstep with `first-soil-sensor.md`.
 fn soil_path_hint(kind: &str) -> impl IntoView {
     let text: Option<&'static str> = match kind {
-        "ecowitt_gw_poll" => Some(
-            "Ecowitt soil path: LocalSky polls your gateway over the LAN (no cloud). \
-             Find the gateway's IP in the Ecowitt WS View app or your router, and pair \
-             your soil probes to the gateway there. Set that IP as the host below; the \
-             probes then appear as channels under Settings, Sensors, ready to bind to a zone.",
-        ),
-        "ecowitt_local" => Some(
-            "Ecowitt push path: this is a push source, so set the listen path in the Ingest path \
-             field above (and a Shared secret if you want one), then point the gateway's \
-             Customized server (Ecowitt protocol) at that path. Probes paired to the gateway then \
-             arrive as soil channels under Settings, Sensors, ready to bind to a zone.",
+        "ecowitt_gw_poll" | "ecowitt_local" => Some(
+            "Soil probes paired with the gateway show up on the Sensors page. Pick one for a zone when you edit the zone.",
         ),
         "mqtt" => Some(
-            "MQTT soil path: have your probe publish soil moisture to a topic, then add a \
-             soil subscription below with that topic, the JSON field (if the payload is an \
-             object), and the zone it measures. Finish by picking this source's channel as \
-             the zone's soil sensor in the zone editor.",
+            "For a soil probe, add its topic below with the zone it measures, then pick it as the zone\u{2019}s probe when you edit the zone.",
         ),
         "ha_passthrough" => Some(
-            "Fill the Home Assistant URL and token above. Probes it already owns are then bound in the zone editor, listed as ha:sensor.<entity>.",
+            "Soil probes in Home Assistant can be picked for a zone when you edit the zone.",
         ),
         _ => None,
     };
     text.map(|t| {
         view! {
-            <p class="sensors-section__hint" class:u-mb3-only=true>
+            <p class="source-editor__hint">
                 {t}
                 " "
-                <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer"
-                    class:u-accent=true>
-                    "Add your first soil sensor →"
+                <a href=doc_url("first-soil-sensor") target="_blank" rel="noopener noreferrer">
+                    "Add your first soil probe"
                 </a>
             </p>
         }
@@ -71,60 +61,57 @@ fn soil_path_hint(kind: &str) -> impl IntoView {
 fn connection_hint(kind: &str) -> impl IntoView {
     let (text, doc): (Option<&'static str>, &'static str) = match kind {
         "tempest_udp" => (
-            Some("Tempest broadcasts its readings over your LAN on its own -- there is no device IP to enter. Add it and leave the listen address at the default; values appear on the Sensors hub within a minute."),
+            Some("A Tempest hub sends its readings over your network by itself. They appear on the Sensors page within a minute."),
             "sensors",
         ),
         "tempest_ws" => (
-            Some("Tempest cloud needs a personal access token from tempestwx.com (Settings -> Data Authorizations) plus your station id."),
+            Some("Needs a token and the number of your station, both from tempestwx.com."),
             "sensors",
         ),
         "davis_wll" => (
-            Some("Enter the WeatherLink Live device's own IP (from your router). LocalSky polls it directly on the LAN -- no cloud account."),
+            Some("LocalSky reads it over your own network, without a cloud account."),
             "sensors",
         ),
         "ecowitt_gw_poll" => (
-            Some("Find the gateway's IP in the Ecowitt WS View app, then enter it below. LocalSky reads its local API -- no Ecowitt cloud account needed."),
+            Some("LocalSky reads it over your own network, without a cloud account."),
             "soil-sensors",
         ),
         "ecowitt_local" => (
-            Some("A PUSH source: set the ingest path below, then point the gateway's Customized server (Ecowitt protocol) at LocalSky."),
+            Some("The gateway sends its readings to LocalSky. In the gateway\u{2019}s app, set the Customized server to Ecowitt and to the path below."),
             "soil-sensors",
         ),
         "open_meteo" | "nws" | "met_norway" => (
-            Some("Free, no API key. Pulls live conditions for your location, no station needed."),
+            Some("Free, without a key. Reads the conditions for your location, no station needed."),
             "forecast",
         ),
         "openweather" | "pirate_weather" | "weatherkit" => (
-            Some("Needs a free or paid sign-in key from the provider. Pulls live conditions for your location, no station needed."),
+            Some("Needs a key from the provider, some of them free. Reads the conditions for your location, no station needed."),
             "forecast",
         ),
         "synoptic" => (
-            Some("Needs a free API token from synopticdata.com. Pulls the nearest real station's live conditions (wind, pressure, temperature, humidity), no station of your own needed."),
+            Some("Needs a free token from synopticdata.com. Reads the nearest public station; none of them measures rain."),
             "forecast",
         ),
         "mqtt" => (
-            Some("Subscribe to topics your devices publish. Add the broker below, then map topics to readings (soil/weather)."),
+            Some("Reads the topics your devices publish. Enter the broker here, then say below which topic is which reading."),
             "sensors",
         ),
         "prometheus" | "influxdb" => (
-            Some("Pull readings you already store in your monitoring stack: add the server below, then map queries to readings in the advanced config."),
+            Some("Reads what your monitoring already stores. Enter the server here, then the query for each reading in the configuration below."),
             "sensors",
         ),
         "ha_passthrough" => (
-            Some("Bridge readings from Home Assistant: add the HA URL + a long-lived token, then map HA entities to readings in Field mappings."),
+            Some("Reads values Home Assistant already has. Enter its address and a long-lived token, then say below which entity is which reading."),
             "home-assistant",
         ),
         _ => (None, "sensors"),
     };
     text.map(|t| {
         view! {
-            <p class="sensors-section__hint" class:u-mb3-only=true>
+            <p class="source-editor__hint">
                 {t}
                 " "
-                <a href=doc_url(doc) target="_blank" rel="noopener noreferrer"
-                    style="color: var(--accent); white-space: nowrap">
-                    "Setup guide \u{2192}"
-                </a>
+                <a href=doc_url(doc) target="_blank" rel="noopener noreferrer">"Setup guide"</a>
             </p>
         }
     })
@@ -143,8 +130,8 @@ fn connection_hint(kind: &str) -> impl IntoView {
 pub fn kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     vec![
         (
-            "Cloud weather (no hardware)",
-            "Live conditions for your exact spot, pulled from weather services. No station to buy. Free options need no account. Start here if you have no weather hardware.",
+            "Weather service",
+            "For your location, from a weather service. Start here without a station of your own.",
             // open_meteo FIRST: the recommended zero-config default.
             vec![
                 "open_meteo",
@@ -158,7 +145,7 @@ pub fn kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
         ),
         (
             "Local weather station",
-            "A station or gateway on your own network. LocalSky talks to it directly (no cloud account).",
+            "A station or gateway on your own network, without a cloud account.",
             vec![
                 "tempest_udp",
                 "tempest_ws",
@@ -169,12 +156,12 @@ pub fn kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
         ),
         (
             "Cloud weather station",
-            "Your station's data, read through the vendor's cloud using your account.",
+            "Your own station, through its maker's service, with your account.",
             vec!["ambient_weather", "netatmo", "lacrosse"],
         ),
         (
-            "Sensors & data bridges",
-            "Pull readings from systems you already run: MQTT, Home Assistant, a monitoring stack, or smart-home clouds.",
+            "Sensors and other systems",
+            "Readings that MQTT, Home Assistant, a smart home account or a monitoring system already has.",
             vec![
                 "mqtt",
                 "http_webhook",
@@ -187,8 +174,8 @@ pub fn kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
             ],
         ),
         (
-            "Advanced",
-            "Specialized feeds for specific extras.",
+            "Demo",
+            "Recorded weather, to look around with.",
             // blitzortung omitted pending Blitzortung.org usage permission (see kind_options).
             vec!["demo_replay"],
         ),
@@ -212,110 +199,83 @@ pub fn kind_blurb(kind: &str) -> &'static str {
     match kind {
         // ---- Weather forecast (cloud, no hardware) ----
         "open_meteo" => {
-            "Free 7-day + hourly forecast for your location. No API key, works immediately. \
-             The best choice if you don't have hardware."
+            "Weather and forecast for any place, without a key. The best start without a station."
         }
         "nws" => {
-            "Free US (National Weather Service) forecast for your location. No API key; \
-             just needs a contact string to identify you to the free API."
+            "Weather and forecast of the National Weather Service, for places in the United States."
         }
         "met_norway" => {
-            "Free worldwide forecast from MET Norway. No API key; just needs a contact \
-             string to identify you to the free API."
+            "Weather and forecast of the Norwegian weather service, for any place."
         }
         "synoptic" => {
-            "Live current conditions from the nearest real station in Synoptic's dense \
-             mesonet (MesoWest). Needs a free API token from synopticdata.com; reports \
-             wind, pressure, temperature and humidity, no rain gauge."
+            "What the public weather station nearest to you measures now. No rain, no forecast."
         }
         "openweather" => {
-            "Worldwide forecast from OpenWeather One Call. Needs the One Call API \
-             subscription (OneCall 4.0 at checkout) on your openweathermap.org key; a plain \
-             key gets 401."
+            "Weather and forecast for any place. Your key needs OpenWeather's One Call subscription."
         }
         "pirate_weather" => {
-            "Worldwide forecast from Pirate Weather (a Dark Sky-style API). Needs a free \
-             API key from your pirateweather.net account."
+            "Weather and forecast for any place, much like Dark Sky was."
         }
         "weatherkit" => {
-            "Apple's WeatherKit forecast. Needs an Apple Developer account and a signing \
-             key (~5-10 min of setup); not free unless you already have the account."
+            "Apple's weather and forecast. Only with a paid Apple developer account."
         }
         // ---- Local weather station (on your network) ----
         "tempest_udp" => {
-            "Live current conditions from a WeatherFlow Tempest on your LAN. Free, no key, \
-             no device IP, the Tempest broadcasts on its own and readings appear within a minute."
+            "A WeatherFlow Tempest station on your own network."
         }
         "tempest_ws" => {
-            "Live current conditions from your Tempest via WeatherFlow's cloud. Needs a \
-             free personal token + your station id (use this only if the LAN option won't reach the hub)."
+            "Your Tempest station through WeatherFlow's service, for when the hub is not on this network."
         }
         "davis_wll" => {
-            "Live current conditions (plus soil/leaf stations) from a Davis WeatherLink \
-             Live on your LAN. Free, no cloud account, just the device's IP."
+            "A Davis station with a WeatherLink Live, soil and leaf stations included."
         }
         "ecowitt_local" => {
-            "Live conditions PLUS soil moisture + leaf wetness from an Ecowitt gateway, \
-             pushed to LocalSky over your LAN. Free, no cloud account; you point the gateway at LocalSky."
+            "An Ecowitt station with its soil and leaf sensors. The gateway sends the readings here."
         }
         "ecowitt_gw_poll" => {
-            "Live conditions PLUS soil moisture + leaf wetness from an Ecowitt gateway, \
-             read from its local API. Free, no cloud account, just the gateway's IP."
+            "An Ecowitt station with its soil and leaf sensors. LocalSky asks the gateway for the readings."
         }
         // ---- Cloud weather station (your account) ----
         "ambient_weather" => {
-            "Your Ambient Weather station's readings, via the Ambient cloud. Needs the \
-             API + application keys from your ambientweather.net account."
+            "Your Ambient Weather station. Needs two keys from your account at ambientweather.net."
         }
         "netatmo" => {
-            "Your Netatmo station's readings, via the Netatmo cloud. Needs an app + OAuth \
-             credentials from your Netatmo developer account."
+            "Your Netatmo station. Needs an app you create at dev.netatmo.com."
         }
         "lacrosse" => {
-            "Your La Crosse View station's readings, via the La Crosse cloud. Signs in \
-             with your La Crosse View account email + password."
+            "Your La Crosse View station. LocalSky signs in with your account."
         }
         // ---- Sensors & data bridges ----
         "mqtt" => {
-            "Subscribe to topics your devices already publish over MQTT, mapping them to weather \
-             fields or per-zone soil moisture. Free; needs your broker's address."
+            "Readings your devices already send to an MQTT broker, soil probes included."
         }
         "http_webhook" => {
-            "Let any device POST readings to a LocalSky URL, then map the JSON to weather \
-             or soil fields. Free; no account, you choose the path."
+            "Readings a device sends to LocalSky itself, as a web request with JSON in it."
         }
         "rest_poll" => {
-            "Poll any HTTP/JSON API on a schedule and map fields to readings (weather or \
-             soil). Free; bring whatever URL + key the API itself needs."
+            "Readings from any web address that answers with JSON."
         }
         "prometheus" => {
-            "Pull readings you already store in Prometheus via PromQL queries. Free; needs \
-             your Prometheus server URL."
+            "Readings your Prometheus server already collects."
         }
         "influxdb" => {
-            "Pull readings you already store in InfluxDB via InfluxQL queries. Free; needs \
-             your InfluxDB server URL (and a token for v2)."
+            "Readings your InfluxDB server already stores."
         }
         "ha_passthrough" => {
-            "Bridge sensors Home Assistant already owns (weather entities or soil probes). \
-             Needs your HA URL + a long-lived token."
+            "Weather sensors and soil probes that Home Assistant already has."
         }
         "yolink" => {
-            "Read YoLink temperature/humidity/soil sensors via the YoLink cloud. Needs a \
-             UAID + Secret Key created in the YoLink phone app."
+            "YoLink sensors for temperature, humidity, soil and water."
         }
         "tuya_cloud" => {
-            "Read Tuya / Smart Life / RainPoint sensors via the Tuya cloud. Needs an \
-             Access ID + Secret from a Tuya IoT (iot.tuya.com) cloud project."
+            "Tuya, Smart Life and RainPoint sensors. Needs a cloud project at iot.tuya.com."
         }
         // ---- Advanced ----
         "blitzortung" => {
-            "Nearby lightning strikes from the Blitzortung.org community network. Free, no \
-             key; opt-in, display-only (never a safety feature)."
+            "Lightning near you, reported by volunteers. Only to look at, never a warning."
         }
         "demo_replay" => {
-            "Synthetic demo data for trying LocalSky without any real source. No setup; \
-             not for production use."
+            "Recorded weather, to try LocalSky without a source of your own."
         }
         _ => "Provides weather data to LocalSky.",
     }
@@ -362,33 +322,13 @@ pub use crate::config::kind_labels::{
 
 pub fn cloud_service_descriptor(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "open_meteo" => {
-            "Free, no account or API key. Worldwide. Model based current \
-             conditions and forecast. The easiest choice if you have no weather \
-             hardware."
-        }
-        "nws" => {
-            "Free, no key. United States only. Government current conditions and \
-             forecast."
-        }
-        "openweather" => {
-            "Free tier with a free API key. Worldwide. Current conditions and \
-             forecast."
-        }
-        "met_norway" => "Free, no key. Worldwide. Current conditions and forecast.",
-        "synoptic" => {
-            "Free with a free API token from synopticdata.com. Worldwide, densest \
-             in the United States. Real station current conditions for wind, \
-             pressure, temperature and humidity (no rain)."
-        }
-        "weatherkit" => {
-            "Needs an Apple developer key. Worldwide. Current conditions and \
-             forecast."
-        }
-        "pirate_weather" => {
-            "Free tier with a free API key. Worldwide. Current conditions and \
-             forecast."
-        }
+        "open_meteo" => "Free, no key. Worldwide.",
+        "nws" => "Free, no key. United States only.",
+        "openweather" => "Free up to 1,000 calls a day, with a key. Worldwide.",
+        "met_norway" => "Free, no key. Worldwide.",
+        "synoptic" => "Free, with a token. Worldwide, with most stations in the United States.",
+        "weatherkit" => "With an Apple developer key. Worldwide.",
+        "pirate_weather" => "Free, with a key. Worldwide.",
         _ => return None,
     })
 }
@@ -406,8 +346,7 @@ pub fn candidate_descriptor(tier: &str, kind: &str, field_label: &str) -> String
         "cloud" => {
             // The shared cloud-service facts, prefaced so it reads as "use this
             // service's current value as your source, no hardware needed".
-            let facts = cloud_service_descriptor(kind)
-                .unwrap_or("Free cloud weather service. Worldwide. Current conditions.");
+            let facts = cloud_service_descriptor(kind).unwrap_or("Free. Worldwide.");
             format!(
                 "Use {svc} current {field} as your {field} source, no {field} hardware needed. {facts}",
                 svc = cloud_service_name(kind),
@@ -534,6 +473,88 @@ pub fn normalize_source_id_input(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// An id no other device has: `base`, or `base` with a number.
+pub fn unused_id(base: &str, taken: &[String]) -> String {
+    let free = |id: &str| taken.iter().all(|other| other != id);
+    if free(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|id| free(id))
+        .unwrap_or_default()
+}
+
+/// The name of a weather source or a controller. A device keeps no name apart
+/// from its id, so the id is made from what is typed and the field says how the
+/// device will be called when that differs. Left alone, the stored id stays as
+/// it is, and a new device is called after its kind.
+#[component]
+pub fn DeviceName(
+    id: RwSignal<String>,
+    /// Set by the first key typed.
+    touched: RwSignal<bool>,
+    /// What a device without a name of its own is called.
+    #[prop(into)]
+    automatic: Signal<String>,
+) -> impl IntoView {
+    let typed = RwSignal::new(String::new());
+    let called = move || friendly_source_name(&normalize_source_id_full(&id.get()));
+    view! {
+        <FormField label="Name">
+            <input
+                type="text"
+                class="ui-input"
+                placeholder=move || automatic.get()
+                prop:value=move || {
+                    if touched.get() {
+                        typed.get()
+                    } else {
+                        friendly_source_name(&id.get())
+                    }
+                }
+                on:input=move |ev| {
+                    let text = event_target_value(&ev);
+                    id.set(normalize_source_id_input(&text));
+                    typed.set(text);
+                    touched.set(true);
+                }
+            />
+            {move || {
+                let called = called();
+                (touched.get() && !called.is_empty() && called != typed.get().trim())
+                    .then(|| view! { <p class="form-effect">{format!("Shown as {called}")}</p> })
+            }}
+        </FormField>
+    }
+}
+
+/// The stored configuration as text, for what the fields above it do not
+/// cover. The two follow each other. It belongs to Nerd mode, except where a
+/// kind has parts that can only be written here.
+#[component]
+pub fn ConfigText(
+    config_text: RwSignal<String>,
+    #[prop(into, optional)] only_here: Signal<bool>,
+) -> impl IntoView {
+    view! {
+        <div class:nerd-only=move || !only_here.get()>
+            <FormPart
+                title="Configuration as text"
+                intro="What is stored for this device, for the parts without a field above. The two follow each other."
+            >
+                <textarea
+                    class="ui-input config-text"
+                    aria-label="Configuration as text"
+                    spellcheck="false"
+                    prop:value=move || config_text.get()
+                    on:input=move |ev| config_text.set(event_target_value(&ev))
+                ></textarea>
+            </FormPart>
+        </div>
+    }
 }
 
 /// Full normalization applied ON SAVE: the live-typing pass plus collapsing runs
@@ -682,6 +703,7 @@ pub fn SourceEditorPanel(
     // The id as it was when the form opened, so a rename can tell the caller
     // which slot to replace and which references to migrate.
     let original_id = seed_id.clone();
+    let shown_id = seed_id.clone();
     let id = RwSignal::new(seed_id);
     // True once the user actually types in the ID field. Without this, saving an
     // unrelated field (priority/enabled) on a source whose STORED id is a legacy
@@ -715,28 +737,31 @@ pub fn SourceEditorPanel(
         // stored id VERBATIM (do not full-normalize a legacy non-slug id, which
         // would look like a rename the user never asked for). Only when they
         // actually typed do we normalize to a clean slug.
-        let id_v = if id_touched.get() {
+        let id_v = if id_touched.get() && !id.with(|id| id.is_empty()) {
             normalize_source_id_full(&id.get())
+        } else if original_id.is_empty() {
+            unused_id(&kind.get(), &sibling_ids_for_save)
         } else {
             original_id.clone()
         };
         if id_v.is_empty() {
-            error.set("Source id is required".into());
+            error.set("Give it a name with at least one letter or number.".into());
             return;
         }
         let is_rename = editing && original_id != id_v;
-        // Reject a rename that collides with a sibling up front, in-form, instead
-        // of corrupting the local config + bouncing off a server 422.
-        if is_rename && sibling_ids_for_save.iter().any(|s| s == &id_v) {
+        // A name another source has is refused here, instead of taking that
+        // one's place or bouncing off a server 422.
+        if original_id != id_v && sibling_ids_for_save.contains(&id_v) {
             error.set(format!(
-                "A source with id \"{id_v}\" already exists. Pick a different id."
+                "Another source is already called {}. Choose another name.",
+                friendly_source_name(&id_v)
             ));
             return;
         }
         let cfg_value: serde_json::Value = match serde_json::from_str(&config_text.get()) {
             Ok(v) => v,
             Err(e) => {
-                error.set(format!("Config JSON parse error: {e}"));
+                error.set(format!("The configuration text cannot be read: {e}"));
                 return;
             }
         };
@@ -813,193 +838,125 @@ pub fn SourceEditorPanel(
 
     view! {
         <div class="source-editor">
-            <h3 class="source-editor__title">
-                {if editing { "Edit weather source" } else { "Add a weather source" }}
-            </h3>
-            // IDENTITY: what this source fundamentally IS (its kind, an identity
-            // that is locked once the source exists) plus the short name you
-            // control (its id, editable and migrated on rename).
-            <Panel title="Identity".to_string()>
+            <h2 class="source-editor__title">
+                {if editing { friendly_source_name(&shown_id) } else { "Add a weather source".to_string() }}
+            </h2>
+            {editing.then(|| view! {
+                <p class="source-editor__kind">{kind_pretty(&kind.get_untracked())}</p>
+            })}
+            <DeviceName
+                id=id
+                touched=id_touched
+                automatic=Signal::derive(move || friendly_source_name(&kind.get()))
+            />
+            // On ADD the type is chosen here. On EDIT it is fixed: changing a
+            // live source's kind would strand its stored keys.
+            {(!editing).then(|| view! {
                 <FormField
-                    label="ID".to_string()
-                    helptext="A short name you control, like ecowitt_gw. Renaming it here is safe: your per-reading picks and zone bindings follow it.".to_string()
-                    error=Signal::derive(|| None::<String>)
+                    label="What kind of weather source is this?"
+                    helptext="Without a station of your own, start with a weather forecast."
                 >
-                    <input
-                        type="text"
-                        class="ui-input"
-                        placeholder="e.g. ecowitt_gw"
-                        prop:value=move || id.get()
-                        on:input=move |ev| {
-                            id_touched.set(true);
-                            id.set(normalize_source_id_input(&event_target_value(&ev)));
-                        }
-                    />
+                    <KindPicker value=kind/>
                 </FormField>
+            })}
+            <div class="source-pick" aria-live="polite">
+                <p class="source-pick__blurb">{move || kind_blurb(&kind.get())}</p>
+                // Cloud weather services get the SHARED plain-language
+                // descriptor (free/paid, API key, coverage), the same copy
+                // the Settings per-field picker shows, so a non-expert knows
+                // what NWS or OpenWeather are and whether they need a key.
+                {move || cloud_service_descriptor(&kind.get()).map(|d| view! {
+                    <p class="source-pick__blurb">{d}</p>
+                })}
+                {move || (!editing && is_recommended_default(&kind.get())).then(|| view! {
+                    <p class="source-pick__zero-config">
+                        <span class="recommended">"Recommended"</span>
+                        "Free, needs no key and works at once."
+                    </p>
+                })}
+                {editing.then(|| view! {
+                    <p class="source-pick__blurb">
+                        "For another type, remove this source and add a new one."
+                    </p>
+                })}
+            </div>
+            <Toggle
+                checked=enabled
+                id="source-enabled"
+                label="Switched on"
+                helptext="Off keeps it set up without reading it."
+            />
 
-                <FormField
-                    label=(if editing { "Type" } else { "What kind of weather source is this?" }).to_string()
-                    helptext=(if editing {
-                        ""
-                    } else {
-                        "Pick the group that matches what you have. No hardware? Start with a Weather forecast."
-                    })
-                    .to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
-                    // On ADD the type is chosen here. On EDIT the type is IDENTITY
-                    // and LOCKED: changing a live source's kind would strand its
-                    // existing config keys (an incompatible mismatch that can break
-                    // the save), so we show what it is + how to change it (remove +
-                    // re-add) instead of the picker.
-                    {if editing {
-                        view! {
-                            <p class="sensors-section__hint">
-                                "The type is fixed once a source exists. To use a different type, remove this source and add a new one."
-                            </p>
-                        }
-                        .into_any()
-                    } else {
-                        view! { <KindPicker value=kind/> }.into_any()
-                    }}
-                    // What-this-is panel: on ADD it updates as you pick; on EDIT it
-                    // explains the existing source (so "what am I editing" is clear).
-                    <div class="source-pick" aria-live="polite">
-                        <p class="source-caps">
-                            <span class="plain-kind">{move || kind_caps(&kind.get())}</span>
-                            <span class="plain-kind">{move || kind_pretty(&kind.get())}</span>
-                        </p>
-                        <p class="source-pick__blurb">{move || kind_blurb(&kind.get())}</p>
-                        // Cloud weather services get the SHARED plain-language
-                        // descriptor (free/paid, API key, coverage), the same copy
-                        // the Settings per-field picker shows, so a non-expert knows
-                        // what NWS or OpenWeather are and whether they need a key.
-                        {move || cloud_service_descriptor(&kind.get()).map(|d| view! {
-                            <p class="source-pick__cloud">
-                                <span class="plain-kind">"Cloud service"</span>
-                                {d}
-                            </p>
-                        })}
-                        {move || is_recommended_default(&kind.get()).then(|| view! {
-                            <p class="source-pick__zero-config">
-                                <span class="recommended">"Recommended"</span>
-                                "Free, no API key, works immediately. The best choice if you "
-                                "don't have hardware."
-                            </p>
-                        })}
-                    </div>
-                </FormField>
-            </Panel>
-
-            // Structured soil forms for the kinds that previously required
-            // hand-edited TOML. Each operates on the same `config_text` signal
-            // the raw editor below uses, so the existing config PUT persists
-            // them. The sync is two-way for the section each form owns
-            // (subscriptions / soil_calibration): editing a card rewrites that
-            // key in the textarea, and editing that key in the textarea
-            // re-seeds the cards. The forms never touch the other keys
-            // (broker/auth, host/poll), so the raw editor stays authoritative
-            // for everything else.
             // PRIMARY editing surface: labeled, per-kind base-config fields
             // (host/port/base_url/tokens/api keys/poll cadence/model, ...),
             // rendered from the declarative field_schema and two-way-synced to
-            // `config_text`. This is what an operator touches for every kind;
-            // the JSON-advanced textarea below is the escape hatch for keys not
+            // `config_text`. The text at the end is the escape hatch for keys not
             // in the schema (and re-seeds these inputs when edited directly).
-            <Panel title="Connection".to_string()>
-                // Up-front "what this is + how to set it up" + a direct guide link,
-                // so a beginner knows whether they need an IP, a key, etc.
+            <FormPart title="Connection">
                 {move || connection_hint(&kind.get())}
                 <SourceConfigForm config_text=config_text kind=Signal::derive(move || kind.get())/>
-            </Panel>
+                {move || soil_path_hint(&kind.get())}
+            </FormPart>
 
-            // Per-vendor soil setup hint, shown for the kinds that carry soil
-            // data. Short, accurate, and specific to the path the user picked,
-            // so a newcomer knows the exact steps before touching the form.
-            {move || soil_path_hint(&kind.get())}
-
+            // Structured forms for the kinds that say per reading where it comes
+            // from. Each operates on the same `config_text`, and never touches
+            // the other keys (broker/auth, host/poll).
             {move || (kind.get() == "mqtt").then(|| view! {
-                <Panel title="Subscriptions".to_string()>
+                <FormPart title="Topics">
                     <MqttSoilSubscriptions config_text=config_text zone_slugs=zone_slugs/>
-                </Panel>
+                </FormPart>
             })}
             {move || (kind.get() == "ecowitt_gw_poll").then(|| view! {
-                <Panel title="Soil channel calibration".to_string()>
+                <FormPart title="Soil probe calibration">
                     <EcowittSoilCalibration config_text=config_text/>
-                </Panel>
+                </FormPart>
             })}
             {move || matches!(kind.get().as_str(), "http_webhook" | "rest_poll").then(|| view! {
-                <Panel title="Field mappings".to_string()>
+                <FormPart title="Readings">
                     <WeatherFieldMapEditor config_text=config_text zone_slugs=zone_slugs/>
-                </Panel>
+                </FormPart>
             })}
             {move || matches!(kind.get().as_str(), "yolink" | "tuya_cloud").then(|| view! {
-                <Panel title="Device field mappings".to_string()>
+                <FormPart title="Readings">
                     <DeviceFieldMapEditor config_text=config_text zone_slugs=zone_slugs kind=kind.get()/>
-                </Panel>
+                </FormPart>
             })}
             {move || (kind.get() == "ha_passthrough").then(|| view! {
-                <Panel title="Field mappings".to_string()>
+                <FormPart title="Readings">
                     <HaFieldMapEditor config_text=config_text/>
-                </Panel>
+                </FormPart>
             })}
 
-            // BEHAVIOR: how this source competes for a reading (the Auto-mode
-            // order, secondary to per-reading pinning) and whether it runs at all.
-            <Panel title="Behavior".to_string()>
-                <FormField
-                    label="Default rank (advanced)".to_string()
-                    helptext="Rarely needed. Drag the source under Devices, Reading priority instead; this only seeds the starting order for readings you have not reordered.".to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
-                    <input
-                        type="number"
-                        class="ui-input"
-                        min="-100"
-                        max="200"
-                        prop:value=move || priority.get().to_string()
-                        on:input=move |ev| {
-                            if let Ok(v) = event_target_value(&ev).parse::<i32>() {
-                                priority.set(v);
-                            }
-                        }
-                    />
-                </FormField>
-
-                <FormField
-                    label="Enabled".to_string()
-                    helptext="When off, it stays set up but is not read.".to_string()
-                    error=Signal::derive(|| None::<String>)
-                >
-                    <Toggle checked=enabled id="source-enabled" label="Enable this source"/>
-                </FormField>
-            </Panel>
-
-            // The raw config JSON, below the labeled fields it is synced with, for
-            // keys they do not cover.
-            <Panel title="Advanced">
+            <div class="nerd-only">
+                <FormPart title="Starting rank">
                     <FormField
-                        label="Config (JSON)".to_string()
-                        helptext="For keys the form above has no field for. It stays in sync both ways.".to_string()
-                        error=Signal::derive(|| None::<String>)
+                        label="Rank"
+                        helptext="The order of a reading nobody has sorted under Devices, Reading priority. The highest number comes first."
                     >
-                        <textarea
-                            class="ui-input"
-                            style="min-height: 180px; font-family: var(--font-mono); font-size: var(--text-body-sm);"
-                            prop:value=move || config_text.get()
-                            on:input=move |ev| config_text.set(event_target_value(&ev))
-                        ></textarea>
+                        <NumberInput
+                            value=Signal::derive(move || Some(f64::from(priority.get())))
+                            on_input=Callback::new(move |v: Option<f64>| {
+                                if let Some(v) = v {
+                                    priority.set(v.round() as i32);
+                                }
+                            })
+                            min=-100.0
+                            max=200.0
+                            step=1.0
+                        />
                     </FormField>
-            </Panel>
+                </FormPart>
+            </div>
+            <ConfigText
+                config_text=config_text
+                only_here=Signal::derive(move || matches!(kind.get().as_str(), "prometheus" | "influxdb"))
+            />
 
             // With the bar, what stopped a save is said beside its Save.
-            {move || {
-                let e = error.get();
-                (!has_bar && !e.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{e}</p> })
-            }}
-
-            <div class="settings-form-actions">
-                <Button variant="ghost" on_click=Callback::new(move |_| on_cancel.run(()))>
+            <FormActions why=Signal::derive(move || {
+                if has_bar { String::new() } else { error.get() }
+            })>
+                <Button variant="secondary" on_click=Callback::new(move |_| on_cancel.run(()))>
                     "Cancel"
                 </Button>
                 {(!has_bar).then(|| view! {
@@ -1007,7 +964,7 @@ pub fn SourceEditorPanel(
                         {if editing { "Save changes" } else { "Add source" }}
                     </Button>
                 })}
-            </div>
+            </FormActions>
             {save_bar}
         </div>
     }
@@ -1088,7 +1045,7 @@ mod tests {
         // and the single recommended pick.
         let cloud = kind_groups()
             .into_iter()
-            .find(|(title, _, _)| *title == "Cloud weather (no hardware)")
+            .find(|(title, _, _)| *title == "Weather service")
             .expect("cloud weather group exists");
         assert_eq!(
             cloud.2.first().copied(),
@@ -1125,10 +1082,10 @@ mod tests {
         // Cloud sources are live current-conditions feeds, so kind_pretty must
         // read as a plain service name, never "... forecast" (the lagging copy).
         assert_eq!(kind_pretty("open_meteo"), "Open-Meteo");
-        assert_eq!(kind_pretty("nws"), "NWS (US weather service)");
+        assert_eq!(kind_pretty("nws"), "National Weather Service");
         assert_eq!(kind_pretty("openweather"), "OpenWeather");
         assert_eq!(kind_pretty("pirate_weather"), "Pirate Weather");
-        assert_eq!(kind_pretty("met_norway"), "Met.no (Norway)");
+        assert_eq!(kind_pretty("met_norway"), "MET Norway");
         assert_eq!(kind_pretty("weatherkit"), "Apple WeatherKit");
         for kind in [
             "open_meteo",

@@ -1,40 +1,224 @@
-//! P2 (units architecture): unit-aware client-side reason renderer.
+//! The engine's sentences as a page shows them, in the reader's units.
 //!
-//! Reproduces the engine's EXACT skip-reason / rule-detail / margin wording from
-//! the structured data the engine emits (P1: `reason_code` + numeric operands on
-//! `SkipCheck` / `RuleEval` / `ZoneVerdict`), substituting unit-converted values
-//! when the resolved `UnitPrefs` is metric.
+//! The engine writes each sentence once, with its values in it (a [`Text`]).
+//! `engine_*` below is that sentence in the reader's units, in the engine's own
+//! words; for an imperial reader it is the engine's plain string to the letter
+//! (`imperial_identity` holds it). `render_*` and [`plain_watering_reason`] say
+//! the same in a page's words. No wording and no unit is written here a second
+//! time: a sentence from before the values traveled is read back by
+//! [`Text::from_record`].
 //!
-//! THE CONTRACT (`imperial_identity` test below): under IMPERIAL these functions
-//! are BYTE-IDENTICAL to the current engine's baked string. That is the safety guarantee
-//! (imperial users are unchanged) and the drift guard (any future wording change
-//! in the engine that this renderer doesn't mirror fails CI). The metric branch
-//! converts the numbers and swaps in metric unit words.
-//!
-//! Pure data over the shared (both-features) serde types (NO ssr-only deps), so
-//! this compiles for the wasm hydrate side, like `explain.rs` / `gates_catalog.rs`.
-//! It deliberately does NOT depend on `crate::engine` (ssr-only).
-//!
-//! CRITICAL WORDING: the engine bakes its own spacing/words ("{:.2} in/hr" WITH a
-//! space; "{:.1} mph > {:.0} mph"; "{:.2}\" today"; "°F"). The imperial branch
-//! here is HAND-WRITTEN to match that exactly, NOT routed through the generic
-//! `units_fmt` formatters (whose spacing differs, e.g. `fmt_rain_rate` emits
-//! "0.31in/h"). Only the metric branch reuses the `units_fmt` conversions.
-//!
-//! Codes with FULLY-carried operands re-render in both unit systems:
-//!   rain_now, freeze_now, overnight_freeze, soil_frost, wind_now, already_wet,
-//!   rain_next_4h, tomorrow_rain, rain_3day, heat_advisory.
-//! Every other code (override, pause(_until), restrictions, live_data, dry_run,
-//! run, soil_floor aggregate, wind_forecast [slack not carried], observed_rain
-//! [window-day count not carried], condition, soil_quarantine) falls back to the
-//! engine's baked string, with legacy watering wording clarified, never fabricated.
+//! Pure data over the shared serde types, so it compiles for the browser too.
 
-use crate::model::{DecisionTrace, RuleEval, SkipCheck, ZoneVerdict};
-use crate::units::{f_to_c, in_to_mm, mph_to_kph, temp_unit, wind_unit, UnitPrefs};
+use crate::measure::Text;
+use crate::model::{DayVerdict, DecisionTrace, RuleEval, SkipCheck, ZoneVerdict};
+use crate::plan_words::plan_words;
+use crate::units::UnitPrefs;
+
+/// A stored or streamed reason as a page shows it, in the viewer's units.
+pub fn plain_watering_reason(reason: &str, p: UnitPrefs) -> String {
+    render_reason(reason, &Text::default(), p)
+}
+
+/// The same for a reason that travels with its `Text`.
+pub fn render_reason(plain: &str, beside: &Text, p: UnitPrefs) -> String {
+    in_words(&engine_words(plain, beside, p))
+}
+
+/// The reason beside a day of the week ahead. The engine judges each day as if
+/// it were that morning, so it says "now", "today" and "tomorrow"; beside a
+/// later day those words would name the wrong one.
+pub fn render_day_reason(day: &DayVerdict, p: UnitPrefs) -> String {
+    let said = render_reason(&day.reason, &day.reason_text, p);
+    if day.day_offset == 0 {
+        return said;
+    }
+    [
+        ("Rain expected today", "Rain expected"),
+        ("Rain tomorrow", "Rain the day after"),
+        (
+            "Heavy rain in the next 3 days",
+            "Heavy rain in the 3 days from then",
+        ),
+        ("Too windy today", "Too windy"),
+        ("Freeze in the next 24 hours", "Freeze that day"),
+        ("Freeze risk now", "Freeze risk that morning"),
+    ]
+    .into_iter()
+    .find_map(|(that_morning, from_here)| {
+        said.strip_prefix(that_morning)
+            .map(|rest| format!("{from_here}{rest}"))
+    })
+    .unwrap_or(said)
+}
+
+/// The same after "Not watering today: ", where it stands in the middle of a
+/// sentence.
+pub fn render_hold(plain: &str, beside: &Text, p: UnitPrefs) -> String {
+    let said = render_reason(plain, beside, p);
+    let mut letters = said.chars();
+    let said = match letters.next() {
+        Some(first) => first.to_lowercase().chain(letters).collect(),
+        None => said,
+    };
+    said.strip_prefix(crate::voice::REASON_WAITS_FOR_TOMORROW)
+        .unwrap_or(&said)
+        .trim_end_matches('.')
+        .to_string()
+}
+
+/// `SkipCheck.reason` as a page shows it, in the viewer's units.
+pub fn render_skip_reason(s: &SkipCheck, p: UnitPrefs) -> String {
+    in_words(&engine_skip_reason(s, p))
+}
+
+/// A decision's reason as a page shows it, in the viewer's units.
+pub fn render_trace_reason(trace: &DecisionTrace, p: UnitPrefs) -> String {
+    in_words(&engine_trace_reason(trace, p))
+}
+
+/// What one check compared, as a page shows it: "30°F, limit 36°F".
+pub fn render_rule_detail(r: &RuleEval, p: UnitPrefs) -> String {
+    let text = engine_rule_detail(r, p);
+    let Some((reading, limit)) = text.split_once(" vs ") else {
+        return text;
+    };
+    let reading = reading
+        .replace(" weighted", "")
+        .replace(" next 4h", " in the next 4 hours")
+        .replace(" measured today", " today")
+        .replace(" at full weight (no probability reported)", "")
+        .replace("24h low ", "low of ")
+        .replace("tightest ", "")
+        .replace(" \u{d7} ", " at ")
+        .replace("% = ", "% counts as ");
+    let limit = [" threshold", " min", " max", " floor", " skip"]
+        .iter()
+        .find_map(|word| limit.strip_suffix(word))
+        .unwrap_or(limit);
+    format!("{reading}, limit {limit}")
+}
+
+/// How far a check is from its limit, as a page shows it.
+pub fn render_rule_margin(r: &RuleEval, p: UnitPrefs) -> Option<String> {
+    engine_rule_margin(r, p).map(|text| {
+        text.replace("skipped, ", "")
+            .replace(
+                " past the line, but overridden",
+                " past the limit, but set aside",
+            )
+            .replace(" past the line", " past the limit")
+            .replace(" of headroom before this skips", " left before it skips")
+    })
+}
+
+/// The engine keeps one fixed wording for its records, the API and Home
+/// Assistant, with the readings in brackets: "Wind too high now (20.0 mph >
+/// 10 mph)". A page says the same in words: "Too windy now: 20.0 mph, limit
+/// 10 mph". Anything else passes through as it is.
+fn in_words(text: &str) -> String {
+    if let Some(said) = plan_words(text) {
+        return said;
+    }
+    // A zone's line in the plan: what it does, and why.
+    if let Some((minutes, need)) = text.split_once(" min planned: ") {
+        return format!("{minutes} min planned. {}", in_words(need));
+    }
+    for (at, _) in text.match_indices("; ") {
+        if let Some(need) = plan_words(&text[at + 2..]) {
+            return format!("{}. {need}", in_words(&text[..at]));
+        }
+    }
+    if let Some((soil, _)) = text
+        .strip_suffix(" overridden")
+        .and_then(|t| t.split_once(" minimum; "))
+    {
+        if let Some((now, least)) = soil.strip_prefix("Soil ").and_then(|s| s.split_once(" < ")) {
+            return format!(
+                "The soil is at {now}, below its {least} minimum, so this zone waters anyway"
+            );
+        }
+    }
+    let (lead, reading, rest) = match text.split_once(" (") {
+        Some((lead, more)) => match more.split_once(')') {
+            Some((reading, rest)) => (lead, reading, rest),
+            None => return text.to_string(),
+        },
+        None => (text, "", ""),
+    };
+    let with = |lead: &str, reading: &str| {
+        if reading.is_empty() {
+            lead.to_string()
+        } else {
+            format!("{lead}: {reading}")
+        }
+    };
+    let limit = |reading: &str| {
+        reading
+            .replacen(" < ", ", limit ", 1)
+            .replacen(" > ", ", limit ", 1)
+            .replacen(" \u{2265} ", ", limit ", 1)
+    };
+    let said = match lead {
+        "Currently raining" => with("Raining now", reading),
+        "Freeze risk now" | "Freeze risk during the run" => with(lead, &limit(reading)),
+        "Overnight freeze" => with(
+            "Freeze in the next 24 hours",
+            &limit(&reading.replace(" low next 24h", "")),
+        ),
+        "Soil frost" => with(lead, &limit(reading.trim_end_matches(" threshold"))),
+        "Wind too high now" => with("Too windy now", &limit(reading)),
+        "Windy day forecast" => {
+            let peak = reading.trim_start_matches("peak ");
+            with(
+                "Too windy today",
+                &peak
+                    .split_once(" > ")
+                    .map_or_else(|| peak.to_string(), |(peak, _)| format!("up to {peak}")),
+            )
+        }
+        "Already wet" => with(lead, &reading.replace(" measured today", " today")),
+        "Rain forecast today" => with(
+            "Rain expected today",
+            reading.trim_end_matches(" expected, not measured"),
+        ),
+        "Rain expected within 4h" => with(
+            "Rain in the next 4 hours",
+            reading.trim_end_matches(" forecast"),
+        ),
+        "Tomorrow rain" => with(
+            "Rain tomorrow",
+            &reading
+                .trim_end_matches(" forecast")
+                .replace(" \u{d7} ", ", ")
+                .replace("% confidence", "% likely"),
+        ),
+        "Heavy rain in next 3 days" => with(
+            "Heavy rain in the next 3 days",
+            reading.trim_end_matches(" weighted"),
+        ),
+        "All zones soil-saturated" => with(
+            "The soil is wet enough in every zone",
+            &limit(
+                reading
+                    .trim_start_matches("tightest: ")
+                    .trim_end_matches(" threshold"),
+            ),
+        ),
+        _ => match lead.strip_prefix("Heat advisory: running planned + ") {
+            Some(more) if !reading.is_empty() => format!(
+                "Very hot, up to {}: watering {more} longer",
+                reading.trim_start_matches("peak ")
+            ),
+            _ => return text.to_string(),
+        },
+    };
+    format!("{said}{rest}")
+}
 
 /// Older persisted decisions retain their original evidence. Translate only
 /// known watering phrases at display time; never rewrite stored rows or codes.
-pub fn plain_watering_reason(reason: &str) -> String {
+fn current_wording(reason: &str) -> String {
     reason
         .replace("New watering held until", "Watering cannot start until")
         .replace("Watering stays held", "Watering cannot start")
@@ -61,446 +245,208 @@ pub fn plain_watering_reason(reason: &str) -> String {
         .replace("day(s)", "days")
 }
 
-// ── unit-aware operand formatters ───────────────────────────────────────────
-// Each reproduces the engine's IMPERIAL token verbatim (same precision, spacing,
-// glyphs) and emits a converted metric form. They format ONE operand value; the
-// reason templates compose them with the engine's surrounding prose.
-
-/// Air/soil temperature, whole degrees: "30°F" / "-1°C". Matches the engine's
-/// `{:.0}°F`.
-fn temp(temp_f: f64, p: UnitPrefs) -> String {
-    if p.temp_c {
-        format!("{:.0}{}", f_to_c(temp_f), temp_unit(p))
-    } else {
-        format!("{temp_f:.0}{}", temp_unit(p))
-    }
+/// A sentence of the engine in the viewer's units, in the engine's words.
+fn engine_words(plain: &str, beside: &Text, p: UnitPrefs) -> String {
+    current_wording(&Text::of(plain, beside).show(p))
 }
 
-/// Soil temperature, one decimal: "33.0°F" / "0.6°C". Matches the engine's
-/// `{:.1}°F` (soil-frost gate).
-fn soil_temp(temp_f: f64, p: UnitPrefs) -> String {
-    if p.temp_c {
-        format!("{:.1}{}", f_to_c(temp_f), temp_unit(p))
-    } else {
-        format!("{temp_f:.1}{}", temp_unit(p))
-    }
+fn engine_skip_reason(s: &SkipCheck, p: UnitPrefs) -> String {
+    engine_words(&s.reason, &s.reason_text, p)
 }
 
-/// Wind, one decimal (the "now"/peak reading side): "20.0 mph" / "32.2 km/h".
-/// Matches the engine's `{:.1} mph`.
-fn wind1(mph: f64, p: UnitPrefs) -> String {
-    if p.wind_metric {
-        format!("{:.1} {}", mph_to_kph(mph), wind_unit(p))
-    } else {
-        format!("{mph:.1} {}", wind_unit(p))
-    }
+fn engine_trace_reason(trace: &DecisionTrace, p: UnitPrefs) -> String {
+    engine_words(&trace.reason, &trace.reason_text, p)
 }
 
-/// Wind, whole numbers (the threshold side): "10 mph" / "16 km/h". Matches the
-/// engine's `{:.0} mph`.
-fn wind0(mph: f64, p: UnitPrefs) -> String {
-    if p.wind_metric {
-        format!("{:.0} {}", mph_to_kph(mph), wind_unit(p))
-    } else {
-        format!("{mph:.0} {}", wind_unit(p))
-    }
+fn engine_rule_detail(r: &RuleEval, p: UnitPrefs) -> String {
+    engine_words(&r.detail, &r.detail_text, p)
 }
 
-/// Wind, whole numbers, CONVERTED but with no unit word. The engine's
-/// forecast-wind sentence names the unit once and leaves the two
-/// threshold operands bare ("peak 30 mph > 10 + 5"), so a metric render
-/// converts those two without re-stating the unit.
-fn wind0_bare(mph: f64, p: UnitPrefs) -> String {
-    if p.wind_metric {
-        format!("{:.0}", mph_to_kph(mph))
-    } else {
-        format!("{mph:.0}")
-    }
+/// The label was written when the rule fired. A rule that was set aside
+/// afterwards did not skip anything, so it never claims that it did.
+fn engine_rule_margin(r: &RuleEval, p: UnitPrefs) -> Option<String> {
+    let label = Text::of(r.margin_label.as_deref()?, &r.margin_text).show(p);
+    Some(match label.strip_prefix("skipped, ") {
+        Some(past) if !r.decided() => format!("{past}, but overridden"),
+        _ => label,
+    })
 }
 
-/// Rain depth, two decimals with a trailing-quote glyph:/// Rain depth, two decimals with a trailing-quote glyph: "0.20\"" / "5.1 mm".
-/// Matches the engine's `{:.2}\"`. (Imperial keeps the engine's no-space inch
-/// glyph; metric uses a space + "mm".)
-fn depth(inches: f64, p: UnitPrefs) -> String {
-    if p.rain_mm {
-        format!("{:.1} mm", in_to_mm(inches))
-    } else {
-        format!("{inches:.2}\"")
-    }
-}
-
-/// Rain rate, two decimals with a SPACE before the unit: "0.05 in/hr" /
-/// "1.3 mm/hr". Matches the engine's `{:.2} in/hr` (note the leading space the
-/// engine bakes, which `units_fmt::fmt_rain_rate` does NOT).
-fn rate(in_per_hr: f64, p: UnitPrefs) -> String {
-    if p.rain_mm {
-        format!("{:.1} mm/hr", in_to_mm(in_per_hr))
-    } else {
-        format!("{in_per_hr:.2} in/hr")
-    }
-}
-
-/// Unknown rain operands must keep the engine's availability explanation.
-/// A genuine reported zero is still a value and can be converted normally.
-fn known_rain(value: Option<f64>) -> Option<f64> {
-    value.filter(|v| v.is_finite() && *v >= 0.0)
-}
-
-// ── SkipCheck.reason ─────────────────────────────────────────────────────────
-
-/// Render `SkipCheck.reason` unit-aware from `s.reason_code` + `s`'s operand
-/// fields. Returns `s.reason` verbatim (the engine's baked string) for any code
-/// whose operands aren't fully carried, and for an empty/unrecognized code.
-///
-/// Under IMPERIAL the rendered codes are byte-identical to `s.reason` (the
-/// `imperial_identity` test pins this); the metric branch converts the numbers.
-pub fn render_skip_reason(s: &SkipCheck, p: UnitPrefs) -> String {
-    match s.reason_code.as_str() {
-        // "Currently raining ({:.2} in/hr)"
-        "rain_now" => known_rain(s.rain_intensity_now_in_hr).map_or_else(
-            || plain_watering_reason(&s.reason),
-            |value| format!("Currently raining ({})", rate(value, p)),
-        ),
-        // "Freeze risk now ({:.0}°F < {:.0}°F)"
-        "freeze_now" => match (s.run_window, s.window_min_temp_f) {
-            (crate::engine::dispatch_window::WindowKind::PostSunrise, Some(t)) => format!(
-                "Freeze risk during the run ({} < {})",
-                temp(t, p),
-                temp(s.min_temp_f, p)
-            ),
-            _ => format!(
-                "Freeze risk now ({} < {})",
-                temp(s.temp_now_f, p),
-                temp(s.min_temp_f, p)
-            ),
-        },
-        // "Overnight freeze ({:.0}°F low next 24h < {:.0}°F)"
-        "overnight_freeze" => format!(
-            "Overnight freeze ({} low next 24h < {})",
-            temp(s.temp_min_24h_f, p),
-            temp(s.min_temp_f, p)
-        ),
-        // "Soil frost ({:.1}°F < {:.0}°F threshold)"
-        "soil_frost" => s
-            .soil_temp_yard_min_f
-            .filter(|v| v.is_finite())
-            .map_or_else(
-                || plain_watering_reason(&s.reason),
-                |value| {
-                    format!(
-                        "Soil frost ({} < {} threshold)",
-                        soil_temp(value, p),
-                        temp(s.frost_skip_soil_f, p)
-                    )
-                },
-            ),
-        // "Wind too high now ({:.1} mph > {:.0} mph)"
-        "wind_now" => format!(
-            "Wind too high now ({} > {})",
-            wind1(s.wind_now_mph, p),
-            wind0(s.max_wind_mph, p)
-        ),
-        // "Already wet ({:.2}\" measured today)"
-        "already_wet" => {
-            format!("Already wet ({} measured today)", depth(s.rain_today_in, p))
-        }
-        // "Rain forecast today ({:.2}\" expected, not measured)"
-        "rain_today_forecast" => known_rain(s.rain_today_forecast_in).map_or_else(
-            || plain_watering_reason(&s.reason),
-            |value| {
-                format!(
-                    "Rain forecast today ({} expected, not measured)",
-                    depth(value, p)
-                )
-            },
-        ),
-        // "Rain expected within 4h ({:.2}\" forecast)"
-        "rain_next_4h" => known_rain(s.rain_next_4h_in).map_or_else(
-            || plain_watering_reason(&s.reason),
-            |value| format!("Rain expected within 4h ({} forecast)", depth(value, p)),
-        ),
-        // "Tomorrow rain ({:.2}\" × {}% confidence)" when a probability was
-        // reported; "Tomorrow rain ({:.2}\" forecast)" when the provider had
-        // none (the engine weighted the amount at full value and made no
-        // confidence claim). Mirrors engine tomorrow_rain_reason exactly.
-        "tomorrow_rain" => known_rain(s.forecast_in).map_or_else(
-            || plain_watering_reason(&s.reason),
-            |value| match s.rain_tomorrow_prob_pct {
-                Some(prob) => format!(
-                    "Tomorrow rain ({} \u{d7} {prob}% confidence)",
-                    depth(value, p)
-                ),
-                None => format!("Tomorrow rain ({} forecast)", depth(value, p)),
-            },
-        ),
-        // "Heavy rain in next 3 days ({:.2}\" weighted)"
-        "rain_3day" => known_rain(s.rain_3day_weighted_in).map_or_else(
-            || plain_watering_reason(&s.reason),
-            |value| format!("Heavy rain in next 3 days ({} weighted)", depth(value, p)),
-        ),
-        // "Heat advisory: running planned + 15% (peak {:.0}°F)"
-        "heat_advisory" => format!(
-            "Heat advisory: running planned + 15% (peak {})",
-            temp(s.temp_max_3day_f, p)
-        ),
-        // "Windy day forecast (peak {:.0} mph > {:.0} + {:.0})"
-        "wind_forecast" => format!(
-            "Windy day forecast (peak {} > {} + {})",
-            wind0(s.wind_max_today_mph, p),
-            wind0_bare(s.max_wind_mph, p),
-            wind0_bare(s.wind_forecast_slack_mph, p)
-        ),
-        // "Already wet ({:.2}\" rain in the last {} days)"
-        "observed_rain" => format!(
-            "Already wet ({} rain in the last {})",
-            depth(s.rain_observed_recent_in, p),
-            crate::voice::counted(s.rain_observed_window_days + 1, "day")
-        ),
-        // What remains are the control gates (override, paused,
-        // pause_until, restrictions, live_data, dry_run), the clean run,
-        // and the aggregate soil_floor: sentences with no measurement in
-        // them, so keeping the engine's baked string cannot show a metric
-        // viewer an imperial number. Never fabricate.
-        _ => plain_watering_reason(&s.reason),
-    }
-}
-
-/// Render a `DecisionTrace`'s top-level reason unit-aware (P2 units
-/// architecture). The trace doesn't carry a `SkipCheck`, so this reconstructs
-/// the reason from the DECIDING rule's structured operands (`RuleEval.value` /
-/// `.threshold` / `.unit_kind`), mapping each gate id to the same wording
-/// `render_skip_reason` produces. Falls back to `trace.reason` for codes whose
-/// operands aren't carried as `value`/`threshold` (control gates, wind_forecast,
-/// observed_rain, tomorrow_rain, heat_advisory) and for a clean run.
-///
-/// Under IMPERIAL the handled codes are byte-identical to `trace.reason` (pinned
-/// by `imperial_identity_trace`).
-pub fn render_trace_reason(trace: &DecisionTrace, p: UnitPrefs) -> String {
-    let Some(r) = trace.rules.iter().find(|r| r.decided()) else {
-        return plain_watering_reason(&trace.reason);
-    };
-    let (Some(v), Some(t), Some(kind)) = (r.value, r.threshold, r.unit_kind.as_deref()) else {
-        return plain_watering_reason(&trace.reason);
-    };
-    match (r.id.as_str(), kind) {
-        ("rain_now", "rain_rate_in_hr") => format!("Currently raining ({})", rate(v, p)),
-        ("freeze_now", "temp_f") => {
-            format!("Freeze risk now ({} < {})", temp(v, p), temp(t, p))
-        }
-        ("overnight_freeze", "temp_f") => format!(
-            "Overnight freeze ({} low next 24h < {})",
-            temp(v, p),
-            temp(t, p)
-        ),
-        ("soil_frost", "soil_temp_f") => {
-            format!(
-                "Soil frost ({} < {} threshold)",
-                soil_temp(v, p),
-                temp(t, p)
-            )
-        }
-        ("wind_now", "wind_mph") => {
-            format!("Wind too high now ({} > {})", wind1(v, p), wind0(t, p))
-        }
-        ("already_wet", "rain_in") => {
-            format!("Already wet ({} measured today)", depth(v, p))
-        }
-        ("rain_today_forecast", "rain_in") => format!(
-            "Rain forecast today ({} expected, not measured)",
-            depth(v, p)
-        ),
-        ("rain_next_4h", "rain_in") => {
-            format!("Rain expected within 4h ({} forecast)", depth(v, p))
-        }
-        ("rain_3day", "rain_in") => {
-            format!("Heavy rain in next 3 days ({} weighted)", depth(v, p))
-        }
-        // tomorrow_rain's reason embeds the raw forecast depth + confidence %, but
-        // the RuleEval value/threshold carry the WEIGHTED product vs the skip line
-        // (not the raw operands the reason needs); heat_advisory's reason rides
-        // temp_max_3day_f, which the heat gate doesn't expose as value/threshold.
-        // Both fall back to the baked reason (correct imperial, unchanged metric).
-        _ => plain_watering_reason(&trace.reason),
-    }
-}
-
-// ── RuleEval.detail / margin_label ───────────────────────────────────────────
-
-/// Map a `RuleEval.unit_kind` (the P1 dimension tag) + operand to a unit-aware
-/// "value vs threshold"-style detail. Reproduces `decide_traced`'s baked
-/// `detail` string for the threshold gates from `r.value` / `r.threshold` /
-/// `r.unit_kind`. Falls back to `r.detail` for binary gates (no operands carried)
-/// and any unit_kind/code combination not handled here.
-///
-/// Under IMPERIAL each handled gate is byte-identical to the engine's baked
-/// `detail` (pinned by `imperial_identity`).
-pub fn render_rule_detail(r: &RuleEval, p: UnitPrefs) -> String {
-    let (Some(v), Some(t), Some(kind)) = (r.value, r.threshold, r.unit_kind.as_deref()) else {
-        return plain_watering_reason(&r.detail);
-    };
-    match (r.id.as_str(), kind) {
-        // "{:.2} in/hr vs {:.2} threshold"
-        ("rain_now", "rain_rate_in_hr") => {
-            format!("{} vs {} threshold", rate(v, p), rate_bare(t, p))
-        }
-        // "{:.0}°F vs {:.0}°F min"
-        ("freeze_now", "temp_f") if r.detail.contains("during the run") => {
-            format!("{} during the run vs {} min", temp(v, p), temp(t, p))
-        }
-        ("freeze_now", "temp_f") => format!("{} vs {} min", temp(v, p), temp(t, p)),
-        // "24h low {:.0}°F vs {:.0}°F min"
-        ("overnight_freeze", "temp_f") => {
-            format!("24h low {} vs {} min", temp(v, p), temp(t, p))
-        }
-        // "soil {:.1}°F vs {:.0}°F"
-        ("soil_frost", "soil_temp_f") => format!("soil {} vs {}", soil_temp(v, p), temp(t, p)),
-        // "{:.1} mph vs {:.0} mph max"
-        ("wind_now", "wind_mph") => format!("{} vs {} max", wind1(v, p), wind0(t, p)),
-        // "{:.2}\" measured today vs {:.2}\" floor"
-        ("already_wet", "rain_in") => {
-            format!("{} measured today vs {} floor", depth(v, p), depth(t, p))
-        }
-        // "{:.2}\" expected today vs {:.2}\" floor"
-        ("rain_today_forecast", "rain_in") => {
-            format!("{} expected today vs {} floor", depth(v, p), depth(t, p))
-        }
-        // "{:.2}\" next 4h vs {:.2}\" skip"
-        ("rain_next_4h", "rain_in") => format!("{} next 4h vs {} skip", depth(v, p), depth(t, p)),
-        // "{:.2}\" weighted vs {:.2}\""
-        ("rain_3day", "rain_in") => format!("{} weighted vs {}", depth(v, p), depth(t, p)),
-        // soil_saturation detail ("tightest {name} {pct}% vs {sat}%") embeds the
-        // zone name, which isn't a carried operand; wind_forecast / observed_rain /
-        // tomorrow_rain details embed extra terms (slack, day count, the product)
-        // not reconstructible from value/threshold alone. Keep the baked detail.
-        _ => plain_watering_reason(&r.detail),
-    }
-}
-
-/// Rate WITHOUT a trailing " in/hr"/" mm/hr" unit but matching the engine's
-/// `{:.2} threshold` token: rain_now's detail says "... vs {:.2} threshold" (the
-/// threshold has NO unit suffix in the engine string). Imperial = bare `{:.2}`.
-fn rate_bare(in_per_hr: f64, p: UnitPrefs) -> String {
-    if p.rain_mm {
-        format!("{:.1}", in_to_mm(in_per_hr))
-    } else {
-        format!("{in_per_hr:.2}")
-    }
-}
-
-/// Render `RuleEval.margin_label` unit-aware. Reproduces `annotate_margins`'s
-/// phrasing ("skipped, {:.*}{unit} past the line" / "{:.*}{unit} of headroom
-/// before this skips" / "{:.*}{unit} past the line, but overridden") from
-/// `r.value` / `r.threshold` / `r.unit_kind`, converting the distance + unit word
-/// for metric. Falls back to `r.margin_label` when operands are absent (binary
-/// gates) or the gate's unit_kind isn't handled.
-///
-/// Under IMPERIAL each handled gate is byte-identical to `r.margin_label` (pinned
-/// by `imperial_identity`).
-pub fn render_rule_margin(r: &RuleEval, p: UnitPrefs) -> Option<String> {
-    let (Some(v), Some(t), Some(kind)) = (r.value, r.threshold, r.unit_kind.as_deref()) else {
-        return r.margin_label.clone();
-    };
-    // The engine prec + unit token per dimension, mirroring `annotate_margins`'s
-    // mk(... unit, prec) call sites. soil_saturation ("%", prec 0) keeps its
-    // baked label (the dist is in percent, unit-invariant, and its detail embeds
-    // a zone name); we still convert the temp/wind/rain dimensions.
-    let (dist_str, unit_tok) = match kind {
-        "rain_rate_in_hr" => {
-            // engine: prec 2, unit " in/hr"
-            if p.rain_mm {
-                (
-                    format!("{:.1}", in_to_mm((v - t).abs())),
-                    " mm/hr".to_string(),
-                )
-            } else {
-                (format!("{:.2}", (v - t).abs()), " in/hr".to_string())
-            }
-        }
-        "rain_in" => {
-            // engine: prec 2, unit "\""
-            if p.rain_mm {
-                (format!("{:.1}", in_to_mm((v - t).abs())), " mm".to_string())
-            } else {
-                (format!("{:.2}", (v - t).abs()), "\"".to_string())
-            }
-        }
-        "wind_mph" => {
-            // engine: prec 0, unit " mph"
-            if p.wind_metric {
-                (
-                    format!("{:.0}", mph_to_kph((v - t).abs())),
-                    " km/h".to_string(),
-                )
-            } else {
-                (format!("{:.0}", (v - t).abs()), " mph".to_string())
-            }
-        }
-        "temp_f" | "soil_temp_f" => {
-            // engine: prec 0, unit "°F". A temperature DIFFERENCE converts by the
-            // ratio (5/9), not the f_to_c offset.
-            if p.temp_c {
-                (
-                    format!("{:.0}", (v - t).abs() * 5.0 / 9.0),
-                    "°C".to_string(),
-                )
-            } else {
-                (format!("{:.0}", (v - t).abs()), "°F".to_string())
-            }
-        }
-        // pct (soil_saturation) + anything else: keep the engine's baked label.
-        _ => return r.margin_label.clone(),
-    };
-
-    // Overridden FIRST: such a row keeps `outcome == "fired"` but did not
-    // decide, and `over_line` is false on it (annotate_margins computes
-    // `over_line = !fired && fires_raw`, and `fired` was true when the row
-    // was built). Testing `fired` before `overridden` would be harmless, but
-    // testing `over_line` alone reaches the final arm and renders HEADROOM
-    // for a gate that is past its line -- the inversion that hid the
-    // 2026-09-20 rain_3day override from the UI while the persisted
-    // margin_label said "past the line".
-    let fired = r.decided();
-    // Mirror annotate_margins: a passed gate whose OWN raw threshold is met was
-    // overridden (the baked label already says so). We can't recompute fires_raw
-    // without the gate's exact operator, and `over_line` carries that
-    // answer as data: the engine computed it from the gate's own operator
-    // while building the row. This used to read the baked label back and
-    // look for the word "overridden". (Fired is unambiguous from the
-    // outcome.)
-    let label = if fired {
-        format!("skipped, {dist_str}{unit_tok} past the line")
-    } else if r.overridden() || r.over_line {
-        format!("{dist_str}{unit_tok} past the line, but overridden")
-    } else {
-        format!("{dist_str}{unit_tok} of headroom before this skips")
-    };
-    Some(label)
-}
-
-// ── ZoneVerdict.reason ───────────────────────────────────────────────────────
-
-/// Render `ZoneVerdict.reason` unit-aware. Per-zone soil decisions
-/// (soil_saturation / soil_floor) carry PERCENT operands, which are
-/// unit-invariant, so those re-render identically; a zone carrying a GLOBAL
-/// weather reason re-renders via the same code map as `render_skip_reason` WHEN
-/// the operands are carried. Global codes bound to a zone do NOT carry the
-/// weather operands (only soil zones carry value/threshold), so they fall back to
-/// the engine's baked `z.reason`.
-///
-/// Soil percent reasons are byte-identical in both unit systems; the fallback is
-/// always the engine's baked string. Never fabricates.
-pub fn render_zone_reason(z: &ZoneVerdict, _p: UnitPrefs) -> String {
-    // soil_saturation / soil_floor / soil_quarantine reasons are PERCENT-based and
-    // unit-invariant; override / condition / global-bound reasons carry no
-    // convertible operand on the ZoneVerdict. In every case the engine's baked
-    // reason is the correct unit-aware string, so render it verbatim. (This keeps
-    // the soil-percent surfaces stable and avoids fabricating a global weather
-    // reason from operands the zone doesn't carry.)
-    plain_watering_reason(&z.reason)
+/// `ZoneVerdict.reason` as a page shows it, in the viewer's units.
+pub fn render_zone_reason(z: &ZoneVerdict, p: UnitPrefs) -> String {
+    render_reason(&z.reason, &z.reason_text, p)
 }
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
+
+    /// Beside a later day no reason says "now", "today" or "tomorrow"; beside
+    /// today it keeps them.
+    #[test]
+    fn a_coming_days_reason_names_no_other_day() {
+        for (engine, today, later) in [
+            (
+                "Rain forecast today (0.40\" expected, not measured)",
+                "Rain expected today: 0.40\"",
+                "Rain expected: 0.40\"",
+            ),
+            (
+                "Tomorrow rain (0.40\" \u{d7} 85% confidence)",
+                "Rain tomorrow: 0.40\", 85% likely",
+                "Rain the day after: 0.40\", 85% likely",
+            ),
+            (
+                "Heavy rain in next 3 days (1.20\" weighted)",
+                "Heavy rain in the next 3 days: 1.20\"",
+                "Heavy rain in the 3 days from then: 1.20\"",
+            ),
+            (
+                "Windy day forecast (peak 30 mph > 10 + 5)",
+                "Too windy today: up to 30 mph",
+                "Too windy: up to 30 mph",
+            ),
+            (
+                "Overnight freeze (30\u{b0}F low next 24h < 36\u{b0}F)",
+                "Freeze in the next 24 hours: 30\u{b0}F, limit 36\u{b0}F",
+                "Freeze that day: 30\u{b0}F, limit 36\u{b0}F",
+            ),
+            (
+                "Freeze risk now (30\u{b0}F < 36\u{b0}F)",
+                "Freeze risk now: 30\u{b0}F, limit 36\u{b0}F",
+                "Freeze risk that morning: 30\u{b0}F, limit 36\u{b0}F",
+            ),
+        ] {
+            for (day_offset, said) in [(0, today), (1, later), (4, later)] {
+                let day = DayVerdict {
+                    day_offset,
+                    reason: engine.into(),
+                    ..Default::default()
+                };
+                assert_eq!(render_day_reason(&day, UnitPrefs::default()), said);
+            }
+        }
+    }
+
+    /// The plan's sentence alone, behind the minutes, behind the reason a zone
+    /// is held, and in the middle of a sentence.
+    #[test]
+    fn a_page_says_the_plan_in_words() {
+        let p = UnitPrefs::default();
+        let spaced = "spaced 1 day after the last session; sessions run 3 days apart at 2 per week";
+        let words = "Last watered 1 day ago; sessions are 3 days apart";
+        assert_eq!(plain_watering_reason(spaced, p), words);
+        assert_eq!(
+            plain_watering_reason(&format!("20 min planned: {spaced}"), p),
+            format!("20 min planned. {words}")
+        );
+        assert_eq!(
+            plain_watering_reason(&format!("Currently raining; {spaced}"), p),
+            format!("Raining now. {words}")
+        );
+        let window = "waits for tomorrow: the morning window fits 1 of 3 zones that need water, \
+                      most depleted first";
+        assert_eq!(
+            render_hold(window, &Text::default(), p),
+            "the morning has time for 1 of the 3 zones that need water, driest first"
+        );
+        assert_eq!(render_hold("", &Text::default(), p), "");
+    }
+
+    /// No page shows the engine's brackets, comparison signs or model words.
+    #[test]
+    fn a_page_says_the_reason_in_words() {
+        for (engine, page) in [
+            (
+                "Tomorrow rain (0.40\" \u{d7} 85% confidence)",
+                "Rain tomorrow: 0.40\", 85% likely",
+            ),
+            ("Tomorrow rain (0.40\" forecast)", "Rain tomorrow: 0.40\""),
+            (
+                "Rain expected within 4h (0.18\" forecast)",
+                "Rain in the next 4 hours: 0.18\"",
+            ),
+            ("Rain expected within 4h", "Rain in the next 4 hours"),
+            (
+                "Rain forecast today (0.30\" expected, not measured)",
+                "Rain expected today: 0.30\"",
+            ),
+            (
+                "Heavy rain in next 3 days (1.20\" weighted)",
+                "Heavy rain in the next 3 days: 1.20\"",
+            ),
+            (
+                "Already wet (0.20\" measured today)",
+                "Already wet: 0.20\" today",
+            ),
+            (
+                "Already wet (0.50\" rain in the last 2 days)",
+                "Already wet: 0.50\" rain in the last 2 days",
+            ),
+            ("Currently raining (0.05 in/hr)", "Raining now: 0.05 in/hr"),
+            (
+                "Freeze risk now (30\u{b0}F < 36\u{b0}F)",
+                "Freeze risk now: 30\u{b0}F, limit 36\u{b0}F",
+            ),
+            (
+                "Overnight freeze (30\u{b0}F low next 24h < 36\u{b0}F)",
+                "Freeze in the next 24 hours: 30\u{b0}F, limit 36\u{b0}F",
+            ),
+            (
+                "Soil frost (33.0\u{b0}F < 35\u{b0}F threshold)",
+                "Soil frost: 33.0\u{b0}F, limit 35\u{b0}F",
+            ),
+            (
+                "Wind too high now (20.0 mph > 10 mph)",
+                "Too windy now: 20.0 mph, limit 10 mph",
+            ),
+            (
+                "Windy day forecast (peak 30 mph > 10 + 5)",
+                "Too windy today: up to 30 mph",
+            ),
+            (
+                "Heat advisory: running planned + 15% (peak 97\u{b0}F)",
+                "Very hot, up to 97\u{b0}F: watering 15% longer",
+            ),
+            (
+                "All zones soil-saturated (tightest: back yard 90% \u{2265} 85% threshold)",
+                "The soil is wet enough in every zone: back yard 90%, limit 85%",
+            ),
+            (
+                "Soil 20% < 35% minimum; 4h forecast rain skip overridden",
+                "The soil is at 20%, below its 35% minimum, so this zone waters anyway",
+            ),
+            (
+                "Watering is paused until you resume it",
+                "Watering is paused until you resume it",
+            ),
+        ] {
+            assert_eq!(plain_watering_reason(engine, IMPERIAL), page);
+            assert_eq!(
+                plain_watering_reason(page, IMPERIAL),
+                page,
+                "said once, it stays"
+            );
+        }
+    }
+
+    /// Each check of a real decision, as a page lists it.
+    #[test]
+    fn a_page_lists_a_check_with_its_limit() {
+        for (code, i) in battery() {
+            let trace = decide_traced(&i, &SkipRuleParams::default());
+            for r in &trace.rules {
+                let detail = render_rule_detail(r, IMPERIAL);
+                assert!(!detail.contains(" vs "), "{code} {}: {detail}", r.id);
+                if let Some(margin) = render_rule_margin(r, IMPERIAL) {
+                    assert!(
+                        !margin.contains("headroom") && !margin.contains("the line"),
+                        "{code} {}: {margin}",
+                        r.id
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn legacy_history_explains_skips_without_changing_recorded_evidence() {
@@ -512,36 +458,38 @@ mod tests {
         };
         for prefs in [IMPERIAL, METRIC] {
             assert_eq!(
-                render_trace_reason(&trace, prefs),
+                engine_trace_reason(&trace, prefs),
                 "Rain forecast unavailable; watering skipped"
             );
         }
         assert_eq!(trace.reason, "Rain forecast unavailable; watering held");
         assert_eq!(trace.reason_code, "planning_forecast");
         assert_eq!(
-            plain_watering_reason("held to the weekly ceiling: 0.80 in delivered"),
+            plain_watering_reason("held to the weekly ceiling: 0.80 in delivered", IMPERIAL),
             "limited by the weekly target: 0.80 in delivered"
         );
         assert_eq!(
+            plain_watering_reason("held to the weekly ceiling: 0.80 in delivered", METRIC),
+            "limited by the weekly target: 20.3 mm delivered"
+        );
+        assert_eq!(
             plain_watering_reason(
-                "Additional script hold; an earlier gate already holds watering."
+                "Additional script hold; an earlier gate already holds watering.",
+                IMPERIAL
             ),
             "Additional reason to skip; an earlier rule already prevents watering."
         );
         assert_eq!(
-            plain_watering_reason("Soil holds enough water"),
+            plain_watering_reason("Soil holds enough water", IMPERIAL),
             "Soil holds enough water"
         );
     }
 
     /// 2026-09-20: `rain_3day` fired at 0.38727" against its 0.375" line and
-    /// the soil model set it aside. The ladder rewrote the row's outcome to
-    /// "passed", and because `annotate_margins` computes
-    /// `over_line = !fired && fires_raw` the row ALSO carried
-    /// `over_line: false` -- so this renderer fell through to the last arm
-    /// and told the operator the gate had HEADROOM while it sat past its
-    /// line. The persisted `margin_label` said "past the line" at the same
-    /// time: the database and the UI stated opposites.
+    /// the soil model set it aside. The page told the operator the gate had
+    /// HEADROOM while it sat past its line, and the persisted `margin_label`
+    /// said "past the line" at the same time: the database and the UI stated
+    /// opposites.
     #[test]
     fn an_overridden_gate_never_renders_as_headroom() {
         let overridden = RuleEval {
@@ -558,11 +506,12 @@ mod tests {
             unit_kind: Some("rain_in".into()),
             overridden_by: Some("soil_model".into()),
             overridden_detail: Some("soil zones count this rain themselves".into()),
+            ..Default::default()
         };
         assert!(overridden.overridden(), "fired + overridden_by = set aside");
         assert!(!overridden.decided(), "a set-aside row did not decide");
 
-        let out = render_rule_margin(&overridden, UnitPrefs::default()).unwrap();
+        let out = engine_rule_margin(&overridden, UnitPrefs::default()).unwrap();
         assert!(
             !out.contains("headroom"),
             "a gate past its line must never claim headroom: {out}"
@@ -583,23 +532,22 @@ mod tests {
             outcome: "fired".into(),
             over_line: false,
             verdict: Some("skip".into()),
-            margin_label: None,
+            margin_label: Some("skipped, 0.01\" past the line".into()),
             value: Some(0.38726666666666665),
             threshold: Some(0.375),
             unit_kind: Some("rain_in".into()),
-            overridden_by: None,
-            overridden_detail: None,
+            ..Default::default()
         };
         assert!(decided.decided());
-        let out = render_rule_margin(&decided, UnitPrefs::default()).unwrap();
+        let out = engine_rule_margin(&decided, UnitPrefs::default()).unwrap();
         assert!(out.contains("skipped"), "{out}");
         assert!(out.contains("past the line"), "{out}");
         assert!(!out.contains("headroom"), "{out}");
     }
 
     /// A trace whose only fired row was set aside has no winner among the
-    /// rules, so reason rendering must fall back to the trace's own
-    /// sentence rather than narrating the gate that lost.
+    /// rules, so the reason is the trace's own sentence and not the one of
+    /// the gate that lost.
     #[test]
     fn render_trace_reason_ignores_a_set_aside_gate() {
         let trace = DecisionTrace {
@@ -619,12 +567,12 @@ mod tests {
                 threshold: Some(0.375),
                 unit_kind: Some("rain_in".into()),
                 overridden_by: Some("soil_model".into()),
-                overridden_detail: None,
+                ..Default::default()
             }],
             ..Default::default()
         };
         assert_eq!(
-            render_trace_reason(&trace, UnitPrefs::default()),
+            engine_trace_reason(&trace, UnitPrefs::default()),
             "All zones can water after their own safety checks."
         );
     }
@@ -643,97 +591,92 @@ mod tests {
         assert!(!r.decided());
     }
 
-    /// A metric viewer sees metric in every reason that HAS a unit in it.
-    /// These two used to fall through to the engine's baked sentence,
-    /// because their operands were not on the wire, so a metric yard read
-    /// miles per hour and inches on two of the most common skips there
-    /// are: a windy forecast and a wet week.
+    /// Every sentence of the battery, shown to either reader, has no unit of
+    /// the other system in it, on a page and in the engine's own words. The
+    /// plain words are the record's, whatever the reader chose.
     #[test]
-    fn the_common_reasons_read_metric_for_a_metric_yard() {
-        let metric = UnitPrefs {
-            rain_mm: true,
-            wind_metric: true,
-            ..UnitPrefs::default()
-        };
-        let windy = SkipCheck {
-            reason_code: "wind_forecast".into(),
-            wind_max_today_mph: 30.0,
-            max_wind_mph: 10.0,
-            wind_forecast_slack_mph: 5.0,
-            ..Default::default()
-        };
-        let out = render_skip_reason(&windy, metric);
-        assert!(out.contains("km/h"), "{out}");
-        assert!(!out.contains("mph"), "no imperial left: {out}");
-
-        let wet = SkipCheck {
-            reason_code: "observed_rain".into(),
-            rain_observed_recent_in: 1.5,
-            rain_observed_window_days: 2,
-            ..Default::default()
-        };
-        let out = render_skip_reason(&wet, metric);
-        assert!(out.contains("mm"), "{out}");
-        assert!(!out.contains('"'), "no inch glyph left: {out}");
-        // A day count is a count, not a measurement: same in both systems.
-        assert!(out.contains("3 days"), "{out}");
+    fn every_sentence_reads_in_the_readers_units() {
+        let (mut with_values, mut apart) = (0, Vec::new());
+        for (code, i) in battery() {
+            let params = SkipRuleParams::default();
+            let skip = evaluate_with(&i, &params);
+            let mut trace = decide_traced(&i, &params);
+            let zones = crate::engine::skip_rules::decide_per_zone(&i, &params, &[]);
+            for (units, p) in [(Units::Imperial, IMPERIAL), (Units::Metric, METRIC)] {
+                let mut shown = vec![
+                    engine_skip_reason(&skip, p),
+                    render_skip_reason(&skip, p),
+                    render_trace_reason(&trace, p),
+                ];
+                for r in &trace.rules {
+                    shown.extend([engine_rule_detail(r, p), render_rule_detail(r, p)]);
+                    shown.extend(engine_rule_margin(r, p));
+                    shown.extend(render_rule_margin(r, p));
+                }
+                shown.extend(zones.iter().map(|z| render_zone_reason(z, p)));
+                for sentence in shown {
+                    assert_eq!(foreign_unit(&sentence, units), None, "{code}: {sentence}");
+                }
+            }
+            trace.each_sentence(&mut |plain, beside| {
+                if !beside.is_empty() {
+                    with_values += 1;
+                    assert_eq!(&beside.canonical(), plain, "{code}");
+                }
+                assert_eq!(&Text::from_record(plain).canonical(), plain, "{code}");
+                let before = Text::from_record(plain).show(METRIC);
+                let now = Text::of(plain, beside).show(METRIC);
+                if !same_but_for_rounding(&before, &now) {
+                    apart.push(format!("{code}: {before} | {now}"));
+                }
+            });
+        }
+        assert!(with_values > 100, "{with_values}");
+        assert!(
+            apart.is_empty(),
+            "a record from before reads otherwise:\n{}",
+            apart.join("\n")
+        );
     }
 
-    /// The reasons that still fall back to the engine's baked sentence
-    /// are exactly the ones with no unit in them, so falling back cannot
-    /// show a metric viewer an imperial number. A future gate that
-    /// carries operands belongs in the match, not in this list.
-    #[test]
-    fn every_remaining_fallback_reason_is_unitless() {
-        let metric = UnitPrefs {
-            rain_mm: true,
-            wind_metric: true,
-            ..UnitPrefs::default()
+    /// The same words, with numbers no further apart than the record's own
+    /// rounding: 0.375 in is kept as 0.38 in, which is 9.7 mm and not 9.5.
+    fn same_but_for_rounding(before: &str, now: &str) -> bool {
+        let numbers = |s: &str| -> Vec<(f64, i32)> {
+            s.split(|c: char| !c.is_ascii_digit() && c != '.')
+                .filter_map(|n| {
+                    let digits = n.split_once('.').map_or(0, |(_, d)| d.len());
+                    Some((n.parse().ok()?, i32::try_from(digits).ok()?))
+                })
+                .collect()
         };
-        for code in [
-            "run",
-            "override",
-            "paused",
-            "pause_until",
-            "restrictions",
-            "live_data",
-            "dry_run",
-            "soil_floor",
+        let words = |s: &str| s.replace(|c: char| c.is_ascii_digit(), "");
+        let (a, b) = (numbers(before), numbers(now));
+        words(before) == words(now)
+            && a.len() == b.len()
+            && a.iter().zip(&b).all(|((a, digits), (b, same))| {
+                digits == same && (a - b).abs() < 2.5 * 10f64.powi(-digits)
+            })
+    }
+
+    #[test]
+    fn rounding_apart_is_not_another_sentence() {
+        for (before, now, same) in [
+            ("0.0 mm vs 9.7 mm", "0.0 mm vs 9.5 mm", true),
+            ("0.0 mm vs 9.7 mm", "0.0 mm vs 9.4 mm", false),
+            ("0.0 mm vs 9.7 mm", "0.0 mm vs 9.7", false),
+            ("gusts 16 km/h", "gusts 16.1 km/h", false),
+            ("low -1°C", "low 1°C", false),
         ] {
-            let s = SkipCheck {
-                reason_code: code.into(),
-                reason: "a sentence with no measurement in it".into(),
-                ..Default::default()
-            };
-            assert_eq!(
-                render_skip_reason(&s, metric),
-                s.reason,
-                "{code} falls back, which is only safe while its sentence carries no units"
-            );
+            assert_eq!(same_but_for_rounding(before, now), same, "{before} | {now}");
         }
     }
     use super::*;
     use crate::config::schema::{AddressParity, SkipRuleParams};
     use crate::engine::skip_rules::{decide_traced, evaluate_with, Inputs, LiveReadings, ZoneSoil};
-
-    const IMPERIAL: UnitPrefs = UnitPrefs {
-        temp_c: false,
-        rain_mm: false,
-        wind_metric: false,
-        pressure_metric: false,
-        distance_metric: false,
-        area_metric: false,
-        clock_12h: false,
-    };
-    const METRIC: UnitPrefs = UnitPrefs {
-        temp_c: true,
-        rain_mm: true,
-        wind_metric: true,
-        pressure_metric: true,
-        distance_metric: true,
-        area_metric: true,
-        clock_12h: false,
-    };
+    use crate::measure::{foreign_unit, Sentences};
+    use crate::model::Units;
+    use crate::units::{IMPERIAL, METRIC};
 
     // Mirror skip_rules::tests::base() so the renderer test fires the real engine
     // over the full reason battery without reaching into that crate-private fn.
@@ -921,8 +864,7 @@ mod tests {
             i.rain_next_4h_in = Some(0.50);
             i.soil_zones = soil4(Some(20.0), Some(45.0), Some(45.0), Some(45.0));
         });
-        // pause_until (timed): not in parity_scenarios; add it so the renderer's
-        // fallback path is exercised for the date-bearing reason.
+        // pause_until (timed): not in parity_scenarios; its reason has a date.
         push("pause_until", |i| {
             i.when = crate::engine::clock::DecisionTime::at(
                 crate::engine::calendar::Calendar::utc(),
@@ -934,10 +876,9 @@ mod tests {
         out
     }
 
-    /// THE LINCHPIN: for EVERY produced reason_code, the renderer reproduces the
-    /// engine's baked `SkipCheck.reason` BYTE-FOR-BYTE under IMPERIAL, and every
-    /// RuleEval's detail / margin_label likewise. This guarantees imperial users
-    /// are unchanged and any future engine wording drift fails CI.
+    /// For every reason code an imperial reader gets the engine's plain
+    /// `SkipCheck.reason` to the letter, and every rule's detail and margin
+    /// likewise.
     #[test]
     fn imperial_identity() {
         let p = SkipRuleParams::default();
@@ -952,19 +893,16 @@ mod tests {
             );
             // SkipCheck.reason byte-identity.
             assert_eq!(
-                render_skip_reason(&s, IMPERIAL),
+                engine_skip_reason(&s, IMPERIAL),
                 s.reason,
                 "render_skip_reason drifted from baked reason for code {:?}",
                 s.reason_code
             );
 
-            // DecisionTrace top-level reason byte-identity (the Rule Lab +
-            // Simulator path). render_trace_reason reconstructs from the deciding
-            // rule's operands, so it must match the engine's baked trace.reason
-            // exactly under imperial.
+            // The trace's own reason (Rule Lab and Simulator).
             let trace = decide_traced(&i, &p);
             assert_eq!(
-                render_trace_reason(&trace, IMPERIAL),
+                engine_trace_reason(&trace, IMPERIAL),
                 trace.reason,
                 "render_trace_reason drifted from baked trace reason for code {:?}",
                 s.reason_code
@@ -973,14 +911,14 @@ mod tests {
             // Every RuleEval's detail + margin_label byte-identity.
             for r in &trace.rules {
                 assert_eq!(
-                    render_rule_detail(r, IMPERIAL),
+                    engine_rule_detail(r, IMPERIAL),
                     r.detail,
                     "render_rule_detail drifted for rule {:?} (code {:?})",
                     r.id,
                     s.reason_code
                 );
                 assert_eq!(
-                    render_rule_margin(r, IMPERIAL),
+                    engine_rule_margin(r, IMPERIAL),
                     r.margin_label,
                     "render_rule_margin drifted for rule {:?} (code {:?})",
                     r.id,
@@ -988,8 +926,7 @@ mod tests {
                 );
             }
         }
-        // Every code that re-renders (not just fallback) plus the fallbacks must
-        // have appeared, so the identity assertions actually exercised them.
+        // Every code must have appeared, or the loop above proves nothing.
         for must in [
             "run",
             "rain_now",
@@ -1028,40 +965,43 @@ mod tests {
             assert_eq!(trace.reason_code, code);
             assert!(skip.reason.contains("unavailable"), "{}", skip.reason);
             for prefs in [IMPERIAL, METRIC] {
-                assert_eq!(render_skip_reason(&skip, prefs), skip.reason);
-                assert_eq!(render_trace_reason(&trace, prefs), trace.reason);
-                let rule = trace.rules.iter().find(|r| r.id == code).unwrap();
-                assert_eq!(rule.value, None);
-                assert_eq!(render_rule_detail(rule, prefs), rule.detail);
-                assert_eq!(render_rule_margin(rule, prefs), rule.margin_label);
+                assert_eq!(engine_skip_reason(&skip, prefs), skip.reason);
+                assert_eq!(engine_trace_reason(&trace, prefs), trace.reason);
             }
+            let rule = trace.rules.iter().find(|r| r.id == code).unwrap();
+            assert_eq!(rule.value, None);
+            // The unit follows the reader where the value is missing, too:
+            // "unknown in/hr vs 0.01 threshold".
+            assert_eq!(engine_rule_detail(rule, IMPERIAL), rule.detail);
+            assert_eq!(engine_rule_margin(rule, IMPERIAL), rule.margin_label);
+            let mut metric = engine_rule_detail(rule, METRIC);
+            metric.push_str(&engine_rule_margin(rule, METRIC).unwrap_or_default());
+            assert_eq!(foreign_unit(&metric, Units::Metric), None, "{metric}");
         }
     }
 
     #[test]
-    fn zero_rain_is_convertible_while_absent_operands_keep_the_original_reason() {
+    fn zero_rain_is_a_value_and_a_missing_one_keeps_its_words() {
         let mut skip = SkipCheck {
             reason_code: "rain_today_forecast".into(),
-            rain_today_forecast_in: Some(0.0),
-            reason: "Today's rain forecast unavailable; watering skipped".into(),
+            reason: "Rain forecast today (0.00\" expected, not measured)".into(),
             ..Default::default()
         };
         assert_eq!(
-            render_skip_reason(&skip, IMPERIAL),
+            engine_skip_reason(&skip, IMPERIAL),
             "Rain forecast today (0.00\" expected, not measured)"
         );
         assert_eq!(
-            render_skip_reason(&skip, METRIC),
+            engine_skip_reason(&skip, METRIC),
             "Rain forecast today (0.0 mm expected, not measured)"
         );
-        for missing in [None, Some(f64::NAN), Some(-1.0)] {
-            skip.rain_today_forecast_in = missing;
-            assert_eq!(render_skip_reason(&skip, METRIC), skip.reason);
+        for missing in [
+            "Today's rain forecast unavailable; watering skipped",
+            "Soil temperature unavailable",
+        ] {
+            skip.reason = missing.into();
+            assert_eq!(engine_skip_reason(&skip, METRIC), missing);
         }
-        skip.reason_code = "soil_frost".into();
-        skip.reason = "Soil temperature unavailable".into();
-        skip.soil_temp_yard_min_f = None;
-        assert_eq!(render_skip_reason(&skip, METRIC), skip.reason);
     }
 
     /// Per-zone soil reasons (percent) are byte-identical in both unit systems
@@ -1073,14 +1013,17 @@ mod tests {
         let mut i = base();
         i.soil_zones = soil4(Some(80.0), Some(80.0), Some(80.0), Some(90.0));
         for z in crate::engine::skip_rules::decide_per_zone(&i, &p, &[]) {
-            assert_eq!(render_zone_reason(&z, IMPERIAL), z.reason);
-            assert_eq!(render_zone_reason(&z, METRIC), z.reason);
+            assert_eq!(current_wording(&z.reason), z.reason);
+            assert_eq!(
+                render_zone_reason(&z, METRIC),
+                render_zone_reason(&z, IMPERIAL)
+            );
         }
         let mut j = base();
         j.rain_next_4h_in = Some(0.50);
         j.soil_zones = soil4(Some(20.0), Some(45.0), Some(45.0), Some(45.0));
         for z in crate::engine::skip_rules::decide_per_zone(&j, &p, &[]) {
-            assert_eq!(render_zone_reason(&z, IMPERIAL), z.reason);
+            assert_eq!(current_wording(&z.reason), z.reason);
         }
     }
 
@@ -1093,7 +1036,7 @@ mod tests {
         let mut i = base();
         i.temp_now_f = 30.0;
         let s = evaluate_with(&i, &p);
-        let out = render_skip_reason(&s, METRIC);
+        let out = engine_skip_reason(&s, METRIC);
         assert!(out.contains("\u{b0}C"), "metric temp missing °C: {out}");
         assert!(out.contains("-1\u{b0}C"), "30°F should read -1°C: {out}");
         assert!(out.contains("3\u{b0}C"), "38°F should read 3°C: {out}");
@@ -1107,7 +1050,7 @@ mod tests {
         let mut i = base();
         i.soil_temp_yard_min_f = Some(33.0);
         let s = evaluate_with(&i, &p);
-        let out = render_skip_reason(&s, METRIC);
+        let out = engine_skip_reason(&s, METRIC);
         assert!(
             out.contains("0.6\u{b0}C"),
             "33.0°F soil should read 0.6°C: {out}"
@@ -1121,7 +1064,7 @@ mod tests {
         let mut i = base();
         i.wind_now_mph = 20.0;
         let s = evaluate_with(&i, &p);
-        let out = render_skip_reason(&s, METRIC);
+        let out = engine_skip_reason(&s, METRIC);
         assert!(out.contains("km/h"), "metric wind missing km/h: {out}");
         assert!(
             out.contains("32.2 km/h"),
@@ -1138,7 +1081,7 @@ mod tests {
         let mut i = base();
         i.rain_today_in = 0.10;
         let s = evaluate_with(&i, &p);
-        let out = render_skip_reason(&s, METRIC);
+        let out = engine_skip_reason(&s, METRIC);
         assert!(out.contains("mm"), "metric depth missing mm: {out}");
         assert!(out.contains("2.5 mm"), "0.10\" should read 2.5 mm: {out}");
         assert!(!out.contains('"'), "metric must not show inch glyph: {out}");
@@ -1151,7 +1094,7 @@ mod tests {
         let mut i = base();
         i.rain_intensity_now_in_hr = Some(0.05);
         let s = evaluate_with(&i, &p);
-        let out = render_skip_reason(&s, METRIC);
+        let out = engine_skip_reason(&s, METRIC);
         assert!(out.contains("mm/hr"), "metric rate missing mm/hr: {out}");
         assert!(
             out.contains("1.3 mm/hr"),
@@ -1167,12 +1110,12 @@ mod tests {
         i.wind_now_mph = 20.0;
         let trace = decide_traced(&i, &p);
         let wind = trace.rules.iter().find(|r| r.id == "wind_now").unwrap();
-        let detail = render_rule_detail(wind, METRIC);
+        let detail = engine_rule_detail(wind, METRIC);
         assert!(
             detail.contains("km/h"),
             "metric detail missing km/h: {detail}"
         );
-        let margin = render_rule_margin(wind, METRIC).unwrap();
+        let margin = engine_rule_margin(wind, METRIC).unwrap();
         assert!(
             margin.contains("km/h"),
             "metric margin missing km/h: {margin}"

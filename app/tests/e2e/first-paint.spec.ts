@@ -4,6 +4,7 @@ import visualDemo from "./fixtures/visual-demo.json";
 import { installClock } from "./fixtures/fake-clock";
 import { LIVE, live, liveFrom, startEmpty } from "./fixtures/live";
 import { PAGES } from "./fixtures/pages";
+import { sent } from "./fixtures/sent";
 import { drawn, pass, still, taken } from "./fixtures/settled";
 
 // A page arrives with its readings in it, and the program takes over what the
@@ -30,7 +31,7 @@ test.describe("before the program has loaded", () => {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       await expect(page.locator(".panel.humidity .big-number")).toContainText(/\d/);
       await expect(page.locator(".uv-number")).toHaveText(/\d/);
-      await expect(page.locator(".home-watering-verdict")).not.toContainText("CHECKING");
+      await expect(page.locator(".home-watering-verdict")).not.toContainText("Checking");
       await expect(page.locator("html")).toHaveAttribute("data-demo", "true");
       await expect(page.locator("html")).not.toHaveAttribute("data-no-irrigation");
     });
@@ -86,8 +87,8 @@ test.describe("before the program has loaded", () => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await expect(page.locator(".panel.humidity .big-number")).toContainText("-");
     await expect(page.locator(".uv-number")).toHaveText("-");
-    await expect(page.locator(".home-watering-verdict")).toContainText("CHECKING");
-    await expect(page.locator(".home-watering-verdict")).not.toContainText("OFFLINE");
+    await expect(page.locator(".home-watering-verdict")).toContainText("Checking");
+    await expect(page.locator(".home-watering-verdict")).not.toContainText("Offline");
   });
 
   test("a page with readings in it is never stored", async ({ page }) => {
@@ -139,10 +140,7 @@ for (const start of [
       // Asked for once and handed to the browser as it came, so the clock can
       // be set to the page's own second before the page opens.
       const body = await (await page.request.get(path)).text();
-      const sent = [...body.matchAll(/__RESOLVED_RESOURCES\["?[\w-]+"?\]\s*=\s*("(?:[^"\\]|\\.)*")/g)]
-        .map(match => JSON.parse(match[1])).find(value => value.startsWith('{"now_epoch"'));
-      expect(sent, `${path} carries its readings`).toBeDefined();
-      const frame = JSON.parse(sent);
+      const frame = sent(body, path);
       await page.clock.setFixedTime(frame.now_epoch * 1000);
       await page.route("**/api/**", route => route.abort());
       await page.route(LIVE, route => route.fulfill(live(frame.live)));
@@ -544,7 +542,7 @@ test("a reading nobody reports is a dash beside the ones that are", async ({ pag
   await expect(page.locator(".panel.humidity .big-number")).toContainText(/\d/);
   await expect(page.locator(".panel.pressure .big-number").first()).toContainText("-");
   await expect(page.locator(".uv-number")).toHaveText("-");
-  await expect(page.locator(".uv-label")).toHaveText("not reported");
+  await expect(page.locator(".uv-label")).toHaveText("Not reported");
   await expect(page.locator("main, body").first()).not.toContainText("NaN");
   expect(errors).toEqual([]);
 });

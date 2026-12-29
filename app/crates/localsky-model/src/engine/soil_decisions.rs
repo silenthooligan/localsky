@@ -133,9 +133,7 @@ mod tests {
                     reason: "Soil plan counts forecast rain".into(),
                     source: "soil_model".into(),
                     reason_code: "rain_next_4h".into(),
-                    multiplier: 1.0,
-                    value: None,
-                    threshold: None,
+                    ..Default::default()
                 }),
                 ..Default::default()
             }],

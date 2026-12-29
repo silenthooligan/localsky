@@ -98,7 +98,7 @@ fn HaEntityPrefix() -> impl IntoView {
                     }
                     loaded.set(true);
                 }
-                Err(e) => result_msg.set(format!("Could not load the HA entity prefix: {e}")),
+                Err(e) => result_msg.set(format!("Could not load the name: {e}")),
             }
         });
     });
@@ -141,7 +141,7 @@ fn HaEntityPrefix() -> impl IntoView {
                         saved_prefix.set(shown);
                         let e = or_save_again(e);
                         result_ok.set(false);
-                        result_msg.set(format!("Could not save the HA entity prefix: {e}"));
+                        result_msg.set(format!("Could not save the name: {e}"));
                     }
                 }
                 saving.set(false);
@@ -150,14 +150,14 @@ fn HaEntityPrefix() -> impl IntoView {
     });
 
     view! {
-        <HaCard icon="controllers" title="HA controller entity names"
-            meaning="Used when LocalSky reads irrigation state from Home Assistant. Match the controller's entity names in HA. The existing opensprinkler default is kept until you change it. After changing the prefix, restart LocalSky before watering can resume."
-            chip="HA mode only" tone="off"
+        <HaCard icon="controllers" title="Names of the sprinkler entities"
+            meaning="Only while LocalSky reads the sprinklers out of Home Assistant. After a change, restart LocalSky; until then it does not water."
+            chip="For the move only" tone="off"
         >
             <div>
-                <FormField label="HA controller entity prefix"
-                    helptext="The part after the entity domain and before _enabled. Use lowercase letters, numbers, and underscores."
-                    error=Signal::derive(move || (loaded.get() && invalid.get()).then(|| "Enter a prefix using lowercase letters, numbers, and underscores.".to_string()))
+                <FormField label="What the names start with"
+                    helptext="Lowercase letters, numbers and underscores. For OpenSprinkler it is opensprinkler."
+                    error=Signal::derive(move || (loaded.get() && invalid.get()).then(|| "Only lowercase letters, numbers and underscores.".to_string()))
                 >
                     <input type="text" class="ui-input" autocomplete="off"
                         prop:value=move || prefix.get()
@@ -165,7 +165,7 @@ fn HaEntityPrefix() -> impl IntoView {
                         on:input=move |ev| prefix.set(event_target_value(&ev))/>
                 </FormField>
                 <Show when=move || loaded.get() && !invalid.get()>
-                    <p class="settings-note">"Expected HA entities for this prefix:"</p>
+                    <p class="settings-note">"LocalSky then looks for these in Home Assistant:"</p>
                     <ul>
                         <li><code>{move || format!("switch.{}_enabled", prefix.get())}</code></li>
                         <li><code>{move || format!("sensor.{}_water_level", prefix.get())}</code></li>
@@ -173,7 +173,7 @@ fn HaEntityPrefix() -> impl IntoView {
                     </ul>
                 </Show>
                 <Button variant="secondary" disabled=Signal::derive(move || !loaded.get() || saving.get() || invalid.get() || prefix.get() == saved_prefix.get())
-                    on_click=save>"Save HA entity prefix"</Button>
+                    on_click=save>"Save the name"</Button>
                 <SettingsResult result_msg result_ok/>
                 <super::data_sources::RestartBanner reasons=restart_reasons dismissed/>
             </div>
@@ -333,7 +333,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                     })
                     .unwrap_or_default();
                 let needs = if passthrough.iter().any(|(_, n)| *n > 0) {
-                    ": the sensors you bridged below."
+                    ": the sensors you chose below."
                 } else {
                     ": nothing; it runs entirely on its own."
                 };
@@ -387,11 +387,11 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                         <div class="settings-rows">
                             <div class="ha-flow-line">
                                 <Icon name="check" size=15/>
-                                <span><strong>"Home Assistant gets"</strong>": live weather, every zone and its valve, forecasts, and run / stop / pause controls."</span>
+                                <span><strong>"Home Assistant gets"</strong>": the weather, the forecast, every zone with its valve, and the buttons to run, stop and pause."</span>
                             </div>
                             <div class="ha-flow-line">
                                 <Icon name="check" size=15/>
-                                <span><strong>"LocalSky needs from HA"</strong>{needs}</span>
+                                <span><strong>"LocalSky needs from Home Assistant"</strong>{needs}</span>
                             </div>
                         </div>
                         </Panel>
@@ -403,12 +403,12 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                 icon="gauge"
                                 title="Where the readings come from"
                                 meaning="LocalSky decides the watering itself and still reads the weather and your zones out of Home Assistant. This is for the move only. After you switch, LocalSky reads its own station, gateway and forecast."
-                                chip="Mirroring HA (migration)".to_string()
+                                chip="Home Assistant, for the move".to_string()
                                 tone="warn".to_string()
                             >
                                 <crate::components::ui::Button variant={if hacs_streaming { "primary" } else { "secondary" }} size="sm"
                                     disabled=Signal::derive(move || busy.get())
-                                    on_click=Callback::new(move |_| switch_native_open.set(true))>"Switch to native engine"</crate::components::ui::Button>
+                                    on_click=Callback::new(move |_| switch_native_open.set(true))>"Switch to LocalSky's own readings"</crate::components::ui::Button>
                                 <crate::components::ui::Button variant="secondary" size="sm" href=doc_url("migrating-from-ha") target="_blank">"Migration guide"</crate::components::ui::Button>
                             </HaCard>
                         </Panel>
@@ -423,7 +423,7 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                 icon="gauge"
                                 title="Where the readings come from"
                                 meaning="LocalSky reads its own station, gateway and forecast, and decides the watering from them and your rules. Reading out of Home Assistant is only for a yard that is still being moved over."
-                                chip="LocalSky engine".to_string()
+                                chip="LocalSky's own".to_string()
                                 tone="on".to_string()
                             >
                                 <crate::components::ui::Button variant="secondary" size="sm"
@@ -436,12 +436,12 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                             view! {
                                 <HaCard
                                     icon="sources"
-                                    title="Use sensors you already have in HA"
-                                    meaning="Anything Home Assistant can see (a Zigbee soil probe, a Z-Wave rain gauge, a weather station from another integration) can feed LocalSky's engine like a native sensor. Map the entities once and they flow in live."
+                                    title="Sensors you already have in Home Assistant"
+                                    meaning="A Zigbee soil probe, a Z-Wave rain gauge, a weather station: whatever Home Assistant reads, LocalSky can use too. Choose the sensors once."
                                     chip="Available".to_string()
                                     tone="off".to_string()
                                 >
-                                    <crate::components::ui::Button variant="secondary" size="sm" href="/sensors?add=1">"Bring in HA sensors"</crate::components::ui::Button>
+                                    <crate::components::ui::Button variant="secondary" size="sm" href="/sensors?add=1">"Choose sensors"</crate::components::ui::Button>
                                 </HaCard>
                             }.into_any()
                         } else {
@@ -452,13 +452,13 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                                 view! {
                                     <HaCard
                                         icon="sources"
-                                        title="Use sensors you already have in HA"
+                                        title="Sensors you already have in Home Assistant"
                                         meaning={if feeds > 0 {
-                                            format!("'{label}' feeds {feeds} HA reading{} in live (soil probes, rain gauges, anything HA can see), no rewiring needed.", if feeds == 1 { "" } else { "s" })
+                                            format!("{label} brings in {feeds} reading{} from Home Assistant.", if feeds == 1 { "" } else { "s" })
                                         } else {
-                                            format!("'{label}' is connected but no HA entities are mapped yet. Pick the sensors it should bring in, and they'll flow in live.")
+                                            format!("{label} is connected, but no sensor is chosen yet.")
                                         }}
-                                        chip={if feeds > 0 { format!("Feeding {feeds}") } else { "Nothing mapped yet".to_string() }}
+                                        chip={if feeds > 0 { format!("{feeds} in use") } else { "None chosen".to_string() }}
                                         tone={if feeds > 0 { "on" } else { "warn" }}
                                     >
                                         <crate::components::ui::Button variant="secondary" size="sm" href=format!("/sensors?source={label}")>"Choose sensors"</crate::components::ui::Button>
@@ -474,13 +474,13 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
 
                         <HaCard
                             icon="controllers"
-                            title="Valves through HA"
+                            title="Valves through Home Assistant"
                             meaning={if service_controllers.is_empty() {
-                                "LocalSky drives your controller directly, so watering works even if HA is down. Have a valve only HA can reach (Zigbee, Shelly, a smart plug)? Add an HA controller and LocalSky runs it as a zone.".to_string()
+                                "LocalSky runs your controller directly, so the watering also works while Home Assistant is down. For a valve only Home Assistant can reach (Zigbee, a smart plug), add Home Assistant as a controller.".to_string()
                             } else {
-                                format!("LocalSky runs these valves by calling Home Assistant services: {}. Handy for Zigbee or WiFi valves only HA can reach; direct-attached controllers keep working even when HA is down.", service_controllers.join(", "))
+                                format!("These valves open through Home Assistant and need it to be up: {}.", service_controllers.join(", "))
                             }}
-                            chip={if service_controllers.is_empty() { "Direct control".to_string() } else { format!("{} via HA", service_controllers.len()) }}
+                            chip={if service_controllers.is_empty() { "Not used".to_string() } else { format!("{} in use", service_controllers.len()) }}
                             tone="on".to_string()
                         >
                             <crate::components::ui::Button variant="secondary" size="sm" href="/settings?section=devices">"Controllers"</crate::components::ui::Button>
@@ -488,8 +488,8 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
 
                         <HaCard
                             icon="bell"
-                            title="MQTT discovery"
-                            meaning="An alternative way to publish LocalSky entities into HA over an MQTT broker. Skip it when the LocalSky integration is installed; you'd get duplicates."
+                            title="Publish over MQTT"
+                            meaning="Another way to bring LocalSky into Home Assistant, over an MQTT broker. Not together with the LocalSky integration: everything would be there twice."
                             chip={if mqtt { "Publishing".to_string() } else { "Off".to_string() }}
                             tone={if mqtt { "warn" } else { "off" }}
                         >
@@ -504,14 +504,14 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
             // branch; each one hides itself.
             <ConfirmSheet
                 visible=switch_native_open
-                title="Switch watering decisions to LocalSky's native engine?"
+                title="Switch to LocalSky's own readings?"
                 body=Signal::derive(|| {
-                    "LocalSky will compute everything from its own sources (station, \
-                     gateway, forecast). Home Assistant keeps receiving live data \
+                    "LocalSky then decides the watering from its own station, gateway \
+                     and forecast. Home Assistant keeps getting LocalSky's data \
                      through the integration. You can switch back any time."
                         .to_string()
                 })
-                confirm_label=Signal::derive(|| "Switch to native engine".to_string())
+                confirm_label=Signal::derive(|| "Switch".to_string())
                 on_confirm=confirm_switch_native
             />
 
@@ -519,8 +519,8 @@ pub fn SettingsHomeAssistant() -> impl IntoView {
                 visible=switch_ha_open
                 title="Read weather from Home Assistant again?"
                 body=Signal::derive(|| {
-                    "Watering decisions will be computed from the entities LocalSky \
-                     reads out of HA."
+                    "LocalSky then decides the watering from the weather and the \
+                     zones it reads out of Home Assistant."
                         .to_string()
                 })
                 confirm_label=Signal::derive(|| "Use Home Assistant data".to_string())

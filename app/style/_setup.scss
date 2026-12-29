@@ -18,7 +18,12 @@
   .panel__title { flex: 1; margin: 0; min-width: 0; white-space: normal; line-height: 1.4; }
   .panel__tools { flex-shrink: 0; }
   .panel__body { min-width: 0; }
-  .setup-step > .panel + .panel { margin-top: var(--space-4); }
+  // A step stands in one panel. What is inside it are sections with a line
+  // between them, not more panels.
+  .setup-step .panel { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .setup-step .panel ~ .panel { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--elev-border); }
+  .setup-fields { display: contents; }
+  .ui-segmented + .sensors-section__hint { margin-top: var(--space-2); }
 
   // Long labels are content, never a reason to widen or clip the form.
   .btn, .ui-segmented__option, .source-kind-tile {
@@ -75,8 +80,8 @@
 }
 .setup-step__title { line-height: 1.4; text-wrap: balance; }
 .setup-step__body { max-width: 70ch; }
-.setup-shell .setup-step__hint { opacity: 1; color: var(--text-dim); }
-.setup-reference { margin: var(--space-4) 0; }
+.setup-reference { margin-top: var(--space-4); }
+.setup-reference + .setup-reference { margin: 0 0 var(--space-4); }
 .setup-hero { text-align: left; padding: 0 0 var(--space-3); }
 .setup-hero__title { font-size: var(--text-h1); line-height: 1.18; text-wrap: balance; }
 .setup-hero__sub { margin: 0; max-width: none; text-wrap: pretty; }

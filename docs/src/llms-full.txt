@@ -1,6 +1,6 @@
 # LocalSky guide
 
-Service 1.2.5; API 2.10.0.
+Service 1.2.6; API 2.11.0.
 
 
 ---
@@ -43,7 +43,7 @@ LocalSky waters a household's lawn and garden by the weather. It reads your weat
 - [Home Assistant](home-assistant.md) is optional. The two can share readings and controls.
 - You can try the [demo](https://demo.localsky.io) first. It needs no installation.
 
-This guide is for LocalSky 1.2.5. Your installation has its own copy at **/docs**, made for the version you run.
+This guide is for LocalSky 1.2.6. Your installation has its own copy at **/docs**, made for the version you run.
 
 [Troubleshooting](troubleshooting.md) helps when something else is wrong. You can also read the [release notes](https://github.com/silenthooligan/localsky/releases) or [report a problem](https://github.com/silenthooligan/localsky/issues).
 
@@ -164,7 +164,7 @@ Weather sources, zones, irrigation rules, and accounts are configured inside Loc
 
 The app uses host networking. Port **8090** must be available; the direct address is **http://YOUR_HA_HOST:8090**. The sidebar also provides access through HA ingress.
 
-Tempest broadcasts and mDNS discovery still depend on the network. If HA's WeatherFlow integration already handles Tempest, use [HA passthrough](home-assistant.md#use-home-assistant-weather-sensors) and release LocalSky's UDP listener.
+Tempest broadcasts and mDNS discovery still depend on the network. If HA's WeatherFlow integration already handles Tempest, use [Home Assistant as the source](home-assistant.md#use-home-assistant-weather-sensors) and release LocalSky's UDP listener.
 
 ## Back up and update
 
@@ -229,7 +229,7 @@ This page takes you from a finished setup to water coming out of one zone. It ta
 
 ## Before you start
 
-Open <kbd>Settings</kbd>, **Zones**. Your zone is in the list, without the badge **Unbound** or **No controller**. With one of those badges no water can come: choose <kbd>Edit</kbd> and set the **Controller** and the **Controller station**.
+Open <kbd>Settings</kbd>, **Zones**. Your zone is in the list, without the badge **No station** or **No controller**. With one of those badges no water can come: choose <kbd>Edit</kbd> and set the **Controller** and the **Controller station**.
 
 ## Turn on the water
 
@@ -268,7 +268,7 @@ Look at **TOMORROW** on the Irrigation page:
 - **Watering expected** gives the number of zones, the minutes and the start time.
 - **Not watering** gives the reason, for example that the soil has enough water.
 
-You do not need to do anything. LocalSky decides in the morning and finishes 15 minutes before sunrise. Afterwards **TODAY** and [History](history.md) show what was watered.
+You do not need to do anything. LocalSky decides in the morning and finishes 15 minutes before sunrise. Afterwards **Today** and [History](history.md) show what was watered.
 
 In the first days LocalSky knows little about your soil, so its plan is a careful estimate. Zones that stay dry or run too long can be corrected under [Zones](zones.md).
 
@@ -324,7 +324,7 @@ Do not make LocalSky reachable from outside without a login. Set one up under [A
 
 The bar at the bottom has **Weather**, **Irrigation**, **Zones** and **History**. <kbd>More</kbd> opens **Week**, **Sensors**, **Simulator**, **Rule Lab**, **Settings** and **About**.
 
-The 7-Day Verdict strip is only on a wider screen. On the phone, the days ahead are under **Week**. [Rain delay and Skip](pause-and-skip.md) are on the Irrigation page, as on a wide screen.
+The strip of the next 7 days is only on a wider screen. On the phone, the days ahead are under **Week**. [Rain delay and Skip](pause-and-skip.md) are on the Irrigation page, as on a wide screen.
 
 
 ---
@@ -345,11 +345,11 @@ If a number surprises you, look at where it comes from: a station in your yard m
 
 ## Irrigation
 
-<figure><a href="img/irrigation.png"><img src="img/irrigation.png" alt="The Irrigation page with the 7-Day Verdict strip, the Today and Tomorrow card and the watering controls"></a><figcaption>The Irrigation page. Start with the large card: today on one side, tomorrow on the other.</figcaption></figure>
+<figure><a href="img/irrigation.png"><img src="img/irrigation.png" alt="The Irrigation page with the strip of the next 7 days, the Today and Tomorrow card and the watering controls"></a><figcaption>The Irrigation page. Start with the large card: today on one side, tomorrow on the other.</figcaption></figure>
 
 The large card has two parts:
 
-- **TODAY** is what happened this morning: **Watered today**, or the reason it did not. A zone you started by hand does not count here; it is under [History](history.md).
+- **Today** is what happened this morning: **Watered today**, or the reason it did not. A zone you started by hand does not count here; it is under [History](history.md).
 - **TOMORROW** is the plan as it looks now: **Watering expected** with the number of zones, the minutes and the start time, or **Not watering** with the reason. The plan can change with the forecast. LocalSky decides in the morning, on that day's weather.
 
 Below it are the controls to [pause or skip](pause-and-skip.md) and to stop all zones. Above it, <kbd>Quick Run</kbd> gives a zone [some water right now](first-zone.md).
@@ -368,7 +368,7 @@ Choose **Watering decisions** on the card to see the plan for each zone, the day
 
 <figure><a href="img/irrigation-phone.png"><img src="img/irrigation-phone.png" alt="The Irrigation page on a phone, with the Today and Tomorrow card and the bar of pages at the bottom"></a><figcaption>The same page on a phone. The bar at the bottom has the pages you need most; the rest are under More.</figcaption></figure>
 
-The phone shows the same card. The 7-Day Verdict strip is only on a wider screen; the week is under <kbd>More</kbd>, **Week**.
+The phone shows the same card. The strip of the next 7 days is only on a wider screen; the week is under <kbd>More</kbd>, **Week**.
 
 ## Where to change things
 
@@ -396,7 +396,7 @@ LocalSky plans seven days ahead. You see the plan in three places.
 
 | Where | What it shows |
 |---|---|
-| **7-Day Verdict**, the strip at the top of Irrigation on a wide screen | One badge per day |
+| **The next 7 days**, the strip at the top of Irrigation on a wide screen | One badge per day |
 | **Week** in the menu | One line per day with the reason in words |
 | **Days ahead** under Watering decisions | Each zone's plan for a day you open |
 
@@ -437,21 +437,21 @@ Every status in LocalSky has a word and a color. The word is what counts; the co
 
 ## The week strip
 
-The badges under each day of the **7-Day Verdict**, and the words the **Week** page uses for the same day.
+The badges under each day of **The next 7 days**, and the words the **Week** page uses for the same day.
 
 | Badge | On the Week page | Meaning |
 |---|---|---|
-| **RUN** | Watering | The weather lets the zones water. Each zone still waters only if it needs it. |
-| **EXTEND** | Watering, extended for heat | It waters, and a heat wave is on the way. |
-| **RAIN** | Skipped, recent rain; Skipped, rain expected; Skipped, soil already wet | Rain or wet soil does the job. |
-| **WIND** | Skipped, too windy | The wind would blow the water away. |
-| **FREEZE** | Skipped, freeze risk | It is too cold to water. |
-| **RULES** | Blocked by watering rules | Your [restrictions](restrictions.md) do not allow this day. |
-| **PAUSE** | Paused | A rain delay or a pause is on, or LocalSky waits for a restart. |
-| **SOIL** | Watering | Rain is expected, and the zones already counted it. They water what is still missing. |
-| **PARTIAL** | | Some zones water and some wait. |
-| **NO DATA** | Skipped, required data unavailable | A forecast or a reading is missing, so LocalSky does not guess. |
-| **SKIP** | Skipped | Held for another reason. The Week page says which. |
+| **Water** | Watering | The weather lets the zones water. Each zone still waters only if it needs it. |
+| **Longer** | Watering, extended for heat | It waters, and a heat wave is on the way. |
+| **Rain** | Skipped, recent rain; Skipped, rain expected; Skipped, soil already wet | Rain or wet soil does the job. |
+| **Wind** | Skipped, too windy | The wind would blow the water away. |
+| **Freeze** | Skipped, freeze risk | It is too cold to water. |
+| **Rules** | Blocked by watering rules | Your [restrictions](restrictions.md) do not allow this day. |
+| **Paused** | Paused | A rain delay or a pause is on, or LocalSky waits for a restart. |
+| **Soil** | Watering | Rain is expected, and the zones already counted it. They water what is still missing. |
+| **Partly** | | Some zones water and some wait. |
+| **No data** | Skipped, required data unavailable | A forecast or a reading is missing, so LocalSky does not guess. |
+| **Skip** | Skipped | Held for another reason. The Week page says which. |
 
 ## The Today and Tomorrow card
 
@@ -475,14 +475,14 @@ The badges under each day of the **7-Day Verdict**, and the words the **Week** p
 
 | Word | Meaning |
 |---|---|
-| **RUNNING** | Water is on. |
-| **RUNNING, UNCONFIRMED** | LocalSky turned it on, but the controller cannot confirm it. |
-| **SCHEDULED** | It has minutes in the next run. |
-| **SKIPPING** | The weather or a rule holds it. The card says which. |
-| **SKIPPED** | It does not need water today, or a schedule covers it. |
-| **IDLE** | Nothing is planned. |
-| **WATER**, **WATER +**, **SKIP** | What today's check says for this zone. The plus sign means extended for heat. |
-| **SOIL**, **WEEKLY** | This zone plans in another way than the rest of the yard. [The two models](irrigation-engine.md) |
+| **Running** | Water is on. |
+| **Running, not confirmed** | LocalSky turned it on, but the controller cannot confirm it. |
+| **Scheduled** | It has minutes in the next run. |
+| **Skipping** | The weather or a rule holds it. The card says which. |
+| **Skipped** | It does not need water today, or a schedule covers it. |
+| **Idle** | Nothing is planned. |
+| **Water**, **Water longer**, **Skip** | What today's check says for this zone. Longer is for a heat wave. |
+| **Soil**, **Weekly** | This zone plans in another way than the rest of the yard. [The two models](irrigation-engine.md) |
 | **Suggestion** | LocalSky has a [tuning suggestion](tuning-report.md) for it. |
 
 ## The strip at the top while water runs
@@ -494,8 +494,8 @@ It says **Watering now** or **Quick Run in progress**, with <kbd>Stop</kbd>. If 
 Each chart has a key beside it. Blue is watering, teal is rain, ochre is temperature, green is soil moisture, and violet is pressure or the water plants use.
 
 - Bars in the hourly forecast show how **likely** rain is, not how much.
-- In the **Rain outlook** on Irrigation, the bar is teal up to the line where LocalSky skips, and amber beyond it. **Threshold met** says that the line is reached.
-- In the **Rain & today's ET budget** bar, teal fills toward what the plants use today, and green starts when rain has covered it.
+- In the **Rain outlook** on Irrigation, the bar is teal up to the line where LocalSky skips, and amber beyond it. **Enough to skip** says that the line is reached.
+- Under **Rain and what the plants need today**, the bar is teal up to what the plants use today, and green for rain beyond that.
 
 Radar and the UV index have their own scales. An empty place in a chart means no reading. It does not mean zero.
 
@@ -510,18 +510,18 @@ Find the line that matches what you see. In most cases LocalSky held the water o
 
 Start here: open <kbd>Irrigation</kbd> and read the large card, then open **Watering decisions** on it. Each zone has its own reason there.
 
-## It says SKIP, SKIPPING or Not watering
+## It says Skip, Skipping or Not watering
 
 LocalSky chose not to water. The reason is beside the word.
 
 | Reason | What to check |
 |---|---|
 | Rain, or soil has enough water | Nothing, if it did rain. If your yard is dry, compare the rain on the Weather page with your yard. [Choosing sources](sources.md) |
-| Rain forecasted | The amount and the chance under **Week**. You set how much rain is enough under Settings, **Skip rules**. |
+| Rain in the forecast | The amount and the chance under **Week**. You set how much rain is enough under Settings, **Skip rules**. |
 | Wind or cold | Your limits are under Settings, **Skip rules**. |
-| Outside allowed watering days | Settings, **Restrictions**: the days, the hours and **Address parity**. |
+| Outside allowed watering days | Settings, **Restrictions**: the days, the hours and the **House number**. |
 | Weather or sensor data unavailable | Settings, **Devices**: is a source offline? A [soil probe](first-soil-sensor.md) that stopped reporting holds its own zone. |
-| A fixed schedule covers today | Settings, **Schedules**: a schedule set to **Override** replaces the plan on its days. |
+| A fixed schedule covers today | Settings, **Schedules**: a schedule can replace the plan on its days. |
 
 More on each reason: [Why watering is held](skip-breakdown.md)
 
@@ -550,7 +550,7 @@ Try the zone with <kbd>Quick Run</kbd> and look. [Water your first zone](first-z
 ## A zone is missing
 
 - **Not on the Zones page.** It was never added, or it was deleted. Settings, **Zones**, <kbd>+ Add zone</kbd>.
-- **There, with the badge Unbound or No controller.** It has no station. Choose <kbd>Edit</kbd> and set the **Controller station**.
+- **There, with the badge No station or No controller.** Choose <kbd>Edit</kbd> and set the **Controller station**.
 - **There, but it never has minutes.** Its controller may be switched off under Settings, **Devices**.
 
 ## The sprinkler controller has not answered
@@ -665,20 +665,20 @@ A day without an entry is not a skipped day. It means that LocalSky recorded not
 
 ## Read the figures
 
-**Watering insights** sums up the last 30 days, 90 days or year.
+**How it adds up** sums up the last 30 days, 90 days or year.
 
 | Figure | Meaning |
 |---|---|
 | Watering time | How long valves were open, without the soaking pauses |
 | Watering sessions | How many times it watered |
-| Skipped zone mornings | How many times a zone was skipped in the morning |
+| Times a zone was skipped | How many times a zone was skipped in the morning |
 | Watering calendar | A square for each day; deeper blue means more watering |
 
 These are minutes, not gallons. Gallons need a [flow meter](sensors.md#flow-meters).
 
 ## Compare the rain forecast with the rain
 
-Open **Rain forecast review** below the figures. For each finished day it compares the forecast rain with the rain that fell. Today is not in it, because the day is not over.
+Open **Was the rain forecast right?** below the figures. For each finished day it compares the forecast rain with the rain that fell. Today is not in it, because the day is not over.
 
 ## Save or print
 
@@ -823,6 +823,8 @@ Choose Fahrenheit or Celsius, inches or millimeters, and the clock.
 
 Every page shows the new units. Devices that follow the household change with it.
 
+The choice covers readings, the reasons for watering or not, the history and the tables you download. Notifications, and the reasons other programs read, use the household's units. Field names and numbers for other programs do not change.
+
 The units do not change how LocalSky waters. When you type a value, use the unit written beside the field.
 
 To let a device follow the household again, choose **Household** on that device.
@@ -888,13 +890,13 @@ A zone is one part of your yard that one valve waters. LocalSky plans the water 
 4. Press <kbd>Add zone</kbd> or <kbd>Save zone changes</kbd>.
 5. Press <kbd>Test run</kbd> on the row while you can see the sprinklers. It waters for 30 seconds.
 
-The right part of the yard gets wet, and the zone has no badge **Unbound** or **No controller**. An unbound zone cannot water; changing its name does not help.
+The right part of the yard gets wet, and the zone has no badge **No station** or **No controller**. Without a station a zone cannot water; changing its name does not help.
 
 | Field | What to enter |
 |---|---|
 | **Name** | A name you recognize, such as Back yard shrubs. |
-| **Grass species** | The closest match for what grows there. [The species table](grass-species.md). |
-| **Soil texture** | The soil you really have. [The soil table](soil-textures.md) helps you tell. |
+| **Plants** | The closest match for what grows there. [The species table](grass-species.md). |
+| **Soil** | The soil you really have. [The soil table](soil-textures.md) helps you tell. |
 | **Area** | A rough figure is fine. It is used to check a flow meter. |
 | **Controller** | The device that opens the valve. |
 | **Controller station** | The zone on that controller. Some controllers show a list, others need the number or ID. |
@@ -927,19 +929,19 @@ The defaults work for most zones. Change these when you have measured something.
 
 | Field | What it does |
 |---|---|
-| **Watering method** | **Soil** waters when the soil has dried enough. **Weekly** waters toward a weekly target. **Same as Settings** follows Settings, **Watering method**. |
-| **Weekly target** and **Sessions per week** | For the weekly model: how much water a week, and on how many mornings. [The weekly water budget](water-budget.md). |
-| **Weekly delivery ceiling** | For the soil model, optional: the most sprinkler water in any 7 days. |
-| **Sprinkler type** (under **Advanced**) | Sets the usual rate for rotors, spray, drip and so on. |
-| **Measured precip rate** (under **Advanced**) | The rate from a test with cups on the lawn. Better than the usual rate. |
-| **Max run time** (under **Advanced**) | The longest single run. Long runs are still split so that the water soaks in. |
+| **Watering method** | **Soil moisture** waters when the soil has dried enough. **Weekly amount** waters toward an amount a week. **Like the rest of the yard** follows Settings, **Watering method**. |
+| **Weekly target** and **Sessions per week** | For the weekly amount: how much water a week, and on how many mornings. [The weekly water budget](water-budget.md). |
+| **Weekly delivery ceiling** | With soil moisture, optional: the most sprinkler water in any 7 days. |
+| **Sprinkler type** | Sets the usual rate for rotors, spray, drip and so on. |
+| **Measured rate** | The rate from a test with cups on the lawn. Better than the usual rate. |
+| **Max run time (minutes)** | The longest single run. Long runs are still split so that the water soaks in. |
 
 > [!TIP]
 > If a zone keeps reaching its longest run time, check the sprinkler rate, the plants and the soil before you raise the limit.
 
 ## Soil probe
 
-A soil probe is optional. Under **Advanced**, **Soil probes**, choose the probe that sits in this zone and save. Without a probe the zone waters by the weather and the soil you entered.
+A soil probe is optional. Under **Soil probes**, choose the probe that sits in this zone and save. Without a probe the zone waters by the weather and the soil you entered.
 
 > [!WARNING]
 > When a zone has a probe and none of its probes gives a usable reading, the zone is not watered until a reading comes back or you remove the probe from the zone.
@@ -948,7 +950,7 @@ A soil probe is optional. Under **Advanced**, **Soil probes**, choose the probe 
 
 ## Names and history
 
-You can change the **Name** at any time. The internal ID is made once and stays, because the history, the probes and Home Assistant use it.
+You can change the **Name** at any time. The history, the probes and Home Assistant stay with the zone.
 
 ## Delete a zone
 
@@ -961,7 +963,7 @@ A zone that a [schedule](schedules.md) waters cannot be deleted; LocalSky names 
 
 ## Photos
 
-Under **Advanced**, **Photo (optional)**, drop a JPG, PNG, GIF or WebP file of up to 10 MB, or paste a link. Uploaded photos are not in the backup. Copy them yourself when you move LocalSky.
+Under **Photo**, drop a JPG, PNG, GIF or WebP file of up to 10 MB, or paste a link. Uploaded photos are not in the backup. Copy them yourself when you move LocalSky.
 
 [Controllers](controllers.md) · [How LocalSky decides](irrigation-engine.md)
 
@@ -1049,13 +1051,13 @@ Water comes for 30 seconds from the right heads. Then switch off the schedule on
 
 These are implemented adapters, not a claim that every hardware or firmware variant has been tested. Check the connection and a supervised zone before using unattended schedules.
 
-## Bind the right zone
+## Choose the right zone
 
 Where the table says Supported, choose the zone from the controller's own list. Otherwise enter the station number, relay ID or Home Assistant entity. Do not go by a similar name; test it. With several controllers, choose the right one in each zone.
 
 ## OpenSprinkler
 
-Use the controller's reachable LAN address and configured password. The Settings editor handles the password hash used by the API. Firmware and network access must support the endpoints LocalSky uses.
+Enter the address of the controller on your network and the password you use in the OpenSprinkler app. A new controller has `opendoor`.
 
 LocalSky reads controller status and starts/stops stations through the local API. Its schedule lives in LocalSky. Disable overlapping programs on the controller when LocalSky owns watering.
 
@@ -1063,7 +1065,7 @@ Controller state and queued programs matter when confirming a stop; check the re
 
 ## Home Assistant valves
 
-Add a controller of the kind **Home Assistant** when only Home Assistant can reach the valves. Configure the HA connection, start/stop services, and zone entity mapping.
+Add a controller of the kind **Home Assistant** when only Home Assistant can reach the valves. Enter its address and token, the services that start and stop a zone, and the entity of each zone.
 
 The called service must accept the configured payload and enforce an appropriate device-side timer. HA must remain available for this controller path.
 
@@ -1346,9 +1348,12 @@ LocalSky owns the shutoff timer. It waits until the broker has acknowledged each
 command. A broker that stays silent for 5 seconds gives an error, and the stop is
 tried again.
 
-Add a `state_topic` per zone (and optionally a controller `availability_topic`
-and `flow_topic`) and the board's reported state flows back into the
-dashboard, the HA-native MQTT convention most firmware already publishes:
+In **Settings, Devices**, add a controller, choose **DIY board (MQTT)** and enter
+the broker. Under **Its zones**, add a row for each zone: the topic that starts
+and stops it, the two messages, and the topic the board reports its state on.
+The state topic is optional. With one, the dashboard shows what the board says.
+
+The same in `localsky.toml`:
 
 ```toml
 [[controllers]]
@@ -1468,9 +1473,9 @@ After a few minutes the readings are there with a new time. **Where each reading
 
 | Your data | Connection |
 |---|---|
-| Tempest hub on the local network | Tempest UDP |
-| Supported Ecowitt gateway | Native LAN poll or custom upload |
-| WeatherFlow or other entities already in HA | HA passthrough |
+| Tempest hub on the local network | Tempest hub |
+| Supported Ecowitt gateway | Ecowitt gateway, or Ecowitt custom upload |
+| WeatherFlow or other sensors already in Home Assistant | Home Assistant |
 | Other supported station/provider | Its entry in the source picker |
 | Custom broker messages | MQTT subscription and field mapping |
 | Device pushing JSON | HTTP webhook mapping |
@@ -1482,17 +1487,17 @@ The source catalog lists the available adapters. A listed adapter does not guara
 
 Place the receiver where the hub's UDP 50222 broadcasts can reach it. Broadcasts may not cross Docker bridges or VLANs.
 
-If HA's WeatherFlow integration already receives the local feed, LocalSky can consume its entities instead. Disable or remove LocalSky's Tempest UDP source, configure HA passthrough, and select the desired HA readings.
+If HA's WeatherFlow integration already receives the local feed, LocalSky can consume its entities instead. Disable or remove LocalSky's **Tempest hub** source, add **Home Assistant** as a source, and choose the readings.
 
-For WeatherFlow's preceding-minute precipitation sensor, choose **Rain last minute (accumulate today)**. Do not map it directly as a daily total.
+For WeatherFlow's preceding-minute precipitation sensor, choose **Rain last minute**. It is not a daily total.
 
 [HA weather setup](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## MQTT
 
-Add one subscription per topic and pick what it measures under **Reading**: temperature, humidity, dew point, pressure, wind speed, gust and direction, rain, solar, illuminance, UV, lightning, ET0, flow, leaf wetness, or soil moisture. Readings are stored in the units the form shows (°F, in, mph, inHg). For a metric device, set **Scale** and **Offset**: °C to °F is 1.8 and 32, mm to in is 0.03937, hPa to inHg is 0.02953, km/h to mph is 0.6214.
+Press <kbd>+ Add a topic</kbd> for each topic and choose what it measures under **Reading**. Under **The device reports it in**, choose the unit the device sends, such as °C or mm. If its unit is not in the list, choose **Another unit** and enter the factor and the offset.
 
-Pick **Soil moisture** for a probe and choose its zone; it needs the exact topic. **Humidity** is a separate entry for air humidity.
+Pick **Soil moisture** for a probe and choose its zone; it needs the exact topic. **Humidity** is the humidity of the air.
 
 Readings that no live source reports come from the forecast. On the **Sensors** page, **Where each reading comes from** names the source of each one.
 
@@ -1504,9 +1509,9 @@ Sensor capabilities vary. A WH51 supplies moisture and battery information; it d
 
 ## Soil probes
 
-Connect the source first, wait for a reading, then bind the channel to a zone. For manually mapped MQTT/HTTP channels, also set the zone on the source mapping.
+Connect the source first, wait for a reading, then choose the probe in its zone. For MQTT and HTTP, set the zone beside the reading as well.
 
-Configure calibration and target bands for the actual probe placement. Choose median, average, or lowest when a zone uses several probes. Each probe has its own freshness window and exclusion switch. A gateway connection alone is not soil evidence.
+Set the dry and wet limits for the place where the probe really is. With several probes in a zone, choose how they count together. For each probe you can say how old a reading may be, and switch it off. A connected gateway alone does not prove that a probe reports.
 
 [First soil probe](first-soil-sensor.md) · [Calibration](soil-sensors.md)
 
@@ -1560,20 +1565,20 @@ A measured value from your yard is usually better than a value from a weather se
 
 ## Choose the main forecast
 
-On the same page, choose the **Forecast provider**. This forecast is shown in the app and used to plan the watering. **Auto (follow the chain)** lets LocalSky choose. When your provider does not answer, another one can fill in.
+On the same page, choose the **Forecast provider**. This forecast is shown in the app and used to plan the watering. **Automatic** lets LocalSky choose. When your provider does not answer, another one can fill in.
 
 [Forecast sources](forecast.md) says more, also about extra forecasts for other programs.
 
 ## Rain needs the right meaning
 
-Tell LocalSky what a rain sensor counts. Rain in the last minute is not the rain of the day. For the WeatherFlow sensor in Home Assistant that counts the last minute, choose **Rain last minute (accumulate today)**.
+Tell LocalSky what a rain sensor counts. Rain in the last minute is not the rain of the day. For the WeatherFlow sensor in Home Assistant that counts the last minute, choose **Rain last minute**.
 
 ### A gauge that resets at a set time
 
 LocalSky counts rain by calendar day, from midnight to midnight. Some gauges start their daily total over at another time, such as 09:00, the convention in Australia. Tell LocalSky the time and it rebuilds the calendar-day total from the gauge:
 
 1. Open <kbd>Settings</kbd>, **Devices**. Under **Your devices**, the source's row says when its total resets, for example "Rain total resets at midnight". The line is there for MQTT, HTTP webhook, REST poll, and Home Assistant sources that have a mapping for **Rain today**.
-2. Choose **Change** beside it. The source opens at **Daily rain total**; set **Resets at** to **Another time**.
+2. Choose **Change** beside it. The source opens at **Rain today**; set **Resets at** to **Another time**.
 3. Enter the **Reset time** on this installation's clock, for example `09:00`, and save.
 
 The time applies at once, without a restart. LocalSky works out today's rain again from the readings it has stored since the day before yesterday, and does the same after a restart. Days already recorded keep their totals, and if today's total was too high before the change, the recorded total for today stays at that figure.
@@ -1590,7 +1595,7 @@ Good to know:
 
 ## Soil readings
 
-Soil probes bind to individual zones. Configure them in the zone editor rather than a global weather chain. [Soil probes](soil-sensors.md).
+A soil probe belongs to a zone, so it has no place in this order. You choose it where you edit the zone. [Soil probes](soil-sensors.md).
 
 [Provider capabilities](provider-matrix.md) · [Device setup](devices.md) · [Configuration keys](configuration.md#per-field-source-selection)
 
@@ -1606,7 +1611,7 @@ LocalSky uses one main forecast for the app and for the watering plan. It is put
 ## Choose the main forecast
 
 1. Open <kbd>Settings</kbd>, **Devices**, and choose **Reading priority**.
-2. Choose the **Forecast provider**, or leave it on **Auto (follow the chain)**.
+2. Choose the **Forecast provider**, or leave it on **Automatic**.
 
 The choice is saved at once. The notice that confirms it has <kbd>Undo</kbd>. If your provider does not answer, another one fills in. If none has a usable forecast, automatic watering is skipped.
 
@@ -1675,7 +1680,7 @@ Radar rainfall is an estimate over an area. A forecast value is not evidence tha
 |---|---|---|
 | Tempest, Ecowitt, Davis | Readings from your own weather hardware | Installed sensors, local reception, observation age |
 | Ambient Weather, Netatmo, La Crosse | Your station's observations through its cloud | Hardware modules, credentials, cloud availability |
-| Home Assistant passthrough | Existing HA weather and soil sensors | Entity mapping, units, source timestamp, precipitation interval |
+| Home Assistant | Existing HA weather and soil sensors | Entity mapping, units, source timestamp, precipitation interval |
 | NWS observations | Measured conditions from an official station | Distance and freshness; a fresh temperature does not guarantee fresh wind |
 | Synoptic Data | Observations from another physical station | Selected station, coverage, token, available fields |
 | NOAA radar rain (MRMS) | Radar rainfall estimates in supported US coverage | Product age and accumulation period |
@@ -1691,7 +1696,7 @@ Inspect the field's source and observation time in LocalSky. A selected primary 
 
 Current rain intensity, rain in the preceding minute, today's total, and forecast rain are different inputs. Do not interchange them based on a similar entity name.
 
-For HA's local WeatherFlow precipitation sensor, choose **Rain last minute (accumulate today)**. LocalSky accumulates received intervals into daily totals; it cannot recover intervals missed while disconnected.
+For HA's local WeatherFlow precipitation sensor, choose **Rain last minute**. LocalSky accumulates received intervals into daily totals; it cannot recover intervals missed while disconnected.
 
 Measured rain history and forecast rain stay distinct in watering explanations and the API.
 
@@ -1729,17 +1734,17 @@ A soil probe measures how wet the soil of one zone is. LocalSky then skips the z
 | MQTT | An MQTT source with **Soil moisture** for the exact topic |
 | HTTP | A webhook or REST source with **Soil moisture** |
 
-For MQTT and HTTP, also set **Bind to zone** in the source.
+For MQTT and HTTP, also set the **Zone** beside the reading.
 
 ## 2. Wait for a reading
 
 Open <kbd>Sensors</kbd>. The probe is in the list with a percentage and the time of its reading. Go on only when the reading is new.
 
-## Binding a probe to a zone
+## Say which zone it is in
 
 1. Open <kbd>Settings</kbd>, **Zones**, and press <kbd>Edit</kbd> on the zone.
-2. Open **Advanced** and find **Soil probes**.
-3. Press <kbd>Add soil probe</kbd> and choose the probe.
+2. Find **Soil probes**.
+3. Under **Add a probe**, choose the probe.
 4. Press <kbd>Save zone changes</kbd>.
 
 The zone's page now shows **Moisture**. You can also choose the zone on the probe's card on the Sensors page; that takes the probe away from the zone it had.
@@ -1755,7 +1760,7 @@ Put the probe at the depth of the roots, in a spot that gets the usual amount of
 
 | Problem | Check |
 |---|---|
-| The probe is not in the list | Is its source added? Is **Bind to zone** set for MQTT or HTTP? |
+| The probe is not in the list | Is its source added? Is its **Zone** set for MQTT or HTTP? |
 | The percentage never changes | The battery, the place in the ground, the gateway |
 | No temperature or conductivity | Some probes, such as the WH51, do not measure them |
 | The wrong zone reacts | Which zone the probe is chosen in, and where it really is |
@@ -1773,9 +1778,9 @@ Tell LocalSky which readings of a probe mean dry and which mean wet enough, so t
 
 ## Set the limits of a zone
 
-1. Open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> on the zone and open **Advanced**.
-2. Set **Healthy band low %**. Below it, the zone reads "dry" on the Sensors page.
-3. Set **Saturation % (skip at/above)**. From this value on, the zone is not watered.
+1. Open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> on the zone and find **Soil probes**.
+2. Set **Dry below (%)**. Under it, the zone reads "dry" on the Sensors page.
+3. Set **Wet enough at (%)**. From this value up, the zone is not watered.
 4. Press <kbd>Save zone changes</kbd>.
 
 To find good values, look at the probe the morning after a good rain and again when the lawn starts to look dry. The probe must be connected first: [Connect a soil probe](first-soil-sensor.md).
@@ -1786,23 +1791,23 @@ A probe's percentage is its own scale. Without a calibration, LocalSky shows it 
 
 - A zone that is wet enough is skipped. The other zones go on.
 - A zone that is clearly dry can be watered although some rain is forecast.
-- An old, broken or excluded probe does not count.
+- An old or broken reading does not count, nor does a probe you switched off.
 - When none of a zone's probes is usable, the zone is not watered.
 - A zone without a probe waters by the weather and the soil you entered.
 
 ## Several probes in one zone
 
-Under **Combine readings**, choose how they count together:
+Under **Several probes count as**, choose how they count together:
 
 | Choice | Meaning |
 |---|---|
-| **Median** | The middle value. The usual choice. |
-| **Average** | All probes count the same. |
-| **Lowest** | The driest probe decides. |
+| **The one in the middle** | The usual choice. One odd reading does not mislead it. |
+| **Their average** | All probes count the same. |
+| **The driest one** | The driest probe decides. |
 
-**Stale after (seconds)** says how old a reading may be. The default is 86400, which is a day. A probe that reports every five minutes can use 900, so that a fault shows after three missed reports.
+**A reading counts for** says how old a reading may be. It is a day unless you change it. A probe that reports every five minutes can use 15 minutes, so that a fault shows after three missed reports.
 
-**Exclude from decisions** keeps a probe and its history but does not count it. If every probe is excluded, the zone is not watered. To water by the weather again, remove the probes from the zone.
+Switch off **Counts for this zone** to keep a probe and its history without counting it. If no probe counts, the zone is not watered. To water by the weather again, remove the probes from the zone.
 
 > [!NOTE]
 > For MQTT, each probe needs its own exact topic. A stored ("retained") message does not count as a new reading; LocalSky waits for the next one.
@@ -1908,7 +1913,7 @@ Too late? Go back to an [earlier version of the settings](backup-restore.md#i-br
 
 The probe leaves its zone and the lists at once. Two minutes later LocalSky deletes its readings.
 
-To get it back later, open Settings, **Sensors**. Under **Removed probes**, press <kbd>Show again</kbd>, then bind the probe to its zone. A probe that no longer sends anything is not in that list.
+To get it back later, open Settings, **Sensors**. Under **Removed probes**, press <kbd>Show again</kbd>, then choose the zone of the probe. A probe that no longer sends anything is not in that list.
 
 ## Free the Tempest port for another program
 
@@ -2021,18 +2026,18 @@ When LocalSky does not water, it gives a reason. This page says what each reason
 
 1. Open <kbd>Irrigation</kbd> and choose **Watering decisions**.
 2. Find the zone and read the line under its name.
-3. For more, open **System checks & calculations** at the end of the page.
+3. For more, open **All checks and figures** at the end of the page.
 
 ## What the reasons mean
 
 | Reason | What it means | What you can do |
 |---|---|---|
 | Soil has enough water | The zone does not need water yet. | Nothing. If it looks dry, check soil, plants and sprinkler rate under [Zones](zones.md). |
-| Water balance calls for no run | The rain and the last runs cover the need. | Nothing. |
+| No water needed | The rain and the last runs cover the need. | Nothing. |
 | Recent rain | It rained enough. | If it did not rain at your home, choose [a nearer source](sources.md). |
-| Rain forecasted | Rain is on its way and the zone can wait. | Change **Rain skip threshold** if you want to wait less often. |
+| Rain in the forecast | Rain is on its way and the zone can wait. | Change **Rain skip threshold** if you want to wait less often. |
 | Wind or cold | Water would blow away or freeze. | Change the limits only if they do not fit your sprinklers. |
-| Outside allowed watering days | One of your [restrictions](restrictions.md) forbids it. | Check the days, the hours and **Address parity**. |
+| Outside allowed watering days | One of your [restrictions](restrictions.md) forbids it. | Check the days, the hours and the **House number**. |
 | Weather or sensor data unavailable | A forecast or a probe is missing. LocalSky does not guess. | Look for a source that is offline under Settings, **Devices**. |
 | Paused | A rain delay, a pause or **Skip** is on. | [End it](pause-and-skip.md). |
 | Saved settings | A saved change is not in use yet. | A notice at the top of the page says what it waits for. If it has <kbd>Restart now</kbd>, press it. Otherwise LocalSky goes on by itself. |
@@ -2067,10 +2072,10 @@ The weekly model gives each zone a set amount of water a week, from the rain and
 ## Use the weekly model
 
 1. For all zones: open <kbd>Settings</kbd>, **Watering method**, and set **Method** to **Weekly**.
-2. For one zone: open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> and set **Watering method** to **Weekly**.
+2. For one zone: open <kbd>Settings</kbd>, **Zones**, press <kbd>Edit</kbd> and set **Watering method** to **Weekly amount**.
 3. In the zone, set **Weekly target** and **Sessions per week**, and save.
 
-The zone's card then says **WEEKLY**. The starting values are only a start; watch the lawn and adjust them.
+The zone's card then says **Weekly**. The starting values are only a start; watch the lawn and adjust them.
 
 ## How the amount for a morning is worked out
 
@@ -2081,7 +2086,7 @@ A zone gets no water on a morning when
 - the target is already reached,
 - LocalSky waits for rain that is forecast,
 - the last session was too short a time ago, or
-- a [fixed schedule](schedules.md) in the mode **Override** covers the day.
+- a [fixed schedule](schedules.md) waters the zone that day.
 
 The zone's page says which one it is.
 
@@ -2106,7 +2111,7 @@ Source: https://localsky.io/docs/zone-math.html
 
 # Zone water needs and minutes
 
-This page explains how LocalSky gets from dry soil to minutes. To see the figures of a zone, open <kbd>Zones</kbd>, choose the zone and open **Why this duration?**
+This page explains how LocalSky gets from dry soil to minutes. To see the figures of a zone, open <kbd>Zones</kbd>, choose the zone and open **Why this long?**
 
 ## From depth to time
 
@@ -2134,8 +2139,8 @@ Check the model on the zone. Sessions per week affects weekly scheduling; it is 
 
 ## Without a soil sensor
 
-The deficit is modeled water missing from the root zone, not a measured moisture
-percentage. LocalSky replays recent weather and watering history:
+The deficit, **Soil needs** on the zone page, is modeled water missing from
+the root zone, not a measured moisture percentage. LocalSky replays recent weather and watering history:
 
 ```text
 deficit = previous deficit + plant water use - effective rain - retained irrigation
@@ -2193,19 +2198,19 @@ LocalSky plans watering by itself. Add a fixed schedule only when a zone must ru
 ## Add a schedule
 
 1. Open <kbd>Settings</kbd>, **Schedules**, and press <kbd>+ Add schedule</kbd>.
-2. Enter an **ID**, such as `back_yard_5am`, and a **Display name**.
-3. Choose the **Zone**, the **Weekdays**, the start time and the **Duration (minutes)**.
-4. Choose the **Mode**: see the table below.
+2. Enter a **Name**, such as Back yard at five.
+3. Choose the **Zone** and the **Days**, and enter **Starts at** and **Runs for (minutes)**.
+4. Choose **LocalSky's own watering on these days**: see the table below.
 5. Press <kbd>Add schedule</kbd>.
 
-The schedule is in the list with **Enabled**. After its first morning, the run or the reason it was skipped is in [History](history.md).
+The schedule is in the list, marked **On**. After its first morning, the run or the reason it was skipped is in [History](history.md).
 
-| Mode | What happens on the days of the schedule |
+| Choice | What happens on the days of the schedule |
 |---|---|
-| **Override (default)** | Only the schedule waters this zone. LocalSky's own plan for the zone is off that day. |
-| **Floor** | The schedule runs, and LocalSky adds what is missing. |
+| **Off for this zone** | Only the schedule waters this zone. This is the usual choice. |
+| **Adds what is still missing** | The schedule runs, and LocalSky waters more when the zone needs it. |
 
-With the weekly model, a schedule in **Floor** that runs often can leave no day for LocalSky to add water, because each run also starts the pause between sessions.
+With the watering method **Weekly**, a schedule that runs often can leave no day for LocalSky to add water, because each run also starts the pause between sessions.
 
 ## Weather checks
 
@@ -2218,7 +2223,7 @@ When you change a controller or a zone while something waters, a schedule that c
 
 ## Stop a schedule
 
-Press <kbd>Edit</kbd>, switch off **Fire this schedule** and save, or press <kbd>Delete</kbd>. From then on LocalSky plans the zone by itself again.
+Press <kbd>Edit</kbd>, switch off **Switched on** and save, or press <kbd>Delete</kbd>. From then on LocalSky plans the zone by itself again.
 
 ## Good to know
 
@@ -2237,24 +2242,24 @@ Source: https://localsky.io/docs/restrictions.html
 
 Many water districts and HOAs allow watering only on some days or at some hours. Enter those rules here, and every run keeps to them. LocalSky does not know the rules for your address. Look them up at your water utility.
 
-<figure><a href="img/restrictions.png"><img src="img/restrictions.png" alt="The Restrictions page in Settings with one rule in the list, the address parity and the starter templates"></a><figcaption>Settings, Restrictions. Start from a template, then edit it until it matches your rule.</figcaption></figure>
+<figure><a href="img/restrictions.png"><img src="img/restrictions.png" alt="The Restrictions page in Settings with one rule in the list, the house number and the common rules"></a><figcaption>Settings, Restrictions. Start from a common rule, then edit it until it matches yours.</figcaption></figure>
 
 ## Add a rule
 
 1. Open <kbd>Settings</kbd>, **Restrictions**.
-2. Under **Starter templates**, choose the one closest to your rule:
+2. Under **Common rules**, choose the one closest to your rule:
     - **No midday watering**: any day, but not from 10:00 to 16:00.
     - **Two days a week**: Wednesday and Saturday, not from 10:00 to 16:00.
     - **Odd/even address days**: odd house numbers on Wednesday and Saturday, even ones on Thursday and Sunday.
 3. In the list, press <kbd>Edit</kbd> on the new rule and correct the days and the hours. Press <kbd>Save restriction changes</kbd>.
-4. If the rule depends on your house number, set **Address parity** to **Odd** or **Even**.
+4. If the rule depends on your house number, set **House number** to **Odd** or **Even**.
 
-Days the rule forbids now show **RULES** in the [week](verdict-strip.md), and "Blocked by watering rules" on the Week page.
+Days the rule forbids now show **Rules** in the [week](verdict-strip.md), and "Blocked by watering rules" on the Week page.
 
 > [!WARNING]
-> While **Address parity** is **N/A**, a rule with different days for odd and even addresses does not limit the days. The page warns you.
+> While **House number** is **Does not matter**, a rule with different days for odd and even house numbers does not limit the days. The page warns you.
 
-No template fits? Press <kbd>+ Add restriction</kbd> and fill in the form.
+None of them fits? Press <kbd>+ Add restriction</kbd> and fill in the form.
 
 ## What you can set
 
@@ -2262,17 +2267,17 @@ Leave a field empty and it does not limit anything.
 
 | Field | What it does |
 |---|---|
-| **Display name** | The name you see when the rule stops a run. |
-| **Honor this restriction** | Off keeps the rule in the list without using it. |
-| **Effective window** | When in the year it counts: **All year**, **Summer (US DST)**, **Winter (US standard)** or **Custom range**. |
-| **Allowed weekdays** | Three rows: odd addresses, even addresses, every address. |
-| **Date rotation** | For districts that go by the date, not the weekday. |
-| **The 31st** | Nobody waters on the 31st. |
-| **Days per week (optional)** | At most this many days with a run, Sunday to Saturday. |
-| **Forbidden hour, start** and **end** | No watering between these hours. |
-| **Max minutes per zone (optional)** | Shortens a run. It never stops one. |
-| **Exempt sprinkler types** | Heads the rule spares, often drip. |
-| **Only these zones (optional)** | Limits the rule to some zones. With none chosen it is for the whole yard. |
+| **Name** | The name you see when the rule stops a run. |
+| **Switched on** | Off keeps the rule in the list without using it. |
+| **When in the year** | **All year**, **Summer time**, **Winter time** or **Between two dates**. |
+| **Allowed days** | For every house number, for odd ones and for even ones. |
+| **By the date** | For districts that go by the date, not the weekday. |
+| **Nobody waters on the 31st** | The 31st and the 1st are both odd, so many districts leave the 31st out. |
+| **Days per week at most** | At most this many days with a run, Sunday to Saturday. |
+| **Hours without watering** | No watering between these hours. |
+| **Longest run per zone (minutes)** | Shortens a run. It never stops one. |
+| **Sprinklers it leaves out** | Often drip. |
+| **Zones** | The zones the rule is for. With none chosen, the whole yard. |
 
 ## Good to know
 
@@ -2284,19 +2289,19 @@ Leave a field empty and it does not limit anything.
 
 ## The rarer cases
 
-**Seasons outside the US.** Summer and winter follow US daylight saving time: from the second Sunday of March to the first Sunday of November, and the rest of the year. Elsewhere, use **Custom range**. It can run over the new year, for example from November 15 to February 28.
+**Seasons outside the US.** Summer and winter follow US daylight saving time: from the second Sunday of March to the first Sunday of November, and the rest of the year. Elsewhere, use **Between two dates**. It can run over the new year, for example from November 15 to February 28.
 
-**Which row of weekdays.** Use the odd and even rows for days that depend on the house number. Use the row for every address when everybody has the same days. If both kinds are filled in, only days that are in both are allowed. A row without a check mark sets no limit.
+**Which row of days.** Use the rows for odd and even house numbers when the days depend on them. Use **Every house number** when everybody has the same days. If both kinds are filled in, only days that are in both are allowed. A row without a day sets no limit.
 
-**Date rotation.** **Odd addresses on odd dates, even on even** needs your address parity. **Everyone on odd dates** and **Everyone on even dates** do not. The 31st and the 1st are both odd, so many districts forbid the 31st.
+**By the date.** **Odd house numbers on odd dates, even on even** needs your house number. **Everyone on odd dates** and **Everyone on even dates** do not.
 
 **Days per week.** Every day with a run counts, also a zone you started by hand. When the number is reached, the morning is skipped until Sunday.
 
 **Hours.** From 10 to 16 means no watering from 10:00 up to 16:00. The hours can run over midnight: from 22 to 6 forbids the night.
 
-**Exempt heads.** An exempt zone is free of the days and hours of that rule, not of its minutes, and not of cold, wind or a pause. The type comes from **Sprinkler type** in the [zone](zones.md#watering-settings).
+**Sprinklers it leaves out.** Such a zone is free of the days and hours of that rule, not of its minutes, and not of cold, wind or a pause. The type comes from **Sprinkler type** in the [zone](zones.md#watering-settings).
 
-**Changing and deleting.** <kbd>Edit</kbd> and <kbd>Delete</kbd> are on each rule. Adding a template a second time replaces the first one.
+**Changing and deleting.** <kbd>Edit</kbd> and <kbd>Delete</kbd> are on each rule. Adding a common rule a second time replaces the first one.
 
 [Why watering is held](skip-breakdown.md) · [Schedules](schedules.md) · [In the configuration file](configuration.md#watering-restrictions)
 
@@ -2311,7 +2316,7 @@ LocalSky compares what it planned with what happened, and suggests better settin
 
 ## Use a suggestion
 
-1. Open <kbd>Zones</kbd>, choose the zone and find **Tuning**.
+1. Open <kbd>Zones</kbd>, choose the zone and find **Suggestions**.
 2. Read **Why this suggestion** and check it against your yard.
 3. Press <kbd>Apply</kbd>, <kbd>Snooze 30 days</kbd>, or <kbd>Do not suggest this again</kbd>.
 
@@ -2432,13 +2437,13 @@ Before an automation uses the result:
 
 LocalSky can also read sensors that are in Home Assistant.
 
-In LocalSky under Settings, **Devices**, add **HA passthrough**, provide the HA connection, and map the desired entities. Select HA in the source chain for those readings. The HAOS app can use its Supervisor connection.
+In LocalSky under Settings, **Devices**, add **Home Assistant** as a weather source. Enter its address and token, then choose the entity behind each reading. Under **Reading priority**, move Home Assistant up for those readings. The HAOS app can use its Supervisor connection.
 
 For an existing HA WeatherFlow setup:
 
-1. Disable or remove LocalSky's **Tempest UDP** source to release its listener.
-2. Map the WeatherFlow sensor entities through HA passthrough.
-3. For preceding-minute precipitation, choose **Rain last minute (accumulate today)**. Use the daily-total mapping only for an actual daily-total sensor.
+1. Disable or remove LocalSky's **Tempest hub** source to release its listener.
+2. Add the WeatherFlow sensors as readings of the source **Home Assistant**.
+3. For preceding-minute precipitation, choose **Rain last minute**. Use **Rain today** only for a sensor with the total of the day.
 4. Keep a forecast provider enabled.
 5. Check the source, values, and original observation times in LocalSky.
 
@@ -2479,8 +2484,8 @@ For evaluation, use a simulated controller or keep watering paused. A dry-run pl
 
 | Responsibility | Options |
 |---|---|
-| Receive weather | LocalSky station adapter, or HA passthrough |
-| Plan watering | LocalSky engine |
+| Receive weather | LocalSky station adapter, or Home Assistant |
+| Plan watering | LocalSky |
 | Reach valves | Direct controller adapter, MQTT/HTTP, or HA service calls |
 | Display and automate | LocalSky app, HA entities, or API clients |
 
@@ -2488,19 +2493,19 @@ If HA is the only system that can reach a valve, use a service-call controller. 
 
 ## Keeping WeatherFlow in Home Assistant
 
-Keep the existing HA WeatherFlow integration and add **HA passthrough** in LocalSky. Map the desired entities and select HA for those readings.
+Keep the existing HA WeatherFlow integration and add **Home Assistant** as a weather source in LocalSky. Choose the entity behind each reading, and move Home Assistant up under **Reading priority** for those readings.
 
-Disable or remove LocalSky's Tempest UDP source so its listener releases the port. For preceding-minute rainfall, choose **Rain last minute (accumulate today)**. Keep a forecast source enabled.
+Disable or remove LocalSky's **Tempest hub** source so its listener releases the port. For preceding-minute rainfall, choose **Rain last minute**. Keep a forecast source enabled.
 
 [Detailed HA weather instructions](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## 3. Recreate the zone configuration
 
-Check each zone's plants, soil, roots, application rate, maximum duration, and controller binding. Set the watering method you want.
+Check each zone's plants, soil, roots, application rate, longest run, and controller station. Set the watering method you want.
 
-Retired HA Smart Irrigation and Irrigation Unlimited helpers do not control the current LocalSky engine. Review LocalSky's saved settings rather than assuming a helper value is still authoritative.
+Retired HA Smart Irrigation and Irrigation Unlimited helpers no longer control LocalSky. Review LocalSky's saved settings rather than assuming a helper value is still authoritative.
 
-Do not rename zone slugs to match controller names. Use **Controller station** to bind the existing LocalSky zone.
+Do not rename zone slugs to match controller names. Set the **Controller station** of the existing LocalSky zone.
 
 ## 4. Review the plan
 
@@ -2520,7 +2525,7 @@ Keep a clear owner for automatic watering. Retaining an old integration for devi
 
 ## When Home Assistant is unavailable
 
-Native LocalSky devices do not need HA. HA passthrough sources and HA service-call controllers do depend on it. Missing required readings or unreachable valves can hold watering or fail dispatch.
+Native LocalSky devices do not need HA. A **Home Assistant** source and HA service-call controllers do depend on it. Missing required readings or unreachable valves can hold watering or fail dispatch.
 
 The companion integration becoming unavailable does not itself mean LocalSky stopped running.
 
@@ -2778,7 +2783,7 @@ LocalSky also makes a backup every night, and one copy of the history right befo
 
 Zone photos and the Web Push private key are not in the backup. Copy them yourself if you need them.
 
-Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:1.2.5`.
+Record your current image tag and deployment settings. For predictable upgrades, pin a released image such as `ghcr.io/silenthooligan/localsky:1.2.6`.
 
 ## Docker Compose
 
@@ -2803,7 +2808,7 @@ The app hosts the server. The companion integration connects HA to that server; 
 Open <kbd>About</kbd> in the menu. It shows the new version. Then look at:
 
 - Settings, **Devices**: every device is on and has a new report.
-- Settings, **Zones**: no zone says **Unbound**.
+- Settings, **Zones**: no zone says **No station**.
 - <kbd>Irrigation</kbd>: today and tomorrow are there.
 - Home Assistant, if you use it: the LocalSky entities have values.
 
@@ -3083,7 +3088,7 @@ A 500 from HA's `/api/states` is an upstream failure, not proof that a mapped en
 
 If the mapped reading now works, the fallback recovered that input. It does not identify or repair the cause of HA's bulk-endpoint failure. Check HA's logs at the same timestamp for the exception and integration involved. Include LocalSky's operation, upstream status, error code, and request ID when reporting continued failures.
 
-For a single unavailable entity, verify the exact entity ID, its current state, unit, and mapping in LocalSky. Do not map a preceding-minute rain reading as a daily total; use **Rain last minute (accumulate today)**.
+For a single unavailable entity, verify the exact entity ID, its current state, unit, and mapping in LocalSky. Do not map a preceding-minute rain reading as a daily total; use **Rain last minute**.
 
 ## Home Assistant shows LocalSky offline over MQTT
 
@@ -3103,7 +3108,7 @@ LocalSky calls OpenWeather One Call API (endpoint 3.0). It needs OpenWeather's s
 
 The local Tempest path listens for UDP broadcasts on port 50222. Confirm the source is enabled, the hub is on a reachable broadcast network, and Docker uses host networking where necessary.
 
-If HA already owns the local listener on the same host, use [HA passthrough](home-assistant.md#use-home-assistant-weather-sensors) or move ownership deliberately. Disabling or removing LocalSky's native source releases its listener within about 15 seconds.
+If HA already owns the local listener on the same host, use [Home Assistant as the source](home-assistant.md#use-home-assistant-weather-sensors) or move ownership deliberately. Disabling or removing LocalSky's native source releases its listener within about 15 seconds.
 
 A cloud Tempest connection is a separate path with its own credentials and internet requirement.
 
@@ -3182,7 +3187,7 @@ See [Watering did not run](did-not-run.md).
 
 ## Can Home Assistant keep its WeatherFlow integration?
 
-Yes. LocalSky can take its readings from Home Assistant. For the rain sensor that reports the last minute, choose **Rain last minute (accumulate today)**. Minutes missed while Home Assistant is away cannot be recovered. [How to set it up](home-assistant.md#use-home-assistant-weather-sensors)
+Yes. LocalSky can take its readings from Home Assistant. For the rain sensor that reports the last minute, choose **Rain last minute**. Minutes missed while Home Assistant is away cannot be recovered. [How to set it up](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## Where is my data?
 
@@ -3267,37 +3272,37 @@ These are always on.
 
 | Rule | It holds watering when |
 |---|---|
-| Restart required | A saved change needs a restart. Nothing waters until then. |
+| Saved settings | A saved change is not in use yet. Nothing waters until then. |
 | Manual override | **Override** is on Skip. |
 | Rain delay and pause | A rain delay is running, or a pause is on. |
 | Watering restrictions | A [restriction](restrictions.md) forbids this day or hour. |
-| Live weather availability | Neither a station nor a forecast can say what the weather is. |
-| Soil probe availability | A zone's own [soil probe](first-soil-sensor.md) gives no usable reading. |
-| Rain forecast availability | The rain forecast for the next 24 hours is incomplete. |
+| Weather data | Neither a station nor a forecast can say what the weather is. |
+| Soil probe readings | A zone's own [soil probe](first-soil-sensor.md) gives no usable reading. |
+| Complete rain forecast | The rain forecast for the next 24 hours is incomplete. |
 
 ### Rain, cold and wind
 
 | Rule | It holds watering when | Limit at first | In Skip rules |
 |---|---|---|---|
-| Currently raining | It rains harder than the limit | 0.01 in (0.25 mm) an hour | **Rain-now intensity** |
-| Freeze risk now | It is colder than the limit | 38°F (3.3°C) | **Min temperature** |
+| Raining now | It rains harder than the limit | 0.01 in (0.25 mm) an hour | **Rain-now intensity** |
+| Too cold now | It is colder than the limit | 38°F (3.3°C) | **Min temperature** |
 | Overnight freeze | It will be colder within 24 hours | 38°F (3.3°C) | **Min temperature** |
 | Soil frost | The soil is colder than the limit | 35°F (1.7°C) | **Soil frost threshold** |
-| Wind too high now | The wind is stronger than the limit | 10 mph (16 km/h) | **Max wind** |
-| Windy day forecast | The forecast wind passes the limit plus some slack | 5 mph (8 km/h) more | **Wind forecast slack** |
-| Already wet today | It has rained this much today | 0.05 in (1.3 mm) | **Already-wet threshold** |
-| Rain forecast today | This much rain is still expected today | 0.05 in (1.3 mm) | **Already-wet threshold** |
-| Observed recent rain | Today's and yesterday's measured rain together reach the limit | 0.25 in (6.4 mm) | **Rain skip threshold** |
-| Soil saturation | The zone's probe reads as wet as its limit | Set per zone | In the zone |
+| Too windy now | The wind is stronger than the limit | 10 mph (16 km/h) | **Max wind** |
+| Wind during the run | The forecast wind passes the limit plus some slack | 5 mph (8 km/h) more | **Wind forecast slack** |
+| Rain earlier today | It has rained this much today | 0.05 in (1.3 mm) | **Already-wet threshold** |
+| Rain later today | This much rain is still expected today | 0.05 in (1.3 mm) | **Already-wet threshold** |
+| Recent rain | Today's and yesterday's measured rain together reach the limit | 0.25 in (6.4 mm) | **Rain skip threshold** |
+| Soil already wet | The zone's probe reads as wet as its limit | Set per zone | In the zone |
 | Rain within 4 hours | This much rain is expected soon | 0.10 in (2.5 mm) | **Rain in next 4 h** |
-| Tomorrow rain | Tomorrow's rain times its chance reaches the limit | 0.25 in (6.4 mm) | **Rain skip threshold** |
-| Heavy rain (3 day) | Three days of rain, by chance, reach a multiple of the limit | 1.5 times | **Rain skips** |
+| Rain tomorrow | Tomorrow's rain times its chance reaches the limit | 0.25 in (6.4 mm) | **Rain skip threshold** |
+| Heavy rain in 3 days | Three days of rain, by chance, reach a multiple of the limit | 1.5 times | **Rain skips** |
 
 ### Two rules that add water
 
 | Rule | What it does |
 |---|---|
-| Dry-soil floor | A zone that its own probe measures as too dry waters even if rain is only forecast. Rain that already fell, cold, wind and restrictions still hold it. |
+| Soil too dry | A zone that its own probe measures as too dry waters even if rain is only forecast. Rain that already fell, cold, wind and restrictions still hold it. |
 | Heat advisory | Marks the run as extended when it is 95°F (35°C) or hotter, at least 60% humid, dry for 2 days and no real rain is coming. |
 
 ## Good to know
@@ -3325,8 +3330,9 @@ The same switch turns it on again. A rule that is off stays in the list of check
 ## Add your own rule
 
 1. Open <kbd>Rule Lab</kbd>, **Rules**, and press <kbd>+ New rule</kbd>.
-2. Choose the zones, one or more conditions, and what happens: skip, mark the run as extended, or make it shorter or longer.
-3. Save it. **Would fire now** beside the rule says whether it would apply at this moment.
+2. Under **When**, enter one or more conditions. The line below them says whether they are true at this moment.
+3. Under **Then**, choose what happens: **Skip the watering**, **Water longer or shorter**, or **Only mark the day as extended**. Choose the zones, or none for the whole yard.
+4. Press <kbd>Save rule</kbd>.
 
 Your own rules come after the built-in ones. They can hold a run or change its length between half and one and a half times. They can never start one or get past a safety rule. The first of your rules that skips decides, and the arrows change the order.
 
@@ -3582,7 +3588,7 @@ display_name = "My Yard"
 - `units`: `"metric"` or `"imperial"`. The setup wizard pre-selects this from your location; existing configs keep their value. Configs written without the field fall back to `"imperial"` for backward compatibility. Per-field overrides live in browser localStorage, not here
 - `timezone`: optional IANA name. Null derives from lat/lon at boot
 - `display_name`: surfaces in the MQTT discovery node_id (slugified) and the dashboard title
-- `ha_sprinkler_prefix`: HA-mode controller entity prefix, default `"opensprinkler"` for existing installs. Settings > Home Assistant > Advanced shows an editable prefix and previews the exact enabled, water-level, and per-zone running entities. A changed prefix requires restart so readback and action bindings use the same names. Missing or unavailable running entities remain unknown; they never certify an idle valve.
+- `ha_sprinkler_prefix`: HA-mode controller entity prefix, default `"opensprinkler"` for existing installs. Settings > Home Assistant shows it under **Names of the sprinkler entities** and previews the exact enabled, water-level, and per-zone running entities. A changed prefix requires restart so readback and action bindings use the same names. Missing or unavailable running entities remain unknown; they never certify an idle valve.
 
 ## `[features]`
 
@@ -3943,7 +3949,7 @@ soil_outlier_threshold_pct = 35.0  # distance from the other probes before distr
 
 - `disabled_rules` lists the ids of rules switched off in Rule Lab. Ids of rules that are always on are ignored. A disabled rule stays in the decision trace.
 - Freeze, wind and rain rules read `temp_now_f`, `temp_min_24h_f`, `wind_now_mph`, `wind_max_today_mph`, `rain_intensity_now_in_hr`, `rain_today_in`, `rain_next_4h_in` and `rain_3day_weighted_in`. A rule whose reading is missing does nothing, except for the rain forecast, where a missing amount holds.
-- The dry-soil floor compares a zone's probe with its `target_min_pct_soil`.
+- The rule **Soil too dry** compares a zone's probe with its `target_min_pct_soil`.
 - With `soil_quarantine_enabled`, the reading of a distrusted probe is taken from the other trusted probes for the saturation and dry-floor rules. A zone whose own bound probe is missing or untrusted is still held.
 - Your own rules are under `conditions.rules`. All enabled rules in scope are walked: the first skip gives the reason, scale factors multiply and are clamped to 0.5 to 1.5, and the result is capped at the zone's maximum run time. A comparison with a missing reading is unknown and does not fire a rule. Tomorrow's rain chance counts as 100 percent when a provider gives none.
 - Rhai script rules can only add holds, and they apply under Force too. Missing rain inputs are `()`; a script that does arithmetic on them fails and holds watering under the script's name.
@@ -4263,7 +4269,7 @@ kind = "opensprinkler_direct"
 [controllers.config]
 host = "192.0.2.10"
 port = 80
-password_md5 = "<md5 of plaintext password>"
+password_md5 = "<the password, or its md5>"
 poll_interval_s = 10
 ```
 
@@ -4585,14 +4591,14 @@ This feature is off until you set it up. It writes a short explanation of the cu
 ## Turn it on
 
 1. Open <kbd>Settings</kbd>, **AI explanations**.
-2. Choose the **Provider**: **Auto** finds Ollama or llama.cpp on the same machine. Others are a server on your own network, or an online service that works like OpenAI.
+2. Choose the **Provider**: **Whatever runs on this machine** finds Ollama or llama.cpp by itself. The others are a server on your own network, or an online service with the OpenAI interface.
 3. Enter the **Base URL** and the **Model**, and the **API key** if the service needs one.
 4. Save.
 
 > [!NOTE]
 > A model on your own network keeps everything at home. An online service receives the text LocalSky sends for the explanation, and it may cost money.
 
-To turn it off, set **Provider** to **None**.
+To turn it off, set **Provider** to **Off**.
 
 ## What you get
 
@@ -4644,7 +4650,7 @@ The examples read `LOCALSKY_URL` and an optional `LOCALSKY_TOKEN` from the envir
 ## Contract basics
 
 - **Base path:** `/api/v1`.
-- **Response contract:** API **2.10.0**. The version in the URL and response contract are separate.
+- **Response contract:** API **2.11.0**. The version in the URL and response contract are separate.
 - **Authentication:** bearer API token when required.
 - **Unknown data:** null remains unknown. Some legacy snapshot numbers also require their accompanying validity or timestamp fields.
 - **Time:** epoch values are UTC seconds. Daily grouping uses the installation timezone.
@@ -4674,7 +4680,7 @@ You need a reachable LocalSky instance and, if authentication is enabled, an API
 curl --fail-with-body http://YOUR_SERVER:8090/api/v1/info
 ```
 
-Confirm `service: "localsky"`, inspect `api_version`, and note `auth_required`. The `/info` endpoint is public. LocalSky 1.2.5 uses API 2.10.0 at the `/api/v1` paths.
+Confirm `service: "localsky"`, inspect `api_version`, and note `auth_required`. The `/info` endpoint is public. LocalSky 1.2.6 uses API 2.11.0 at the `/api/v1` paths.
 
 ## 2. Authenticate
 
@@ -4735,7 +4741,7 @@ Source: https://localsky.io/docs/api.html
 
 # API reference
 
-LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.5** uses response contract **2.10.0**. The path prefix and contract version are independent.
+LocalSky exposes REST JSON and SSE at **`/api/v1`**. LocalSky **1.2.6** uses response contract **2.11.0**. The path prefix and contract version are independent.
 
 Start with the [API quick start](api-quickstart.md). Every route, with its parameters, fields and refusals, is under [All routes](api-routes.md). Those pages are built from the description the server gives of itself, so they say what this version answers.
 
@@ -6989,6 +6995,14 @@ One day.
 | `observed_in` | number or null | The rain that fell. |
 | `assessment` | string | What can be said about it, as a sentence. |
 | `correct` | boolean or null | Whether it was right; null when that cannot be said. |
+| `assessment_text` | [`Text`](#text) | `assessment` with its values in it, for the reader's units. Not always there. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
+
+### `Text`
+
+A sentence with its values.
+
+String.
 
 ### `WateringAction`
 
@@ -7116,6 +7130,7 @@ The decision changed to this.
 | `verdict` | string | What it became. |
 | `reason` | string | Why, as a sentence. |
 | `trace` | [`DecisionTrace`](#decisiontrace) or null | How it came about, where that was kept. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `DecisionTrace`
 
@@ -7128,6 +7143,7 @@ How a watering decision came about.
 | `degraded` | boolean | The station gave no fresh reading, so the forecast stood in or nothing did. |
 | `reason_code` | string | The `id` of the rule that decided; `run` when none stopped the watering. |
 | `rules` | list of [`RuleEval`](#ruleeval) | Every rule, in the order it is asked. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `RuleEval`
 
@@ -7148,6 +7164,9 @@ One rule and what came of it.
 | `unit_kind` | string or null | What `value` and `threshold` measure and in which unit, such as `rain_in`. |
 | `overridden_by` | string or null | What set this rule aside after it fired; null when nothing did. |
 | `overridden_detail` | string or null | Why it was set aside. |
+| `detail_text` | [`Text`](#text) | `detail` with its values in it, for the reader's units. Not always there. |
+| `margin_text` | [`Text`](#text) | `margin_label` with its values in it, for the reader's units. Not always there. |
+| `overridden_text` | [`Text`](#text) | `overridden_detail` with its values in it, for the reader's units. Not always there. |
 
 ### `Advice_string`
 
@@ -7190,6 +7209,7 @@ A run of one zone.
 | `note` | string or null | More about it, such as why it ended early. |
 | `cycle_index` | integer or null | Which part of a run in parts this is, from 0. |
 | `cycle_count` | integer or null | How many parts there are. |
+| `skip_reason_text` | [`Text`](#text) | `skip_reason` with its values in it, for the reader's units. Not always there. |
 
 ### `HistoryWindow`
 
@@ -7226,6 +7246,8 @@ What was planned for a zone that morning.
 | `reason_code` | string | The stable name of the reason. |
 | `reason` | string | The reason as a sentence. |
 | `water_need` | string | How much water it needed, as a sentence. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
+| `water_need_text` | [`Text`](#text) | `water_need` with its values in it, for the reader's units. Not always there. |
 
 ### `NotifiedRun`
 
@@ -7404,6 +7426,7 @@ Everything about the watering at one moment: the zones, the decision for the nex
 | `answering_controllers` | list of string | The ids of the controllers that answer. One in neither list was not asked, or cannot say how it is. Absent when none do. Not always there. |
 | `changes_waiting` | list of string | The saved changes that LocalSky puts to use by itself, and what they wait for. Absent when none. Not always there. |
 | `engine_scheduling_model` | string | How zones plan that do not say so themselves. One of `weekly`, `soil`. Not always there. |
+| `force_overrode_guard_text` | [`Text`](#text) | `force_overrode_guard` with its values in it, for the reader's units. Not always there. |
 | `silent_controllers` | list of [`SilentController`](#silentcontroller) | The controllers that do not answer. Absent when all do. Not always there. |
 | `water_plan` | list of [`WaterPlanDay`](#waterplanday) | What the coming days would water if the forecast is right. Absent without a plan. Not always there. |
 
@@ -7523,6 +7546,7 @@ One day: water or skip.
 | `reason` | string | Why, as a sentence; empty for a plain run. |
 | `reason_code` | string | The stable name of the rule that decides. |
 | `mixed_hold` | boolean | Only the zones with a weekly plan skip; those that follow the soil water. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `SilentController`
 
@@ -7566,6 +7590,7 @@ The decision for the yard and every number it used. The zones' soil readings sta
 | `rain_skip_in` | number | The setting: skip from this much rain. |
 | `already_wet_in` | number | The setting: from this much rain the yard counts as wet. |
 | `rain_next_4h_skip_in` | number | The setting: skip when this much rain comes within 4 hours. |
+| `rain_3day_skip_in` | number | Skip when this much rain comes within 3 days, each day times its chance. |
 | `wind_forecast_slack_mph` | number | The setting: how far above the limit the forecast wind may be. |
 | `rain_observed_window_days` | integer | The setting: how many days back rain counts. |
 | `soil_probe_configured` | object from name to boolean | Which zones have a soil probe. |
@@ -7581,6 +7606,7 @@ The decision for the yard and every number it used. The zones' soil readings sta
 | `verdict` | string | What was decided. One of `skip`, `run`, `run_extended`. |
 | `reason` | string | Why, as a sentence. |
 | `reason_code` | string | The stable name of the rule that decided; `run` when none did. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `WindowKind`
 
@@ -7678,10 +7704,12 @@ The water of one zone over a week.
 | `dormant` | boolean | The soil is too cold for the plants to grow. |
 | `soil_deferred_kind` | [`SoilDeferKind`](#soildeferkind) or null | The same reason as a name. |
 | `soil_ceiling_binding` | boolean | The weekly target made the run shorter. |
+| `soil_deferred_reason_text` | [`Text`](#text) | `soil_deferred_reason` with its values in it, for the reader's units. Not always there. |
 | `soil_depletion_range_mm` | (number, number) or null | The least and the most it can be until then. Not always there. |
 | `soil_evidence_days` | integer | On how many days the calculation knows something. Absent when it is 0. Not always there. |
 | `soil_fallback_days` | integer | On how many days it had to assume the usual loss. Absent when it is 0. Not always there. |
 | `soil_hold_is_forecast_rain` | boolean | Without the expected rain the zone would water. Absent when it is false. Not always there. |
+| `today_reason_text` | [`Text`](#text) | `today_reason` with its values in it, for the reader's units. Not always there. |
 
 ### `SoilDeferKind`
 
@@ -7731,6 +7759,8 @@ A zone on that day.
 | `demand_source` | string | Where that number comes from. |
 | `model` | string | How the zone plans: `weekly` or `soil`. |
 | `session_capped` | boolean | It would run longer if it were allowed to. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
+| `water_need_text` | [`Text`](#text) | `water_need` with its values in it, for the reader's units. Not always there. |
 
 ### `ZoneVerdict`
 
@@ -7747,6 +7777,7 @@ The decision for one zone.
 | `reason_code` | string | The stable name of the rule that decided. |
 | `value` | number or null | The soil moisture the decision saw, in percent. |
 | `threshold` | number or null | The limit it was held against. |
+| `reason_text` | [`Text`](#text) | `reason` with its values in it, for the reader's units. Not always there. |
 
 ### `Zone`
 
@@ -7881,6 +7912,7 @@ One zone.
 | `recommendation` | [`TuningRecommendation`](#tuningrecommendation) or null | The one change that would help most; null when there is none. |
 | `dismissed` | boolean | Somebody dismissed a suggestion for this zone. |
 | `dismissed_fields` | list of string | The settings it was about. |
+| `lines_text` | list of [`Text`](#text) | `lines` with their values in them, one entry for each line, for the reader's units. Not always there. |
 
 ### `TuningRecommendation`
 
@@ -7896,6 +7928,8 @@ A change of one setting.
 | `headline` | string | The suggestion as a sentence. |
 | `evidence` | list of string | What it rests on, as sentences. |
 | `confidence` | string | How sure it is. One of `low`, `medium`, `high`. |
+| `evidence_text` | list of [`Text`](#text) | `evidence` with their values in them, one entry for each line, for the reader's units. Not always there. |
+| `headline_text` | [`Text`](#text) | `headline` with its values in it, for the reader's units. Not always there. |
 
 ### `TuningCompanionField`
 
@@ -8853,6 +8887,7 @@ A weather service.
 | `already_configured` | boolean | It is in the configuration and on. |
 | `configured_present` | boolean | It is in the configuration. |
 | `status` | string | What it does now, as in `/health`. One of `active`, `watching`, `standby`, `falling_through`, `offline`. |
+| `localization_text` | [`Text`](api-routes-watering.md#text) | `localization` with its distances as values, for a page that shows them in the reader's units. Not always there. |
 
 ### `CloudDataNature`
 
@@ -9884,7 +9919,7 @@ The diagnostic deliberately excludes credentials and raw upstream response bodie
 
 Authenticated health responses can include `sources[].error`. A successful poll clears the current source error, but does not refresh an old measurement's observation time.
 
-For HA passthrough, a bulk `/api/states` HTTP 500 triggers bounded individual reads of mapped entities. Recovery can restore readings while the bulk endpoint continues failing. Check the HA or proxy log at the same timestamp to identify the underlying exception.
+For a Home Assistant source, a bulk `/api/states` HTTP 500 triggers bounded individual reads of mapped entities. Recovery can restore readings while the bulk endpoint continues failing. Check the HA or proxy log at the same timestamp to identify the underlying exception.
 
 ## Health and support bundle
 
@@ -9968,6 +10003,16 @@ These compatibility fields were deprecated during API 1 and remain in API 2.0.0.
 | `POST /wizard/test_source` | endpoint | structural validation only; nothing in the UI calls it | absent |
 
 ## Migration notes
+
+**2.11.0** (the release after LocalSky 1.2.5). Additive only. A sentence that names
+a measurement, such as `skip_check.reason`, has a second field beside it with
+`_text` at the end of its name: `reason_text`. It is the same sentence with its
+values marked, so that LocalSky's pages can write it in the units of whoever reads
+it. It is left out when the plain sentence says it all; other programs can pass it
+over. In a household that chose metric the plain sentences are now metric too. In
+an imperial household they are the same as before. No other field changed its name,
+its unit or its numbers. New in the irrigation snapshot: `skip_check.rain_3day_skip_in`,
+the limit of the rule for heavy rain in 3 days.
 
 **2.10.0** (LocalSky 1.2.5). New endpoint
 [`POST /config/put_back`](api-admin.md#post-apiv1configput_back): it puts one

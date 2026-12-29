@@ -418,6 +418,15 @@ pub fn format_hm(epoch_secs: i64, tz_iana: &str) -> String {
     imp::format_hm(epoch_secs, tz_iana, clock_12h())
 }
 
+/// How long a valve was open, to the minute: "4 min", "0 min", and "under 1
+/// min" for a run too short to round up.
+pub fn whole_minutes(seconds: i64) -> String {
+    match (seconds.max(0) + 30) / 60 {
+        0 if seconds > 0 => "under 1 min".to_string(),
+        minutes => format!("{minutes} min"),
+    }
+}
+
 pub use crate::text::hhmm_minute;
 
 /// "HH:MM" for a minute after midnight: the spelling a config stores.

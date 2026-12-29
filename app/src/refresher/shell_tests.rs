@@ -2762,8 +2762,7 @@ mod snapshot_assembly_tests {
             source: source.into(),
             multiplier: 1.0,
             reason_code: code.into(),
-            value: None,
-            threshold: None,
+            ..Default::default()
         };
         let zone = |slug: &str, v: &ZoneVerdict| crate::model::ZoneState {
             slug: slug.into(),
@@ -2777,7 +2776,7 @@ mod snapshot_assembly_tests {
         snap.zone_verdicts = vec![fv, bv];
         snap.skip_check.decide(
             "skip",
-            snap.skip_check.reason.clone(),
+            snap.skip_check.reason.clone().into(),
             snap.skip_check.reason_code.clone(),
         );
         snap.skip_check.reason = "Rain expected tomorrow".into();
@@ -2804,8 +2803,7 @@ mod snapshot_assembly_tests {
         let mut snap = IrrigationSnapshot::default();
         snap.zones = vec![zone("front", &wv)];
         snap.zone_verdicts = vec![wv];
-        snap.skip_check
-            .decide("skip", String::new(), "wind_now".into());
+        snap.skip_check.decide("skip", "".into(), "wind_now".into());
         apply_plans_without_rewriting_decisions(&mut snap, &["front".to_string()]);
         assert_eq!(snap.zone_verdicts[0].verdict, "skip");
         assert!(snap.skip_check.will_skip, "safety gates never demote");
@@ -2817,7 +2815,7 @@ mod snapshot_assembly_tests {
         snap.zones = vec![zone("front", &hv)];
         snap.zone_verdicts = vec![hv];
         snap.skip_check
-            .revise_verdict("run_extended", snap.skip_check.reason.clone());
+            .revise_verdict("run_extended", snap.skip_check.reason.clone().into());
         snap.skip_check.reason = "Heat advisory".into();
         snap.skip_check.reason_code = "heat_advisory".into();
         apply_plans_without_rewriting_decisions(&mut snap, &["front".to_string()]);

@@ -24,7 +24,7 @@ Too late? Go back to an [earlier version of the settings](backup-restore.md#i-br
 
 The probe leaves its zone and the lists at once. Two minutes later LocalSky deletes its readings.
 
-To get it back later, open Settings, **Sensors**. Under **Removed probes**, press <kbd>Show again</kbd>, then bind the probe to its zone. A probe that no longer sends anything is not in that list.
+To get it back later, open Settings, **Sensors**. Under **Removed probes**, press <kbd>Show again</kbd>, then choose the zone of the probe. A probe that no longer sends anything is not in that list.
 
 ## Free the Tempest port for another program
 

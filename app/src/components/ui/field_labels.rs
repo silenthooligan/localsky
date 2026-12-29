@@ -36,6 +36,11 @@ pub(super) fn bind(field: &web_sys::Element, label_id: &str, error_id: &str, inv
         {
             continue;
         }
+        // The boxes of a group (`Checks`) are called what stands beside them,
+        // and the field's label must not tick the first one.
+        if control.closest(".checks").ok().flatten().is_some() {
+            continue;
+        }
         let explicitly_named = ["aria-label", "aria-labelledby"].iter().any(|attr| {
             control
                 .get_attribute(attr)

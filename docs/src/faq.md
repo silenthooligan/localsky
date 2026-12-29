@@ -23,7 +23,7 @@ See [Watering did not run](did-not-run.md).
 
 ## Can Home Assistant keep its WeatherFlow integration?
 
-Yes. LocalSky can take its readings from Home Assistant. For the rain sensor that reports the last minute, choose **Rain last minute (accumulate today)**. Minutes missed while Home Assistant is away cannot be recovered. [How to set it up](home-assistant.md#use-home-assistant-weather-sensors)
+Yes. LocalSky can take its readings from Home Assistant. For the rain sensor that reports the last minute, choose **Rain last minute**. Minutes missed while Home Assistant is away cannot be recovered. [How to set it up](home-assistant.md#use-home-assistant-weather-sensors)
 
 ## Where is my data?
 

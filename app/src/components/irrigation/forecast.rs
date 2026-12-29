@@ -5,8 +5,8 @@
 use crate::components::ui::Fact;
 use crate::components::units_fmt::{
     depth_unit, depth_value_in, depth_value_mm, fmt_optional_rain_amount, fmt_optional_wind,
-    fmt_rain_amount, fmt_rain_amount_mm, fmt_rain_rate, fmt_temp_short, fmt_wind, temp_unit,
-    temp_value, use_unit_prefs, UnitPrefs,
+    fmt_rain_amount, fmt_rain_amount_mm, fmt_rain_rate, fmt_soil_depth_cm, fmt_soil_layer_cm,
+    fmt_temp_short, fmt_wind, temp_unit, temp_value, use_unit_prefs, UnitPrefs,
 };
 use crate::model::{Forecast, IrrigationSnapshot};
 use leptos::prelude::*;
@@ -17,7 +17,7 @@ pub fn ForecastPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     view! {
         <section class="forecast-panel">
             <header class="forecast-head">
-                <h3 class="forecast-title">"Forecast & Weather"</h3>
+                <h3 class="forecast-title">"Forecast and weather"</h3>
                 {view! { <RainingNowBadge snap/> }.into_any()}
             </header>
             // Lawn-care-first order: the water BALANCE (does the lawn need water?)
@@ -29,7 +29,7 @@ pub fn ForecastPanel(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 {view! { <BalanceHeadline snap/> }.into_any()}
                 {view! { <RainBlock snap/> }.into_any()}
                 {view! { <StressFlags snap/> }.into_any()}
-                {view! { <MultiDayRainBlock snap/> }.into_any()}
+                {view! { <RainForecastBlock snap/> }.into_any()}
                 {view! { <BalanceBlock snap/> }.into_any()}
                 {view! { <ModelSoilBlock snap/> }.into_any()}
                 {view! { <DayBlock snap/> }.into_any()}
@@ -68,29 +68,29 @@ fn BalanceHeadline(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     };
     let status = move || {
         let Some(n) = net() else {
-            return "Full-day ET budget unknown, balance not computed".to_string();
+            return "What the plants need today is not known yet".to_string();
         };
         if n >= 0.05 {
-            "Measured rain exceeds today's ET budget".to_string()
+            "More rain than the plants need today".to_string()
         } else if n >= -0.05 {
-            "Measured rain roughly matches today's ET budget".to_string()
+            "About as much rain as the plants need today".to_string()
         } else {
-            "Today's ET budget exceeds measured rain".to_string()
+            "Less rain than the plants need today".to_string()
         }
     };
     view! {
         <div class="forecast-block fc-balance">
-            <div class="forecast-block-title">"Rain & today's ET budget"</div>
+            <h3 class="forecast-block-title">"Rain and what the plants need today"</h3>
             <div class="balance-figures">
                 <div class="balance-fig balance-fig--in">
-                    <span class="balance-fig__k">"Measured rain today"</span>
+                    <span class="balance-fig__k">"Rain so far today"</span>
                     <span class="balance-fig__v">
                         {move || format!("+{}", depth_value_in(rain_in(), prefs.get()))}
                         <span class="balance-fig__u">{move || depth_unit(prefs.get())}</span>
                     </span>
                 </div>
                 <div class="balance-fig balance-fig--out">
-                    <span class="balance-fig__k">"Full-day ET budget"</span>
+                    <span class="balance-fig__k">"The plants need"</span>
                     <span class="balance-fig__v">
                         {move || match et_mm_opt() {
                             Some(v) => format!("-{}", depth_value_mm(v, prefs.get())),
@@ -110,7 +110,7 @@ fn BalanceHeadline(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         // trailing span (which laid out as "1.9 spent so far mm").
                         (spent > 0.05).then(|| view! {
                             <span class="balance-fig__note">
-                                {format!("{}{} estimated spent so far", depth_value_mm(spent, p), depth_unit(p))}
+                                {format!("about {}{} used so far", depth_value_mm(spent, p), depth_unit(p))}
                             </span>
                         })
                     }}
@@ -122,7 +122,7 @@ fn BalanceHeadline(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         "balance-fig balance-fig--net is-wet"
                     }
                 }>
-                    <span class="balance-fig__k">"Rain minus budget"</span>
+                    <span class="balance-fig__k">"Rain minus need"</span>
                     <span class="balance-fig__v">
                         {move || {
                             let Some(n) = net() else {
@@ -145,11 +145,10 @@ fn BalanceHeadline(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                 </div>
             })}
             <div class="chart-key">
-                <crate::components::ui::ChartKey label="Rain toward budget" color="var(--chart-rain)" bars=true/>
-                <crate::components::ui::ChartKey label="Rain beyond budget" color="var(--status-online)" bars=true/>
-                <crate::components::ui::ChartKey label="ET budget marker" color="var(--chart-et)"/>
+                <crate::components::ui::ChartKey label="Rain the plants can use" color="var(--chart-rain)" bars=true/>
+                <crate::components::ui::ChartKey label="Rain beyond that" color="var(--status-online)" bars=true/>
+                <crate::components::ui::ChartKey label="What the plants need" color="var(--chart-et)"/>
             </div>
-            <p class="chart-note">"Teal fills toward the day's estimated water use. Green starts beyond the ET marker: rain has covered that budget. Empty track before the marker shows the remaining budget."</p>
             <div class=move || if drying() { "balance-status is-drying" } else { "balance-status" }>
                 {status}
             </div>
@@ -187,7 +186,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let wind_flagged = move || gate_fired("wind_forecast") || gate_fired("wind_now");
     view! {
         <div class="forecast-block fc-stress">
-            <div class="forecast-block-title">"Conditions & stress"</div>
+            <h3 class="forecast-block-title">"Heat, cold and wind"</h3>
             <dl class="facts">
                 {view! {
                     <StressFact
@@ -202,7 +201,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <StressFact
                         label="Overnight low"
                         value=Signal::derive(move || forecast_temperature(snap.get().forecast.temp_min_24h_f, prefs.get()))
-                        sub=Signal::derive(move || format!("freeze < {}{}", temp_value(snap.get().skip_check.min_temp_f, prefs.get()), temp_unit(prefs.get())))
+                        sub=Signal::derive(move || format!("skips below {}{}", temp_value(snap.get().skip_check.min_temp_f, prefs.get()), temp_unit(prefs.get())))
                         flagged=Signal::derive(freeze_flagged)
                         flag_note="freeze risk"
                     />
@@ -211,7 +210,7 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     <StressFact
                         label="Peak wind"
                         value=Signal::derive(move || fmt_optional_wind(snap.get().forecast.wind_max_today_mph, prefs.get()))
-                        sub=Signal::derive(move || format!("skip > {}", fmt_wind(snap.get().skip_check.max_wind_mph, prefs.get())))
+                        sub=Signal::derive(move || format!("skips above {}", fmt_wind(snap.get().skip_check.max_wind_mph, prefs.get())))
                         flagged=Signal::derive(wind_flagged)
                         flag_note="too windy"
                     />
@@ -225,11 +224,11 @@ fn StressFlags(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     let f = snap.get().forecast;
                     (f.vpd_now_kpa > 0.0 || f.vpd_max_today_kpa > 0.0).then(|| view! {
                         <StressFact
-                            label="Transpiration (VPD)"
+                            label="Dryness of the air (VPD)"
                             value=Signal::derive(move || format!("{:.2} kPa", snap.get().forecast.vpd_now_kpa))
                             sub=Signal::derive(move || format!("peak {:.2} kPa today", snap.get().forecast.vpd_max_today_kpa))
                             flagged=Signal::derive(move || snap.get().forecast.vpd_max_today_kpa >= 1.6)
-                            flag_note="high water demand"
+                            flag_note="plants use a lot of water"
                         />
                     }.into_any())
                 }}
@@ -270,7 +269,7 @@ fn StressFact(
 /// actually OBSERVING active precipitation. Hides when calm. On a cloud-only or
 /// station-stale install the intensity/type fields are an Open-Meteo current-hour
 /// forecast FILL (a model prediction), not an observation, so the badge stays
-/// calm there (T3): the green "RAINING NOW" must mean a station is measuring
+/// calm there (T3): the green "Raining now" must mean a station is measuring
 /// rain right now, not that the model expects some. The forecast's rain
 /// expectation is already represented in the rain-outlook block below.
 #[component]
@@ -294,9 +293,9 @@ fn RainingNowBadge(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
             .filter(|rate| rate.is_finite() && *rate > 0.001)
         {
             // rain_intensity is IN/HR; route through the rate formatter.
-            format!("RAINING NOW · {}", fmt_rain_rate(rate, prefs.get()))
+            format!("Raining now · {}", fmt_rain_rate(rate, prefs.get()))
         } else {
-            "RAINING NOW".to_string()
+            "Raining now".to_string()
         }
     };
     view! {
@@ -308,7 +307,7 @@ fn RainingNowBadge(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 }
 
 /// Observed and forecast rain have different time scopes and cannot be ranked
-/// as competing readings. Keep their provenance explicit beside each amount.
+/// as competing readings. Each amount says where it comes from.
 #[component]
 fn RainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
@@ -335,60 +334,48 @@ fn RainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
 
     view! {
         <div class="forecast-block">
-            <div class="forecast-block-title">"Rain outlook"</div>
-            <div class="chart-key">
-                <crate::components::ui::ChartKey label="Rain up to threshold" color="var(--chart-rain)" bars=true/>
-                <crate::components::ui::ChartKey label="Rain beyond threshold" color="var(--verdict-skip)" bars=true/>
-            </div>
-            <p class="chart-note">"Teal shows rain up to the line; amber shows only the amount beyond it. An amber marker means the threshold is met. Stripes are measured rain carried forward. These are decision inputs, not a final watering verdict."</p>
-            <div class="rain-today">
-                <div class="rain-card">
-                    <div class="rain-card-label">{station_label}</div>
-                    <div class="rain-card-value">
-                        {move || fmt_rain_amount(tempest_in(), prefs.get())}
-                    </div>
-                    <div class="rain-card-hint">"Measured today"</div>
-                </div>
-                <div class="rain-card">
-                    <div class="rain-card-label">{forecast_label}</div>
-                    <div class="rain-card-value">
-                        {move || fmt_optional_rain_amount(om_in(), prefs.get())}
-                    </div>
-                    <div class="rain-card-hint">"Expected today (full day)"</div>
-                </div>
-            </div>
-            <a class="rain-block-config-link" href="/settings?section=devices&view=services">
-                "Configure rain sources \u{2192}"
-            </a>
+            <h3 class="forecast-block-title">"Rain that would stop the watering"</h3>
             <div class="rain-row">
                 <RainBar
                     label="Measured today"
                     value=Signal::derive(move || Some(tempest_in()))
                     threshold=Signal::derive(move || snap.get().skip_check.already_wet_in)
-                    threshold_label="Already-wet floor"
-                    prefs=prefs.get()
+                    prefs=prefs
                 />
                 <RainBar
-                    label="Tomorrow"
-                    value=Signal::derive(move || snap.get().forecast.rain_tomorrow_in)
+                    label="Next 4 hours"
+                    value=Signal::derive(move || snap.get().forecast.rain_next_4h_in)
+                    threshold=Signal::derive(move || snap.get().skip_check.rain_next_4h_skip_in)
+                    prefs=prefs
+                />
+                <RainBar
+                    label="Tomorrow, by its chance"
+                    value=Signal::derive(move || tomorrow_by_chance_in(&snap.get().forecast))
                     threshold=Signal::derive(move || snap.get().skip_check.rain_skip_in)
-                    threshold_label="Rain-skip threshold"
-                    prefs=prefs.get()
-                    // Recency carry: rain measured TODAY still counts toward
-                    // tomorrow's observed-rain skip (same carry the verdict
-                    // strip and morning check apply), so the bar shows the
-                    // decision's real input instead of a bare forecast 0
-                    // that contradicts a "skipping on recent rain" cell.
-                    carry=Signal::derive(move || snap.get().forecast.rain_today_tempest_in)
+                    prefs=prefs
+                    carry=Signal::derive(move || {
+                        let s = snap.get();
+                        held_over_in(&s.forecast, s.skip_check.rain_skip_in)
+                    })
                 />
                 <RainBar
-                    label="Next 3 days"
-                    value=Signal::derive(move || snap.get().forecast.rain_3day_in)
-                    threshold=Signal::derive(move || snap.get().skip_check.rain_skip_in * 3.0)
-                    threshold_label="3× skip threshold"
-                    prefs=prefs.get()
+                    label="Next 3 days, by their chance"
+                    value=Signal::derive(move || snap.get().forecast.rain_3day_weighted_in)
+                    threshold=Signal::derive(move || snap.get().skip_check.rain_3day_skip_in)
+                    prefs=prefs
                 />
             </div>
+            <div class="chart-key">
+                <crate::components::ui::ChartKey label="Rain up to the skip line" color="var(--chart-rain)" bars=true/>
+                <crate::components::ui::ChartKey label="Rain beyond it" color="var(--verdict-skip)" bars=true/>
+            </div>
+            <dl class="facts">
+                <Fact label="Expected today" value=Signal::derive(move || fmt_optional_rain_amount(om_in(), prefs.get())) note=Signal::derive(forecast_label)/>
+                <Fact label="Measured by" value=Signal::derive(station_label)/>
+            </dl>
+            <a class="rain-block-config-link" href="/settings?section=devices&view=services">
+                "Choose where rain comes from \u{2192}"
+            </a>
         </div>
     }
 }
@@ -400,6 +387,26 @@ fn rain_budget_balance_mm(forecast: &Forecast) -> Option<f64> {
         .eto_today_mm
         .filter(|et| et.is_finite() && *et >= 0.0)
         .map(|et| crate::units::in_to_mm(forecast.rain_today_tempest_in) - et)
+}
+
+/// Tomorrow's rain as the engine counts it: times its chance, or in full when
+/// the forecast gives no chance.
+fn tomorrow_by_chance_in(forecast: &Forecast) -> Option<f64> {
+    let chance = forecast
+        .rain_tomorrow_prob_pct
+        .map_or(1.0, |percent| f64::from(percent) / 100.0);
+    forecast.rain_tomorrow_in.map(|rain| rain * chance)
+}
+
+/// Today's measured rain, once it is enough by itself to skip tomorrow too.
+/// Less than that counts for nothing: the engine never adds the two up.
+fn held_over_in(forecast: &Forecast, limit_in: f64) -> f64 {
+    let measured = forecast.rain_today_tempest_in;
+    if measured >= limit_in {
+        measured
+    } else {
+        0.0
+    }
 }
 
 /// Percentages for a known forecast plus its measured carry. Missing amount
@@ -427,9 +434,11 @@ fn rain_bar_geometry(value: Option<f64>, carry: f64, threshold: f64) -> Option<(
 fn RainBar(
     label: &'static str,
     value: Signal<Option<f64>>,
+    /// The amount the engine skips at.
     threshold: Signal<f64>,
-    threshold_label: &'static str,
-    prefs: UnitPrefs,
+    /// Followed, not read once: a device that chose its units before the page
+    /// could ask gets them a moment after the first frame.
+    prefs: Signal<UnitPrefs>,
     /// Measured rain that this day's decision also counts. The absence of a
     /// carry prop means this bar has no carry; it is not a missing forecast.
     #[prop(optional, into)]
@@ -452,7 +461,7 @@ fn RainBar(
     let carry_title = move || {
         format!(
             "{} already fell (measured) and still counts toward this day's skip decision",
-            fmt_rain_amount(carry_in(), prefs)
+            fmt_rain_amount(carry_in(), prefs.get())
         )
     };
     view! {
@@ -462,10 +471,10 @@ fn RainBar(
             <div class="rain-bar-head">
                 <span class="rain-bar-label">{label}</span>
                 <span class="rain-bar-value">
-                    {move || fmt_optional_rain_amount(value.get(), prefs)}
+                    {move || fmt_optional_rain_amount(value.get(), prefs.get())}
                     {move || has_carry().then(|| view! {
                         <span class="rain-bar-carry-note" title=carry_title>
-                            {format!(" +{} carried", fmt_rain_amount(carry_in(), prefs))}
+                            {format!(" +{} carried", fmt_rain_amount(carry_in(), prefs.get()))}
                         </span>
                     })}
                 </span>
@@ -483,14 +492,14 @@ fn RainBar(
                 })}
                 <div class="rain-bar-threshold"
                     style=move || format!("left: {}%", threshold_pct())
-                    title=threshold_label></div>
+                    title="Skips at"></div>
             </div>
             <div class="rain-bar-foot">
-                <span class="rain-bar-state">{move || if total().is_none() { "Unknown · " } else if reached() { "Threshold met · " } else { "Below threshold · " }}</span>
-                {threshold_label} ": " {move || fmt_rain_amount(threshold.get(), prefs)}
+                <span class="rain-bar-state">{move || if total().is_none() { "Unknown · " } else if reached() { "Enough to skip · " } else { "Not enough to skip · " }}</span>
+                "Skips at: " {move || fmt_rain_amount(threshold.get(), prefs.get())}
                 {move || total().filter(|_| has_carry()).map(|known| view! {
                     <span class="rain-bar-foot-carry" title=carry_title>
-                        {format!(" · counts {} total with today's rain", fmt_rain_amount(known, prefs))}
+                        {format!(" · counts {} total with today's rain", fmt_rain_amount(known, prefs.get()))}
                     </span>
                 })}
             </div>
@@ -498,71 +507,33 @@ fn RainBar(
     }
 }
 
-/// Multi-day forecast intelligence (Phase A). Shows the four rules
-/// the engine added on top of the legacy 1-day check: next-4h hourly
-/// rollup, probability-weighted tomorrow, 3-day weighted, 7-day
-/// weighted. Each bar fills against its own threshold; reached thresholds
-/// use amber and an explicit state label, as in the main rain outlook.
+/// The forecast amounts no skip rule reads as they stand.
 #[component]
-fn MultiDayRainBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
+fn RainForecastBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
+    let forecast = move || snap.get().forecast;
     view! {
         <div class="forecast-block nerd-only">
-            <div class="forecast-block-title">"Rain forecast"</div>
-            <div class="rain-row">
-                <RainBar
-                    label="Next 4h (hourly)"
-                    value=Signal::derive(move || snap.get().forecast.rain_next_4h_in)
-                    threshold=Signal::derive(move || snap.get().skip_check.rain_next_4h_skip_in)
-                    threshold_label="Skip-if-≥"
-                    prefs=prefs.get()
-                />
-                <RainBar
-                    label="Tomorrow × confidence"
-                    value=Signal::derive(move || {
-                        let f = snap.get().forecast;
-                        // Full weight when no probability was reported,
-                        // matching the engine's tomorrow_prob_weight.
-                        let weight = f
+            <h3 class="forecast-block-title">"Rain forecast"</h3>
+            <dl class="facts">
+                <Fact
+                    label="Tomorrow"
+                    value=Signal::derive(move || fmt_optional_rain_amount(forecast().rain_tomorrow_in, prefs.get()))
+                    note=Signal::derive(move || {
+                        forecast()
                             .rain_tomorrow_prob_pct
-                            .map(|prob| prob as f64 / 100.0)
-                            .unwrap_or(1.0);
-                        f.rain_tomorrow_in.map(|rain| rain * weight)
+                            .map_or_else(String::new, |percent| format!("{percent}% chance"))
                     })
-                    threshold=Signal::derive(move || snap.get().skip_check.rain_skip_in)
-                    threshold_label="Rain-skip threshold"
-                    prefs=prefs.get()
                 />
-                <RainBar
-                    label="3-day weighted"
-                    value=Signal::derive(move || snap.get().forecast.rain_3day_weighted_in)
-                    threshold=Signal::derive(move || snap.get().skip_check.rain_skip_in * 1.5)
-                    threshold_label="1.5× skip threshold"
-                    prefs=prefs.get()
+                <Fact
+                    label="Next 7 days, by their chance"
+                    value=Signal::derive(move || fmt_optional_rain_amount(forecast().rain_7day_weighted_in, prefs.get()))
                 />
-                <RainBar
-                    label="7-day weighted"
-                    value=Signal::derive(move || snap.get().forecast.rain_7day_weighted_in)
-                    threshold=Signal::derive(move || snap.get().skip_check.rain_skip_in * 3.0)
-                    threshold_label="3× skip threshold (info)"
-                    prefs=prefs.get()
+                <Fact
+                    label="Days since it rained"
+                    value=Signal::derive(move || forecast().days_since_significant_rain.to_string())
                 />
-            </div>
-            <div class="forecast-block-foot">
-                {move || {
-                    let f = snap.get().forecast;
-                    // rain_tomorrow_in is INCHES; route through the formatter.
-                    // No probability reported: no confidence claim.
-                    let confidence = match f.rain_tomorrow_prob_pct {
-                        Some(prob) => format!(" at {prob}% confidence"),
-                        None => String::new(),
-                    };
-                    format!(
-                        "Tomorrow: {}{confidence} · Days since significant rain: {}",
-                        fmt_optional_rain_amount(f.rain_tomorrow_in, prefs.get()), f.days_since_significant_rain
-                    )
-                }}
-            </div>
+            </dl>
         </div>
     }
 }
@@ -581,7 +552,7 @@ fn BalanceBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let net = move || rain_budget_balance_mm(&snap.get().forecast);
     view! {
         <div class="forecast-block nerd-only">
-            <div class="forecast-block-title">"Water budget"</div>
+            <h3 class="forecast-block-title">"Water budget"</h3>
             <dl class="facts">
                 <Fact label="Full-day ET₀ budget" value=Signal::derive(move || {
                     eto_today().map_or_else(|| "-".to_string(), |v| fmt_rain_amount_mm(v, prefs.get()))
@@ -603,9 +574,9 @@ fn BalanceBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     })
                 />
                 <Fact label="ET₀ tomorrow" value=Signal::derive(move || fmt_rain_amount_mm(eto_tomorrow(), prefs.get()))/>
-                <Fact label="ET₀ 3-day avg" value=Signal::derive(move || fmt_rain_amount_mm(eto_3day(), prefs.get()))/>
+                <Fact label="ET₀, average of 3 days" value=Signal::derive(move || fmt_rain_amount_mm(eto_3day(), prefs.get()))/>
                 <Fact
-                    label="Additional ET adjustment"
+                    label="Added for heat"
                     value=Signal::derive(move || format!("{:.2}×", snap.get().forecast.heat_multiplier))
                     tone=Signal::derive(move || if snap.get().forecast.heat_multiplier > 1.05 { "is-warn" } else { "" })
                 />
@@ -638,18 +609,18 @@ fn ModelSoilBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     move || {
         has_data().then(|| view! {
             <div class="forecast-block nerd-only">
-                <div class="forecast-block-title">"Soil moisture in the forecast (for reference)"</div>
+                <h3 class="forecast-block-title">"Soil moisture in the forecast (for reference)"</h3>
                 <dl class="facts">
-                    <Fact label="Root zone moisture (3-9cm)" value=Signal::derive(move || format!("{:.0}%", now_pct()))/>
+                    <Fact label=format!("Moisture at the roots ({})", fmt_soil_layer_cm(3.0, 9.0, prefs.get())) value=Signal::derive(move || format!("{:.0}%", now_pct()))/>
                     <Fact
-                        label="48h trend"
+                        label="Next 48 hours"
                         value=Signal::derive(trend)
                         tone=Signal::derive(move || if later_pct() < now_pct() - 1.0 { "is-warn" } else { "" })
                     />
-                    <Fact label="Soil temp (6cm)" value=Signal::derive(move || fmt_temp_short(snap.get().forecast.soil_temp_6cm_now_f, prefs.get()))/>
+                    <Fact label=format!("Soil temperature ({})", fmt_soil_depth_cm(6.0, prefs.get())) value=Signal::derive(move || fmt_temp_short(snap.get().forecast.soil_temp_6cm_now_f, prefs.get()))/>
                 </dl>
                 <div class="forecast-block-foot">
-                    "Weather-model estimate for context; zone probes stay authoritative."
+                    "From the weather model. Your own soil probes always come first."
                 </div>
             </div>
         })
@@ -664,9 +635,9 @@ fn DayBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
     view! {
         <div class="forecast-block nerd-only">
-            <div class="forecast-block-title">"Today"</div>
+            <h3 class="forecast-block-title">"Today"</h3>
             <dl class="facts">
-                <Fact label="Temp range" value=Signal::derive(move || {
+                <Fact label="Temperature" value=Signal::derive(move || {
                     let f = snap.get().forecast;
                     let p = prefs.get();
                     // None = no forecast temps resolved: dash, never
@@ -679,7 +650,7 @@ fn DayBlock(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                     }
                 })/>
                 <Fact label="Peak wind" value=Signal::derive(move || fmt_optional_wind(snap.get().forecast.wind_max_today_mph, prefs.get()))/>
-                <Fact label="Mean humidity" value=Signal::derive(move || {
+                <Fact label="Average humidity" value=Signal::derive(move || {
                     snap.get().forecast.humidity_mean_today_pct.map_or_else(|| "-".to_string(), |h| format!("{h:.0}%"))
                 })/>
             </dl>
@@ -701,6 +672,25 @@ mod stress_flag_tests {
             super::rain_bar_geometry(Some(0.0), 0.3, 0.5),
             Some((50.0, 100.0, 100.0))
         );
+    }
+
+    #[test]
+    fn tomorrow_counts_by_its_chance_and_is_never_added_to_todays_rain() {
+        let mut forecast = crate::model::Forecast {
+            rain_tomorrow_in: Some(0.5),
+            rain_tomorrow_prob_pct: Some(30),
+            rain_today_tempest_in: 0.2,
+            ..Default::default()
+        };
+        let by_chance = super::tomorrow_by_chance_in(&forecast).unwrap();
+        assert!((by_chance - 0.15).abs() < 1e-9);
+        assert_eq!(super::held_over_in(&forecast, 0.25), 0.0);
+        forecast.rain_today_tempest_in = 0.25;
+        assert_eq!(super::held_over_in(&forecast, 0.25), 0.25);
+        forecast.rain_tomorrow_prob_pct = None;
+        assert_eq!(super::tomorrow_by_chance_in(&forecast), Some(0.5));
+        forecast.rain_tomorrow_in = None;
+        assert_eq!(super::tomorrow_by_chance_in(&forecast), None);
     }
 
     #[test]

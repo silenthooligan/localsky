@@ -43,7 +43,7 @@ test("Weather has its readings before the program is there, and keeps them", asy
     await expect(page.locator(".panel.humidity .big-number")).toContainText(/\d/);
     await expect(page.locator(".uv-number")).toHaveText(/\d/);
     await expect(page.locator(".home-watering-verdict")).toHaveText(/\S/);
-    await expect(page.locator(".home-watering-verdict")).not.toContainText("CHECKING");
+    await expect(page.locator(".home-watering-verdict")).not.toContainText("Checking");
   };
   await page.route("**/pkg/*.wasm", route => route.abort());
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -139,7 +139,7 @@ test("menus follow the theme, and form fields are in the app's typeface", async 
 // test has, because that is what its advice goes by.
 for (const [scheme, advice] of [
   ["https", "On an iPhone or iPad, notifications need LocalSky on the home screen."],
-  ["http", "Use the installed PWA or an HTTPS browser"],
+  ["http", "Notifications need a secure address. Open LocalSky by its https address."],
 ]) test(`Notifications says what an iPhone needs, over ${scheme}`, async ({ page, baseURL }) => {
   const name = `${scheme}://localsky.test`;
   await page.route(url => url.origin === name, async route => {

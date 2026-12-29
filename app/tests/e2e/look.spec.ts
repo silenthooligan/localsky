@@ -13,20 +13,30 @@ const PAGES = [
   { name: "irrigation", path: "/irrigation" },
   { name: "zones", path: "/zones" },
   { name: "zone", path: "/zones/back_yard" },
+  { name: "week", path: "/week" },
+  { name: "decisions", path: "/irrigation/decisions" },
+  { name: "history", path: "/history" },
+  { name: "sensors", path: "/sensors" },
+  { name: "rules", path: "/rules" },
+  { name: "simulator", path: "/simulator" },
+  { name: "about", path: "/about" },
   { name: "settings", path: "/settings" },
   { name: "devices", path: "/settings?section=devices" },
   { name: "notifications", path: "/settings?section=notifications" },
   { name: "setup", path: "/setup/location" },
+  { name: "setup-zones", path: "/setup/zones" },
 ];
 const button = (name: RegExp) => (page: Page) => page.getByRole("button", { name }).first();
 const OPENED = [
+  // Opens by its address.
+  { name: "zone-editor", path: "/settings/zones?edit=back_yard" },
   { name: "quick-run", path: "/zones", press: button(/Quick Run/) },
   // As an installation answers that has no controller to run.
   { name: "quick-run-unavailable", path: "/zones", press: button(/Quick Run/), quickRun: false },
   { name: "add-device", path: "/settings?section=devices", press: button(/Add a device/) },
   // A question that a side panel asks.
   { name: "schedule-question", path: "/settings?section=schedules", press: button(/Add schedule/),
-    ask: (page: Page) => page.getByRole("checkbox", { name: "Weather checks" }) },
+    ask: (page: Page) => page.getByRole("switch", { name: "Water even in freezing or windy weather" }) },
 ];
 
 // Tall windows for the pages, so that one picture shows most of one.
@@ -64,7 +74,7 @@ for (const theme of ["dark", "light"]) {
             "/api/irrigation/quick-run": { available: false, reason: "No controller is ready for Quick Run.", run: null, zones: [] },
           } : {});
           await atRest(page);
-          await o.press(page).click();
+          await o.press?.(page).click();
           if (o.ask) await o.ask(page).click();
           await expect(page.locator(".sheet--open")).toHaveCount(o.ask ? 2 : 1);
           await page.mouse.move(0, 0);

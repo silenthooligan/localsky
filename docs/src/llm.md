@@ -5,14 +5,14 @@ This feature is off until you set it up. It writes a short explanation of the cu
 ## Turn it on
 
 1. Open <kbd>Settings</kbd>, **AI explanations**.
-2. Choose the **Provider**: **Auto** finds Ollama or llama.cpp on the same machine. Others are a server on your own network, or an online service that works like OpenAI.
+2. Choose the **Provider**: **Whatever runs on this machine** finds Ollama or llama.cpp by itself. The others are a server on your own network, or an online service with the OpenAI interface.
 3. Enter the **Base URL** and the **Model**, and the **API key** if the service needs one.
 4. Save.
 
 > [!NOTE]
 > A model on your own network keeps everything at home. An online service receives the text LocalSky sends for the explanation, and it may cost money.
 
-To turn it off, set **Provider** to **None**.
+To turn it off, set **Provider** to **Off**.
 
 ## What you get
 

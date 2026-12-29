@@ -258,12 +258,12 @@ fn why_for_next_slot(reason_code: &str, reason: &str) -> String {
         "override" => "A manual override is in effect for that day.".to_string(),
         "pause_until" => "A rain delay is on, so watering is paused.".to_string(),
         "paused" => "Watering is paused until you resume it.".to_string(),
-        "dry_run" => "Dry-run mode is on, so nothing is actually watered.".to_string(),
+        "dry_run" => "Skip all watering is on, so nothing is watered.".to_string(),
         _ if !reason.is_empty() => {
             let r = reason.trim_end_matches('.');
             format!("{r}.")
         }
-        _ => "The engine predicts a skip for that day.".to_string(),
+        _ => "LocalSky expects to skip that day.".to_string(),
     }
 }
 
@@ -417,10 +417,7 @@ fn why_for_fired(r: &RuleEval) -> String {
         "pause_until" => "A rain delay is on, so watering is paused.",
         "paused" => "Watering is paused until you resume it.",
         "restrictions" => "Local watering restrictions block watering at this time.",
-        "live_data" => {
-            "Live weather data is unavailable, so the engine fails safe and skips \
-             rather than guess."
-        }
+        "live_data" => "There is no live weather data, so LocalSky skips rather than guess.",
         "rain_now" => "It is raining right now, so watering would be wasted.",
         "freeze_now" => {
             "It is cold enough to risk freezing, so watering is skipped to protect \
@@ -454,7 +451,7 @@ fn why_for_fired(r: &RuleEval) -> String {
              though rain is in the forecast."
         }
         "heat_advisory" => "A hot, dry stretch is forecast, so today's run is extended a little.",
-        "dry_run" => "Dry-run mode is on, so nothing is actually watered today.",
+        "dry_run" => "Skip all watering is on, so nothing is watered today.",
         _ => return format!("Decided by: {}.", r.label),
     }
     .to_string()

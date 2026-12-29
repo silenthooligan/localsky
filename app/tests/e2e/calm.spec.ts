@@ -84,7 +84,7 @@ const MAIN: Record<string, string | string[] | null> = {
   "/about": null, // links
   // Every state of the filled button, and the one of an empty page: no page to
   // use but one that shows the parts, so all of its fills are named here.
-  "/parts": ["Save", "Add", "Busy", "Disabled", "Go to Zones"],
+  "/parts": ["Save", "Add", "Busy", "Disabled", "Add schedule", "Go to Zones"],
 };
 // The old address of the reading order opens that view.
 MAIN["/settings?section=data-sources"] = MAIN["/settings?section=devices&view=priority"];
@@ -145,10 +145,10 @@ const addDevice = async (page: Page, choice: RegExp) => {
 };
 // Settings pages whose Save waits for a change, and a change to each.
 const CHANGES: Record<string, (page: Page) => Promise<void>> = {
-  "location": (p) => p.getByLabel("Deployment name", { exact: true }).fill("unsaved"),
+  "location": (p) => p.getByLabel("Name", { exact: true }).fill("unsaved"),
   "skip-rules": (p) => p.getByLabel("Heat advisory dry days", { exact: true }).fill("9"),
   "engine": (p) => p.getByRole("switch", { name: /^Interleave cycles/ }).click(),
-  "llm": (p) => p.getByRole("radio", { name: "Ollama", exact: true }).click(),
+  "llm": (p) => p.getByRole("combobox", { name: "Provider", exact: true }).selectOption("ollama"),
   "notifications": (p) => p.getByRole("textbox", { name: "Topic", exact: true }).fill("unsaved"),
   "units": (p) => p.getByRole("radiogroup", { name: "Household unit system" }).getByRole("radio", { name: "Metric", exact: true }).click(),
   "radar": (p) => p.getByRole("switch", { name: /^Wind flow/ }).click(),
@@ -163,18 +163,18 @@ const haCards = async (page: Page) => { await expect(page.locator(".ha-card").fi
 // the panel may be filled.
 type Opened = { name: string; path: string; main: string | null; behind?: string; before?: (page: Page) => Promise<void>; open: (page: Page) => Promise<void> };
 const OPENED: Opened[] = [
-  { name: "Rule Lab with a new rule open", path: "/rules", main: "Save rule",
+  { name: "Rule Lab with a new rule open", path: "/rules", main: "Save rule", behind: "+ New rule",
     open: async (p) => { await click(p, "+ New rule"); await expect(p.locator(".cond-editor__fields")).toBeVisible(); } },
   { name: "Settings Zones with a zone open", path: "/settings?section=zones", main: "+ Add zone",
     open: async (p) => { await p.locator(".settings-card__header").first().click(); await expect(p.locator(".settings-card.is-expanded .settings-card__actions")).toBeVisible(); } },
-  { name: "Settings Zones with the zone form open", path: "/settings?section=zones", main: "Add zone", behind: "Cancel add",
+  { name: "Settings Zones with the zone form open", path: "/settings?section=zones", main: "Add zone", behind: "+ Add zone",
     open: async (p) => { await click(p, "+ Add zone"); await expect(p.getByRole("dialog")).toBeVisible(); } },
   ...Object.entries(CHANGES).map(([key, change]) => ({ name: `Settings ${key} with a change to save`,
     path: `/settings?section=${key}`, main: "Save changes",
     open: async (p: Page) => { await change(p); await expect(p.locator(".ui-save-bar")).toBeVisible(); } })),
-  { name: "Restrictions with the form open", path: "/settings?section=restrictions", main: "Add restriction", behind: "Cancel add",
+  { name: "Restrictions with the form open", path: "/settings?section=restrictions", main: "Add restriction", behind: "+ Add restriction",
     open: async (p) => { await click(p, "+ Add restriction"); await expect(p.locator("#restriction-form-panel")).toBeVisible(); } },
-  { name: "Schedules with the form open", path: "/settings?section=schedules", main: "Add schedule", behind: "Cancel add",
+  { name: "Schedules with the form open", path: "/settings?section=schedules", main: "Add schedule", behind: "+ Add schedule",
     open: async (p) => { await click(p, "+ Add schedule"); await expect(p.locator("#schedule-form-panel")).toBeVisible(); } },
   { name: "Devices with the source form open", path: "/settings?section=devices", main: "Add source",
     open: async (p) => { await addDevice(p, /^Weather source/); await expect(p.locator(".source-kind-tile").first()).toBeVisible(); } },
@@ -203,7 +203,7 @@ const OPENED: Opened[] = [
     before: homeAssistant({}), open: haCards },
   { name: "Home Assistant, mirroring its watering", path: "/settings?section=home-assistant", main: "Open the setup guide",
     before: homeAssistant({ snapshot_source: "home_assistant" }), open: haCards },
-  { name: "Home Assistant, streaming and mirroring", path: "/settings?section=home-assistant", main: "Switch to native engine",
+  { name: "Home Assistant, streaming and mirroring", path: "/settings?section=home-assistant", main: "Switch to LocalSky's own readings",
     before: homeAssistant({ hacs_streaming: true, snapshot_source: "home_assistant" }), open: haCards },
   { name: "Home Assistant, streaming", path: "/settings?section=home-assistant", main: null,
     before: homeAssistant({ hacs_streaming: true }), open: haCards },
@@ -477,7 +477,7 @@ for (const screen of [
       await expect(title).toBeVisible();
       const clear = await page.evaluate(() => parseFloat(getComputedStyle(document.body).paddingTop));
       expect((await title.boundingBox())!.y).toBeGreaterThanOrEqual(clear);
-      const day = page.getByRole("button", { name: "Mon", exact: true });
+      const day = page.getByRole("button", { name: "Monday", exact: true });
       const look = () => day.evaluate((e) => { const s = getComputedStyle(e); return [s.boxShadow, s.fontWeight]; });
       const plain = await look();
       await day.click();

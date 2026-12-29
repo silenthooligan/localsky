@@ -12,13 +12,13 @@ A zone is one part of your yard that one valve waters. LocalSky plans the water 
 4. Press <kbd>Add zone</kbd> or <kbd>Save zone changes</kbd>.
 5. Press <kbd>Test run</kbd> on the row while you can see the sprinklers. It waters for 30 seconds.
 
-The right part of the yard gets wet, and the zone has no badge **Unbound** or **No controller**. An unbound zone cannot water; changing its name does not help.
+The right part of the yard gets wet, and the zone has no badge **No station** or **No controller**. Without a station a zone cannot water; changing its name does not help.
 
 | Field | What to enter |
 |---|---|
 | **Name** | A name you recognize, such as Back yard shrubs. |
-| **Grass species** | The closest match for what grows there. [The species table](grass-species.md). |
-| **Soil texture** | The soil you really have. [The soil table](soil-textures.md) helps you tell. |
+| **Plants** | The closest match for what grows there. [The species table](grass-species.md). |
+| **Soil** | The soil you really have. [The soil table](soil-textures.md) helps you tell. |
 | **Area** | A rough figure is fine. It is used to check a flow meter. |
 | **Controller** | The device that opens the valve. |
 | **Controller station** | The zone on that controller. Some controllers show a list, others need the number or ID. |
@@ -51,19 +51,19 @@ The defaults work for most zones. Change these when you have measured something.
 
 | Field | What it does |
 |---|---|
-| **Watering method** | **Soil** waters when the soil has dried enough. **Weekly** waters toward a weekly target. **Same as Settings** follows Settings, **Watering method**. |
-| **Weekly target** and **Sessions per week** | For the weekly model: how much water a week, and on how many mornings. [The weekly water budget](water-budget.md). |
-| **Weekly delivery ceiling** | For the soil model, optional: the most sprinkler water in any 7 days. |
-| **Sprinkler type** (under **Advanced**) | Sets the usual rate for rotors, spray, drip and so on. |
-| **Measured precip rate** (under **Advanced**) | The rate from a test with cups on the lawn. Better than the usual rate. |
-| **Max run time** (under **Advanced**) | The longest single run. Long runs are still split so that the water soaks in. |
+| **Watering method** | **Soil moisture** waters when the soil has dried enough. **Weekly amount** waters toward an amount a week. **Like the rest of the yard** follows Settings, **Watering method**. |
+| **Weekly target** and **Sessions per week** | For the weekly amount: how much water a week, and on how many mornings. [The weekly water budget](water-budget.md). |
+| **Weekly delivery ceiling** | With soil moisture, optional: the most sprinkler water in any 7 days. |
+| **Sprinkler type** | Sets the usual rate for rotors, spray, drip and so on. |
+| **Measured rate** | The rate from a test with cups on the lawn. Better than the usual rate. |
+| **Max run time (minutes)** | The longest single run. Long runs are still split so that the water soaks in. |
 
 > [!TIP]
 > If a zone keeps reaching its longest run time, check the sprinkler rate, the plants and the soil before you raise the limit.
 
 ## Soil probe
 
-A soil probe is optional. Under **Advanced**, **Soil probes**, choose the probe that sits in this zone and save. Without a probe the zone waters by the weather and the soil you entered.
+A soil probe is optional. Under **Soil probes**, choose the probe that sits in this zone and save. Without a probe the zone waters by the weather and the soil you entered.
 
 > [!WARNING]
 > When a zone has a probe and none of its probes gives a usable reading, the zone is not watered until a reading comes back or you remove the probe from the zone.
@@ -72,7 +72,7 @@ A soil probe is optional. Under **Advanced**, **Soil probes**, choose the probe 
 
 ## Names and history
 
-You can change the **Name** at any time. The internal ID is made once and stays, because the history, the probes and Home Assistant use it.
+You can change the **Name** at any time. The history, the probes and Home Assistant stay with the zone.
 
 ## Delete a zone
 
@@ -85,6 +85,6 @@ A zone that a [schedule](schedules.md) waters cannot be deleted; LocalSky names 
 
 ## Photos
 
-Under **Advanced**, **Photo (optional)**, drop a JPG, PNG, GIF or WebP file of up to 10 MB, or paste a link. Uploaded photos are not in the backup. Copy them yourself when you move LocalSky.
+Under **Photo**, drop a JPG, PNG, GIF or WebP file of up to 10 MB, or paste a link. Uploaded photos are not in the backup. Copy them yourself when you move LocalSky.
 
 [Controllers](controllers.md) · [How LocalSky decides](irrigation-engine.md)

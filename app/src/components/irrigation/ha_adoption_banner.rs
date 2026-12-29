@@ -40,6 +40,7 @@
 // dismissal, all unchanged from the page-strip era so a dismissal recorded
 // then still holds.
 
+use crate::components::units_fmt::{fmt_recorded_f, fmt_recorded_in, fmt_recorded_mph, UnitPrefs};
 use crate::model::{HaAdoptedHelper, IrrigationSnapshot};
 
 /// localStorage key holding the adopted set the operator dismissed.
@@ -77,10 +78,10 @@ pub(crate) fn store_dismissed(key: &str) {
 /// The notice's copy, assembled exactly as the strip rendered it: the
 /// header, one line per handled helper, any live holds, then the
 /// derived closing sentences.
-pub(crate) fn lines(s: &IrrigationSnapshot) -> Vec<String> {
+pub(crate) fn lines(s: &IrrigationSnapshot, prefs: UnitPrefs) -> Vec<String> {
     let tz = s.timezone.clone();
     let mut lines = vec![header_line(&s.ha_adoption)];
-    lines.extend(s.ha_adoption.iter().map(|h| helper_line(h, &tz)));
+    lines.extend(s.ha_adoption.iter().map(|h| helper_line(h, &tz, prefs)));
     let held = Held {
         until: s.pause_until_epoch,
         paused: s.skip_check.is_paused,
@@ -125,7 +126,7 @@ fn was_present(h: &HaAdoptedHelper) -> bool {
 fn header_line(recs: &[HaAdoptedHelper]) -> String {
     if recs.iter().any(was_present) {
         "LocalSky read your Home Assistant helpers one last time. These values are its own now, \
-         and it will not read those entities again."
+         and it does not read those helpers again."
             .to_string()
     } else {
         // Saying "read your helpers" to an install that had none is the kind
@@ -178,7 +179,7 @@ fn hold_lines(recs: &[HaAdoptedHelper], now: i64, tz: &str, held: Held) -> Vec<S
                         "Watering is paused: the Rain delay you had set in {PAUSE_UNTIL} came \
                          across with it, {}. Release it under Rain delay on the Irrigation page. Clearing \
                          the helper in Home Assistant will not release it.",
-                        render_value(PAUSE_UNTIL, &epoch.to_string(), tz)
+                        pause_words(&epoch.to_string(), tz)
                     ));
                 }
             }
@@ -186,7 +187,7 @@ fn hold_lines(recs: &[HaAdoptedHelper], now: i64, tz: &str, held: Held) -> Vec<S
                 if let Some(epoch) = live_epoch(rec.previous_value.as_deref()) {
                     out.push(format!(
                         "Watering is paused by a Rain delay set here before this install talked to Home Assistant, {}. It was ignored then and decides now. Release it under Rain delay.",
-                        render_value(PAUSE_UNTIL, &epoch.to_string(), tz)
+                        pause_words(&epoch.to_string(), tz)
                     ));
                 }
             }
@@ -265,8 +266,8 @@ fn automation_line(recs: &[HaAdoptedHelper]) -> Option<String> {
         .to_string();
     if controls_handled {
         s.push_str(
-            " The pause, the one-day override and dry run are POST /api/irrigation/action with an \
-             API token.",
+            " The pause, the one-day override and the dry run go through LocalSky's API: \
+             POST /api/irrigation/action, with a token.",
         );
     }
     Some(s)
@@ -274,20 +275,20 @@ fn automation_line(recs: &[HaAdoptedHelper]) -> Option<String> {
 
 /// One helper's line. Names the entity, says what LocalSky uses now, and where
 /// the value moved says both numbers and which one was in effect.
-fn helper_line(h: &HaAdoptedHelper, tz: &str) -> String {
+fn helper_line(h: &HaAdoptedHelper, tz: &str, prefs: UnitPrefs) -> String {
     let label = label_for(&h.entity);
     let holder = holder_for(&h.entity);
     let previous = h
         .previous_value
         .as_deref()
-        .map(|v| render_value(&h.entity, v, tz))
+        .map(|v| render_value(&h.entity, v, tz, prefs))
         .unwrap_or_else(|| "nothing".to_string());
     match h.outcome.as_str() {
         "adopted" => {
             let now = h
                 .adopted_value
                 .as_deref()
-                .map(|v| render_value(&h.entity, v, tz))
+                .map(|v| render_value(&h.entity, v, tz, prefs))
                 .unwrap_or_else(|| "nothing".to_string());
             // A value LocalSky could not represent was still the value
             // deciding, so it is adopted at the nearest end of the range and
@@ -296,7 +297,7 @@ fn helper_line(h: &HaAdoptedHelper, tz: &str) -> String {
                 format!(
                     ", which held {}, outside what LocalSky can hold, so it is using the nearest \
                      value it can",
-                    render_value(&h.entity, obs, tz)
+                    render_value(&h.entity, obs, tz, prefs)
                 )
             });
             let clamped = clamped.unwrap_or_default();
@@ -357,29 +358,34 @@ fn holder_for(entity: &str) -> &'static str {
     }
 }
 
-/// A recorded value as a person reads it. The three thresholds stay imperial,
-/// matching the Settings sliders they round-trip through, so the notice and
-/// the page it points at print the same number.
-fn render_value(entity: &str, raw: &str, tz: &str) -> String {
+/// A recorded value as a person reads it. The three thresholds stand in the
+/// reader's units, as in the Settings they round-trip through, so the notice
+/// and the page it points at print the same number.
+fn render_value(entity: &str, raw: &str, tz: &str, prefs: UnitPrefs) -> String {
     match entity {
-        "input_number.irrigation_max_wind_mph" => format!("{raw} mph"),
-        "input_number.irrigation_min_temp_f" => format!("{raw} F"),
-        "input_number.irrigation_rain_skip_in" => format!("{raw} in"),
-        "input_datetime.irrigation_pause_until" => match raw.parse::<i64>() {
-            Ok(0) => "no pause".to_string(),
-            Ok(epoch) => format!(
-                "paused until {}, {} {}",
-                crate::timefmt::format_wday_full(epoch, tz),
-                crate::timefmt::format_md(epoch, tz),
-                crate::timefmt::format_hm(epoch, tz)
-            ),
-            Err(_) => raw.to_string(),
-        },
+        "input_number.irrigation_max_wind_mph" => fmt_recorded_mph(raw, prefs),
+        "input_number.irrigation_min_temp_f" => fmt_recorded_f(raw, prefs),
+        "input_number.irrigation_rain_skip_in" => fmt_recorded_in(raw, prefs),
+        PAUSE_UNTIL => pause_words(raw, tz),
         "input_select.irrigation_override_tomorrow" => match raw {
             "none" => "no override".to_string(),
             other => other.to_string(),
         },
         _ => raw.to_string(),
+    }
+}
+
+/// When a recorded pause ends.
+fn pause_words(raw: &str, tz: &str) -> String {
+    match raw.parse::<i64>() {
+        Ok(0) => "no pause".to_string(),
+        Ok(epoch) => format!(
+            "paused until {}, {} {}",
+            crate::timefmt::format_wday_full(epoch, tz),
+            crate::timefmt::format_md(epoch, tz),
+            crate::timefmt::format_hm(epoch, tz)
+        ),
+        Err(_) => raw.to_string(),
     }
 }
 
@@ -516,11 +522,27 @@ mod tests {
                 Some("10"),
             ),
             "UTC",
+            UnitPrefs::default(),
         );
         assert_eq!(
             line,
             "Max wind: 12 mph, from input_number.irrigation_max_wind_mph. \
              Settings showed 10 mph; the helper was the one deciding."
+        );
+        let metric = helper_line(
+            &rec(
+                "input_number.irrigation_max_wind_mph",
+                "adopted",
+                Some("12"),
+                Some("10"),
+            ),
+            "UTC",
+            crate::components::units_fmt::METRIC,
+        );
+        assert_eq!(
+            metric,
+            "Max wind: 19 km/h, from input_number.irrigation_max_wind_mph. \
+             Settings showed 16 km/h; the helper was the one deciding."
         );
     }
 
@@ -537,7 +559,7 @@ mod tests {
             Some("10"),
         );
         h.observed_value = Some("99".into());
-        let line = helper_line(&h, "UTC");
+        let line = helper_line(&h, "UTC", UnitPrefs::default());
         assert_eq!(
             line,
             "Max wind: 50 mph, from input_number.irrigation_max_wind_mph, which held 99 mph, \
@@ -557,6 +579,7 @@ mod tests {
                 Some("38"),
             ),
             "UTC",
+            UnitPrefs::default(),
         );
         assert_eq!(
             line,
@@ -575,6 +598,7 @@ mod tests {
                 Some("0.25"),
             ),
             "UTC",
+            UnitPrefs::default(),
         );
         assert_eq!(
             line,
@@ -596,6 +620,7 @@ mod tests {
                 Some("none"),
             ),
             "UTC",
+            UnitPrefs::default(),
         );
         assert_eq!(
             line,
@@ -608,16 +633,9 @@ mod tests {
     fn a_live_pause_reads_as_a_date_and_an_empty_one_as_no_pause() {
         // 2026-09-04 06:00 UTC.
         let epoch = 1_788_501_600_i64;
-        let live = render_value(
-            "input_datetime.irrigation_pause_until",
-            &epoch.to_string(),
-            "UTC",
-        );
+        let live = pause_words(&epoch.to_string(), "UTC");
         assert!(live.starts_with("paused until "), "{live}");
-        assert_eq!(
-            render_value("input_datetime.irrigation_pause_until", "0", "UTC"),
-            "no pause"
-        );
+        assert_eq!(pause_words("0", "UTC"), "no pause");
     }
 
     #[test]

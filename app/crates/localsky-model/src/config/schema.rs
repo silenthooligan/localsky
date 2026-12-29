@@ -2000,9 +2000,7 @@ pub struct OpenSprinklerDirectConfig {
     pub host: String,
     #[serde(default = "default_os_port")]
     pub port: u16,
-    /// OpenSprinkler uses md5(plaintext) lowercased as the URL `?pw=`
-    /// parameter. The wizard computes this client-side; users never see
-    /// the plaintext after first entry.
+    /// The board's password, as typed or as its md5. The adapter sends the md5.
     pub password_md5: String,
     /// Status poll interval (seconds). Default matches v0.1.
     #[serde(default = "default_controller_poll")]

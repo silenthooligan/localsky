@@ -39,8 +39,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  flex: 1;
+  // As wide as its longest words, whatever it says, so the button beside it
+  // is near and always in the same place.
+  flex: 0 1 26rem;
   min-width: 220px;
+  @include phone { flex: 1 1 100%; }
 }
 .stop-all__icon {
   display: flex;
@@ -65,18 +68,14 @@
 }
 .stop-all__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
-// The small caps title of the two control panels.
+// The title of the two control panels, a title inside a panel like any other.
 .override-panel__title,
 .stop-all-title {
   margin: 0;
-  font-size: var(--text-micro);
+  font-size: var(--text-body);
   font-weight: 700;
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--text-faint);
+  color: var(--text-bright);
 }
-// The emergency panel keeps its own look, its typeface included.
-.stop-all-title { font-family: var(--font-mono); }
 .stop-all--armed .stop-all-title { color: var(--accent-danger); }
 
 .stop-all-help {
@@ -169,7 +168,6 @@
   gap: 0 var(--space-4);
   font-size: var(--text-meta);
   color: var(--text-faint);
-  letter-spacing: 0.05em;
 }
 
 .footer-battery {
@@ -252,8 +250,6 @@
 
   .mobile-tab-label {
     font-size: var(--text-micro);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     font-family: var(--font-display);
   }
 
@@ -362,8 +358,6 @@
 .anomaly-banner-link {
   flex: 0 0 auto;
   font-size: var(--text-meta);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--accent-warn);
   text-decoration: none;
   border: 1px solid color-mix(in oklab, var(--accent-warn) 40%, transparent);
@@ -418,7 +412,6 @@
   flex: 1;
   min-height: 48px;
   font-size: var(--text-body);
-  letter-spacing: 0.04em;
 }
 
 // The centralized notice popup (notice_center). Copy lines wrap like the
@@ -446,7 +439,6 @@
     flex: 1 1 auto;
     min-height: 44px;
     font-size: var(--text-body-sm);
-    letter-spacing: 0.04em;
   }
 }
 

@@ -12,6 +12,7 @@
 // native test target, so the regression test issue #8 lacked runs in the
 // ordinary `cargo test --lib` gate with no browser involved.
 
+use crate::config::kind_labels::humanize_id;
 use serde::{Deserialize, Serialize};
 
 /// One zone/station reported by POST /api/v1/wizard/scan_zones. Client-side
@@ -200,22 +201,20 @@ pub fn merge_message(found: usize, outcome: &MergeOutcome) -> String {
     let plural = if found == 1 { "" } else { "s" };
     match outcome {
         MergeOutcome::Merged {
-            map_key,
             skipped,
             collisions,
             ..
         } => {
-            let mut msg =
-                format!("Found {found} zone{plural} and filled {map_key}. Review and save.");
+            let mut msg = format!("Found {found} zone{plural}. Save to keep them.");
             if !skipped.is_empty() {
                 msg.push_str(&format!(
-                    " Skipped (station id not numeric): {}.",
+                    " Left out, because their station is not a number: {}.",
                     skipped.join(", ")
                 ));
             }
             for c in collisions {
                 msg.push_str(&format!(
-                    " {} zones share the slug \"{}\" ({}); wrote {}. Verify which id belongs to which zone before saving.",
+                    " {} zones have the same name, {} ({}). They are stored as {}. Check which station each one has before you save.",
                     c.names.len(),
                     c.base_slug,
                     c.names.join(", "),
@@ -224,9 +223,7 @@ pub fn merge_message(found: usize, outcome: &MergeOutcome) -> String {
             }
             msg
         }
-        MergeOutcome::NoMapKind => format!(
-            "Found {found} zone{plural}. This controller binds zones in the Zones page, not here."
-        ),
+        MergeOutcome::NoMapKind => format!("Found {found} zone{plural}."),
     }
 }
 
@@ -362,45 +359,46 @@ pub fn apply_zone_binds(
     BindOutcome::Applied { bound, replaced }
 }
 
-/// The line under the bulk-bind table after Apply.
+/// What became of the choices in the list of the controller's zones.
 pub fn bind_message(outcome: &BindOutcome) -> String {
     match outcome {
         BindOutcome::Applied { bound: 0, .. } => {
-            "Nothing to bind. Choose a zone for at least one row first.".to_string()
+            "Choose one of your zones for at least one of them first.".to_string()
         }
         BindOutcome::Applied { bound, replaced } => {
-            let plural = if *bound == 1 { "" } else { "s" };
-            let mut msg = format!(
-                "Bound {bound} zone{plural}. Save to apply; a new binding takes effect on the next start."
-            );
+            let mut msg = if *bound == 1 {
+                "1 zone connected.".to_string()
+            } else {
+                format!("{bound} zones connected.")
+            };
             if *replaced > 0 {
                 let were = if *replaced == 1 { "was" } else { "were" };
                 msg.push_str(&format!(
-                    " {replaced} of them {were} already bound to a different zone on this \
-                     controller and moved."
+                    " {replaced} of them {were} on another station before."
                 ));
             }
             msg
         }
         BindOutcome::BlankStation { name, slug } => format!(
-            "{name} reported no zone id, so it cannot fire \"{slug}\". Fix the id on the \
-             controller and scan again. Nothing was changed."
+            "{name} came without a zone id, so it cannot water {}. Fix the id on the \
+             controller and scan again. Nothing was changed.",
+            humanize_id(slug)
         ),
         BindOutcome::DuplicateZone { slug, names } => format!(
-            "{} and {} are both pointed at \"{slug}\". One LocalSky zone fires one valve, so \
-             give each of them its own zone (or leave one unbound). Nothing was changed.",
+            "{} and {} both have the zone {}. One zone waters with one valve, so give each \
+             of them its own. Nothing was changed.",
             names
                 .iter()
                 .take(names.len() - 1)
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", "),
-            names.last().cloned().unwrap_or_default()
+            names.last().cloned().unwrap_or_default(),
+            humanize_id(slug)
         ),
         BindOutcome::UnknownZone { slug } => format!(
-            "There is no zone \"{slug}\" to bind. Add it under Settings, then Zones first; \
-             binding never creates a zone, because a zone's slug is permanent and a new one \
-             would start its history over. Nothing was changed."
+            "There is no zone {} anymore. Add it under Settings, Zones first. Nothing was changed.",
+            humanize_id(slug)
         ),
     }
 }
@@ -579,12 +577,9 @@ mod tests {
         };
         assert_eq!(
             merge_message(7, &merged),
-            "Found 7 zones and filled zone_uuid_map. Review and save."
+            "Found 7 zones. Save to keep them."
         );
-        assert_eq!(
-            merge_message(3, &MergeOutcome::NoMapKind),
-            "Found 3 zones. This controller binds zones in the Zones page, not here."
-        );
+        assert_eq!(merge_message(3, &MergeOutcome::NoMapKind), "Found 3 zones.");
     }
 
     // Two zones with the SAME name in one scan must both keep a binding:
@@ -615,7 +610,7 @@ mod tests {
         }
         let msg = merge_message(2, &out);
         assert!(
-            msg.contains("2 zones share the slug \"side_yard\""),
+            msg.contains("2 zones have the same name, side_yard"),
             "message must surface the collision: {msg}"
         );
         assert!(msg.contains("side_yard, side_yard_"));
@@ -813,7 +808,10 @@ mod tests {
         );
         assert_eq!(cfg, before, "all or nothing: no half-applied bind");
         let msg = bind_message(&outcome);
-        assert!(msg.contains("permanent"), "say why, not just no: {msg}");
+        assert!(
+            msg.contains("Add it under Settings"),
+            "say what to do: {msg}"
+        );
     }
 
     #[test]
@@ -825,27 +823,15 @@ mod tests {
     }
 
     #[test]
-    fn bind_message_says_a_restart_is_what_makes_it_live() {
-        let msg = bind_message(&BindOutcome::Applied {
-            bound: 3,
-            replaced: 0,
-        });
-        assert!(msg.contains("Bound 3 zones"));
-        assert!(
-            msg.contains("start"),
-            "the binding is boot-wired; saying so beats a Test run that answers \
-             zone_unknown: {msg}"
-        );
-        assert!(bind_message(&BindOutcome::Applied {
-            bound: 1,
-            replaced: 0
-        })
-        .contains("Bound 1 zone."));
+    fn the_message_counts_the_zones_that_were_connected() {
+        let said = |bound| bind_message(&BindOutcome::Applied { bound, replaced: 0 });
+        assert_eq!(said(3), "3 zones connected.");
+        assert_eq!(said(1), "1 zone connected.");
     }
 
     /// The failure the bind table could cause on its own. A user who opens
     /// the editor to CHECK a working install and repoints it must at least
-    /// be told a binding moved; "Bound 7 zones" alone would not say so.
+    /// be told a binding moved; "7 zones connected" alone would not say so.
     #[test]
     fn repointing_an_already_bound_zone_is_counted_and_reported() {
         let mut cfg = cfg_with_zones(&["front_yard", "back_yard"]);
@@ -869,10 +855,9 @@ mod tests {
             }
         );
         let msg = bind_message(&outcome);
-        assert!(msg.contains("Bound 2 zones"));
-        assert!(
-            msg.contains("1 of them was already bound"),
-            "say that something moved: {msg}"
+        assert_eq!(
+            msg,
+            "2 zones connected. 1 of them was on another station before."
         );
         // A first bind onto blank zones reports no repoint.
         let mut fresh = cfg_with_zones(&["front_yard"]);
@@ -881,7 +866,7 @@ mod tests {
             "rachio_main",
             &[bind("uuid-a", "Front Lawn", "front_yard")],
         );
-        assert!(!bind_message(&outcome).contains("already bound"));
+        assert_eq!(bind_message(&outcome), "1 zone connected.");
     }
 
     /// The only path in the feature that could write an empty station over
@@ -903,7 +888,7 @@ mod tests {
         assert_eq!(cfg, before, "a refused bind leaves the config untouched");
         assert_eq!(cfg["zones"]["front_yard"]["controller_station"], "3");
         let msg = bind_message(&outcome);
-        assert!(msg.contains("no zone id"), "{msg}");
+        assert!(msg.contains("without a zone id"), "{msg}");
         assert!(msg.contains("Nothing was changed"), "{msg}");
     }
 }

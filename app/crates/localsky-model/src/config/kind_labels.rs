@@ -66,74 +66,72 @@ pub fn controller_kind_label(kind: &ControllerKind) -> &'static str {
 // ---------------------------------------------------------------------------
 
 /// The source kinds the form offers, as (value, label) pairs.
+///
+/// Blitzortung is not among them: Blitzortung.org asks for permission before
+/// its lightning feed is used, and LocalSky does not have it yet. The adapter
+/// exists; add the kind here once it does.
 pub fn kind_options() -> Vec<(String, String)> {
     [
-        ("tempest_udp", "Tempest UDP"),
-        ("tempest_ws", "Tempest cloud"),
-        ("davis_wll", "Davis WLL"),
-        ("ecowitt_local", "Ecowitt LAN (push)"),
-        ("ecowitt_gw_poll", "Ecowitt gateway (poll)"),
-        ("ambient_weather", "AmbientWeather"),
-        ("netatmo", "Netatmo"),
-        ("yolink", "YoLink"),
-        ("lacrosse", "LaCrosse View"),
-        ("tuya_cloud", "Tuya / RainPoint"),
-        ("open_meteo", "Open-Meteo"),
-        ("nws", "NWS (US)"),
-        ("met_norway", "Met.no"),
-        ("synoptic", "Synoptic / MesoWest"),
-        ("openweather", "OpenWeather"),
-        ("pirate_weather", "PirateWeather"),
-        ("weatherkit", "Apple WeatherKit"),
-        ("mqtt", "MQTT"),
-        ("http_webhook", "HTTP webhook"),
-        ("rest_poll", "REST poll (any API)"),
-        ("prometheus", "Prometheus"),
-        ("influxdb", "InfluxDB"),
-        ("ha_passthrough", "HA passthrough"),
-        // blitzortung is intentionally NOT offered: Blitzortung.org requires
-        // explicit permission before using their community lightning feed, which
-        // we do not yet have. The adapter + config exist, but the source stays
-        // out of the picker so it
-        // cannot go live until permission is granted; re-add this line then.
-        ("demo_replay", "Demo"),
+        "tempest_udp",
+        "tempest_ws",
+        "davis_wll",
+        "ecowitt_local",
+        "ecowitt_gw_poll",
+        "ambient_weather",
+        "netatmo",
+        "yolink",
+        "lacrosse",
+        "tuya_cloud",
+        "open_meteo",
+        "nws",
+        "met_norway",
+        "synoptic",
+        "openweather",
+        "pirate_weather",
+        "weatherkit",
+        "mqtt",
+        "http_webhook",
+        "rest_poll",
+        "prometheus",
+        "influxdb",
+        "ha_passthrough",
+        "demo_replay",
     ]
     .into_iter()
-    .map(|(v, l)| (v.to_string(), l.to_string()))
+    .map(|kind| (kind.to_string(), kind_pretty(kind).to_string()))
     .collect()
 }
 
+/// The name of a kind of source, as its maker calls it: in the picker, on the
+/// Sensors page and in the editor.
 pub fn kind_pretty(kind: &str) -> &'static str {
     match kind {
-        "tempest_udp" => "Tempest UDP (LAN)",
-        "tempest_ws" => "Tempest WebSocket (cloud)",
+        "tempest_udp" => "Tempest hub",
+        "tempest_ws" => "Tempest cloud",
         "davis_wll" => "Davis WeatherLink Live",
         "open_meteo" => "Open-Meteo",
-        "nws" => "NWS (US weather service)",
-        "noaa_mrms" => "NOAA MRMS",
+        "nws" => "National Weather Service",
+        "noaa_mrms" => "NOAA radar rain",
         "openweather" => "OpenWeather",
         "pirate_weather" => "Pirate Weather",
-        "met_norway" => "Met.no (Norway)",
-        "synoptic" => "Synoptic Data (MesoWest)",
+        "met_norway" => "MET Norway",
+        "synoptic" => "Synoptic Data",
         "weatherkit" => "Apple WeatherKit",
-        "ecowitt_local" => "Ecowitt local POST (push)",
-        "ecowitt_gw_poll" => "Ecowitt gateway local-API poll",
-        "mqtt" => "MQTT subscribe",
-        "http_webhook" => "HTTP webhook receiver",
-        "rest_poll" => "Generic REST API poll",
-        "prometheus" => "Prometheus instant-query",
-        "influxdb" => "InfluxDB (InfluxQL)",
-        "ha_passthrough" => "Home Assistant passthrough",
-        // The cloud weather STATION tier: the user's OWN station, cloud-routed.
-        // Named as a personal station so the kind picker / provenance never
-        // reads as an anonymous "cloud" service.
-        "ambient_weather" => "Ambient Weather (your station)",
-        "netatmo" => "Netatmo (your station)",
-        "yolink" => "YoLink cloud",
-        "lacrosse" => "La Crosse (your station)",
-        "tuya_cloud" => "Tuya / Smart Life cloud",
-        "blitzortung" => "Blitzortung community lightning",
-        "demo_replay" => "Demo replay (synthetic)",
+        "ecowitt_local" => "Ecowitt custom upload",
+        "ecowitt_gw_poll" => "Ecowitt gateway",
+        "mqtt" => "MQTT",
+        "http_webhook" => "HTTP webhook",
+        "rest_poll" => "REST API",
+        "prometheus" => "Prometheus",
+        "influxdb" => "InfluxDB",
+        "ha_passthrough" => "Home Assistant",
+        "ambient_weather" => "Ambient Weather",
+        "netatmo" => "Netatmo",
+        "yolink" => "YoLink",
+        "lacrosse" => "La Crosse View",
+        "tuya_cloud" => "Tuya / RainPoint",
+        "blitzortung" => "Blitzortung lightning",
+        "demo_replay" => "Demo weather",
         _ => "Unknown",
     }
 }
@@ -148,31 +146,31 @@ pub fn kind_caps(kind: &str) -> &'static str {
     match kind {
         // Mixed LAN stations/gateways: full weather observation set PLUS
         // native soil-moisture channels and leaf wetness.
-        "ecowitt_local" | "ecowitt_gw_poll" => "Weather + Soil moisture + Leaf wetness",
+        "ecowitt_local" | "ecowitt_gw_poll" => "Weather, soil moisture and leaf wetness",
         // Davis WLL exposes weather plus soil/leaf sensor stations.
-        "davis_wll" => "Weather + soil/leaf",
+        "davis_wll" => "Weather, soil and leaves",
         // Tempest: full local weather station, no soil/leaf.
-        "tempest_udp" => "Weather station (local)",
-        "tempest_ws" => "Weather station (cloud)",
+        "tempest_udp" => "Weather station",
+        "tempest_ws" => "Weather station, over the internet",
         // Cloud-hosted personal weather stations.
-        "ambient_weather" | "netatmo" | "lacrosse" => "Weather station (cloud)",
+        "ambient_weather" | "netatmo" | "lacrosse" => "Weather station, over the internet",
         // Cloud weather services: live current conditions plus forecast for
         // the configured location, no live yard sensors.
         "open_meteo" | "nws" | "met_norway" | "openweather" | "pirate_weather" | "weatherkit" => {
-            "Live conditions + forecast (cloud)"
+            "Weather now and forecast"
         }
         // Synoptic is a real nearest-station observation only (no forecast, and
         // its requested vars carry no rain gauge).
-        "synoptic" => "Live conditions, no rain (cloud station)",
+        "synoptic" => "Weather now, without rain",
         // Bridges: capabilities follow whatever device/entity you map.
-        "tuya_cloud" | "mqtt" | "ha_passthrough" => "Weather and/or soil (depends on device)",
+        "tuya_cloud" | "mqtt" | "ha_passthrough" => "Weather or soil, depending on the device",
         // Single-purpose feeds.
         "noaa_mrms" => "Rain measured by radar",
         "blitzortung" => "Lightning only",
-        "demo_replay" => "Synthetic demo data",
+        "demo_replay" => "Made-up weather",
         // Generic ingest: depends entirely on what you point it at.
         "http_webhook" | "rest_poll" | "prometheus" | "influxdb" | "yolink" => {
-            "Weather and/or soil (depends on device)"
+            "Weather or soil, depending on the device"
         }
         _ => "Weather data",
     }
@@ -251,6 +249,8 @@ fn known_source_name(id: &str) -> Option<&'static str> {
         "opensprinkler" | "opensprinkler_direct" => "OpenSprinkler",
         "rainbird" => "Rain Bird",
         "bhyve" => "B-hyve",
+        "esphome" => "ESPHome",
+        "diy_board" => "DIY board",
         // The forecast providers sign their forecasts with these.
         "NWS" => "National Weather Service",
         "Met.no" => "MET Norway",

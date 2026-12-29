@@ -17,17 +17,21 @@
 
 use leptos::prelude::*;
 
-use crate::components::sources_form::{normalize_source_id_full, normalize_source_id_input};
-use crate::components::ui::{Button, FormField, Panel, Toggle};
+use crate::components::sources_form::{
+    friendly_source_name, normalize_source_id_full, unused_id, ConfigText, DeviceName,
+};
+use crate::components::ui::{Button, FormActions, FormField, FormPart, Toggle};
 use crate::docs::doc_url;
 
 mod fields;
 mod merge;
+mod mqtt_zones;
 pub use fields::{controller_fields, ControllerConfigForm};
 pub use merge::{
     apply_zone_binds, bind_message, merge_message, merge_scanned_zones, scan_opens_advanced,
     zone_slug, BindOutcome, DiscoveredZone, MergeOutcome, ZoneBind,
 };
+use mqtt_zones::MqttZones;
 
 /// Controller kinds offered in the Kind picker. (value, label) pairs.
 ///
@@ -46,6 +50,18 @@ pub fn controller_kind_options() -> Vec<(String, String)> {
         ("rainbird".into(), "Rain Bird".into()),
         ("dry_run".into(), crate::voice::watch_only::LABEL.into()),
     ]
+}
+
+/// The id a controller of this kind gets when nobody names it.
+pub fn automatic_id(kind: &str) -> &str {
+    match kind {
+        "opensprinkler_direct" => "opensprinkler",
+        "esphome_native" => "esphome",
+        "http_generic" | "mqtt_command" => "diy_board",
+        "ha_service_call" => "home_assistant",
+        "dry_run" => "simulated",
+        kind => kind,
+    }
 }
 
 /// Human label for a controller kind, from the shared kind picker options.
@@ -91,7 +107,7 @@ pub fn controller_kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static
     vec![
         (
             "On your network",
-            "Hardware that fires valves over your own LAN, no cloud account.",
+            "A controller or a board of your own, without a cloud account.",
             vec![
                 "opensprinkler_direct",
                 "esphome_native",
@@ -101,17 +117,17 @@ pub fn controller_kind_groups() -> Vec<(&'static str, &'static str, Vec<&'static
         ),
         (
             "Cloud account",
-            "A vendor controller you drive through its cloud API using your account.",
+            "A controller that is run through its maker's service, with your account.",
             vec!["rachio", "hydrawise", "bhyve", "rainbird"],
         ),
         (
             "Home Assistant",
-            "Let Home Assistant fire the valves; LocalSky calls an HA service.",
+            "For valves that only Home Assistant can reach.",
             vec!["ha_service_call"],
         ),
         (
             "Try it out",
-            "No irrigation hardware yet? Simulate runs to explore scheduling without firing a single valve.",
+            "To see what LocalSky would do before it waters anything.",
             vec!["dry_run"],
         ),
     ]
@@ -131,43 +147,42 @@ pub fn is_recommended_controller(kind: &str) -> bool {
 pub fn controller_blurb(kind: &str) -> &'static str {
     match kind {
         "opensprinkler_direct" => {
-            "An OpenSprinkler box on your network. LocalSky talks to it directly over the LAN: \
-             just its IP (and the device password if you set one)."
+            "An OpenSprinkler on your network. You need its address and its password."
         }
         "esphome_native" => {
-            "A board that runs ESPHome, with a switch or a valve for each zone. LocalSky talks to \
-             it directly, without MQTT or Home Assistant: bring its address and its encryption key."
+            "A board that runs ESPHome, with a switch or a valve for each zone. You need its \
+             address and its encryption key."
         }
         "http_generic" => {
-            "A DIY board (ESP32 or similar) that exposes a simple HTTP on/off contract. LocalSky \
-             calls it directly on the LAN; bring the board's URL."
+            "A board you built yourself that switches valves when a web address is called. You \
+             need its address."
         }
         "mqtt_command" => {
-            "A DIY board that listens on MQTT (the path the bundled reference firmware uses). \
-             LocalSky publishes on/off commands to your broker; bring the broker's address."
+            "Valves that listen to MQTT, such as a board with LocalSky's own firmware. You need \
+             the address of your broker."
         }
         "ha_service_call" => {
-            "Already run your sprinklers through Home Assistant? LocalSky fires them by calling an \
-             HA service. Needs your HA URL and a long-lived token."
+            "Sprinklers that Home Assistant already runs. You need its address and a long-lived \
+             token."
         }
         "rachio" => {
-            "Your Rachio controller, driven through the Rachio cloud. Needs an API token from \
-             your Rachio account."
+            "A Rachio controller, through the Rachio service. You need an API token from your \
+             account."
         }
         "hydrawise" => {
-            "Your Hunter Hydrawise controller, driven through the Hydrawise cloud. Needs an API \
-             key from your Hydrawise account."
+            "A Hunter Hydrawise controller, through the Hydrawise service. You need an API key \
+             from your account."
         }
         "bhyve" => {
-            "Your Orbit B-hyve controller, driven through the B-hyve cloud. Signs in with your \
-             B-hyve account email and password."
+            "An Orbit B-hyve controller, through the B-hyve service. LocalSky signs in with your \
+             account."
         }
         "rainbird" => {
-            "Your Rain Bird controller, driven through the Rain Bird cloud. Signs in with your \
-             Rain Bird account email and password."
+            "A Rain Bird controller, through the Rain Bird service. LocalSky signs in with your \
+             account."
         }
         "dry_run" => crate::voice::watch_only::BLURB,
-        _ => "Fires your irrigation valves.",
+        _ => "Opens and closes your valves.",
     }
 }
 
@@ -182,7 +197,7 @@ pub fn default_config_text(kind: &str) -> String {
         "hydrawise" => "{\n  \"api_key\": \"\",\n  \"controller_id\": 0,\n  \"zone_relay_map\": {}\n}".into(),
         "bhyve" => "{\n  \"email\": \"\",\n  \"password\": \"\",\n  \"device_id\": \"\",\n  \"zone_station_map\": {}\n}".into(),
         "rainbird" => "{\n  \"email\": \"\",\n  \"password\": \"\",\n  \"controller_id\": \"\",\n  \"zone_station_map\": {},\n  \"base_url\": \"https://rdz-rest.rainbird.com\"\n}".into(),
-        "mqtt_command" => "{\n  \"broker_host\": \"broker.local\",\n  \"broker_port\": 1883,\n  \"username\": null,\n  \"password\": null,\n  \"availability_topic\": \"localsky-irrig/status\",\n  \"flow_topic\": null,\n  \"zone_command_map\": {\n    \"back_yard\": {\n      \"topic\": \"localsky-irrig/switch/zone_1/command\",\n      \"on_payload\": \"ON\",\n      \"off_payload\": \"OFF\",\n      \"retain\": false,\n      \"state_topic\": \"localsky-irrig/switch/zone_1/state\",\n      \"state_on_payload\": \"ON\"\n    }\n  }\n}".into(),
+        "mqtt_command" => "{\n  \"broker_host\": \"broker.local\",\n  \"broker_port\": 1883,\n  \"username\": null,\n  \"password\": null,\n  \"availability_topic\": \"localsky-irrig/status\",\n  \"flow_topic\": null,\n  \"zone_command_map\": {}\n}".into(),
         "dry_run" => "{\n  \"simulate_runs\": false\n}".into(),
         _ => "{}".into(),
     }
@@ -319,6 +334,10 @@ pub fn ControllerEditorPanel(
     /// already correct.
     #[prop(optional)]
     zone_options: Vec<(String, String, String)>,
+    /// The zones there are, by slug and name, for a kind whose zones are
+    /// entered in this form (MQTT).
+    #[prop(optional)]
+    zones: Vec<(String, String)>,
     /// Apply a set of zone bindings the user chose in the bulk-bind table.
     ///
     /// This is the one place a CONTROLLER editor writes the ZONES half of the
@@ -378,6 +397,7 @@ pub fn ControllerEditorPanel(
     // which slot to replace and which references (every zone's controller_id) to
     // migrate. Mirrors sources_form::SourceEditorPanel.
     let original_id = seed_id.clone();
+    let shown_id = seed_id.clone();
     let id = RwSignal::new(seed_id);
     // True once the user actually types in the ID field. Without this, saving an
     // unrelated field (default/enabled) on a controller whose STORED id is a
@@ -402,6 +422,7 @@ pub fn ControllerEditorPanel(
     // bind TO. The two reasons the table cannot act read differently, so
     // they are kept apart rather than collapsed into one message.
     let can_bind_here = on_bind_zones.is_some();
+    let zones = StoredValue::new(zones);
     let bindable = !zone_options.is_empty() && can_bind_here;
     // The scan continuation is detached (the panel can be disposed mid-scan),
     // so it cannot borrow `zone_options` directly. StoredValue is Copy and
@@ -423,28 +444,31 @@ pub fn ControllerEditorPanel(
         // stored id VERBATIM (do not full-normalize a legacy non-slug id, which
         // would look like a rename the user never asked for). Only when they
         // actually typed do we normalize to a clean slug. Mirrors SourceEditorPanel.
-        let id_v = if id_touched.get() {
+        let id_v = if id_touched.get() && !id.with(|id| id.is_empty()) {
             normalize_source_id_full(&id.get())
+        } else if original_id.is_empty() {
+            unused_id(automatic_id(&kind.get()), &sibling_ids)
         } else {
             original_id.clone()
         };
         if id_v.is_empty() {
-            error.set("Controller id is required".into());
+            error.set("Give it a name with at least one letter or number.".into());
             return;
         }
         let is_rename = editing && original_id != id_v;
-        // Reject a rename that collides with another controller up front, in-form,
-        // instead of corrupting the local config + bouncing off a server 422.
-        if is_rename && sibling_ids.iter().any(|s| s == &id_v) {
+        // A name another controller has is refused here, instead of taking that
+        // one's place or bouncing off a server 422.
+        if original_id != id_v && sibling_ids.contains(&id_v) {
             error.set(format!(
-                "A controller with id \"{id_v}\" already exists. Pick a different id."
+                "Another controller is already called {}. Choose another name.",
+                friendly_source_name(&id_v)
             ));
             return;
         }
         let cfg_value: serde_json::Value = match serde_json::from_str(&config_text.get()) {
             Ok(v) => v,
             Err(e) => {
-                error.set(format!("Config JSON parse error: {e}"));
+                error.set(format!("The configuration text cannot be read: {e}"));
                 return;
             }
         };
@@ -469,7 +493,7 @@ pub fn ControllerEditorPanel(
         let cfg_value: serde_json::Value = match serde_json::from_str(&config_text.get()) {
             Ok(v) => v,
             Err(e) => {
-                scan_msg.set(format!("Config JSON parse error: {e}"));
+                scan_msg.set(format!("The configuration text cannot be read: {e}"));
                 return;
             }
         };
@@ -522,7 +546,7 @@ pub fn ControllerEditorPanel(
                         let mut cfg: serde_json::Value = match serde_json::from_str(&text_now) {
                             Ok(c) => c,
                             Err(e) => {
-                                scan_msg.set(format!("Config JSON parse error: {e}"));
+                                scan_msg.set(format!("The configuration text cannot be read: {e}"));
                                 return;
                             }
                         };
@@ -558,108 +582,99 @@ pub fn ControllerEditorPanel(
                         let detail = v
                             .get("detail")
                             .and_then(|d| d.as_str())
-                            .unwrap_or("controller unreachable or kind not probeable");
+                            .unwrap_or("the controller did not answer");
                         scan_msg.set(format!("Scan failed: {detail}"));
                     }
                 }
-                Err(e) => scan_msg.set(format!("request failed: {e}")),
+                Err(e) => scan_msg.set(format!("Scan failed: {e}")),
             }
         });
     };
 
     view! {
-        <div id="controller-form-panel"><Panel title="Controller details".to_string()>
-            <FormField
-                label="ID".to_string()
-                helptext="A short name you control, like os_main. Zones refer to it. Renaming it here is safe: every zone that fires from it follows.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <input
-                    type="text"
-                    class="ui-input"
-                    placeholder="e.g. os_main"
-                    prop:value=move || id.get()
-                    on:input=move |ev| {
-                        id_touched.set(true);
-                        id.set(normalize_source_id_input(&event_target_value(&ev)));
-                    }
-                />
-            </FormField>
-
-            <FormField
-                label=(if editing {
-                    "Type"
-                } else {
-                    crate::voice::WHAT_RUNS_YOUR_SPRINKLERS
-                })
-                .to_string()
-                helptext=(if editing {
-                    ""
-                } else {
-                    "Pick the group that matches what you have. No irrigation hardware yet? Choose No hardware (simulate) under Try it out."
-                })
-                .to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                // On ADD the type is chosen here. On EDIT it is IDENTITY and LOCKED
-                // (changing a live controller's kind would strand its config keys +
-                // zone maps), so we show what it is + how to change it instead.
-                {if editing {
-                    view! {
-                        <p class="sensors-section__hint">
-                            "The type is fixed once a controller exists. To use a different type, remove this controller and add a new one."
-                        </p>
-                    }
-                    .into_any()
-                } else {
-                    view! { <ControllerKindPicker value=kind/> }.into_any()
-                }}
-                // What-this-is panel: on ADD it updates as you pick; on EDIT it
-                // explains the existing controller.
-                <div class="source-pick" aria-live="polite">
-                    <p class="source-pick__blurb">{move || controller_blurb(&kind.get())}</p>
-                    {move || is_recommended_controller(&kind.get()).then(|| view! {
-                        <p class="source-pick__zero-config">
-                            <span class="recommended">"Recommended"</span>
-                            "Waters nothing, works immediately. The best choice if you "
-                            "don't have irrigation hardware yet."
-                        </p>
-                    })}
-                </div>
-                <p class="ui-form-field__helptext" class:u-mt2=true>
-                    "See the "
-                    <a href=doc_url("controllers")
-                        target="_blank" rel="noopener noreferrer"
-                        class:u-accent=true>"controller docs"</a>
-                    " for the capabilities of each."
+        <div id="controller-form-panel" class="source-editor">
+            <h2 class="source-editor__title">
+                {if editing { friendly_source_name(&shown_id) } else { "Add a controller".to_string() }}
+            </h2>
+            {editing.then(|| view! {
+                <p class="source-editor__kind">{controller_kind_pretty(&kind.get_untracked())}</p>
+            })}
+            <DeviceName
+                id=id
+                touched=id_touched
+                automatic=Signal::derive(move || friendly_source_name(automatic_id(&kind.get())))
+            />
+            // On ADD the type is chosen here. On EDIT it is fixed: changing a
+            // live controller's kind would strand its stored keys and zones.
+            {(!editing).then(|| view! {
+                <FormField
+                    label=crate::voice::WHAT_RUNS_YOUR_SPRINKLERS
+                    helptext="No irrigation hardware yet? Choose No hardware (simulate) under Try it out."
+                >
+                    <ControllerKindPicker value=kind/>
+                </FormField>
+            })}
+            <div class="source-pick" aria-live="polite">
+                <p class="source-pick__blurb">{move || controller_blurb(&kind.get())}</p>
+                {move || (!editing && is_recommended_controller(&kind.get())).then(|| view! {
+                    <p class="source-pick__zero-config">
+                        <span class="recommended">"Recommended"</span>
+                        "The best choice while you have no irrigation hardware."
+                    </p>
+                })}
+                <p class="source-pick__blurb">
+                    {editing.then_some("For another type, remove this controller and add a new one. ")}
+                    <a href=doc_url("controllers") target="_blank" rel="noopener noreferrer">
+                        "What each controller can do"
+                    </a>
                 </p>
-            </FormField>
-
-            <FormField
-                label="Make this the default?".to_string()
-                helptext="Zones that name no controller use this one. Others stop being the default.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <Toggle checked=default_flag id="controller-default" label="Set as default controller"/>
-            </FormField>
-
-            <FormField
-                label="Enabled".to_string()
-                helptext="When off, it stays set up but gets no commands.".to_string()
-                error=Signal::derive(|| None::<String>)
-            >
-                <Toggle checked=enabled id="controller-enabled" label="Enable this controller"/>
-            </FormField>
+            </div>
+            <Toggle
+                checked=enabled
+                id="controller-enabled"
+                label="Switched on"
+                helptext="Off keeps it set up without sending it anything."
+            />
+            <Toggle
+                checked=default_flag
+                id="controller-default"
+                label="Use it for every zone without a controller of its own"
+                helptext="One controller at a time can be this one."
+            />
 
             // PRIMARY editing surface: labeled, per-kind connection fields
             // (host/url/tokens/poll cadence), two-way-synced to config_text.
-            // The JSON textarea below stays as the advanced escape hatch and
-            // owns the nested zone maps. For the cloud kinds that keep a zone
-            // map in their config, "Scan zones" merges results into it (the
-            // merge module); zone-entry kinds bind zones on the Zones page.
-            <Panel title="Connection".to_string()>
+            // For the cloud kinds that keep a zone map in their config, "Scan
+            // zones" merges results into it (the merge module); zone-entry
+            // kinds bind zones on the Zones page.
+            <FormPart title="Connection">
                 <ControllerConfigForm config_text=config_text kind=Signal::derive(move || kind.get())/>
-            </Panel>
+                // Only for a kind that can say which zones it has.
+                <Show
+                    when=move || kind.with(|kind| can_scan_zones(kind))
+                    fallback=move || (kind.get() != "mqtt_command").then(|| view! {
+                        <p class="source-editor__hint">
+                            "This controller does not say which zones it has. Enter the station of each zone when you edit the zone."
+                        </p>
+                    })
+                >
+                    <div class="source-editor__try">
+                        <Button variant="secondary" on_click=Callback::new(on_scan)>
+                            "Scan zones"
+                        </Button>
+                        {move || {
+                            let m = scan_msg.get();
+                            (!m.is_empty()).then(|| view! { <p class="form-effect" role="status">{m}</p> })
+                        }}
+                    </div>
+                </Show>
+            </FormPart>
+
+            {move || (kind.get() == "mqtt_command").then(|| view! {
+                <FormPart title="Its zones" intro="What LocalSky sends to start and stop each zone.">
+                    <MqttZones config_text=config_text zones=zones.get_value()/>
+                </FormPart>
+            })}
 
             // BULK BIND. Each zone the controller reported, its id, and which
             // LocalSky zone fires it. This is the step the scan never had:
@@ -673,19 +688,16 @@ pub fn ControllerEditorPanel(
                 }
                 let opts = zone_options.clone();
                 Some(view! {
-                    <Panel title="Bind these zones".to_string()>
-                        <p class="sensors-section__hint">
-                            {if bindable {
-                                "Choose which of your zones each of the controller's zones fires. \
-                                 A zone you leave blank is not changed."
-                            } else if can_bind_here {
-                                "Add your zones under Settings, then Zones first; then scan again \
-                                 here to say which of them each of these fires."
-                            } else {
-                                "Save this controller first, then reopen it here to say which of \
-                                 your zones each of these fires."
-                            }}
-                        </p>
+                    <FormPart
+                        title="Its zones"
+                        intro=if bindable {
+                            "Choose which of your zones each one waters. One you leave blank is not changed."
+                        } else if can_bind_here {
+                            "Add your zones under Settings, Zones, then scan again to say which is which."
+                        } else {
+                            "Save this controller first, then open it again to say which of your zones each one waters."
+                        }
+                    >
                         <ul class="zone-bind-list">
                             {rows
                                 .into_iter()
@@ -696,10 +708,9 @@ pub fn ControllerEditorPanel(
                                 .collect_view()}
                         </ul>
                         {bindable.then(|| view! {
-                            <div class="settings-form-actions">
+                            <div class="source-editor__try">
                                 <Button
                                     variant="secondary"
-                                    aria_label="Bind the chosen zones to this controller".to_string()
                                     on_click=Callback::new(move |_| {
                                         let binds: Vec<ZoneBind> = scanned
                                             .get_untracked()
@@ -724,7 +735,7 @@ pub fn ControllerEditorPanel(
                                         }
                                     })
                                 >
-                                    "Bind zones"
+                                    "Use these zones"
                                 </Button>
                             </div>
                         })}
@@ -732,55 +743,21 @@ pub fn ControllerEditorPanel(
                             let m = bind_msg.get();
                             (!m.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{m}</p> })
                         }}
-                    </Panel>
+                    </FormPart>
                 })
             }}
 
-            // The raw config JSON, below the labeled Connection form it is synced
-            // with. "Scan zones" fills the zone map in here.
-            <div id="controller-advanced">
-                <Panel title="Advanced">
-                    <FormField
-                        label="Config (JSON)".to_string()
-                        helptext="For keys the Connection form has no field for, mainly the per-zone maps. On a cloud controller, Scan zones fills them; other kinds bind on the Zones page.".to_string()
-                        error=Signal::derive(|| None::<String>)
-                    >
-                        <textarea
-                            class="ui-input"
-                            id="controller-config-json"
-                            style="min-height: 180px; font-family: var(--font-mono); font-size: var(--text-body-sm);"
-                            prop:value=move || config_text.get()
-                            on:input=move |ev| config_text.set(event_target_value(&ev))
-                        ></textarea>
-                    </FormField>
-                </Panel>
-            </div>
+            <ConfigText config_text=config_text/>
 
-            {move || {
-                let m = scan_msg.get();
-                (!m.is_empty()).then(|| view! { <p class="sensors-section__hint">{m}</p> })
-            }}
-            {move || {
-                let e = error.get();
-                (!e.is_empty()).then(|| view! { <p class="source-editor__error" role="alert">{e}</p> })
-            }}
-
-            <div class="settings-form-actions">
-                <Button variant="ghost" on_click=Callback::new(move |_| on_cancel.run(()))>
+            <FormActions why=error>
+                <Button variant="secondary" on_click=Callback::new(move |_| on_cancel.run(()))>
                     "Cancel"
-                </Button>
-                <Button
-                    variant="ghost"
-                    on_click=Callback::new(on_scan)
-                    aria_label="Probe the controller and list its zones/stations (no save needed)".to_string()
-                >
-                    "Scan zones"
                 </Button>
                 <Button variant="primary" loading=saving on_click=Callback::new(on_save)>
                     {if editing { "Save controller changes" } else { "Add controller" }}
                 </Button>
-            </div>
-        </Panel></div>
+            </FormActions>
+        </div>
     }
 }
 
@@ -810,7 +787,7 @@ fn controller_bind_row(
             // Say which rows are already wired, so a blank row unambiguously
             // means unbound rather than unknown.
             {already_bound.then(|| view! {
-                <span class="zone-bind-row__state">"currently bound"</span>
+                <span class="zone-bind-row__state">"In use"</span>
             })}
             {bindable.then(|| view! {
                 <select
@@ -825,15 +802,15 @@ fn controller_bind_row(
                         });
                     }
                 >
-                    <option value="" selected=chosen.is_empty()>"(leave unbound)"</option>
+                    <option value="" selected=chosen.is_empty()>"Leave as it is"</option>
                     {opts
                         .into_iter()
                         .map(|(slug, label)| {
                             let sel = slug == chosen;
-                            let text = if label.is_empty() || label == slug {
-                                slug.clone()
+                            let text = if label.is_empty() {
+                                crate::config::kind_labels::humanize_id(&slug)
                             } else {
-                                format!("{label} ({slug})")
+                                label
                             };
                             view! { <option value=slug selected=sel>{text}</option> }
                         })
@@ -898,7 +875,7 @@ mod tests {
         for (kind, label) in controller_kind_options() {
             let blurb = controller_blurb(&kind);
             assert_ne!(
-                blurb, "Fires your irrigation valves.",
+                blurb, "Opens and closes your valves.",
                 "controller kind `{kind}` ({label}) has only the generic blurb fallback"
             );
             assert!(!blurb.is_empty());

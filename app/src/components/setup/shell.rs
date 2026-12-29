@@ -269,7 +269,7 @@ fn Wizard() -> impl IntoView {
                     }}
                 </p>
                 <p class="setup-shell__subtitle setup-demo-intro" role="status">
-                    "This demo is read-only. You can explore setup, but changes aren't saved and device probes are disabled."
+                    "This demo is read-only. You can explore setup, but changes are not saved and devices cannot be tested."
                 </p>
                 <Show when=move || match stage.get() {
                     EntryStage::Loading => straight_to_steps,

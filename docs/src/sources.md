@@ -25,20 +25,20 @@ A measured value from your yard is usually better than a value from a weather se
 
 ## Choose the main forecast
 
-On the same page, choose the **Forecast provider**. This forecast is shown in the app and used to plan the watering. **Auto (follow the chain)** lets LocalSky choose. When your provider does not answer, another one can fill in.
+On the same page, choose the **Forecast provider**. This forecast is shown in the app and used to plan the watering. **Automatic** lets LocalSky choose. When your provider does not answer, another one can fill in.
 
 [Forecast sources](forecast.md) says more, also about extra forecasts for other programs.
 
 ## Rain needs the right meaning
 
-Tell LocalSky what a rain sensor counts. Rain in the last minute is not the rain of the day. For the WeatherFlow sensor in Home Assistant that counts the last minute, choose **Rain last minute (accumulate today)**.
+Tell LocalSky what a rain sensor counts. Rain in the last minute is not the rain of the day. For the WeatherFlow sensor in Home Assistant that counts the last minute, choose **Rain last minute**.
 
 ### A gauge that resets at a set time
 
 LocalSky counts rain by calendar day, from midnight to midnight. Some gauges start their daily total over at another time, such as 09:00, the convention in Australia. Tell LocalSky the time and it rebuilds the calendar-day total from the gauge:
 
 1. Open <kbd>Settings</kbd>, **Devices**. Under **Your devices**, the source's row says when its total resets, for example "Rain total resets at midnight". The line is there for MQTT, HTTP webhook, REST poll, and Home Assistant sources that have a mapping for **Rain today**.
-2. Choose **Change** beside it. The source opens at **Daily rain total**; set **Resets at** to **Another time**.
+2. Choose **Change** beside it. The source opens at **Rain today**; set **Resets at** to **Another time**.
 3. Enter the **Reset time** on this installation's clock, for example `09:00`, and save.
 
 The time applies at once, without a restart. LocalSky works out today's rain again from the readings it has stored since the day before yesterday, and does the same after a restart. Days already recorded keep their totals, and if today's total was too high before the change, the recorded total for today stays at that figure.
@@ -55,6 +55,6 @@ Good to know:
 
 ## Soil readings
 
-Soil probes bind to individual zones. Configure them in the zone editor rather than a global weather chain. [Soil probes](soil-sensors.md).
+A soil probe belongs to a zone, so it has no place in this order. You choose it where you edit the zone. [Soil probes](soil-sensors.md).
 
 [Provider capabilities](provider-matrix.md) · [Device setup](devices.md) · [Configuration keys](configuration.md#per-field-source-selection)

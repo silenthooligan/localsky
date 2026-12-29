@@ -31,7 +31,7 @@ use leptos::prelude::*;
 
 use crate::components::settings_ui::SettingsLoadError;
 use crate::components::ui::{
-    use_toast, Button, ConfirmSheet, Disclosure, EmptyState, Fact, Icon, Panel, SkeletonRows,
+    use_toast, Button, ConfirmSheet, EmptyState, Icon, Panel, SkeletonRows,
 };
 
 /// One configured source the chain editor can rank for a field.
@@ -582,7 +582,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                     view! {
                         <p class="data-source-row__cloud-invite">
                             {format!(
-                                "No {lbl} sensor? A cloud weather service can be your \
+                                "No {lbl} sensor? A weather service can be your \
                                  {lbl} source, no {lbl} hardware needed. Add one under \
                                  Weather services and it joins this chain."
                             )}
@@ -723,7 +723,7 @@ pub fn SettingsDataSources() -> impl IntoView {
                                 value=""
                                 prop:selected=move || forecast_pick.get().is_empty()
                             >
-                                "Auto (follow the chain)"
+                                "Automatic: the first that has one"
                             </option>
                             {forecast_options}
                         </select>
@@ -745,51 +745,14 @@ pub fn SettingsDataSources() -> impl IntoView {
                 // Soil is governed on a DIFFERENT axis (per zone, not a per-reading
                 // chain), so it is out of scope here: cross-link to where it lives.
                 <p class="data-source-chain__soil-note">
-                    "Soil moisture is bound per zone in the "
+                    "Soil moisture has no order here: each zone uses its own probes. Choose them in the "
                     <a href="/settings/zones" class="data-source-chain__soil-link">
                         "zone editor"
                     </a>
-                    ", not as a per-reading chain here."
+                    "."
                 </p>
             </Panel>
 
-            // Advanced disclosure: the raw mechanics behind the friendly pickers
-            // above (the per-field override map + the forecast-provider pin, both
-            // as source ids, and a note that per-source priority lives on each
-            // source's editor). Demoted out of the main flow so a customer never
-            // has to read a priority number or an override map to use this page;
-            // the per-field cloud override stays first-class above. Read-only,
-            // for the curious + for support.
-            <Disclosure label="Advanced: the raw chain" meta="read-only">
-                    <p class="settings-page__subtitle">
-                        "The region default order (\"Automatic\") comes from each source's "
-                        "per-region priority. The chains below are the explicit custom "
-                        "orders this page writes; a field not listed follows the default."
-                    </p>
-                    <dl class="facts">
-                        <Fact label="field_source_chains" value=Signal::derive(move || {
-                            let m = chains.get();
-                            let pairs: Vec<String> = m
-                                .iter()
-                                .filter(|(_, v)| !v.is_empty())
-                                .map(|(k, v)| format!("{k} = [{}]", v.join(", ")))
-                                .collect();
-                            if pairs.is_empty() {
-                                "(none, every field follows the region default)".to_string()
-                            } else {
-                                pairs.join("; ")
-                            }
-                        })/>
-                        <Fact label="forecast_provider" value=Signal::derive(move || {
-                            let f = forecast_pick.get();
-                            if f.is_empty() {
-                                "(auto, follow the chain)".to_string()
-                            } else {
-                                f
-                            }
-                        })/>
-                    </dl>
-            </Disclosure>
             </Show>
             </Show>
         </div>
@@ -847,7 +810,7 @@ fn nature_badge(nature: &str) -> impl IntoView {
 /// merge stamps every source's CONFIG ID as that label (`runtime::writer_label`
 /// returns `entry.id`) -- a LAN station no differently from a cloud service. So a
 /// row matches on its own id and on nothing else: two same-kind cloud rows (whose
-/// display names collide) and a station (whose display name, "Tempest UDP (LAN)",
+/// display names collide) and a station (whose display name, "Tempest hub",
 /// is not its id) each resolve to exactly one "reporting now" row.
 ///
 /// This page used to special-case the `tempest_udp` / `tempest_ws` kinds to a
@@ -934,7 +897,7 @@ where
     // The live-now marker: the row whose WRITER LABEL matches the live owner is
     // "reporting now". Match by label (not display name), and the label is the
     // source's config id for every kind (see `row_owns_live`), so a station row
-    // (display name "Tempest UDP (LAN)") and two same-kind cloud rows (colliding
+    // (display name "Tempest hub") and two same-kind cloud rows (colliding
     // display names) all resolve correctly. A disabled row is "off"; the terminal
     // link of a multi-link chain is the "backstop"; everything else is "standby".
     let is_owner = row_owns_live(cand.as_ref(), owner.as_deref());

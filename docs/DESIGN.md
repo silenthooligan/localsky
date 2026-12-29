@@ -8,8 +8,9 @@ per-component migration is mechanical, not 163 individual judgment calls.
 
 Use warm paper and dark ink in Light, deep green and soft white in Dark. DM Sans
 is the interface family; Instrument Serif is reserved for page titles and the
-daily watering headline. Words, titles, labels and buttons are DM Sans; monospace
-is for figures, times and identifiers. Keep the brand mark prominent, borders
+daily watering headline. Words, labels, buttons and readings are DM Sans; monospace
+is only for code and what a person copies: keys, tokens, configuration text. Labels and statuses are in normal case, never
+capitals or spread letters. Keep the brand mark prominent, borders
 clear, and shadows restrained. A colored edge or a tinted title marks a state,
 such as a held day, a warning or the chosen item, never a section's identity:
 every panel has the same plain title. A zone, source, sensor or controller is
@@ -56,7 +57,8 @@ install prompt, and went when that button became `secondary`.
 ### `<Disclosure>` (`components/ui/disclosure.rs`)
 Props: `label` (what is inside, in words), `meta` (one short fact beside it, such
 as a count), `open` (a value or a signal), `row` (a row of columns in place of the
-label), `class`, children. A `<details>`: a full-width row at least 44 px tall with
+label), `quiet` (inside a panel: a line of text with its arrow, no box), `class`,
+children. A `<details>`: a full-width row at least 44 px tall with
 a chevron at the right end that turns, and the same hover and focus as the other
 controls.
 
@@ -110,6 +112,27 @@ bespoke.
 One look for whatever is chosen in a segmented control, a range picker, a tile or
 a view switch: a tint, an outline and bold type. Never a solid fill, which belongs
 to the main action, and never color alone.
+
+### Choices in a form (`ui/choice.rs`, `ui/number_input.rs`, `ui/form_part.rs`)
+Which control a question gets depends on how many answers it has, never on taste:
+
+- up to four short words that stand on one line at 390 px: `<SegmentedControl>`;
+- one out of a longer list, or out of a list somebody else fills (zones, stations,
+  plants): `<Choice>`, the browser's own list, with group headings where they help;
+- any number out of a list: `<Checks>`; the days of the week: `<Days>`;
+- on or off: `<Toggle>`;
+- a number: `<NumberInput>` with the `Dimension` it is measured in. It is typed and
+  read in the viewer's unit and leaves alone what is being typed.
+
+A form is flat. Fields that belong together stand in a `<FormPart>`: a hairline and a
+heading, no box. Several things of one kind (the readings of a device, the probes of a
+zone) are `<FormRow>`s in it: each with its name and Remove, a hairline between two of
+them. The name of a thing comes first; its id is made from the name and is
+shown nowhere but in Nerd mode. What a setting does as it stands goes under its field
+as `.form-effect`, with numbers from the engine's own tables.
+
+A form ends in `<FormActions>`: its buttons, and above them what stopped the last save. In
+a side panel the row stays in view, so the reason is seen from anywhere in the form.
 
 ## What to migrate vs leave specialized
 

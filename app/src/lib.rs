@@ -16,8 +16,9 @@
 // under crates/. Its modules keep the names they had here, so the rest of the
 // program reads `crate::history` as before.
 pub use localsky_model::{
-    agronomy, explain, failure, forecast, gates_catalog, history, model, notification_preferences,
-    radar_catalog, reason_render, station_id, text, units, voice, weather,
+    agronomy, explain, failure, forecast, gates_catalog, history, measure, model,
+    notification_preferences, radar_catalog, reason_render, say, station_id, text, units, voice,
+    weather,
 };
 
 pub mod app;

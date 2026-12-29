@@ -3,6 +3,7 @@
 // the /api/irrigation/snapshot endpoint and the SSE stream, mirrors the
 // tempest::Snapshot pattern exactly.
 
+use crate::measure::{Sentences, Text};
 use serde::{Deserialize, Serialize};
 
 /// Per-zone state. Fields named so the JSON keys read naturally on the
@@ -425,6 +426,11 @@ pub struct SkipCheck {
     pub already_wet_in: f64,
     #[serde(default = "default_rain_next_4h_skip_in_wire")]
     pub rain_next_4h_skip_in: f64,
+    /// The rain over the next 3 days, each day times its chance, from which
+    /// the watering is skipped: the rain limit times its 3-day factor.
+    /// Additive; absent reads as the schema default.
+    #[serde(default = "default_rain_3day_skip_in_wire")]
+    pub rain_3day_skip_in: f64,
     /// The forecast-wind gate's slack over the wind limit, and the
     /// observed-rain gate's trailing window in days. Both are operands of
     /// reasons the engine writes; without them on the wire a metric
@@ -483,6 +489,10 @@ pub struct SkipCheck {
     pub verdict: String,
     /// Human-readable reason. Empty when `verdict == "run"`.
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     /// P1 (units architecture): stable id of the rule that DECIDED this verdict,
     /// e.g. "wind_now", "rain_3day", "soil_saturation". Same id used in
     /// `RuleEval.id` / the gates catalog. `"run"` when nothing fired (a clean
@@ -519,15 +529,15 @@ impl SkipCheck {
     ///
     /// This is the release's own archetype again, so there is one way to
     /// change a verdict and it moves all of them together.
-    pub fn decide(&mut self, verdict: &str, reason: String, reason_code: String) {
+    pub fn decide(&mut self, verdict: &str, reason: Text, reason_code: String) {
         self.will_skip = verdict == "skip";
         self.verdict = verdict.to_string();
-        self.reason = reason;
+        (self.reason, self.reason_text) = reason.fields();
         self.reason_code = reason_code;
     }
 
     /// Change the verdict, keeping the existing reason code.
-    pub fn revise_verdict(&mut self, verdict: &str, reason: String) {
+    pub fn revise_verdict(&mut self, verdict: &str, reason: Text) {
         let code = self.reason_code.clone();
         self.decide(verdict, reason, code);
     }
@@ -756,6 +766,10 @@ pub struct DayVerdict {
     pub verdict: String,
     /// Human-readable reason; empty on plain "run".
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     /// P1 (units architecture): stable id of the rule that decided this day's
     /// cell, copied straight from the engine `SkipCheck.reason_code` the strip
     /// runs per day. `"run"` when nothing fired. ADDITIVE + invisible; mirrors the
@@ -797,8 +811,16 @@ pub struct WaterPlanZone {
     pub name: String,
     pub planned_seconds: u32,
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     pub reason_code: String,
     pub water_need: String,
+    /// `water_need` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub water_need_text: Text,
     pub depletion_mm: Option<f64>,
     pub depletion_range_mm: Option<(f64, f64)>,
     pub trigger_mm: Option<f64>,
@@ -917,6 +939,10 @@ pub struct WaterBudget {
     /// spaced after the last session / session M of N).
     pub today_seconds: u32,
     pub today_reason: String,
+    /// `today_reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub today_reason_text: Text,
 
     // ---- Balance terms (additive, 1.21.0). Absent on older JSON. ----
     /// Observed rain over the trailing 7 local days including today, mm.
@@ -1016,6 +1042,10 @@ pub struct WaterBudget {
     /// morning-window admission reason. `None` when not due or watering.
     #[serde(default)]
     pub soil_deferred_reason: Option<String>,
+    /// `soil_deferred_reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub soil_deferred_reason_text: Text,
     /// The soil says this planting is asleep: below its species' growth
     /// threshold. The bucket is held and nothing is due. Additive.
     #[serde(default)]
@@ -1073,6 +1103,11 @@ fn default_already_wet_in_wire() -> f64 {
 
 fn default_rain_next_4h_skip_in_wire() -> f64 {
     crate::config::schema::SkipRuleParams::default().rain_next_4h_skip_in
+}
+
+fn default_rain_3day_skip_in_wire() -> f64 {
+    let p = crate::config::schema::SkipRuleParams::default();
+    p.rain_3day_factor * p.rain_skip_in
 }
 
 fn bool_is_false(v: &bool) -> bool {
@@ -1563,6 +1598,10 @@ pub struct IrrigationSnapshot {
     /// `#[serde(default)]`: absent (older producers) -> `None`, no warning shown.
     #[serde(default)]
     pub force_overrode_guard: Option<String>,
+    /// `force_overrode_guard` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub force_overrode_guard_text: Text,
 }
 
 /// Household display-unit system. Defined here in the both-features snapshot
@@ -1628,6 +1667,10 @@ pub struct RuleEval {
     pub category: String,
     /// The data values the rule saw, vs its threshold.
     pub detail: String,
+    /// `detail` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub detail_text: Text,
     /// fired | passed | skipped | not_reached
     pub outcome: String,
     /// This gate's own threshold IS met, yet it did not fire: a stronger
@@ -1647,6 +1690,10 @@ pub struct RuleEval {
     /// serde field; absent = no margin shown.
     #[serde(default)]
     pub margin_label: Option<String>,
+    /// `margin_label` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub margin_text: Text,
     /// P1 (units architecture): the structured operands behind `margin_label`,
     /// so a later client phase can re-render the margin unit-aware instead of
     /// parsing the baked string. `value` is the driving input the gate saw,
@@ -1679,6 +1726,10 @@ pub struct RuleEval {
     /// Absent whenever `overridden_by` is.
     #[serde(default)]
     pub overridden_detail: Option<String>,
+    /// `overridden_detail` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub overridden_text: Text,
 }
 
 impl RuleEval {
@@ -1707,6 +1758,10 @@ impl RuleEval {
 pub struct DecisionTrace {
     pub verdict: String,
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     /// True when the live "now" readings were degraded for this decision
     /// (station stale/absent; forecast current-hour values stood in, or no
     /// data was available at all). Additive field; absent = false.
@@ -1734,6 +1789,10 @@ pub struct ScoreboardDay {
     pub date: String,
     pub verdict: String,
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     /// P1 (units architecture): stable id of the rule that decided this day,
     /// classified from the persisted `reason` (the scoreboard reconstructs days
     /// from `verdict_history` rows, which store only verdict + reason text, so the
@@ -1745,6 +1804,10 @@ pub struct ScoreboardDay {
     pub predicted_in: Option<f64>,
     pub observed_in: Option<f64>,
     pub assessment: String,
+    /// `assessment` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub assessment_text: Text,
     pub correct: Option<bool>,
 }
 
@@ -1787,6 +1850,10 @@ pub struct ZoneVerdict {
     /// "skip" | "run" | "run_extended"
     pub verdict: String,
     pub reason: String,
+    /// `reason` with its values in it, for the reader's units. Left out when the
+    /// plain words say it all.
+    #[serde(default, skip_serializing_if = "Text::is_empty")]
+    pub reason_text: Text,
     /// Which layer decided: "global" | "soil_saturation" | "soil_quarantine"
     /// (an offline/outlier probe was distrusted and this zone's soil was
     /// inferred from its trustworthy neighbors) | "condition" | "soil_floor"
@@ -1826,6 +1893,7 @@ impl Default for ZoneVerdict {
             zone_name: String::new(),
             verdict: "run".into(),
             reason: String::new(),
+            reason_text: Text::default(),
             source: "default".into(),
             multiplier: 1.0,
             reason_code: String::new(),
@@ -1956,6 +2024,106 @@ pub struct SimResult {
     pub hypothetical: DecisionTrace,
 }
 
+// Every measured sentence, so what leaves the server can be put in the
+// household's units in one step, and a test can read them all.
+
+impl Sentences for SkipCheck {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.reason, &mut self.reason_text);
+    }
+}
+
+impl Sentences for ZoneVerdict {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.reason, &mut self.reason_text);
+    }
+}
+
+impl Sentences for RuleEval {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.detail, &mut self.detail_text);
+        if let Some(label) = &mut self.margin_label {
+            visit(label, &mut self.margin_text);
+        }
+        if let Some(detail) = &mut self.overridden_detail {
+            visit(detail, &mut self.overridden_text);
+        }
+    }
+}
+
+impl Sentences for DecisionTrace {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.reason, &mut self.reason_text);
+        self.rules.each_sentence(visit);
+    }
+}
+
+impl Sentences for SimResult {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        self.baseline.each_sentence(visit);
+        self.hypothetical.each_sentence(visit);
+    }
+}
+
+impl Sentences for DayVerdict {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.reason, &mut self.reason_text);
+    }
+}
+
+impl Sentences for WaterPlanDay {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        for zone in &mut self.zones {
+            visit(&mut zone.reason, &mut zone.reason_text);
+            visit(&mut zone.water_need, &mut zone.water_need_text);
+        }
+    }
+}
+
+impl Sentences for WaterBudget {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        visit(&mut self.today_reason, &mut self.today_reason_text);
+        if let Some(reason) = &mut self.soil_deferred_reason {
+            visit(reason, &mut self.soil_deferred_reason_text);
+        }
+    }
+}
+
+impl Sentences for AccuracyResult {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        for day in &mut self.days {
+            visit(&mut day.reason, &mut day.reason_text);
+            visit(&mut day.assessment, &mut day.assessment_text);
+        }
+    }
+}
+
+impl IrrigationSnapshot {
+    /// The snapshot as it leaves the server: its plain sentences in the
+    /// household's units.
+    pub fn for_the_household(self) -> Self {
+        let units = self.units;
+        self.for_household(units)
+    }
+}
+
+impl Sentences for IrrigationSnapshot {
+    fn each_sentence(&mut self, visit: &mut dyn FnMut(&mut String, &mut Text)) {
+        self.skip_check.each_sentence(visit);
+        self.decision_trace.each_sentence(visit);
+        self.zone_verdicts.each_sentence(visit);
+        for zone in &mut self.zones {
+            zone.verdict.each_sentence(visit);
+        }
+        self.water_budgets.each_sentence(visit);
+        self.water_plan.each_sentence(visit);
+        self.seven_day_verdicts.each_sentence(visit);
+        if let Some(guard) = &mut self.force_overrode_guard {
+            visit(guard, &mut self.force_overrode_guard_text);
+        }
+    }
+}
+
 #[cfg(test)]
 mod rollup_predicate_tests {
     use super::*;
@@ -1965,12 +2133,8 @@ mod rollup_predicate_tests {
             zone_slug: slug.into(),
             zone_name: slug.into(),
             verdict: v.into(),
-            reason: String::new(),
             source: "global".into(),
-            multiplier: 1.0,
-            reason_code: String::new(),
-            value: None,
-            threshold: None,
+            ..Default::default()
         }
     }
 
@@ -2124,7 +2288,7 @@ mod verdict_coherence_tests {
         assert_eq!(s.reason_code, "freeze_now");
         assert!(s.is_coherent());
 
-        s.decide("run", String::new(), "run".into());
+        s.decide("run", "".into(), "run".into());
         assert!(!s.will_skip, "will_skip follows the verdict");
         assert!(s.is_coherent());
 

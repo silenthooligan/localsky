@@ -39,7 +39,6 @@
   &__v {
     display: flex;
     align-items: baseline;
-    font-family: var(--font-mono);
     font-weight: 700;
     font-size: var(--text-h3);
     line-height: 1;
@@ -116,7 +115,6 @@
   border: 1px solid var(--surface-soft);
   color: var(--text-faint);
   font-size: var(--text-meta);
-  letter-spacing: 0.08em;
   opacity: 0;
   transition: opacity 240ms ease, background 240ms ease, color 240ms ease, border-color 240ms ease;
 
@@ -149,10 +147,10 @@
 }
 
 .forecast-block-title {
-  font-size: var(--text-meta);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-dim);
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--text-bright);
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -161,56 +159,12 @@
 .forecast-block-foot {
   font-size: var(--text-meta);
   color: var(--text-faint);
-  letter-spacing: 0.04em;
   margin-top: 0.15rem;
 }
 
 // (dead `.heat-advisory-badge` removed, zero referents.)
 
-.rain-today {
-  display: grid;
-  // Two cards side by side where each has room for its reading, one above the
-  // other where it has not: a wide monospace font needs 5em for "0.00".
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
-  gap: 0.85rem;
-}
-
-.rain-card {
-  position: relative;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  padding: 0.85rem 1rem;
-  @include surface($background: (var(--surface-softer)), $border: (1px solid var(--surface-soft)), $radius: (var(--radius)), $shadow: null);
-
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  transition: background 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
-}
-
-.rain-card-label {
-  font-size: var(--text-meta);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-}
-
-.rain-card-value {
-  font-family: var(--font-mono);
-  font-size: var(--text-stat);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text);
-}
-
-.rain-card-hint {
-  font-size: var(--text-meta);
-  color: var(--chart-rain);
-  letter-spacing: 0.04em;
-  min-height: 1em; // keep card heights aligned even when hint is empty
-}
-
-// Inline link below the rain cards pointing the user at where source
+// Link below the rain figures pointing the user at where source
 // priority + the "treat Tempest as authoritative for rain" toggle live.
 // Small, dimmed; not screaming for attention, but always reachable from
 // the place where the question forms.
@@ -218,7 +172,6 @@
   align-self: flex-end;
   margin-top: 0.25rem;
   font-size: var(--text-meta);
-  letter-spacing: 0.04em;
   color: var(--text-faint);
   text-decoration: none;
   border-bottom: 1px dashed transparent;
@@ -239,13 +192,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  // Each threshold reading is its own defined, breathable unit -- a subtle
-  // recessed card -- so the eye reads them as separate measurements instead of
-  // a run-together list of thin lines.
-  padding: var(--space-3) var(--space-3) var(--space-2);
-  background: var(--surface-softer);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  // A row of the panel, set apart by a line: no box inside the box.
+  & + & { padding-top: var(--space-3); border-top: 1px solid var(--elev-line); }
 }
 
 .rain-bar-head {
@@ -257,8 +205,6 @@
   .rain-bar-label {
     font-size: var(--text-meta);
     color: var(--text-dim);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
   }
   .rain-bar-value {
     font-size: var(--text-h3);
@@ -318,7 +264,6 @@
 .rain-bar-foot {
   font-size: var(--text-micro);
   color: var(--text-dim);
-  letter-spacing: 0.04em;
 }
 
 .rain-bar-above {
@@ -344,7 +289,6 @@
 .forecast-section-meta {
   font-size: var(--text-meta);
   color: var(--text-faint);
-  letter-spacing: 0.04em;
 }
 
 // Failover provenance: the forecast is being served by a backup provider,
@@ -427,15 +371,12 @@
 .daily-card-day {
   font-size: var(--text-meta);
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--text);
 }
 
 .daily-card-date {
   font-size: var(--text-micro);
   color: var(--text-faint);
-  letter-spacing: 0.04em;
 }
 
 .daily-card-glyph {
@@ -443,7 +384,6 @@
 }
 
 .daily-card-temps {
-  font-family: var(--font-mono);
   display: flex;
   gap: 0.2rem;
   align-items: baseline;
@@ -467,7 +407,6 @@
   flex-direction: column;
   align-items: center;
   gap: 0.05rem;
-  font-family: var(--font-mono);
 
   .daily-card-rain-amt {
     font-size: var(--text-meta);
@@ -477,7 +416,6 @@
   .daily-card-rain-pct {
     font-size: var(--text-micro);
     color: var(--text-faint);
-    letter-spacing: 0.04em;
   }
 }
 
@@ -486,10 +424,7 @@
 // Advisory context only; quiet mono chip so it never competes with the
 // rain amount above it.
 .daily-card-rainchar {
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   padding: 1px 6px;
   border-radius: 999px;
   cursor: help;
@@ -545,8 +480,6 @@
 }
 .hourly-band-label {
   font-size: var(--text-micro);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   fill: var(--text-faint);
 }
 .hourly-now-line {
@@ -556,16 +489,13 @@
   opacity: 0.6;
 }
 .hourly-time {
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
   fill: var(--text-faint);
-  letter-spacing: 0.04em;
 }
 .hourly-glyph {
   color: var(--text);
 }
 .hourly-temp {
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   fill: var(--text);
   font-weight: 700;
@@ -617,9 +547,7 @@
   -webkit-backdrop-filter: var(--blur-overlay);
   backdrop-filter: var(--blur-overlay);
   color: var(--text-bright);
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
-  letter-spacing: 0.04em;
   cursor: pointer;
   box-shadow: var(--shadow);
   transition: border-color 0.12s ease, background 0.12s ease,
@@ -735,10 +663,7 @@
   align-items: center;
   padding: 0.7rem 0.9rem 0.55rem;
   border-bottom: 1px solid var(--glass-border);
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--text-dim);
 }
 
@@ -848,11 +773,8 @@
 
 .radar-drawer-group-title {
   margin: 0 0 0.3rem;
-  font-family: var(--font-mono);
   font-size: var(--text-micro);
   font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--text-faint);
 }
 
@@ -888,7 +810,6 @@
   border-radius: 50%;
   background: transparent;
   color: var(--text-dim);
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   font-style: italic; // the bare "i" reads as the info glyph
   line-height: 1;
@@ -1069,7 +990,6 @@
   grid-template-columns: 1.4em auto 1fr auto;
   align-items: baseline;
   gap: 0.5rem;
-  font-family: var(--font-mono);
   font-size: var(--text-meta);
   color: var(--text-dim);
 
@@ -1080,8 +1000,6 @@
   }
   .sk-label {
     color: var(--text-faint);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
     font-size: var(--text-micro);
   }
   .sk-value {
@@ -1115,8 +1033,7 @@
 //      When nothing trips and nerd is off the breakdown container
 //      itself collapses, so the hero doesn't carry empty margin.
 // ------------------------------------------------------------------
-.nerd-only { display: none; }
-html[data-nerd="true"] .nerd-only { display: revert; }
+html:not([data-nerd="true"]) .nerd-only { display: none; }
 
 html:not([data-nerd="true"]) .skip-breakdown .sk-row:not(.sk-row-tripped) {
   display: none;

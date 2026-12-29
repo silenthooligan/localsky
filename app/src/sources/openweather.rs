@@ -398,7 +398,7 @@ impl WeatherSource for OpenWeather {
                     }
                     // OWM returns pressure in hPa even on imperial units.
                     if let Some(v) = c.pressure {
-                        fields.push((WeatherField::PressureInHg, v * 0.02953));
+                        fields.push((WeatherField::PressureInHg, crate::units::hpa_to_inhg(v)));
                     }
                     if let Some(v) = c.wind_speed {
                         fields.push((WeatherField::WindMph, v));
@@ -422,7 +422,7 @@ impl WeatherSource for OpenWeather {
                         fields.push((WeatherField::CloudCoverPct, v.clamp(0.0, 100.0)));
                     }
                     if let Some(m) = c.visibility.filter(|m| *m > 0.0) {
-                        fields.push((WeatherField::VisibilityMi, m * 0.000_621_371));
+                        fields.push((WeatherField::VisibilityMi, crate::units::m_to_mi(m)));
                     }
                 }
                 let mut poll = Poll::observation(&s.id, fields, now);

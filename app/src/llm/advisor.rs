@@ -8,7 +8,9 @@
 use crate::llm::cache::TtlCache;
 use crate::llm::client::{ClientError, LlmClient};
 use crate::llm::prompts::{ANOMALY_SYSTEM, ANOMALY_VERSION, EXPLAINER_SYSTEM, EXPLAINER_VERSION};
+use crate::measure::{Depth, RainRate, Speed, Temp, Text};
 use crate::model::IrrigationSnapshot;
+use crate::say;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -208,13 +210,33 @@ fn optional_number(value: Option<f64>, precision: usize) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn forecast_rain_line(label: &str, amount: Option<f64>, probability: Option<u32>) -> String {
+fn forecast_rain_line(label: &str, amount: Option<f64>, probability: Option<u32>) -> Text {
     match amount.filter(|v| v.is_finite() && *v >= 0.0) {
-        None => format!("- {label}: unknown rainfall amount\n"),
-        Some(amount) => match probability {
-            Some(prob) => format!("- {label}: {amount:.2}\" at {prob}% probability\n"),
-            None => format!("- {label}: {amount:.2}\" (no probability reported)\n"),
-        },
+        None => say!("- {}: unknown rainfall amount\n", label),
+        Some(amount) => {
+            let amount = Depth::inches(amount).hundredths();
+            match probability {
+                Some(prob) => say!("- {}: {} at {}% probability\n", label, amount, prob),
+                None => say!("- {}: {} (no probability reported)\n", label, amount),
+            }
+        }
+    }
+}
+
+/// Whose forecast this is.
+fn forecast_source(s: &IrrigationSnapshot) -> &str {
+    match s.forecast.forecast_source_label.as_str() {
+        "" => "unavailable",
+        label => label,
+    }
+}
+
+/// The reason as the engine gave it, or that there is none to give.
+fn engine_reason(s: &IrrigationSnapshot) -> Text {
+    if s.skip_check.reason.is_empty() {
+        "running normally".into()
+    } else {
+        Text::of(&s.skip_check.reason, &s.skip_check.reason_text)
     }
 }
 
@@ -225,8 +247,9 @@ fn explain_cache_key(s: &IrrigationSnapshot) -> String {
     let sk = &s.skip_check;
     let f = &s.forecast;
     format!(
-        "{ver}|{verdict}|{reason}|t{tnow:.0}|w{wnow:.0}|r{rt:.2}|n4h{n4h}|tom{tom}p{tp}|3d{w3}|rate{rate}|source{source}|nature{nature:?}|hi3{hi3:.0}|days{days}",
+        "{ver}|{units:?}|{verdict}|{reason}|t{tnow:.0}|w{wnow:.0}|r{rt:.2}|n4h{n4h}|tom{tom}p{tp}|3d{w3}|rate{rate}|source{source}|nature{nature:?}|hi3{hi3:.0}|days{days}",
         ver = EXPLAINER_VERSION,
+        units = s.units,
         verdict = sk.verdict,
         reason = sk.reason,
         tnow = sk.temp_now_f,
@@ -254,8 +277,9 @@ fn explain_cache_key(s: &IrrigationSnapshot) -> String {
 fn anomaly_cache_key(s: &IrrigationSnapshot) -> String {
     let hour_bucket = s.last_refresh_epoch / 3600;
     format!(
-        "{ver}|h{hour}|n{n}|reach{reach}",
+        "{ver}|{units:?}|h{hour}|n{n}|reach{reach}",
         ver = ANOMALY_VERSION,
+        units = s.units,
         hour = hour_bucket,
         n = s.zones.len(),
         reach = s.ha_reachable,
@@ -271,64 +295,58 @@ fn build_explainer_prompt(s: &IrrigationSnapshot) -> String {
     // No probability reported: no confidence claim (never "at 0%").
     let tomorrow_line =
         forecast_rain_line("rain_tomorrow", sk.forecast_in, sk.rain_tomorrow_prob_pct);
-    format!(
-        "Verdict: {verdict}\n\
-         Reason from rule engine: {reason}\n\
+    say!(
+        "Verdict: {}\n\
+         Reason from rule engine: {}\n\
          \n\
          Resolved current weather:\n\
-         - temp_now: {tnow:.0}°F\n\
-         - wind_now: {wnow:.1} mph (forecast peak today: {wmax} mph)\n\
-         - humidity_now: {hnow:.0}%\n\
-         - rain_today: {rt:.2}\" (measured rain credit used by the engine)\n\
-         - rain_intensity_now: {ri} in/hr (nature: {nature:?})\n\
+         - temp_now: {}\n\
+         - wind_now: {} (forecast peak today: {})\n\
+         - humidity_now: {:.0}%\n\
+         - rain_today: {} (measured rain credit used by the engine)\n\
+         - rain_intensity_now: {} (nature: {})\n\
          \n\
-         Forecast ({source}):\n\
-         - rain_next_4h: {n4h}\"\n\
-         {tomorrow_line}\
-         - rain_3day_weighted: {w3}\" (Σ daily × prob/100)\n\
-         - rain_7day_weighted: {w7}\"\n\
-         - overnight low next 24h: {tlo}°F\n\
-         - 3-day high temp: {thi}°F\n\
-         - heat index now: {hin}°F (peak 3d: {hi3}°F)\n\
-         - days since significant rain: {days}\n\
+         Forecast ({}):\n\
+         - rain_next_4h: {}\n\
+         {}\
+         - rain_3day_weighted: {} (Σ daily × prob/100)\n\
+         - rain_7day_weighted: {}\n\
+         - overnight low next 24h: {}\n\
+         - 3-day high temp: {}\n\
+         - heat index now: {} (peak 3d: {})\n\
+         - days since significant rain: {}\n\
          \n\
          Thresholds:\n\
-         - rain_skip: {rs:.2}\"\n\
-         - max_wind: {mw:.0} mph\n\
-         - min_temp: {mt:.0}°F\n\
+         - rain_skip: {}\n\
+         - max_wind: {}\n\
+         - min_temp: {}\n\
          \n\
          Write a 1-2 sentence explanation a homeowner would find useful. \
          Don't repeat 'Reason' verbatim, add concrete context from the data.",
-        source = if f.forecast_source_label.is_empty() {
-            "unavailable"
-        } else {
-            &f.forecast_source_label
-        },
-        nature = f.rain_nature,
-        verdict = sk.verdict,
-        reason = if sk.reason.is_empty() {
-            "running normally"
-        } else {
-            &sk.reason
-        },
-        tnow = sk.temp_now_f,
-        wnow = sk.wind_now_mph,
-        wmax = optional_number(f.wind_max_today_mph, 0),
-        hnow = sk.humidity_now_pct,
-        rt = sk.rain_today_in,
-        ri = optional_number(sk.rain_intensity_now_in_hr, 2),
-        n4h = optional_number(sk.rain_next_4h_in, 2),
-        w3 = optional_number(sk.rain_3day_weighted_in, 2),
-        w7 = optional_number(sk.rain_7day_weighted_in, 2),
-        tlo = optional_number(f.temp_min_24h_f, 0),
-        thi = optional_number(f.temp_max_3day_f, 0),
-        hin = optional_number(f.heat_index_now_f, 0),
-        hi3 = optional_number(f.heat_index_max_3day_f, 0),
-        days = f.days_since_significant_rain,
-        rs = sk.rain_skip_in,
-        mw = sk.max_wind_mph,
-        mt = sk.min_temp_f,
+        sk.verdict,
+        engine_reason(s),
+        Temp::fahrenheit(sk.temp_now_f).whole(),
+        Speed::mph(sk.wind_now_mph).tenths(),
+        Speed::mph(f.wind_max_today_mph).whole(),
+        sk.humidity_now_pct,
+        Depth::inches(sk.rain_today_in).hundredths(),
+        RainRate::inches_per_hour(sk.rain_intensity_now_in_hr).hundredths(),
+        format!("{:?}", f.rain_nature),
+        forecast_source(s),
+        Depth::inches(sk.rain_next_4h_in).hundredths(),
+        tomorrow_line,
+        Depth::inches(sk.rain_3day_weighted_in).hundredths(),
+        Depth::inches(sk.rain_7day_weighted_in).hundredths(),
+        Temp::fahrenheit(f.temp_min_24h_f).whole(),
+        Temp::fahrenheit(f.temp_max_3day_f).whole(),
+        Temp::fahrenheit(f.heat_index_now_f).whole(),
+        Temp::fahrenheit(f.heat_index_max_3day_f).whole(),
+        f.days_since_significant_rain,
+        Depth::inches(sk.rain_skip_in).hundredths(),
+        Speed::mph(sk.max_wind_mph).whole(),
+        Temp::fahrenheit(sk.min_temp_f).whole(),
     )
+    .for_household(s.units)
 }
 
 /// Anomaly user-message body. Measured rain credits, resolved current rain
@@ -341,63 +359,56 @@ fn build_anomaly_prompt(s: &IrrigationSnapshot) -> String {
     // freeze-anomaly advisories on every install without those values.
     let tomorrow_line =
         forecast_rain_line("rain tomorrow", sk.forecast_in, sk.rain_tomorrow_prob_pct);
-    let temp_range_lines = match (f.temp_max_today_f, f.temp_min_today_f) {
-        (Some(tmax), Some(tmin)) => {
-            format!("- temp max today: {tmax:.0}°F\n- temp min today: {tmin:.0}°F\n")
+    let mut temp_range = Text::default();
+    for (which, temp) in [("max", f.temp_max_today_f), ("min", f.temp_min_today_f)] {
+        if let Some(temp) = temp {
+            let temp = Temp::fahrenheit(temp).whole();
+            temp_range.push(say!("- temp {} today: {}\n", which, temp));
         }
-        (Some(tmax), None) => format!("- temp max today: {tmax:.0}°F\n"),
-        (None, Some(tmin)) => format!("- temp min today: {tmin:.0}°F\n"),
-        (None, None) => String::new(),
-    };
-    format!(
-        "Snapshot at epoch {epoch} (HA reachable: {reach}, {n_zones} zones tracked):\n\
+    }
+    say!(
+        "Snapshot at epoch {} (HA reachable: {}, {} zones tracked):\n\
          \n\
          Resolved current weather:\n\
-         - temp: {tnow:.1}°F\n\
-         - wind avg: {wnow:.1} mph\n\
-         - humidity: {hnow:.0}%\n\
-         - measured rain credit used by the engine: {rtemp:.2}\"\n\
-         - rain intensity now: {ri} in/hr (nature: {nature:?})\n\
-         - rain type: {rtype}\n\
+         - temp: {}\n\
+         - wind avg: {}\n\
+         - humidity: {:.0}%\n\
+         - measured rain credit used by the engine: {}\n\
+         - rain intensity now: {} (nature: {})\n\
+         - rain type: {}\n\
          \n\
-         Regional forecast ({source}):\n\
-         - rain today: {rom}\"\n\
-         {tomorrow_line}\
-         - rain 3-day weighted: {w3}\"\n\
-         {temp_range}\
-         - heat index 3d peak: {hi3}°F\n\
-         - days since significant rain: {days}\n\
+         Regional forecast ({}):\n\
+         - rain today: {}\n\
+         {}\
+         - rain 3-day weighted: {}\n\
+         {}\
+         - heat index 3d peak: {}\n\
+         - days since significant rain: {}\n\
          \n\
-         Engine verdict: {verdict}, {reason}\n\
+         Engine verdict: {}, {}\n\
          \n\
          Return [] if everything is consistent.",
-        source = if f.forecast_source_label.is_empty() {
-            "unavailable"
-        } else {
-            &f.forecast_source_label
-        },
-        nature = f.rain_nature,
-        epoch = s.last_refresh_epoch,
-        reach = s.ha_reachable,
-        n_zones = s.zones.len(),
-        tnow = sk.temp_now_f,
-        wnow = sk.wind_now_mph,
-        hnow = sk.humidity_now_pct,
-        rtemp = sk.rain_today_in,
-        ri = optional_number(sk.rain_intensity_now_in_hr, 2),
-        rtype = f.rain_type,
-        rom = optional_number(f.rain_today_om_in, 2),
-        w3 = optional_number(sk.rain_3day_weighted_in, 2),
-        temp_range = temp_range_lines,
-        hi3 = optional_number(f.heat_index_max_3day_f, 0),
-        days = f.days_since_significant_rain,
-        verdict = sk.verdict,
-        reason = if sk.reason.is_empty() {
-            "running normally"
-        } else {
-            &sk.reason
-        },
+        s.last_refresh_epoch,
+        s.ha_reachable,
+        s.zones.len(),
+        Temp::fahrenheit(sk.temp_now_f).tenths(),
+        Speed::mph(sk.wind_now_mph).tenths(),
+        sk.humidity_now_pct,
+        Depth::inches(sk.rain_today_in).hundredths(),
+        RainRate::inches_per_hour(sk.rain_intensity_now_in_hr).hundredths(),
+        format!("{:?}", f.rain_nature),
+        f.rain_type,
+        forecast_source(s),
+        Depth::inches(f.rain_today_om_in).hundredths(),
+        tomorrow_line,
+        Depth::inches(sk.rain_3day_weighted_in).hundredths(),
+        temp_range,
+        Temp::fahrenheit(f.heat_index_max_3day_f).whole(),
+        f.days_since_significant_rain,
+        sk.verdict,
+        engine_reason(s),
     )
+    .for_household(s.units)
 }
 
 /// Strip a fenced code block (```json ... ```) if the model wrapped
@@ -472,6 +483,35 @@ mod tests {
         assert!(dry_prompt.contains("rain_tomorrow: 0.00\" at 100% probability"));
         assert!(dry_prompt.contains("rain_next_4h: 0.00"));
         assert_ne!(unknown_key, explain_cache_key(&snapshot));
+    }
+
+    #[test]
+    fn a_prompt_speaks_the_households_units() {
+        use crate::measure::foreign_unit;
+        use crate::model::Units;
+        let mut snapshot = IrrigationSnapshot::default();
+        let check = &mut snapshot.skip_check;
+        check.decide(
+            "skip",
+            say!("Freeze risk now ({})", Temp::fahrenheit(30.2).whole()),
+            "skip".into(),
+        );
+        check.temp_now_f = 30.2;
+        check.forecast_in = Some(0.25);
+        check.rain_tomorrow_prob_pct = Some(60);
+        snapshot.forecast.temp_max_today_f = Some(41.0);
+        for units in [Units::Imperial, Units::Metric] {
+            snapshot.units = units;
+            for prompt in [
+                build_explainer_prompt(&snapshot),
+                build_anomaly_prompt(&snapshot),
+            ] {
+                assert_eq!(foreign_unit(&prompt, units), None, "{prompt}");
+            }
+        }
+        let prompt = build_explainer_prompt(&snapshot);
+        assert!(prompt.contains("Reason from rule engine: Freeze risk now (-1°C)\n"));
+        assert!(prompt.contains("- rain_tomorrow: 6.3 mm at 60% probability\n"));
     }
 
     #[test]

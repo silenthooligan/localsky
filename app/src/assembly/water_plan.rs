@@ -4,7 +4,9 @@
 use super::*;
 use crate::engine::clock::CivilDay;
 use crate::history::rollup::{applied_in_window, cluster_events, RunSegment};
+use crate::measure::Text;
 use crate::model::{WaterPlanDay, WaterPlanZone};
+use crate::say;
 use chrono::Datelike;
 
 pub(super) fn soil_horizon(
@@ -283,32 +285,33 @@ pub(super) fn project(
                     daily_demand(policy, &zone.slug, date, weather.reference_et0_mm());
                 let seconds = executable_seconds(zone);
                 let need = budget
-                    .map(|b| b.today_reason.clone())
+                    .map(|b| Text::of(&b.today_reason, &b.today_reason_text))
                     .unwrap_or_else(|| "Water need unavailable".into());
                 let held = zone
                     .verdict
                     .as_ref()
                     .is_none_or(|v| !matches!(v.verdict.as_str(), "run" | "run_extended"));
                 let reason = if held {
-                    format!(
-                        "{}; {}",
-                        zone.verdict
-                            .as_ref()
-                            .map(|v| v.reason.as_str())
-                            .unwrap_or("Decision unavailable"),
-                        need
-                    )
+                    let why = zone.verdict.as_ref().map_or_else(
+                        || "Decision unavailable".into(),
+                        |v| Text::of(&v.reason, &v.reason_text),
+                    );
+                    say!("{}; {}", why, need)
                 } else if seconds == 0 {
                     need.clone()
                 } else {
-                    format!("{:.0} min planned: {need}", f64::from(seconds) / 60.0)
+                    say!("{:.0} min planned: {}", f64::from(seconds) / 60.0, need)
                 };
+                let (reason, reason_text) = reason.fields();
+                let (water_need, water_need_text) = need.fields();
                 WaterPlanZone {
                     zone: zone.slug.clone(),
                     name: zone.name.clone(),
                     planned_seconds: seconds,
                     reason,
-                    water_need: need,
+                    reason_text,
+                    water_need,
+                    water_need_text,
                     reason_code: if held {
                         zone.verdict
                             .as_ref()
@@ -369,6 +372,7 @@ pub(super) fn align_strip(snapshot: &mut IrrigationSnapshot) {
         cell.verdict = if seconds > 0 { "run" } else { "skip" }.into();
         cell.reason_code = "water_balance".into();
         cell.mixed_hold = seconds > 0 && day.zones.iter().any(|z| z.planned_seconds == 0);
+        cell.reason_text = Text::default();
         cell.reason = if seconds > 0 {
             format!(
                 "{:.0} min planned, by how dry the soil should be by then",

@@ -404,10 +404,9 @@ pub fn validate(cfg: &Config) -> ValidationReport {
         }
         let detail = if matches!(c.controller, K::MqttCommand(_)) {
             format!(
-                "zone '{slug}' has no entry in controller '{}'s zone_command_map, so nothing \
-                 waters this zone. An MQTT zone binds by command topic and payloads, which \
-                 the Controller station field cannot carry: add it under Settings, then \
-                 Devices, then Advanced.",
+                "zone '{slug}' has no topic on controller '{}', so nothing waters this zone. \
+                 Edit the controller under Settings, then Devices, and add the zone under \
+                 Its zones.",
                 c.id
             )
         } else {
@@ -1640,8 +1639,8 @@ mod tests {
             .collect();
         assert_eq!(warned.len(), 1, "{:?}", r.warnings);
         assert!(
-            warned[0].contains("zone_command_map"),
-            "point at the map, not the station field: {}",
+            warned[0].contains("has no topic on controller"),
+            "point at the controller, not the station field: {}",
             warned[0]
         );
     }
@@ -1909,7 +1908,7 @@ mod tests {
     #[test]
     fn mqtt_and_dry_run_keep_their_own_semantics_under_the_shape_check() {
         // Junk in an MQTT station is not a SHAPE problem, it is a field that
-        // binds nothing: the message must still point at zone_command_map.
+        // binds nothing: the message must still point at the controller.
         let mut cfg = base();
         cfg.controllers.push(controller_of(
             "mqtt_main",
@@ -1930,7 +1929,7 @@ mod tests {
             .map(|i| &i.detail)
             .collect();
         assert_eq!(warned.len(), 1, "{:?}", r.warnings);
-        assert!(warned[0].contains("zone_command_map"), "{}", warned[0]);
+        assert!(warned[0].contains("has no topic"), "{}", warned[0]);
 
         // Dry run accepts any slug, so nothing about its station matters.
         let mut cfg = base();

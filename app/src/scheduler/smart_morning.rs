@@ -3001,7 +3001,7 @@ mod tests {
         ]);
         snap.skip_check.decide(
             "skip",
-            snap.skip_check.reason.clone(),
+            snap.skip_check.reason.clone().into(),
             snap.skip_check.reason_code.clone(),
         );
         snap.skip_check.reason = "Rain expected within 4h".into();
@@ -3077,7 +3077,7 @@ mod tests {
         ]);
         snap.skip_check.decide(
             "skip",
-            "Watering restriction: no watering on Tuesday".to_string(),
+            "Watering restriction: no watering on Tuesday".into(),
             "restrictions".to_string(),
         );
         run_dispatch(&snap, &registry, &runs, &active_runs, at(NO_STOP_EPOCH)).await;
@@ -3116,7 +3116,7 @@ mod tests {
         let mut snap = snap_with(vec![zone_secs("front", 1, Some(forced))]);
         snap.skip_check.decide(
             "skip",
-            "Freeze risk overnight (28°F < 36°F)".to_string(),
+            "Freeze risk overnight (28°F < 36°F)".into(),
             "overnight_freeze".to_string(),
         );
         run_dispatch(&snap, &registry, &runs, &active_runs, at(NO_STOP_EPOCH)).await;
@@ -3152,7 +3152,7 @@ mod tests {
         // never produces, over per-zone verdicts it never re-judged.
         snap.skip_check.decide(
             "skip",
-            "Pool party this weekend".to_string(),
+            "Pool party this weekend".into(),
             "user_pool_party".to_string(),
         );
         run_dispatch(&snap, &registry, &runs, &active_runs, at(NO_STOP_EPOCH)).await;
@@ -3193,7 +3193,7 @@ mod tests {
         ]);
         snap.skip_check.decide(
             "skip",
-            "Soil saturated (76% at or above the 65% threshold)".to_string(),
+            "Soil saturated (76% at or above the 65% threshold)".into(),
             "soil_saturation".to_string(),
         );
         run_dispatch(&snap, &registry, &runs, &active_runs, at(NO_STOP_EPOCH)).await;
@@ -3220,7 +3220,7 @@ mod tests {
         let mut snap = snap_with(vec![zone_secs("drip_bed", 1, Some(exempt))]);
         snap.skip_check.decide(
             "skip",
-            "Skip all watering is enabled".to_string(),
+            "Skip all watering is enabled".into(),
             "paused".to_string(),
         );
         run_dispatch(&snap, &registry, &runs, &active_runs, at(NO_STOP_EPOCH)).await;
@@ -3254,7 +3254,7 @@ mod tests {
         ]);
         snap.skip_check.decide(
             "skip",
-            "Freeze risk overnight (28°F < 36°F)".to_string(),
+            "Freeze risk overnight (28°F < 36°F)".into(),
             "overnight_freeze".to_string(),
         );
         run_dispatch(&snap, &registry, &runs, &active_runs, at(NO_STOP_EPOCH)).await;
@@ -3290,7 +3290,7 @@ mod tests {
         let mut blanket = crate::model::IrrigationSnapshot::default();
         blanket.skip_check.decide(
             "skip",
-            blanket.skip_check.reason.clone(),
+            blanket.skip_check.reason.clone().into(),
             blanket.skip_check.reason_code.clone(),
         );
         let z = zone_with("back_yard", Some(verdict("back_yard", "skip", "global")));

@@ -1,8 +1,10 @@
 //! A glanceable projection of recorded outcomes and the shared engine outlook.
 //! No watering decisions are recomputed here; detailed evidence has its own route.
 use super::daily::{recorded_morning, MorningHistory};
+use crate::components::units_fmt::{use_unit_prefs, UnitPrefs};
 use crate::history::types::HistoryWindow;
 use crate::model::{DayVerdict, IrrigationSnapshot, WaterPlanDay};
+use crate::reason_render::render_reason;
 use crate::timefmt::{day_key_in_tz, format_hm};
 use leptos::prelude::*;
 
@@ -40,15 +42,15 @@ pub(super) fn short_reasons<'a>(reasons: impl Iterator<Item = (&'a str, &'a str)
                 "Weather or sensor data unavailable"
             }
             "soil_not_due" => "Soil has enough water",
-            "water_balance" => "Water balance calls for no run",
+            "water_balance" => "No water needed",
             "restrictions" => "Outside allowed watering days",
             "already_wet" | "rain_now" => "Recent rain",
             "tomorrow_rain" | "rain_today_forecast" | "rain_next_4h" | "rain_3day" => {
-                "Rain forecasted"
+                "Rain in the forecast"
             }
             _ => match crate::gates_catalog::skip_phrase(code, reason) {
                 "recent rain" => "Recent rain",
-                "rain forecast" => "Rain forecasted",
+                "rain forecast" => "Rain in the forecast",
                 "soil still moist" => "Soil has enough water",
                 _ => crate::gates_catalog::skip_phrase(code, reason),
             },
@@ -61,7 +63,7 @@ pub(super) fn short_reasons<'a>(reasons: impl Iterator<Item = (&'a str, &'a str)
         return "See the recorded zone decisions.".into();
     }
     if labels.len() > 2 {
-        return "Zones are holding for different reasons. View decisions.".into();
+        return "Each zone has its own reason. See Watering decisions.".into();
     }
     let text = labels.join(" · ");
     let mut chars = text.chars();
@@ -92,7 +94,7 @@ fn projected_day(day: &DayVerdict) -> Status {
             == crate::gates_catalog::GateFamily::NoData;
     let why = || short_reasons([(day.reason_code.as_str(), day.reason.as_str())].into_iter());
     if no_data {
-        status("Awaiting data", why(), "off", "alert-triangle")
+        status("Waiting for data", why(), "off", "alert-triangle")
     } else if day.verdict == "skip" {
         status("Not watering", why(), "skip", "sprinkler-off")
     } else {
@@ -108,8 +110,8 @@ fn projected_day(day: &DayVerdict) -> Status {
 pub(super) fn projected(day: Option<&WaterPlanDay>, tz: &str) -> Status {
     let Some(day) = day else {
         return status(
-            "Awaiting forecast",
-            "Projection is not available yet.",
+            "No forecast yet",
+            "It comes with the next forecast.",
             "off",
             "cloud-sun",
         );
@@ -119,8 +121,8 @@ pub(super) fn projected(day: Option<&WaterPlanDay>, tz: &str) -> Status {
     let watering: Vec<_> = day.zones.iter().filter(|z| z.planned_seconds > 0).collect();
     if day.zones.is_empty() {
         return status(
-            "Awaiting plan",
-            "Zone decisions are not available yet.",
+            "No plan yet",
+            "It comes with the next forecast.",
             "off",
             "cloud-sun",
         );
@@ -132,7 +134,7 @@ pub(super) fn projected(day: Option<&WaterPlanDay>, tz: &str) -> Status {
         });
         return status(
             if uncertain {
-                "Awaiting data"
+                "Waiting for data"
             } else {
                 "Not watering"
             },
@@ -224,20 +226,13 @@ fn today(s: &IrrigationSnapshot, history: Option<&Result<HistoryWindow, String>>
         if record.state == super::daily::MorningState::Watered {
             return status(
                 "Watered today",
-                format!(
-                    "{} total · Completed automatic cycles, excluding soak waits.",
-                    record.headline
-                ),
+                format!("{} total, without the soaking pauses.", record.headline),
                 "complete",
                 "check-circle",
             );
         }
-        let detail = if record.headline.contains("check run details")
-            || record.headline.contains("awaiting")
-        {
-            "Open the Daily log to check the run outcome.".into()
-        } else if record.headline.starts_with("Watered") {
-            "Automatic morning run recorded.".into()
+        let detail = if record.state == super::daily::MorningState::Unconfirmed {
+            "Open the Daily log to check the run.".into()
         } else {
             short_reasons(record.reasons.iter().map(|r| ("", r.as_str())))
         };
@@ -308,8 +303,15 @@ fn today(s: &IrrigationSnapshot, history: Option<&Result<HistoryWindow, String>>
     )
 }
 
+/// The check that a forced run set aside.
+pub(super) fn forced_past(s: &IrrigationSnapshot, p: UnitPrefs) -> Option<String> {
+    let guard = s.force_overrode_guard.as_deref()?;
+    Some(render_reason(guard, &s.force_overrode_guard_text, p))
+}
+
 #[component]
 pub fn IrrigationOverview(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
+    let prefs = use_unit_prefs();
     let history = expect_context::<MorningHistory>().0;
     let current = Memo::new(move |_| today(&snap.get(), history.get().as_ref()));
     let tomorrow = Memo::new(move |_| snap.with(tomorrow_of));
@@ -321,18 +323,18 @@ pub fn IrrigationOverview(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView
             class:hero-off=move || current.get().tone == "off">
             <div class="irrigation-overview__today">
                 <div class="next-run-glyph" aria-hidden="true">{move || view! { <crate::components::ui::Icon name=current.get().icon size=48/> }}</div>
-                <div class="next-run-eyebrow">"TODAY"</div>
+                <div class="next-run-eyebrow">"Today"</div>
                 <h1 class="next-run-headline">{move || current.get().headline}</h1>
                 <p class="next-run-tag">{move || current.get().detail}</p>
             </div>
             <div class="irrigation-overview__tomorrow" data-watering=move || tomorrow.get().tone>
-                <div class="irrigation-overview__label"><span>"TOMORROW"</span><span>"Projected"</span></div>
+                <div class="irrigation-overview__label"><span>"Tomorrow"</span><span>"As it looks now"</span></div>
                 <span class="irrigation-overview__outlook-icon">{move || view! { <crate::components::ui::Icon name=tomorrow.get().icon size=30/> }}</span>
                 <strong>{move || tomorrow.get().headline}</strong>
                 <p>{move || tomorrow.get().detail}</p>
             </div>
-            {move || snap.get().force_overrode_guard.map(|guard| view! {
-                <p class="hero-forced-warn" role="status">{format!("Force bypasses {guard}. Safety checks still apply.")}</p>
+            {move || forced_past(&snap.get(), prefs.get()).map(|guard| view! {
+                <p class="hero-forced-warn" role="status">{format!("{guard}. Force waters anyway; safety checks still apply.")}</p>
             })}
             <nav class="irrigation-overview__links" aria-label="Watering details">
                 <a href=crate::base::url("/irrigation/decisions")>"Watering decisions →"</a>
@@ -400,14 +402,14 @@ mod tests {
         };
         let skip = with(day("skip", "tomorrow_rain"));
         assert_eq!(skip.headline, "Not watering");
-        assert_eq!(skip.detail, "Rain forecasted");
+        assert_eq!(skip.detail, "Rain in the forecast");
         assert_eq!(with(day("run", "run")).headline, "Watering possible");
         let mut unknown = day("run", "run");
         unknown.rain_evidence_incomplete = true;
-        assert_eq!(with(unknown).headline, "Awaiting data");
+        assert_eq!(with(unknown).headline, "Waiting for data");
         assert_eq!(
             tomorrow_of(&IrrigationSnapshot::default()).headline,
-            "Awaiting forecast"
+            "No forecast yet"
         );
     }
 

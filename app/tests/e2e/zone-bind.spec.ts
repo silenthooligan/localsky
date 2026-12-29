@@ -93,7 +93,7 @@ test("a zone binds by picking the controller's zone, and its slug never moves", 
 
   // The zone is bound to nothing, and the UI says so before a run has to
   // fail to reveal it.
-  await expect(page.getByText("Unbound").first()).toBeVisible();
+  await expect(page.getByText("No station", { exact: true }).first()).toBeVisible();
 
   const station = page.locator(
     '.ui-form-field:has(label:text-is("Controller station")) input',
@@ -118,15 +118,15 @@ test("a zone binds by picking the controller's zone, and its slug never moves", 
     '.ui-form-field:has(label:text-is("Controller station")) select',
   );
   await expect(picker.locator("option")).toContainText([
-    "(not bound)",
+    "None yet",
     "Front Lawn",
     "Back Lawn",
   ]);
 
   await picker.selectOption(FRONT_LAWN);
   await expect(station).toHaveValue(FRONT_LAWN);
-  // The binding reads back as an identity fact, by the controller's name.
-  await expect(page.getByText(/rachio_main .* Front Lawn/)).toBeVisible();
+  // The list goes on showing the controller's own name for it.
+  await expect(picker.locator("option:checked")).toContainText("Front Lawn");
 
   await page.getByRole("button", { name: "Save zone changes" }).click();
   await expect(page.getByText(/Saved\./)).toBeVisible();
@@ -140,9 +140,9 @@ test("a zone binds by picking the controller's zone, and its slug never moves", 
   expect(putBody.zones.front_yard.controller_zone_name).toBe("Front Lawn");
   expect(putBody.zones.front_yard.display_name).toBe("Front Yard");
 
-  // After a reload the card shows what it fires, and no longer says Unbound.
+  // After a reload the card shows what it fires, and no longer says that it has no station.
   await page.reload({ waitUntil: "networkidle" });
-  await expect(page.getByText("Unbound")).toHaveCount(0);
+  await expect(page.getByText("No station", { exact: true })).toHaveCount(0);
 });
 
 test("a save made while the controller cannot be reached keeps the binding", async ({

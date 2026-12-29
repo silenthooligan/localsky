@@ -4,7 +4,7 @@ LocalSky plans seven days ahead. You see the plan in three places.
 
 | Where | What it shows |
 |---|---|
-| **7-Day Verdict**, the strip at the top of Irrigation on a wide screen | One badge per day |
+| **The next 7 days**, the strip at the top of Irrigation on a wide screen | One badge per day |
 | **Week** in the menu | One line per day with the reason in words |
 | **Days ahead** under Watering decisions | Each zone's plan for a day you open |
 

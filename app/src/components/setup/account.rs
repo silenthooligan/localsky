@@ -8,7 +8,7 @@
 use leptos::prelude::*;
 
 use crate::components::setup::shell::SetupFooter;
-use crate::components::ui::{Button, FormField, Panel, SecretInput};
+use crate::components::ui::{Button, FormField, Icon, Panel, SecretInput};
 
 #[component]
 pub fn AccountStep() -> impl IntoView {
@@ -125,34 +125,28 @@ pub fn AccountStep() -> impl IntoView {
 
             {move || (!already.get()).then(|| view! {
                 <Panel title="How will you reach LocalSky?".to_string()>
-                    <div class="setup-access-choice" role="radiogroup" aria-label="How will you reach LocalSky?">
-                        <label class:u-touch-row-top=true>
+                    <div class="setup-way" role="radiogroup" aria-label="How will you reach LocalSky?">
+                        <label class="setup-way__card">
                             <input
                                 type="radio"
                                 name="access-context"
                                 prop:checked=move || access.get() == "external"
                                 on:input=move |_| access.set("external".into())
                             />
-                            <span>
-                                <strong>"From outside my home network"</strong>
-                                <span class="setup-step__hint" style="display:block">
-                                    "For example on your phone when you are out. Create a login."
-                                </span>
-                            </span>
+                            <Icon name="smartphone" size=22/>
+                            <strong>"From outside my home network"</strong>
+                            <span>"For example on your phone when you are out. Create a login."</span>
                         </label>
-                        <label class:u-touch-row-top=true>
+                        <label class="setup-way__card">
                             <input
                                 type="radio"
                                 name="access-context"
                                 prop:checked=move || access.get() == "lan"
                                 on:input=move |_| access.set("lan".into())
                             />
-                            <span>
-                                <strong>"Only on my home network"</strong>
-                                <span class="setup-step__hint" style="display:block">
-                                    "No login needed. You can add one later in Settings."
-                                </span>
-                            </span>
+                            <Icon name="home" size=22/>
+                            <strong>"Only on my home network"</strong>
+                            <span>"No login needed. You can add one later in Settings."</span>
                         </label>
                     </div>
                 </Panel>

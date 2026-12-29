@@ -139,7 +139,7 @@ fn summary_rows(
         "None. You can add them later in Settings.".into()
     } else {
         format!(
-            "{bound_count} zone{} bound to a soil probe",
+            "{bound_count} zone{} with a soil probe",
             if bound_count == 1 { "" } else { "s" }
         )
     };
@@ -157,7 +157,7 @@ fn summary_rows(
                 "openai_compat" => "OpenAI-compatible".to_string(),
                 other => other.to_string(),
             })
-            .unwrap_or_else(|| "Configured".into())
+            .unwrap_or_else(|| "Set up".into())
     };
 
     let notif = cfg

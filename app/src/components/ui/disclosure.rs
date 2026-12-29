@@ -23,6 +23,9 @@ pub fn Disclosure(
     /// Open to begin with. The user's own choice stands until this changes.
     #[prop(into, optional)]
     open: Signal<bool>,
+    /// Inside a panel: a line of text with its arrow, not a box in a box.
+    #[prop(optional)]
+    quiet: bool,
     /// A class of the caller's, for what is inside.
     #[prop(into, optional)]
     class: String,
@@ -38,8 +41,13 @@ pub fn Disclosure(
         }
         .into_any()
     });
+    let look = if quiet {
+        "ui-disclosure ui-disclosure--quiet"
+    } else {
+        "ui-disclosure"
+    };
     view! {
-        <details class=format!("ui-disclosure {class}").trim_end().to_string() open=move || open.get()>
+        <details class=format!("{look} {class}").trim_end().to_string() open=move || open.get()>
             <summary class="ui-disclosure__row">{row}</summary>
             <div class="ui-disclosure__body">{children()}</div>
         </details>

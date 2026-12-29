@@ -255,7 +255,7 @@ pub fn NetworkScan(mode: &'static str, draft: RwSignal<serde_json::Value>) -> im
                     let subtitle = if has_soil {
                         format!("Weather station + {soil_channels} soil probes")
                     } else {
-                        "local gateway poll (no cloud)".to_string()
+                        "Read at home, without an online service".to_string()
                     };
                     rows.push(view! {
                         <div class="scan-row">

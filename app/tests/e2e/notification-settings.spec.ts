@@ -146,7 +146,7 @@ test('an insecure browser explains the requirement without offering a broken con
   await device(page);
   await page.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { value: false }));
   await page.goto('/settings/notifications');
-  await expect(page.getByText('Use the installed PWA or an HTTPS browser', { exact: true })).toBeVisible();
+  await expect(page.getByText('Notifications need a secure address. Open LocalSky by its https address.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Connect this device', exact: true })).toHaveCount(0);
   await expect(page.getByRole('switch', { name: /^Notifications on this device/ })).toHaveCount(0);
   await expect(page.getByRole('switch', { name: /^Send push alerts/ })).toBeVisible();

@@ -8,6 +8,7 @@
 
 use leptos::prelude::*;
 
+use crate::components::config_rows::entry_ids;
 use crate::components::settings::CloudWeatherServices;
 use crate::components::setup::discover::NetworkScan;
 use crate::components::setup::shell::SetupFooter;
@@ -171,7 +172,13 @@ pub fn SourcesStep() -> impl IntoView {
                     <NetworkScan mode="sources" draft=draft/>
                     {added}
                     {move || if adding.get() == Adding::Station {
-                        view! { <SourceEditorPanel on_commit=persist on_cancel=cancel/> }.into_any()
+                        view! {
+                            <SourceEditorPanel
+                                sibling_ids=draft.with_untracked(|d| entry_ids(&d["config"], "sources", ""))
+                                on_commit=persist
+                                on_cancel=cancel
+                            />
+                        }.into_any()
                     } else {
                         view! {
                             <Button
@@ -185,7 +192,7 @@ pub fn SourcesStep() -> impl IntoView {
 
             {move || match adding.get() {
                 Adding::Service(kind) => Some(view! {
-                    <div node_ref=service_form>
+                    <div node_ref=service_form class="panel">
                         <SourceEditorPanel
                             existing=Some(serde_json::json!({ "kind": kind }))
                             on_commit=persist

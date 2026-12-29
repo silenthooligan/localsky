@@ -417,7 +417,12 @@ use super::health::Started;
 /// answer, and /devices says so in a controller's `online` and
 /// `last_seen_epoch`. It has `changes_waiting`, the saved changes that LocalSky
 /// puts to use by itself.
-pub const API_VERSION: &str = "2.10.0";
+/// 2.11.0 (additive): beside a sentence that names a measurement stands the same
+/// sentence with its values marked, for a page that writes it in the reader's
+/// units: `reason_text` beside `reason`, and so on. The plain sentence is in the
+/// household's units. Numbers and the names of the other fields are unchanged.
+/// `skip_check.rain_3day_skip_in` is the limit of the rule for rain in 3 days.
+pub const API_VERSION: &str = "2.11.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

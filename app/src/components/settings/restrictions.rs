@@ -1,232 +1,443 @@
-// SettingsRestrictions. Operator surface for the watering-restriction
-// system (engine layer in crates/localsky-model/src/engine/restrictions.rs, schema in
-// crates/localsky-model/src/config/schema.rs). Round-trips through /api/config like every
-// other settings page.
+// SettingsRestrictions: the days and hours an area allows watering. The engine
+// keeps to them in crates/localsky-model/src/engine/restrictions.rs; the page
+// reads and writes them through /api/config like every other settings page.
 //
-// Three surfaces on this page:
-//   1. Address-parity radio (binds to deployment.address_parity). The
-//      engine evaluator uses this to pick which weekday list of a
-//      restriction applies to this household.
-//   2. Starter-template panel: one click adds a common generic restriction
-//      pattern (no-midday / two-days-a-week / odd-even) the user then edits.
-//   3. List + add/edit form for engine.watering_restrictions.
-//
-// Mirrors the editing-state pattern from settings/zones.rs: an
-// `editing_id: Option<String>` switches the form panel between Add and
-// Edit, the Save button label flips accordingly, and on submit the
-// matching entry in the Vec is replaced in-place.
+//   1. The restrictions in place, each with its editor in a drawer.
+//   2. The house number, odd or even (deployment.address_parity): it picks the
+//      row of days a rule holds for this household.
+//   3. Common rules to start from.
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
+use serde_json::{json, Value};
 
 use super::page::SettingsPage;
-use crate::components::config_rows::{sanitize_name, ConfigRows};
+use super::zones::{sprinkler_label, zone_name, zone_options, SPRINKLERS};
+use crate::components::config_rows::{new_row_id, row_name, sanitize_name, ConfigRows};
 use crate::components::settings_ui::{BadgeTone, SettingsBadge, SettingsCard, SettingsKv};
 use crate::components::ui::{
-    row_style, Button, FormField, Icon, Panel, SegmentedControl, Sheet, SheetVariant, SkeletonRows,
+    day_short, fixed, row_style, text_number, Button, Checks, Choice, Days, FormActions, FormField,
+    FormPart, Icon, NumberInput, Opt, Panel, SegmentedControl, Sheet, SheetVariant, SkeletonRows,
     Toggle,
 };
-
-/// The rule fields the engine learned in 0.9.0, as one bundle of signals
-/// so the form, the card's edit path and the draft reset take one value
-/// rather than six more props each.
-///
-/// Every field is optional on the wire and absent from a rule written
-/// before it existed; `load` reads what is there and `write_into` writes
-/// only what is set, so an older rule round-trips without growing keys
-/// it never used.
-#[derive(Clone, Copy)]
-struct RestrictionExtras {
-    /// "off" | "match_address" | "odd_dates" | "even_dates"
-    date_parity: RwSignal<String>,
-    skip_31st: RwSignal<bool>,
-    max_days_per_week: RwSignal<String>,
-    allowed_weekdays: RwSignal<Vec<u8>>,
-    exempt_sprinklers: RwSignal<Vec<String>>,
-    zones: RwSignal<Vec<String>>,
-}
-
-impl RestrictionExtras {
-    fn new() -> Self {
-        Self {
-            date_parity: RwSignal::new("off".to_string()),
-            skip_31st: RwSignal::new(false),
-            max_days_per_week: RwSignal::new(String::new()),
-            allowed_weekdays: RwSignal::new(Vec::new()),
-            exempt_sprinklers: RwSignal::new(Vec::new()),
-            zones: RwSignal::new(Vec::new()),
-        }
-    }
-
-    fn reset(self) {
-        self.date_parity.set("off".to_string());
-        self.skip_31st.set(false);
-        self.max_days_per_week.set(String::new());
-        self.allowed_weekdays.set(Vec::new());
-        self.exempt_sprinklers.set(Vec::new());
-        self.zones.set(Vec::new());
-    }
-
-    fn load(self, r: &serde_json::Value) {
-        let strings = |key: &str| -> Vec<String> {
-            r.get(key)
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        self.date_parity.set(
-            r.get("date_parity")
-                .and_then(|v| v.as_str())
-                .unwrap_or("off")
-                .to_string(),
-        );
-        self.skip_31st.set(
-            r.get("skip_31st")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        );
-        self.max_days_per_week.set(
-            r.get("max_days_per_week")
-                .and_then(|v| v.as_u64())
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-        );
-        self.allowed_weekdays.set(
-            r.get("allowed_weekdays")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_u64())
-                        .map(|x| x as u8)
-                        .collect()
-                })
-                .unwrap_or_default(),
-        );
-        self.exempt_sprinklers.set(strings("exempt_sprinklers"));
-        self.zones.set(strings("zones"));
-    }
-
-    fn write_into(self, entry: &mut serde_json::Value) {
-        let Some(obj) = entry.as_object_mut() else {
-            return;
-        };
-        let parity = self.date_parity.get();
-        if parity != "off" {
-            obj.insert("date_parity".into(), serde_json::json!(parity));
-        }
-        if self.skip_31st.get() {
-            obj.insert("skip_31st".into(), serde_json::json!(true));
-        }
-        if let Some(n) = self
-            .max_days_per_week
-            .get()
-            .trim()
-            .parse::<u8>()
-            .ok()
-            .filter(|n| (1..=7).contains(n))
-        {
-            obj.insert("max_days_per_week".into(), serde_json::json!(n));
-        }
-        let days = self.allowed_weekdays.get();
-        if !days.is_empty() {
-            obj.insert("allowed_weekdays".into(), serde_json::json!(days));
-        }
-        let heads = self.exempt_sprinklers.get();
-        if !heads.is_empty() {
-            obj.insert("exempt_sprinklers".into(), serde_json::json!(heads));
-        }
-        let zones = self.zones.get();
-        if !zones.is_empty() {
-            obj.insert("zones".into(), serde_json::json!(zones));
-        }
-    }
-}
-
-/// A rule depends on the address parity when its odd and even rows name
-/// different days, or when it rotates dates by address.
-fn rule_needs_parity(r: &serde_json::Value) -> bool {
-    let days = |key: &str| -> Vec<u64> {
-        let mut v: Vec<u64> = r
-            .get(key)
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
-            .unwrap_or_default();
-        v.sort_unstable();
-        v.dedup();
-        v
-    };
-    let odd = days("allowed_weekdays_odd");
-    let even = days("allowed_weekdays_even");
-    let rows_differ = (!odd.is_empty() || !even.is_empty()) && odd != even;
-    let by_address = r.get("date_parity").and_then(|v| v.as_str()) == Some("match_address");
-    rows_differ || by_address
-}
-
-/// One line for the card: what the rule adds beyond weekdays and hours.
-fn scope_summary(r: &serde_json::Value) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    match r.get("date_parity").and_then(|v| v.as_str()) {
-        Some("match_address") => parts.push("odd/even dates by address".into()),
-        Some("odd_dates") => parts.push("odd dates only".into()),
-        Some("even_dates") => parts.push("even dates only".into()),
-        _ => {}
-    }
-    if r.get("skip_31st").and_then(|v| v.as_bool()) == Some(true) {
-        parts.push("never on the 31st".into());
-    }
-    if let Some(n) = r.get("max_days_per_week").and_then(|v| v.as_u64()) {
-        parts.push(format!(
-            "at most {n} day{} a week",
-            if n == 1 { "" } else { "s" }
-        ));
-    }
-    if let Some(days) = r.get("allowed_weekdays").and_then(|v| v.as_array()) {
-        if !days.is_empty() {
-            parts.push(format!("every address: {}", format_weekdays(Some(days))));
-        }
-    }
-    if let Some(h) = r.get("exempt_sprinklers").and_then(|v| v.as_array()) {
-        let names: Vec<&str> = h.iter().filter_map(|x| x.as_str()).collect();
-        if !names.is_empty() {
-            parts.push(format!("exempt: {}", names.join(", ").replace('_', " ")));
-        }
-    }
-    if let Some(z) = r.get("zones").and_then(|v| v.as_array()) {
-        let names: Vec<&str> = z.iter().filter_map(|x| x.as_str()).collect();
-        if !names.is_empty() {
-            parts.push(format!("only {}", names.join(", ")));
-        }
-    }
-    if parts.is_empty() {
-        "(every zone, every day the rows allow)".to_string()
-    } else {
-        parts.join("; ")
-    }
-}
+use crate::timefmt::minute_label;
 
 /// Where the restrictions are in the configuration.
 const LIST: &str = "/engine/watering_restrictions";
 
-/// Format a JSON weekday array (0=Sun, 6=Sat) as a comma-separated
-/// short-name list. Returns "(any)" for None, "(none)" for an empty
-/// array. Used by the read-only card view; the edit form still
-/// renders the structured weekday picker.
-fn format_weekdays(arr: Option<&Vec<serde_json::Value>>) -> String {
-    let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    match arr {
-        None => "(any)".to_string(),
-        Some(a) if a.is_empty() => "(none)".to_string(),
-        Some(a) => a
-            .iter()
-            .filter_map(|x| x.as_u64())
-            .map(|x| days.get(x as usize).copied().unwrap_or("?"))
-            .collect::<Vec<_>>()
-            .join(", "),
+/// When in the year a rule holds.
+const SEASONS: &[(&str, &str)] = &[
+    ("all_year", "All year"),
+    ("dst_only", "Summer time (US daylight saving)"),
+    ("standard_only", "Winter time (US standard time)"),
+    ("date_range", "Between two dates"),
+];
+
+const ROTATIONS: &[(&str, &str)] = &[
+    ("off", "None"),
+    (
+        "match_address",
+        "Odd house numbers on odd dates, even on even",
+    ),
+    ("odd_dates", "Everyone on odd dates"),
+    ("even_dates", "Everyone on even dates"),
+];
+
+const MONTHS: &[(&str, &str)] = &[
+    ("1", "January"),
+    ("2", "February"),
+    ("3", "March"),
+    ("4", "April"),
+    ("5", "May"),
+    ("6", "June"),
+    ("7", "July"),
+    ("8", "August"),
+    ("9", "September"),
+    ("10", "October"),
+    ("11", "November"),
+    ("12", "December"),
+];
+
+fn text_of(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn digits_of(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_u64).map(|n| n.to_string())
+}
+
+fn strings_of(row: &Value, key: &str) -> Vec<String> {
+    let list = row.get(key).and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+/// A list of weekdays, 0 for Sunday, in the order of the week.
+fn days_of(row: &Value, key: &str) -> Vec<u8> {
+    let list = row.get(key).and_then(Value::as_array);
+    let mut days: Vec<u8> = list
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+        .collect();
+    days.sort_unstable();
+    days.dedup();
+    days
+}
+
+/// The restriction in the editor.
+///
+/// A field that is absent from a rule written before it existed stays absent
+/// unless it is set here, so an older rule grows no keys it never used.
+#[derive(Clone, Copy)]
+struct Draft {
+    editing: RwSignal<Option<String>>,
+    name: RwSignal<String>,
+    enabled: RwSignal<bool>,
+    season: RwSignal<String>,
+    /// The season exactly as it was loaded, so one this form has no fields for
+    /// goes back as it came.
+    loaded_season: RwSignal<Option<Value>>,
+    start_month: RwSignal<String>,
+    start_day: RwSignal<String>,
+    end_month: RwSignal<String>,
+    end_day: RwSignal<String>,
+    /// The days for every house number.
+    days: RwSignal<Vec<u8>>,
+    days_odd: RwSignal<Vec<u8>>,
+    days_even: RwSignal<Vec<u8>>,
+    rotation: RwSignal<String>,
+    skip_31st: RwSignal<bool>,
+    days_per_week: RwSignal<String>,
+    /// Whole hours, 0 to 24. Both or neither.
+    dry_from: RwSignal<String>,
+    dry_until: RwSignal<String>,
+    max_minutes: RwSignal<String>,
+    zones: RwSignal<Vec<String>>,
+    spared: RwSignal<Vec<String>>,
+}
+
+impl Draft {
+    fn new() -> Self {
+        let draft = Self {
+            editing: RwSignal::new(None),
+            name: RwSignal::default(),
+            enabled: RwSignal::new(true),
+            season: RwSignal::default(),
+            loaded_season: RwSignal::new(None),
+            start_month: RwSignal::default(),
+            start_day: RwSignal::default(),
+            end_month: RwSignal::default(),
+            end_day: RwSignal::default(),
+            days: RwSignal::default(),
+            days_odd: RwSignal::default(),
+            days_even: RwSignal::default(),
+            rotation: RwSignal::default(),
+            skip_31st: RwSignal::new(false),
+            days_per_week: RwSignal::default(),
+            dry_from: RwSignal::default(),
+            dry_until: RwSignal::default(),
+            max_minutes: RwSignal::default(),
+            zones: RwSignal::default(),
+            spared: RwSignal::default(),
+        };
+        draft.reset();
+        draft
     }
+
+    /// Ready for a new restriction.
+    fn reset(self) {
+        self.load(&Value::Null);
+    }
+
+    fn load(self, row: &Value) {
+        let text = |key: &str| text_of(row, key);
+        self.editing.set(text("id"));
+        self.name.set(text("name").unwrap_or_default());
+        self.enabled
+            .set(row.get("enabled").and_then(Value::as_bool).unwrap_or(true));
+
+        let season = row.get("effective").cloned();
+        let of_season = |key: &str, usual: &str| {
+            season
+                .as_ref()
+                .and_then(|s| digits_of(s, key))
+                .unwrap_or_else(|| usual.to_string())
+        };
+        self.start_month.set(of_season("start_month", "3"));
+        self.start_day.set(of_season("start_day", "8"));
+        self.end_month.set(of_season("end_month", "11"));
+        self.end_day.set(of_season("end_day", "1"));
+        self.season.set(
+            season
+                .as_ref()
+                .and_then(|s| text_of(s, "kind"))
+                .unwrap_or_else(|| "all_year".to_string()),
+        );
+        self.loaded_season.set(season);
+
+        self.days.set(days_of(row, "allowed_weekdays"));
+        self.days_odd.set(days_of(row, "allowed_weekdays_odd"));
+        self.days_even.set(days_of(row, "allowed_weekdays_even"));
+        self.rotation
+            .set(text("date_parity").unwrap_or_else(|| "off".to_string()));
+        self.skip_31st.set(
+            row.get("skip_31st")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        );
+        let digits = |key: &str| digits_of(row, key).unwrap_or_default();
+        self.days_per_week.set(digits("max_days_per_week"));
+        self.dry_from.set(digits("forbidden_hour_start"));
+        self.dry_until.set(digits("forbidden_hour_end"));
+        self.max_minutes.set(digits("max_minutes_per_zone"));
+        self.zones.set(strings_of(row, "zones"));
+        self.spared.set(strings_of(row, "exempt_sprinklers"));
+    }
+
+    /// The restriction to store, or what is still missing.
+    fn entry(self, cfg: &Value) -> Result<Value, &'static str> {
+        let name = self.name.get_untracked().trim().to_string();
+        if name.is_empty() {
+            return Err(
+                "Give the restriction a name. It is shown as the reason when it stops a run.",
+            );
+        }
+        let (from, until) = dry_hours(
+            &self.dry_from.get_untracked(),
+            &self.dry_until.get_untracked(),
+        )?;
+        let within = |value: RwSignal<String>, low: u32, high: u32| {
+            number(&value.get_untracked()).filter(|n| (low..=high).contains(n))
+        };
+        let season = self.season.get_untracked();
+        let dates = if season == "date_range" {
+            match (
+                within(self.start_month, 1, 12),
+                within(self.start_day, 1, 31),
+                within(self.end_month, 1, 12),
+                within(self.end_day, 1, 31),
+            ) {
+                (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
+                _ => return Err("Enter the first and the last day it holds, from 1 to 31."),
+            }
+        } else {
+            (1, 1, 12, 31)
+        };
+        // The id is made from the name once, and stays when the name changes.
+        let id = match self.editing.get_untracked() {
+            Some(id) => id,
+            None => new_row_id(cfg, LIST, &name, "restriction"),
+        };
+        let mut entry = json!({
+            "id": id,
+            "name": name,
+            "enabled": self.enabled.get_untracked(),
+            "effective": self
+                .loaded_season
+                .with_untracked(|loaded| resolve_effective_window(&season, loaded.as_ref(), dates)),
+            "allowed_weekdays_odd": self.days_odd.get_untracked(),
+            "allowed_weekdays_even": self.days_even.get_untracked(),
+            "forbidden_hour_start": from,
+            "forbidden_hour_end": until,
+            "max_minutes_per_zone": number(&self.max_minutes.get_untracked()),
+        });
+        let rotation = self.rotation.get_untracked();
+        if rotation != "off" {
+            entry["date_parity"] = json!(rotation);
+        }
+        if self.skip_31st.get_untracked() {
+            entry["skip_31st"] = json!(true);
+        }
+        if let Some(n) = within(self.days_per_week, 1, 7) {
+            entry["max_days_per_week"] = json!(n);
+        }
+        let days = self.days.get_untracked();
+        if !days.is_empty() {
+            entry["allowed_weekdays"] = json!(days);
+        }
+        for (key, list) in [("exempt_sprinklers", self.spared), ("zones", self.zones)] {
+            let list = list.get_untracked();
+            if !list.is_empty() {
+                entry[key] = json!(list);
+            }
+        }
+        Ok(entry)
+    }
+}
+
+fn number(text: &str) -> Option<u32> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| *n >= 0.0)
+        .map(|n| n.round() as u32)
+}
+
+/// The hours without watering as they are stored: both, or neither. The engine
+/// keeps to no hours while one of the two is missing, and to none from an hour
+/// to the same hour.
+fn dry_hours(from: &str, until: &str) -> Result<(Option<u32>, Option<u32>), &'static str> {
+    match (number(from), number(until)) {
+        (None, None) => Ok((None, None)),
+        (Some(from), Some(until)) if from != until => Ok((Some(from), Some(until))),
+        (Some(_), Some(_)) => {
+            Err("The hours without watering start and end at the same time. For a whole day, choose 00:00 to midnight.")
+        }
+        _ => Err("Choose both hours, or none for both."),
+    }
+}
+
+/// A rule depends on the house number when its odd and even rows name
+/// different days, or when it rotates dates by address.
+fn rule_needs_parity(row: &Value) -> bool {
+    let odd = days_of(row, "allowed_weekdays_odd");
+    let even = days_of(row, "allowed_weekdays_even");
+    let by_address = row.get("date_parity").and_then(Value::as_str) == Some("match_address");
+    odd != even || by_address
+}
+
+/// "Wed, Sat", or what no chosen day means.
+fn day_list(days: &[u8]) -> String {
+    if days.is_empty() {
+        return "Any day".to_string();
+    }
+    let names: Vec<&str> = days.iter().map(|day| day_short(*day)).collect();
+    names.join(", ")
+}
+
+/// Whole hours the way the viewer writes them. 24 is the end of the day.
+fn hour_name(hour: u32) -> String {
+    if hour == 24 {
+        "Midnight".to_string()
+    } else {
+        minute_label(hour * 60)
+    }
+}
+
+fn dry_hours_line(row: &Value) -> Option<String> {
+    let hour = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|h| u32::try_from(h).ok())
+    };
+    let (from, until) = (hour("forbidden_hour_start")?, hour("forbidden_hour_end")?);
+    Some(format!("{} to {}", hour_name(from), hour_name(until)))
+}
+
+fn season_line(row: &Value) -> String {
+    let season = row.get("effective").unwrap_or(&Value::Null);
+    match season.get("kind").and_then(Value::as_str) {
+        None | Some("all_year") => "All year".to_string(),
+        Some("dst_only") => "Summer time".to_string(),
+        Some("standard_only") => "Winter time".to_string(),
+        Some("date_range") => {
+            let date = |month: &str, day: &str| {
+                let month = digits_of(season, month).unwrap_or_default();
+                let name = MONTHS.iter().find(|(number, _)| *number == month);
+                format!(
+                    "{} {}",
+                    name.map_or("?", |(_, name)| name),
+                    digits_of(season, day).unwrap_or_default()
+                )
+            };
+            format!(
+                "{} to {}",
+                date("start_month", "start_day"),
+                date("end_month", "end_day")
+            )
+        }
+        Some(_) => "Its own dates".to_string(),
+    }
+}
+
+/// What a rule limits, name by name, for its card. A row it does not limit is
+/// not listed.
+fn rule_facts(row: &Value, zone: impl Fn(&str) -> String) -> Vec<(&'static str, String)> {
+    let mut facts = Vec::new();
+    let (days, odd, even) = (
+        days_of(row, "allowed_weekdays"),
+        days_of(row, "allowed_weekdays_odd"),
+        days_of(row, "allowed_weekdays_even"),
+    );
+    if !days.is_empty() || odd == even {
+        let both: Vec<u8> = match (days.is_empty(), odd.is_empty()) {
+            (true, _) => odd.clone(),
+            (false, true) => days.clone(),
+            // Two rows that both hold: a day has to be on each of them.
+            (false, false) if odd == even => {
+                days.iter().copied().filter(|d| odd.contains(d)).collect()
+            }
+            (false, false) => days.clone(),
+        };
+        // Two rows without a day in common leave none, which is not "any".
+        let none = both.is_empty() && !(days.is_empty() && odd.is_empty());
+        let allowed = if none {
+            "None".to_string()
+        } else {
+            day_list(&both)
+        };
+        facts.push(("Allowed days", allowed));
+    }
+    if odd != even {
+        facts.push(("Odd house numbers", day_list(&odd)));
+        facts.push(("Even house numbers", day_list(&even)));
+    }
+    match row.get("date_parity").and_then(Value::as_str) {
+        Some("match_address") => facts.push(("Dates", "Odd or even, by house number".into())),
+        Some("odd_dates") => facts.push(("Dates", "Odd dates only".into())),
+        Some("even_dates") => facts.push(("Dates", "Even dates only".into())),
+        _ => {}
+    }
+    if row.get("skip_31st").and_then(Value::as_bool) == Some(true) {
+        facts.push(("The 31st", "Nobody waters".into()));
+    }
+    if let Some(n) = row.get("max_days_per_week").and_then(Value::as_u64) {
+        let s = if n == 1 { "" } else { "s" };
+        facts.push(("In a week", format!("At most {n} day{s}")));
+    }
+    if let Some(hours) = dry_hours_line(row) {
+        facts.push(("No watering", hours));
+    }
+    if let Some(n) = row.get("max_minutes_per_zone").and_then(Value::as_u64) {
+        facts.push(("Longest run", format!("{n} min per zone")));
+    }
+    let zones = strings_of(row, "zones");
+    if !zones.is_empty() {
+        let names: Vec<String> = zones.iter().map(|slug| zone(slug)).collect();
+        facts.push(("Only for", names.join(", ")));
+    }
+    let spared = strings_of(row, "exempt_sprinklers");
+    if !spared.is_empty() {
+        let names: Vec<&str> = spared.iter().map(|kind| sprinkler_label(kind)).collect();
+        facts.push(("Does not hold for", names.join(", ")));
+    }
+    facts.push(("When in the year", season_line(row)));
+    facts
+}
+
+/// The line under a rule's name: its days, its hours and its season.
+fn rule_line(row: &Value) -> String {
+    let (days, odd, even) = (
+        days_of(row, "allowed_weekdays"),
+        days_of(row, "allowed_weekdays_odd"),
+        days_of(row, "allowed_weekdays_even"),
+    );
+    let days = if odd != even {
+        format!("Odd {}, even {}", day_list(&odd), day_list(&even))
+    } else if days.is_empty() {
+        day_list(&odd)
+    } else {
+        day_list(&days)
+    };
+    let mut parts = vec![days];
+    if let Some(hours) = dry_hours_line(row) {
+        parts.push(format!("no watering {hours}"));
+    }
+    parts.push(season_line(row));
+    parts.join(" \u{00b7} ")
 }
 
 /// The effective window to save, given the picker's kind and the window
@@ -240,70 +451,64 @@ fn format_weekdays(arr: Option<&Vec<serde_json::Value>>) -> String {
 /// possible thing to quietly change.
 pub fn resolve_effective_window(
     kind: &str,
-    loaded: Option<&serde_json::Value>,
+    loaded: Option<&Value>,
     date_range: (u32, u32, u32, u32),
-) -> serde_json::Value {
+) -> Value {
     let (start_month, start_day, end_month, end_day) = date_range;
     match kind {
-        "dst_only" => serde_json::json!({ "kind": "dst_only" }),
-        "standard_only" => serde_json::json!({ "kind": "standard_only" }),
-        "date_range" => serde_json::json!({
+        "dst_only" => json!({ "kind": "dst_only" }),
+        "standard_only" => json!({ "kind": "standard_only" }),
+        "date_range" => json!({
             "kind": "date_range",
             "start_month": start_month,
             "start_day": start_day,
             "end_month": end_month,
             "end_day": end_day,
         }),
-        "all_year" => serde_json::json!({ "kind": "all_year" }),
+        "all_year" => json!({ "kind": "all_year" }),
         // Anything else is a window this form cannot author, such as a
         // jurisdiction's own floating seasonal dates. Carry it through
         // byte for byte.
         other => loaded
-            .filter(|o| o.get("kind").and_then(|k| k.as_str()) == Some(other))
+            .filter(|o| o.get("kind").and_then(Value::as_str) == Some(other))
             .cloned()
-            .unwrap_or_else(|| serde_json::json!({ "kind": "all_year" })),
+            .unwrap_or_else(|| json!({ "kind": "all_year" })),
+    }
+}
+
+/// The restrictions of a configuration, put there when it has none yet.
+fn restrictions_mut(cfg: &mut Value) -> Option<&mut Vec<Value>> {
+    cfg.as_object_mut()?
+        .entry("engine")
+        .or_insert(json!({}))
+        .as_object_mut()?
+        .entry("watering_restrictions")
+        .or_insert(json!([]))
+        .as_array_mut()
+}
+
+/// Put a restriction in the place of the one with its id, or at the end.
+fn put_restriction(cfg: &mut Value, entry: Value) {
+    let Some(list) = restrictions_mut(cfg) else {
+        return;
+    };
+    match list.iter().position(|row| row.get("id") == entry.get("id")) {
+        Some(at) => list[at] = entry,
+        None => list.push(entry),
     }
 }
 
 #[component]
 pub fn SettingsRestrictions() -> impl IntoView {
-    // -- Form state, shared by Add and Edit --
     let add_open = RwSignal::new(false);
-    let editing_id: RwSignal<Option<String>> = RwSignal::new(None);
-    let new_id = RwSignal::new(String::new());
-    let new_name = RwSignal::new(String::new());
-    let new_enabled = RwSignal::new(true);
-    let new_effective_kind = RwSignal::new("all_year".to_string());
-    // The effective window EXACTLY as it was loaded.
-    //
-    // The save path below ended in `_ => all_year`, so a window this form
-    // has no control for was rewritten to year-round the moment anyone
-    // touched the rule, even just to rename it or switch it off. A
-    // seasonal legal rule silently became a permanent one, and nothing
-    // told the operator. Holding the original lets an unrecognized window
-    // pass through untouched.
-    let loaded_effective: RwSignal<Option<serde_json::Value>> = RwSignal::new(None);
-    let new_date_start_month = RwSignal::new(3u32);
-    let new_date_start_day = RwSignal::new(8u32);
-    let new_date_end_month = RwSignal::new(11u32);
-    let new_date_end_day = RwSignal::new(1u32);
-    let new_weekdays_odd: RwSignal<Vec<u8>> = RwSignal::new(Vec::new());
-    let new_weekdays_even: RwSignal<Vec<u8>> = RwSignal::new(Vec::new());
-    let new_forbidden_hour_start = RwSignal::new(String::new());
-    let new_forbidden_hour_end = RwSignal::new(String::new());
-    let new_max_minutes = RwSignal::new(String::new());
-    let extras = RestrictionExtras::new();
-
+    let draft = Draft::new();
     let parity = RwSignal::new("not_applicable".to_string());
 
-    // The answer to the parity question goes out with every save, and names
+    // The answer to the house number goes out with every save, and names
     // written before the encoding fix are healed on the way.
-    let finish = Callback::new(move |mut cfg: serde_json::Value| {
+    let finish = Callback::new(move |mut cfg: Value| {
         if let Some(dep) = cfg.get_mut("deployment").and_then(|d| d.as_object_mut()) {
-            dep.insert(
-                "address_parity".into(),
-                serde_json::json!(parity.get_untracked()),
-            );
+            dep.insert("address_parity".into(), json!(parity.get_untracked()));
         }
         for r in cfg
             .pointer_mut(LIST)
@@ -311,7 +516,7 @@ pub fn SettingsRestrictions() -> impl IntoView {
             .into_iter()
             .flatten()
         {
-            if let Some(serde_json::Value::String(name)) = r.get_mut("name") {
+            if let Some(Value::String(name)) = r.get_mut("name") {
                 *name = sanitize_name(name);
             }
         }
@@ -338,100 +543,46 @@ pub fn SettingsRestrictions() -> impl IntoView {
                 .then(|| view! { <li><SkeletonRows count=2/></li> })
                 .into_any();
         }
-        let arr = cfg
-            .get("engine")
-            .and_then(|e| e.get("watering_restrictions"))
-            .and_then(|v| v.as_array())
+        let list = cfg
+            .pointer(LIST)
+            .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if arr.is_empty() {
+        if list.is_empty() {
             return view! {
                 <li class="empty-note">
-                    "No restrictions yet. Add your area\u{2019}s allowed days and hours, or start from a template below."
+                    "No restrictions yet. Add your area\u{2019}s allowed days and hours, or start from a common rule below."
                 </li>
             }
             .into_any();
         }
-        let items = arr
-            .into_iter()
-            .filter_map(|r| {
-                let id = r.get("id").and_then(|v| v.as_str())?.to_string();
-                Some(view! {
-                    <RestrictionCard
-                        id=id
-                        restriction=r
-                        new_id=new_id
-                        new_name=new_name
-                        new_enabled=new_enabled
-                        new_effective_kind=new_effective_kind
-                        loaded_effective=loaded_effective
-                        new_date_start_month=new_date_start_month
-                        new_date_start_day=new_date_start_day
-                        new_date_end_month=new_date_end_month
-                        new_date_end_day=new_date_end_day
-                        new_weekdays_odd=new_weekdays_odd
-                        new_weekdays_even=new_weekdays_even
-                        new_forbidden_hour_start=new_forbidden_hour_start
-                        new_forbidden_hour_end=new_forbidden_hour_end
-                        new_max_minutes=new_max_minutes
-                        extras=extras
-                        editing_id=editing_id
-                        add_open=add_open
-                        rows=rows
-                    />
-                })
-            })
-            .collect_view();
-        view! { <>{items}</> }.into_any()
+        list.into_iter()
+            .filter(|row| row.get("id").is_some_and(Value::is_string))
+            .map(|row| view! { <RestrictionCard restriction=row draft=draft add_open=add_open rows=rows/> })
+            .collect_view()
+            .into_any()
     };
 
-    // Add a generic starter restriction (the user then edits it for their
-    // area). Re-adding the same template replaces it rather than duplicating.
-    let add_starter = Callback::new(move |restriction: serde_json::Value| {
-        let id = restriction
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        config_json.update(|cfg| {
-            let engine = cfg.as_object_mut().and_then(|o| {
-                o.entry("engine")
-                    .or_insert(serde_json::json!({}))
-                    .as_object_mut()
-            });
-            if let Some(eng) = engine {
-                let arr = eng
-                    .entry("watering_restrictions")
-                    .or_insert(serde_json::json!([]))
-                    .as_array_mut()
-                    .unwrap();
-                arr.retain(|r| r.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
-                arr.push(restriction);
-            }
-        });
-        // Commit the starter immediately; the user edits it in place from the list.
+    // Adding the same common rule again puts it back as it was, never twice.
+    let add_starter = Callback::new(move |restriction: Value| {
+        config_json.update(|cfg| put_restriction(cfg, restriction));
         rows.save();
     });
 
-    // True when an enabled restriction genuinely depends on the address
-    // parity and the operator has not picked one: odd and even weekday
-    // rows that DIFFER, or a date rotation keyed on the address. Rows
-    // that agree bind on their own now, so they no longer need the alert.
+    // A rule that is on and goes by the house number, and no number chosen.
+    // Odd and even rows that agree bind on their own.
     let needs_parity = move || {
-        if parity.get() != "not_applicable" {
-            return false;
-        }
-        let cfg = config_json.get();
-        cfg.get("engine")
-            .and_then(|e| e.get("watering_restrictions"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter().any(|r| {
-                    r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && rule_needs_parity(r)
-                })
+        parity.with(|p| p == "not_applicable")
+            && config_json.with(|cfg| {
+                cfg.pointer(LIST)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|r| {
+                        r.get("enabled").and_then(Value::as_bool).unwrap_or(false)
+                            && rule_needs_parity(r)
+                    })
             })
-            .unwrap_or(false)
     };
 
     view! {
@@ -442,79 +593,60 @@ pub fn SettingsRestrictions() -> impl IntoView {
         >
             <Show when=needs_parity>
                 <div class="setup-result setup-result--err" role="alert">
-                    <strong>"Choose Odd or Even below. "</strong>
-                    "A restriction here has different days for odd and even house numbers, and neither set of days is kept to while Address parity is N/A."
+                    <strong>"Choose Odd or Even under House number. "</strong>
+                    "A restriction here goes by it, and does not limit the days until then."
                 </div>
             </Show>
 
-            <Panel title="Configured restrictions" badge=view! {
+            <Panel title="Your restrictions" badge=view! {
                 <Button variant=Signal::derive(move || if add_open.get() { "secondary" } else { "primary" }.to_string()) size="sm"
                     on_click=Callback::new(move |_| {
-                        let now_open = add_open.get();
-                        add_open.set(!now_open);
-                        if now_open {
-                            reset_restriction_draft(
-                                editing_id,
-                                new_id,
-                                new_name,
-                                new_weekdays_odd,
-                                new_weekdays_even,
-                                new_forbidden_hour_start,
-                                new_forbidden_hour_end,
-                                new_max_minutes,
-                                extras,
-                            );
+                        // What was begun for a new one is still there when
+                        // the drawer was only put aside.
+                        if draft.editing.with(Option::is_some) {
+                            draft.reset();
                         }
+                        add_open.set(true);
                     })>
-                    {move || {
-                        if add_open.get() {
-                            if editing_id.get().is_some() {
-                                "Cancel edit"
-                            } else {
-                                "Cancel add"
-                            }
-                        } else {
-                            "+ Add restriction"
-                        }
-                    }}
+                    "+ Add restriction"
                 </Button>
             }.into_any()>
                 <ul class="settings-card-list">{restrictions_view}</ul>
             </Panel>
 
-            <Panel title="Address parity">
+            <Panel title="House number">
                 <p class="settings-note">
-                    "Whether your house number is odd or even, for the rules that split the days by it."
+                    "For the rules that split the days by it."
                 </p>
                 <SegmentedControl
                     value=parity
                     options=vec![
-                        ("not_applicable".into(), "N/A".into()),
+                        ("not_applicable".into(), "Does not matter".into()),
                         ("odd".into(), "Odd".into()),
                         ("even".into(), "Even".into()),
                     ]
-                    aria_label="Address parity".to_string()
+                    aria_label="House number".to_string()
                     on_change=Callback::new(move |_| rows.save())
                 />
             </Panel>
 
-            <Panel title="Starter templates">
+            <Panel title="Common rules">
                 <p class="settings-note">
-                    "Adds a common rule to the list above, to edit until it matches yours. Your water utility has the exact rules."
+                    "Adds the rule to the list above, to edit until it matches yours. Your water utility has the exact rules."
                 </p>
                 <ul class="device-choices">
-                    {starter("No midday watering", "Any day, but not from 10:00 to 16:00.", move || add_starter.run(serde_json::json!({
+                    {starter("No midday watering", "Any day, but not from 10:00 to 16:00.", move || add_starter.run(json!({
                         "id": "starter_no_midday", "name": "No midday watering", "enabled": true,
                         "effective": { "kind": "all_year" },
                         "forbidden_hour_start": 10, "forbidden_hour_end": 16,
                     })))}
-                    {starter("Two days a week", "Wednesday and Saturday, not from 10:00 to 16:00.", move || add_starter.run(serde_json::json!({
+                    {starter("Two days a week", "Wednesday and Saturday, not from 10:00 to 16:00.", move || add_starter.run(json!({
                         "id": "starter_two_days", "name": "Two days a week", "enabled": true,
                         "effective": { "kind": "all_year" },
                         "allowed_weekdays": [3, 6],
                         "forbidden_hour_start": 10, "forbidden_hour_end": 16,
                     })))}
-                    {starter("Odd/even address days", "Odd house numbers on Wednesday and Saturday, even ones on Thursday and Sunday.", move || add_starter.run(serde_json::json!({
+                    {starter("Odd/even address days", "Odd house numbers on Wednesday and Saturday, even ones on Thursday and Sunday.", move || add_starter.run(json!({
                         "id": "starter_odd_even", "name": "Odd/even address days", "enabled": true,
                         "effective": { "kind": "all_year" },
                         "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [4, 0],
@@ -524,33 +656,13 @@ pub fn SettingsRestrictions() -> impl IntoView {
 
             <Sheet
                 open=add_open
-                title=Signal::derive(move || match editing_id.get() {
-                    Some(id) => format!("Editing {id}"),
+                title=Signal::derive(move || match draft.editing.get() {
+                    Some(id) => format!("Edit {}", config_json.with(|cfg| restriction_name(cfg, &id))),
                     None => "Add a restriction".to_string(),
                 })
                 variant=SheetVariant::Drawer
             >
-                <RestrictionForm
-                    config_json=config_json
-                    new_id=new_id
-                    new_name=new_name
-                    new_enabled=new_enabled
-                    new_effective_kind=new_effective_kind
-                        loaded_effective=loaded_effective
-                    new_date_start_month=new_date_start_month
-                    new_date_start_day=new_date_start_day
-                    new_date_end_month=new_date_end_month
-                    new_date_end_day=new_date_end_day
-                    new_weekdays_odd=new_weekdays_odd
-                    new_weekdays_even=new_weekdays_even
-                    new_forbidden_hour_start=new_forbidden_hour_start
-                    new_forbidden_hour_end=new_forbidden_hour_end
-                    new_max_minutes=new_max_minutes
-                    extras=extras
-                    editing_id=editing_id
-                    add_open=add_open
-                    rows=rows
-                />
+                <RestrictionForm draft=draft add_open=add_open rows=rows/>
             </Sheet>
 
             {rows.result()}
@@ -558,7 +670,17 @@ pub fn SettingsRestrictions() -> impl IntoView {
     }
 }
 
-/// One starter rule: what it is called, and the days and hours it allows.
+/// What people call the restriction with this id.
+fn restriction_name(cfg: &Value, id: &str) -> String {
+    cfg.pointer(LIST)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        .map_or_else(|| id.to_string(), |row| sanitize_name(row_name(row)))
+}
+
+/// One common rule: what it is called, and the days and hours it allows.
 fn starter(
     name: &'static str,
     allows: &'static str,
@@ -576,720 +698,196 @@ fn starter(
     }
 }
 
-/// Add/edit form for a single watering restriction, extracted out of the
-/// page component so the page is a thin shell (header + parity/preset/
-/// list panels + save bar) and this whole `<Panel>` view tree compiles
-/// inside its own monomorphization boundary instead of nesting into the
-/// page. Owns the "add to in-memory config" handler; the page still owns
-/// the load (Effect) and the persist (Save all changes -> PUT).
+/// The hours from `first` to `last`, with a line for none. In a signal of its
+/// own, because the names follow the viewer's clock.
+fn hour_options(first: u32, last: u32) -> Signal<Vec<Opt>> {
+    Signal::derive(move || {
+        let hours = (first..=last).map(|hour| Opt::new(hour.to_string(), hour_name(hour)));
+        std::iter::once(Opt::new("", "None")).chain(hours).collect()
+    })
+}
+
+/// The editor of one restriction. A component of its own, so its view compiles
+/// inside its own boundary instead of growing the page's type.
 #[component]
-fn RestrictionForm(
-    config_json: RwSignal<serde_json::Value>,
-    new_id: RwSignal<String>,
-    new_name: RwSignal<String>,
-    new_enabled: RwSignal<bool>,
-    new_effective_kind: RwSignal<String>,
-    /// The effective window exactly as loaded, so one this form cannot
-    /// author survives an edit rather than being flattened to all_year.
-    loaded_effective: RwSignal<Option<serde_json::Value>>,
-    new_date_start_month: RwSignal<u32>,
-    new_date_start_day: RwSignal<u32>,
-    new_date_end_month: RwSignal<u32>,
-    new_date_end_day: RwSignal<u32>,
-    new_weekdays_odd: RwSignal<Vec<u8>>,
-    new_weekdays_even: RwSignal<Vec<u8>>,
-    new_forbidden_hour_start: RwSignal<String>,
-    new_forbidden_hour_end: RwSignal<String>,
-    new_max_minutes: RwSignal<String>,
-    extras: RestrictionExtras,
-    editing_id: RwSignal<Option<String>>,
-    add_open: RwSignal<bool>,
-    rows: ConfigRows,
-) -> impl IntoView {
-    let (result_msg, result_ok) = (rows.result_msg, rows.result_ok);
-    let on_add = move |_| {
-        let id = crate::text::slugify(&new_id.get());
-        if id.is_empty() {
-            result_ok.set(false);
-            result_msg.set("ID is required (snake_case, e.g. hoa_summer)".into());
-            return;
+fn RestrictionForm(draft: Draft, add_open: RwSignal<bool>, rows: ConfigRows) -> impl IntoView {
+    let config_json = rows.config;
+    // Why it cannot be saved as it is. It is gone when the drawer closes.
+    let why = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if !add_open.get() {
+            why.set(String::new());
         }
-        let name = if new_name.get().is_empty() {
-            id.clone()
+    });
+    let close = move || {
+        draft.reset();
+        add_open.set(false);
+    };
+    let on_save = move |_| match config_json.with_untracked(|cfg| draft.entry(cfg)) {
+        Err(reason) => why.set(reason.to_string()),
+        Ok(entry) => {
+            config_json.update(|cfg| put_restriction(cfg, entry));
+            close();
+            rows.save();
+        }
+    };
+
+    // A season this form has no fields for keeps a line of its own.
+    let seasons = Signal::derive(move || {
+        let mut list: Vec<Opt> = SEASONS.iter().map(|(v, l)| Opt::new(*v, *l)).collect();
+        let kind = draft
+            .loaded_season
+            .with(|season| season.as_ref().and_then(|s| text_of(s, "kind")));
+        if let Some(kind) = kind.filter(|kind| list.iter().all(|line| line.value != *kind)) {
+            list.push(Opt::new(kind, "Its own dates, kept as they are"));
+        }
+        list
+    });
+    let zones = Memo::new(move |_| config_json.with(zone_options));
+    let date = move |month: RwSignal<String>, day: RwSignal<String>, first: bool| {
+        let (value, on_input) = text_number(day);
+        let (month_label, day_label) = if first {
+            ("First month", "First day")
         } else {
-            new_name.get()
+            ("Last month", "Last day")
         };
-        let effective = resolve_effective_window(
-            &new_effective_kind.get(),
-            loaded_effective.get().as_ref(),
-            (
-                new_date_start_month.get(),
-                new_date_start_day.get(),
-                new_date_end_month.get(),
-                new_date_end_day.get(),
-            ),
-        );
-        let fhs = new_forbidden_hour_start
-            .get()
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|h| *h < 24);
-        let fhe = new_forbidden_hour_end
-            .get()
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|h| *h <= 24);
-        let mmpz = new_max_minutes.get().trim().parse::<u32>().ok();
-        let mut entry = serde_json::json!({
-            "id": id,
-            "name": name,
-            "enabled": new_enabled.get(),
-            "effective": effective,
-            "allowed_weekdays_odd": new_weekdays_odd.get(),
-            "allowed_weekdays_even": new_weekdays_even.get(),
-            "forbidden_hour_start": fhs,
-            "forbidden_hour_end": fhe,
-            "max_minutes_per_zone": mmpz,
-        });
-        extras.write_into(&mut entry);
-
-        let was_edit = editing_id.get().is_some();
-        config_json.update(|cfg| {
-            let engine = cfg.as_object_mut().and_then(|o| {
-                o.entry("engine")
-                    .or_insert(serde_json::json!({}))
-                    .as_object_mut()
-            });
-            if let Some(eng) = engine {
-                let arr = eng
-                    .entry("watering_restrictions")
-                    .or_insert(serde_json::json!([]))
-                    .as_array_mut()
-                    .unwrap();
-                if was_edit {
-                    // Replace matching id in-place; preserve ordering.
-                    let target = editing_id.get().unwrap_or_default();
-                    if let Some(idx) = arr
-                        .iter()
-                        .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(target.as_str()))
-                    {
-                        arr[idx] = entry;
-                    } else {
-                        arr.push(entry);
-                    }
-                } else {
-                    arr.push(entry);
-                }
-            }
-        });
-
-        // Reset form state.
-        reset_restriction_draft(
-            editing_id,
-            new_id,
-            new_name,
-            new_weekdays_odd,
-            new_weekdays_even,
-            new_forbidden_hour_start,
-            new_forbidden_hour_end,
-            new_max_minutes,
-            extras,
-        );
-        new_enabled.set(true);
-        new_effective_kind.set("all_year".to_string());
-        loaded_effective.set(None);
-        add_open.set(false);
-        // Commit immediately instead of staging for a separate "Save".
-        rows.save();
+        view! {
+            <div class="u-grid-two">
+                <FormField label=month_label>
+                    <Choice value=month options=fixed(MONTHS)/>
+                </FormField>
+                <FormField label=day_label>
+                    <NumberInput value=value on_input=on_input min=1.0 max=31.0 step=1.0/>
+                </FormField>
+            </div>
+        }
     };
-
-    let on_cancel = move |_| {
-        reset_restriction_draft(
-            editing_id,
-            new_id,
-            new_name,
-            new_weekdays_odd,
-            new_weekdays_even,
-            new_forbidden_hour_start,
-            new_forbidden_hour_end,
-            new_max_minutes,
-            extras,
-        );
-        add_open.set(false);
-    };
+    let (per_week, set_per_week) = text_number(draft.days_per_week);
+    let (minutes, set_minutes) = text_number(draft.max_minutes);
 
     view! {
         <div id="restriction-form-panel">
-            <FormField
-                label="ID"
-                helptext="Lower case, with underscores. It stays the same once added."
-            >
+            <FormField label="Name" helptext="Shown as the reason when it stops a run.">
                 <input
                     type="text"
                     class="ui-input"
-                    placeholder="hoa_summer"
-                    prop:value=move || new_id.get()
-                    prop:disabled=move || editing_id.get().is_some()
-                    on:input=move |ev| new_id.set(event_target_value(&ev))
+                    placeholder="City summer rules"
+                    prop:value=move || draft.name.get()
+                    on:input=move |ev| draft.name.set(event_target_value(&ev))
                 />
             </FormField>
-
-            <FormField
-                label="Display name"
-                helptext="Named as the reason when it stops a run."
-            >
-                <input
-                    type="text"
-                    class="ui-input"
-                    placeholder="HOA summer rules"
-                    prop:value=move || new_name.get()
-                    on:input=move |ev| new_name.set(event_target_value(&ev))
-                />
-            </FormField>
-
             <Toggle
-                checked=new_enabled
-                label="Honor this restriction"
-                helptext="Off keeps it in the list without applying it."
+                checked=draft.enabled
+                label="Switched on"
+                helptext="Off keeps it in the list without keeping to it."
             />
-
-            <FormField
-                label="Effective window"
-                helptext="Summer and winter follow US daylight saving; elsewhere use a custom range."
-            >
-                <SegmentedControl
-                    value=new_effective_kind
-                    options=vec![
-                        ("all_year".into(), "All year".into()),
-                        ("dst_only".into(), "Summer (US DST)".into()),
-                        ("standard_only".into(), "Winter (US standard)".into()),
-                        ("date_range".into(), "Custom range".into()),
-                    ]
-                    aria_label="Effective window".to_string()
-                />
+            <FormField label="When in the year">
+                <Choice value=draft.season options=seasons/>
             </FormField>
-
-            <Show when=move || new_effective_kind.get() == "date_range">
-                <div class:u-grid-two=true>
-                    <FormField
-                        label="Start month"
-                    >
-                        {month_input(new_date_start_month)}
-                    </FormField>
-                    <FormField
-                        label="Start day"
-                    >
-                        {day_input(new_date_start_day)}
-                    </FormField>
-                    <FormField
-                        label="End month"
-                    >
-                        {month_input(new_date_end_month)}
-                    </FormField>
-                    <FormField
-                        label="End day"
-                    >
-                        {day_input(new_date_end_day)}
-                    </FormField>
-                </div>
+            <Show when=move || draft.season.with(|season| season == "date_range")>
+                {date(draft.start_month, draft.start_day, true)}
+                {date(draft.end_month, draft.end_day, false)}
             </Show>
 
-            <FormField
-                label="Allowed weekdays, odd-numbered addresses"
-                helptext="With none checked, odd addresses have no weekday limit."
-            >
-                {weekday_checkboxes(new_weekdays_odd)}
-            </FormField>
+            <FormPart title="Allowed days" intro="Choose none where the rule does not limit the days.">
+                <FormField label="Every house number">
+                    <Days value=draft.days name="Every house number"/>
+                </FormField>
+                <FormField label="Odd house numbers">
+                    <Days value=draft.days_odd name="Odd house numbers"/>
+                </FormField>
+                <FormField label="Even house numbers">
+                    <Days value=draft.days_even name="Even house numbers"/>
+                </FormField>
+                <FormField label="By the date">
+                    <Choice value=draft.rotation options=fixed(ROTATIONS)/>
+                </FormField>
+                <Toggle checked=draft.skip_31st id="restriction-skip-31st" label="Nobody waters on the 31st"/>
+                <FormField label="Days per week at most" helptext="Counted from Sunday to Saturday.">
+                    <NumberInput value=per_week on_input=set_per_week min=1.0 max=7.0 step=1.0 placeholder="No limit"/>
+                </FormField>
+            </FormPart>
 
-            <FormField
-                label="Allowed weekdays, even-numbered addresses"
-                helptext="With none checked, even addresses have no weekday limit."
-            >
-                {weekday_checkboxes(new_weekdays_even)}
-            </FormField>
+            <FormPart title="Hours without watering">
+                <div class="u-grid-two">
+                    <FormField label="From">
+                        <Choice value=draft.dry_from options=hour_options(0, 23)/>
+                    </FormField>
+                    <FormField label="Until">
+                        <Choice value=draft.dry_until options=hour_options(1, 24)/>
+                    </FormField>
+                </div>
+            </FormPart>
 
-            <FormField
-                label="Allowed weekdays, every address"
-                helptext="For a rule that ignores the house number. With none checked, there is no such rule."
-            >
-                {weekday_checkboxes(extras.allowed_weekdays)}
-            </FormField>
-
-            <div class:u-grid-two=true>
-                <FormField
-                    label="Date rotation"
-                    helptext="For districts that go by the date instead of the weekday."
-                >
-                    <select
-                        class="ui-input"
-                        prop:value=move || extras.date_parity.get()
-                        on:change=move |ev| extras.date_parity.set(event_target_value(&ev))
+            <FormPart title="What it holds for">
+                <FormField label="Zones" helptext="With none checked, the whole yard.">
+                    <Show
+                        when=move || zones.with(|zones| !zones.is_empty())
+                        fallback=|| view! { <p class="empty-note">"No zones yet."</p> }
                     >
-                        <option value="off">"None"</option>
-                        <option value="match_address">"Odd addresses on odd dates, even on even"</option>
-                        <option value="odd_dates">"Everyone on odd dates"</option>
-                        <option value="even_dates">"Everyone on even dates"</option>
-                    </select>
+                        <Checks value=draft.zones options=zones name="Zones"/>
+                    </Show>
                 </FormField>
                 <FormField
-                    label="Days per week (optional)"
-                    helptext="At most this many days with a run, Sunday to Saturday."
+                    label="Sprinklers it leaves out"
+                    helptext="Many areas leave out drip. A pause for the whole yard still stops them."
                 >
-                    <input
-                        type="number"
-                        min="1"
-                        max="7"
-                        class="ui-input"
-                        placeholder="2"
-                        prop:value=move || extras.max_days_per_week.get()
-                        on:input=move |ev| extras.max_days_per_week.set(event_target_value(&ev))
-                    />
+                    <Checks value=draft.spared options=fixed(SPRINKLERS) name="Sprinklers it leaves out"/>
                 </FormField>
-            </div>
-
-            <FormField
-                label="The 31st"
-                helptext="Rotations usually skip the 31st, so the odd side does not get two days running."
-            >
-                <Toggle checked=extras.skip_31st id="restriction-skip-31st" label="Nobody waters on the 31st"/>
-            </FormField>
-
-            <FormField
-                label="Exempt sprinkler types"
-                helptext="Heads this rule spares; many districts exempt drip. A pause for the whole yard still stops them."
-            >
-                {string_chips(extras.exempt_sprinklers, [
-                    ("rotor", "Rotor"),
-                    ("spray", "Spray"),
-                    ("mp_rotator", "MP Rotator"),
-                    ("drip", "Drip"),
-                    ("bubbler", "Bubbler"),
-                    ("other", "Other"),
-                ].into_iter().map(|(k, l)| (k.to_string(), l.to_string())).collect())}
-            </FormField>
-
-            <FormField
-                label="Only these zones (optional)"
-                helptext="With none chosen, the rule is for the whole yard."
-            >
-                {move || {
-                    let slugs: Vec<(String, String)> = config_json
-                        .get()
-                        .get("zones")
-                        .and_then(|z| z.as_object())
-                        .map(|o| {
-                            o.iter()
-                                .map(|(slug, z)| {
-                                    let name = z
-                                        .get("display_name")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or(slug)
-                                        .to_string();
-                                    (slug.clone(), name)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if slugs.is_empty() {
-                        view! { <p class="empty-note">"No zones yet."</p> }.into_any()
-                    } else {
-                        string_chips(extras.zones, slugs).into_any()
-                    }
-                }}
-            </FormField>
-
-            <div class:u-grid-two=true>
                 <FormField
-                    label="Forbidden hour, start"
-                    helptext="No watering from this hour on, 0 to 23. Blank for no such hours."
+                    label="Longest run per zone (minutes)"
+                    helptext="The zone\u{2019}s own limit still counts."
                 >
-                    <input
-                        type="number"
-                        min="0"
-                        max="23"
-                        class="ui-input"
-                        placeholder="10"
-                        prop:value=move || new_forbidden_hour_start.get()
-                        on:input=move |ev| new_forbidden_hour_start.set(event_target_value(&ev))
-                    />
+                    <NumberInput value=minutes on_input=set_minutes min=1.0 step=1.0 placeholder="No limit"/>
                 </FormField>
+            </FormPart>
 
-                <FormField
-                    label="Forbidden hour, end"
-                    helptext="Watering is allowed again from this hour, up to 24."
-                >
-                    <input
-                        type="number"
-                        min="0"
-                        max="24"
-                        class="ui-input"
-                        placeholder="16"
-                        prop:value=move || new_forbidden_hour_end.get()
-                        on:input=move |ev| new_forbidden_hour_end.set(event_target_value(&ev))
-                    />
-                </FormField>
-            </div>
-
-            <FormField
-                label="Max minutes per zone (optional)"
-                helptext="For one run. The zone's own limit still applies."
-            >
-                <input
-                    type="number"
-                    min="1"
-                    class="ui-input"
-                    placeholder="60"
-                    prop:value=move || new_max_minutes.get()
-                    on:input=move |ev| new_max_minutes.set(event_target_value(&ev))
-                />
-            </FormField>
-
-            <div class="settings-form-actions">
-                <Button variant="ghost" on_click=Callback::new(on_cancel)>
+            <FormActions why=why>
+                <Button variant="secondary" on_click=Callback::new(move |_| close())>
                     "Cancel"
                 </Button>
-                <Button variant="primary" on_click=Callback::new(on_add)>
-                    {move || if editing_id.get().is_some() {
+                <Button variant="primary" on_click=Callback::new(on_save)>
+                    {move || if draft.editing.get().is_some() {
                         "Save restriction changes"
                     } else {
                         "Add restriction"
                     }}
                 </Button>
-            </div>
+            </FormActions>
         </div>
     }
 }
 
-/// Reset the restriction draft signals shared by the page's Cancel
-/// toggle and the form's post-add cleanup. Covers the fields both reset
-/// paths clear; the form additionally resets enabled + effective-kind
-/// after a successful add.
-fn reset_restriction_draft(
-    editing_id: RwSignal<Option<String>>,
-    new_id: RwSignal<String>,
-    new_name: RwSignal<String>,
-    new_weekdays_odd: RwSignal<Vec<u8>>,
-    new_weekdays_even: RwSignal<Vec<u8>>,
-    new_forbidden_hour_start: RwSignal<String>,
-    new_forbidden_hour_end: RwSignal<String>,
-    new_max_minutes: RwSignal<String>,
-    extras: RestrictionExtras,
-) {
-    editing_id.set(None);
-    extras.reset();
-    new_id.set(String::new());
-    new_name.set(String::new());
-    new_weekdays_odd.set(Vec::new());
-    new_weekdays_even.set(Vec::new());
-    new_forbidden_hour_start.set(String::new());
-    new_forbidden_hour_end.set(String::new());
-    new_max_minutes.set(String::new());
-}
-
-/// Toggle chips over a list of string values, the same shape as the
-/// weekday chips.
-fn string_chips(value: RwSignal<Vec<String>>, options: Vec<(String, String)>) -> impl IntoView {
-    view! {
-        <div class:u-wrap-row=true>
-            {options
-                .into_iter()
-                .map(|(key, label)| {
-                    let key_for_check = key.clone();
-                    let checked = move || value.get().contains(&key_for_check);
-                    // The closure owns a String, so it is Clone but not Copy;
-                    // the class reader takes its own copy.
-                    let is_on = checked.clone();
-                    let class = move || {
-                        if is_on() {
-                            "weekday-chip is-on"
-                        } else {
-                            "weekday-chip"
-                        }
-                    };
-                    view! {
-                        <button
-                            type="button"
-                            class=class
-                            aria-pressed=checked
-                            on:click=move |_| {
-                                value.update(|v| {
-                                    if let Some(pos) = v.iter().position(|x| *x == key) {
-                                        v.remove(pos);
-                                    } else {
-                                        v.push(key.clone());
-                                    }
-                                });
-                            }
-                        >
-                            {label}
-                        </button>
-                    }
-                })
-                .collect_view()}
-        </div>
-    }
-}
-
-fn weekday_checkboxes(value: RwSignal<Vec<u8>>) -> impl IntoView {
-    // chrono::Weekday::num_days_from_sunday(): 0=Sun, 1=Mon, ..., 6=Sat
-    let labels: [(u8, &'static str); 7] = [
-        (0, "Sun"),
-        (1, "Mon"),
-        (2, "Tue"),
-        (3, "Wed"),
-        (4, "Thu"),
-        (5, "Fri"),
-        (6, "Sat"),
-    ];
-    view! {
-        <div class:u-wrap-row=true>
-            {labels
-                .iter()
-                .map(|(idx, label)| {
-                    let idx = *idx;
-                    let label = *label;
-                    let checked = move || value.get().contains(&idx);
-                    let class = move || {
-                        if checked() {
-                            "weekday-chip is-on"
-                        } else {
-                            "weekday-chip"
-                        }
-                    };
-                    view! {
-                        <button
-                            type="button"
-                            class=class
-                            aria-pressed=checked
-                            on:click=move |_| {
-                                value.update(|v| {
-                                    if let Some(pos) = v.iter().position(|x| *x == idx) {
-                                        v.remove(pos);
-                                    } else {
-                                        v.push(idx);
-                                        v.sort_unstable();
-                                    }
-                                });
-                            }
-                        >
-                            {label}
-                        </button>
-                    }
-                })
-                .collect_view()}
-        </div>
-    }
-}
-
-fn month_input(sig: RwSignal<u32>) -> impl IntoView {
-    view! {
-        <input
-            type="number"
-            min="1"
-            max="12"
-            class="ui-input"
-            prop:value=move || sig.get() as f64
-            on:input=move |ev| {
-                if let Ok(v) = event_target_value(&ev).parse::<u32>() {
-                    if (1..=12).contains(&v) {
-                        sig.set(v);
-                    }
-                }
-            }
-        />
-    }
-}
-
-fn day_input(sig: RwSignal<u32>) -> impl IntoView {
-    view! {
-        <input
-            type="number"
-            min="1"
-            max="31"
-            class="ui-input"
-            prop:value=move || sig.get() as f64
-            on:input=move |ev| {
-                if let Ok(v) = event_target_value(&ev).parse::<u32>() {
-                    if (1..=31).contains(&v) {
-                        sig.set(v);
-                    }
-                }
-            }
-        />
-    }
-}
-
-/// Single watering-restriction row. Own component so its monomorphized
-/// view tree (badges + 6 KV rows + the long edit-form-populate
-/// closure) is contained inside one boundary instead of compounding
-/// through the page.
+/// One restriction in the list. A component of its own for the same reason as
+/// the editor.
 #[component]
 fn RestrictionCard(
-    id: String,
-    restriction: serde_json::Value,
-    new_id: RwSignal<String>,
-    new_name: RwSignal<String>,
-    new_enabled: RwSignal<bool>,
-    new_effective_kind: RwSignal<String>,
-    /// The effective window exactly as loaded, so one this form cannot
-    /// author survives an edit rather than being flattened to all_year.
-    loaded_effective: RwSignal<Option<serde_json::Value>>,
-    new_date_start_month: RwSignal<u32>,
-    new_date_start_day: RwSignal<u32>,
-    new_date_end_month: RwSignal<u32>,
-    new_date_end_day: RwSignal<u32>,
-    new_weekdays_odd: RwSignal<Vec<u8>>,
-    new_weekdays_even: RwSignal<Vec<u8>>,
-    new_forbidden_hour_start: RwSignal<String>,
-    new_forbidden_hour_end: RwSignal<String>,
-    new_max_minutes: RwSignal<String>,
-    extras: RestrictionExtras,
-    editing_id: RwSignal<Option<String>>,
+    restriction: Value,
+    draft: Draft,
     add_open: RwSignal<bool>,
     rows: ConfigRows,
 ) -> impl IntoView {
+    let id = text_of(&restriction, "id").unwrap_or_default();
     let row = row_style("restriction", &id);
-    let raw_name = restriction
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&id)
-        .to_string();
-    let name = sanitize_name(&raw_name);
+    let name = sanitize_name(row_name(&restriction));
     let enabled = restriction
         .get("enabled")
-        .and_then(|v| v.as_bool())
+        .and_then(Value::as_bool)
         .unwrap_or(true);
-    let effective_label = match restriction
-        .get("effective")
-        .and_then(|v| v.get("kind"))
-        .and_then(|v| v.as_str())
-    {
-        Some("dst_only") => "Summer (US DST)",
-        Some("standard_only") => "Winter (US standard)",
-        Some("date_range") => "Custom date range",
-        _ => "All year",
-    };
-    let weekdays_odd_kv = format_weekdays(
-        restriction
-            .get("allowed_weekdays_odd")
-            .and_then(|v| v.as_array()),
+    let subtitle = rule_line(&restriction);
+    let facts = rows
+        .config
+        .with_untracked(|cfg| rule_facts(&restriction, |slug| zone_name(cfg, slug)));
+    let (edit_label, delete_label) = (
+        format!("Edit restriction {name}"),
+        format!("Delete restriction {name}"),
     );
-    let weekdays_even_kv = format_weekdays(
-        restriction
-            .get("allowed_weekdays_even")
-            .and_then(|v| v.as_array()),
-    );
-    let forbidden_kv = match (
-        restriction
-            .get("forbidden_hour_start")
-            .and_then(|v| v.as_u64()),
-        restriction
-            .get("forbidden_hour_end")
-            .and_then(|v| v.as_u64()),
-    ) {
-        (Some(s), Some(e)) => format!("{s:02}:00 - {e:02}:00"),
-        _ => "(none)".to_string(),
-    };
-    let max_minutes_kv = restriction
-        .get("max_minutes_per_zone")
-        .and_then(|v| v.as_u64())
-        .map(|n| format!("{n} min"))
-        .unwrap_or_else(|| "(unlimited)".to_string());
-    let scope_kv = scope_summary(&restriction);
-    let subtitle = format!("{id} \u{00b7} {effective_label}");
     let id_kv = id.clone();
-    let effective_kv = effective_label.to_string();
-    let id_for_edit = id.clone();
-    let id_for_delete = id.clone();
-    let id_for_edit_label = id.clone();
-    let id_for_delete_label = id.clone();
-    let r_for_edit = restriction.clone();
-
     let on_edit = move |_| {
-        let r = &r_for_edit;
-        new_id.set(id_for_edit.clone());
-        new_name.set(
-            r.get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&id_for_edit)
-                .to_string(),
-        );
-        new_enabled.set(r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true));
-        let eff = r.get("effective");
-        let kind = eff
-            .and_then(|v| v.get("kind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("all_year")
-            .to_string();
-        new_effective_kind.set(kind);
-        loaded_effective.set(eff.cloned());
-        new_date_start_month.set(
-            eff.and_then(|v| v.get("start_month"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(3) as u32,
-        );
-        new_date_start_day.set(
-            eff.and_then(|v| v.get("start_day"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(8) as u32,
-        );
-        new_date_end_month.set(
-            eff.and_then(|v| v.get("end_month"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(11) as u32,
-        );
-        new_date_end_day.set(
-            eff.and_then(|v| v.get("end_day"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1) as u32,
-        );
-        new_weekdays_odd.set(
-            r.get("allowed_weekdays_odd")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_u64())
-                        .map(|x| x as u8)
-                        .collect()
-                })
-                .unwrap_or_default(),
-        );
-        new_weekdays_even.set(
-            r.get("allowed_weekdays_even")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_u64())
-                        .map(|x| x as u8)
-                        .collect()
-                })
-                .unwrap_or_default(),
-        );
-        new_forbidden_hour_start.set(
-            r.get("forbidden_hour_start")
-                .and_then(|v| v.as_u64())
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-        );
-        new_forbidden_hour_end.set(
-            r.get("forbidden_hour_end")
-                .and_then(|v| v.as_u64())
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-        );
-        new_max_minutes.set(
-            r.get("max_minutes_per_zone")
-                .and_then(|v| v.as_u64())
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-        );
-        extras.load(r);
-        editing_id.set(Some(id_for_edit.clone()));
+        draft.load(&restriction);
         add_open.set(true);
     };
-    let on_delete = move |_| rows.delete(LIST, &id_for_delete);
+    let on_delete = move |_| rows.delete(LIST, &id);
 
     view! {
         <li class="settings-card-list__item" style=row>
@@ -1299,31 +897,25 @@ fn RestrictionCard(
                 subtitle=subtitle
                 badges=Box::new(move || view! {
                     {if enabled {
-                        view! { <SettingsBadge label="Enabled".into() tone=BadgeTone::Good/> }.into_any()
+                        view! { <SettingsBadge label="On".into() tone=BadgeTone::Good/> }.into_any()
                     } else {
-                        view! { <SettingsBadge label="Disabled".into() tone=BadgeTone::Muted/> }.into_any()
+                        view! { <SettingsBadge label="Off".into() tone=BadgeTone::Muted/> }.into_any()
                     }}
                 }.into_any())
                 details=Box::new(move || view! {
-                    <SettingsKv label="ID" value=id_kv/>
-                    <SettingsKv label="Effective" value=effective_kv/>
-                    <SettingsKv label="Allowed (odd address)" value=weekdays_odd_kv/>
-                    <SettingsKv label="Allowed (even address)" value=weekdays_even_kv/>
-                    <SettingsKv label="Forbidden hours" value=forbidden_kv/>
-                    <SettingsKv label="Max per zone" value=max_minutes_kv/>
-                    <SettingsKv label="Also" value=scope_kv/>
+                    {facts
+                        .into_iter()
+                        .map(|(label, value)| view! { <SettingsKv label=label value=value/> })
+                        .collect_view()}
+                    <SettingsKv label="Stored as" value=id_kv/>
                 }.into_any())
                 actions=Box::new(move || view! {
-                    <Button
-                        variant="ghost"
-                        aria_label=format!("Edit restriction {id_for_edit_label}")
-                        on_click=Callback::new(on_edit)
-                    >
+                    <Button variant="ghost" aria_label=edit_label on_click=Callback::new(on_edit)>
                         "Edit"
                     </Button>
                     <Button
                         variant="ghost"
-                        aria_label=format!("Delete restriction {id_for_delete_label}")
+                        aria_label=delete_label
                         disabled=rows.busy
                         on_click=Callback::new(on_delete)
                     >
@@ -1336,41 +928,135 @@ fn RestrictionCard(
 }
 
 #[cfg(test)]
-mod parity_alert_tests {
-    use super::{rule_needs_parity, scope_summary};
+mod form_tests {
+    use super::*;
+
+    /// What is stored comes back as it was after the editor was opened and
+    /// saved without a change, the season it has no fields for included.
+    #[test]
+    fn a_rule_saved_without_a_change_stays_the_same() {
+        let owner = Owner::new();
+        owner.set();
+        for stored in [
+            json!({
+                "id": "hoa", "name": "HOA", "enabled": false,
+                "effective": { "kind": "date_range", "start_month": 5, "start_day": 1, "end_month": 9, "end_day": 30 },
+                "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [0, 4],
+                "forbidden_hour_start": 22, "forbidden_hour_end": 6, "max_minutes_per_zone": 45,
+                "date_parity": "match_address", "skip_31st": true, "max_days_per_week": 2,
+                "allowed_weekdays": [1, 3], "exempt_sprinklers": ["drip"], "zones": ["front"],
+            }),
+            json!({
+                "id": "old", "name": "Old", "enabled": true,
+                "effective": { "kind": "floating_range", "wraps_year": true },
+                "allowed_weekdays_odd": [], "allowed_weekdays_even": [],
+                "forbidden_hour_start": null, "forbidden_hour_end": null, "max_minutes_per_zone": null,
+            }),
+        ] {
+            let draft = Draft::new();
+            draft.load(&stored);
+            assert_eq!(draft.entry(&json!({})).as_ref(), Ok(&stored));
+        }
+    }
+
+    #[test]
+    fn a_new_rule_needs_a_name_and_gets_its_own_id() {
+        let owner = Owner::new();
+        owner.set();
+        let cfg = json!({ "engine": { "watering_restrictions": [{ "id": "city_rules" }] } });
+        let draft = Draft::new();
+        assert!(draft.entry(&cfg).is_err());
+        draft.name.set(" City rules ".into());
+        let entry = draft.entry(&cfg).expect("a name is enough");
+        assert_eq!(entry["name"], "City rules");
+        assert_eq!(entry["id"], "city_rules_2");
+    }
+
+    #[test]
+    fn hours_without_watering_are_both_or_none() {
+        assert_eq!(dry_hours("", ""), Ok((None, None)));
+        assert_eq!(dry_hours("10", "16"), Ok((Some(10), Some(16))));
+        assert_eq!(dry_hours("0", "24"), Ok((Some(0), Some(24))));
+        assert_eq!(dry_hours("22", "6"), Ok((Some(22), Some(6))));
+        assert!(dry_hours("10", "").is_err());
+        assert!(dry_hours("", "16").is_err());
+        assert!(dry_hours("10", "10").is_err());
+    }
+
+    #[test]
+    fn a_rule_takes_the_place_of_the_one_with_its_id() {
+        let mut cfg = json!({});
+        put_restriction(&mut cfg, json!({ "id": "a", "name": "A" }));
+        put_restriction(&mut cfg, json!({ "id": "b", "name": "B" }));
+        put_restriction(&mut cfg, json!({ "id": "a", "name": "A again" }));
+        assert_eq!(
+            cfg["engine"]["watering_restrictions"],
+            json!([{ "id": "a", "name": "A again" }, { "id": "b", "name": "B" }])
+        );
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::{json, rule_facts, rule_line, rule_needs_parity};
 
     /// The "Two days a week" starter used to trip the alert on every
     /// default install, and the alert was right: the rule was inert. Now
     /// the rule binds on its own and the alert is for rules that cannot.
     #[test]
     fn rows_that_agree_do_not_need_a_parity() {
-        let same = serde_json::json!({
+        let same = json!({
             "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [6, 3]
         });
         assert!(!rule_needs_parity(&same));
-        let split = serde_json::json!({
+        let split = json!({
             "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [4, 0]
         });
         assert!(rule_needs_parity(&split));
-        let by_date = serde_json::json!({ "date_parity": "match_address" });
+        let by_date = json!({ "date_parity": "match_address" });
         assert!(rule_needs_parity(&by_date));
-        let everyone = serde_json::json!({ "allowed_weekdays": [3, 6] });
+        let everyone = json!({ "allowed_weekdays": [3, 6] });
         assert!(!rule_needs_parity(&everyone));
     }
 
     #[test]
-    fn the_scope_line_reads_as_a_sentence() {
-        let r = serde_json::json!({
+    fn a_card_lists_what_the_rule_limits() {
+        let rule = json!({
+            "effective": { "kind": "date_range", "start_month": 5, "start_day": 1, "end_month": 9, "end_day": 30 },
             "date_parity": "match_address", "skip_31st": true,
             "max_days_per_week": 2, "exempt_sprinklers": ["drip", "mp_rotator"],
+            "forbidden_hour_start": 10, "forbidden_hour_end": 16,
             "zones": ["front"]
         });
         assert_eq!(
-            scope_summary(&r),
-            "odd/even dates by address; never on the 31st; at most 2 days a week; \
-             exempt: drip, mp rotator; only front"
+            rule_facts(&rule, |slug| format!("The {slug}")),
+            [
+                ("Allowed days", "Any day".to_string()),
+                ("Dates", "Odd or even, by house number".to_string()),
+                ("The 31st", "Nobody waters".to_string()),
+                ("In a week", "At most 2 days".to_string()),
+                ("No watering", "10:00 to 16:00".to_string()),
+                ("Only for", "The front".to_string()),
+                ("Does not hold for", "Drip, MP rotator".to_string()),
+                ("When in the year", "May 1 to September 30".to_string()),
+            ]
         );
-        assert!(scope_summary(&serde_json::json!({})).starts_with("(every zone"));
+        assert_eq!(
+            rule_line(&rule),
+            "Any day \u{00b7} no watering 10:00 to 16:00 \u{00b7} May 1 to September 30"
+        );
+        let split = json!({ "allowed_weekdays_odd": [3, 6], "allowed_weekdays_even": [0, 4] });
+        assert_eq!(
+            rule_line(&split),
+            "Odd Wed, Sat, even Sun, Thu \u{00b7} All year"
+        );
+    }
+
+    /// A season of its own never reads as all year.
+    #[test]
+    fn a_season_without_fields_says_so() {
+        let rule = json!({ "effective": { "kind": "floating_range" }, "allowed_weekdays": [1] });
+        assert_eq!(rule_line(&rule), "Mon \u{00b7} Its own dates");
     }
 }
 

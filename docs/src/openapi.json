@@ -8,7 +8,7 @@
     },
     "summary": "Weather and watering on your own server.",
     "title": "LocalSky API read profile",
-    "version": "2.10.0"
+    "version": "2.11.0"
   },
   "servers": [
     {
@@ -712,9 +712,17 @@
             "description": "The stable name of the reason.",
             "type": "string"
           },
+          "reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`reason` with its values in it, for the reader's units."
+          },
           "water_need": {
             "description": "How much water it needed, as a sentence.",
             "type": "string"
+          },
+          "water_need_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`water_need` with its values in it, for the reader's units."
           },
           "zone": {
             "description": "The slug of the zone.",
@@ -769,6 +777,10 @@
           "reason_code": {
             "description": "The stable name of the rule that decides.",
             "type": "string"
+          },
+          "reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`reason` with its values in it, for the reader's units."
           },
           "temp_max_f": {
             "description": "The highest temperature; null when the forecast has none.",
@@ -834,6 +846,10 @@
           "reason_code": {
             "description": "The `id` of the rule that decided; `run` when none stopped the watering.",
             "type": "string"
+          },
+          "reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`reason` with its values in it, for the reader's units."
           },
           "rules": {
             "description": "Every rule, in the order it is asked.",
@@ -2311,6 +2327,10 @@
               "null"
             ]
           },
+          "force_overrode_guard_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`force_overrode_guard` with its values in it, for the reader's units."
+          },
           "forecast": {
             "$ref": "#/components/schemas/WateringWeather",
             "description": "The weather as the watering sees it."
@@ -2756,6 +2776,10 @@
             "description": "The readings the rule saw and its limit, as text.",
             "type": "string"
           },
+          "detail_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`detail` with its values in it, for the reader's units."
+          },
           "id": {
             "description": "The stable name of the rule, such as `rain_now`.",
             "type": "string"
@@ -2770,6 +2794,10 @@
               "string",
               "null"
             ]
+          },
+          "margin_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`margin_label` with its values in it, for the reader's units."
           },
           "outcome": {
             "description": "Whether the rule decided, let the watering pass, did not apply, or was not asked any more.",
@@ -2798,6 +2826,10 @@
               "string",
               "null"
             ]
+          },
+          "overridden_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`overridden_detail` with its values in it, for the reader's units."
           },
           "threshold": {
             "description": "The limit, in the same unit.",
@@ -2903,6 +2935,10 @@
               "string",
               "null"
             ]
+          },
+          "skip_reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`skip_reason` with its values in it, for the reader's units."
           },
           "source": {
             "description": "What started it, such as `smart_morning` or `manual`; `controller_history` for a run LocalSky did not see and read later from the controller.",
@@ -3049,6 +3085,10 @@
             },
             "type": "array"
           },
+          "rain_3day_skip_in": {
+            "description": "Skip when this much rain comes within 3 days, each day times its chance.",
+            "type": "number"
+          },
           "rain_3day_weighted_in": {
             "description": "The rain of the next 3 days, each day times its chance.",
             "type": [
@@ -3119,6 +3159,10 @@
           "reason_code": {
             "description": "The stable name of the rule that decided; `run` when none did.",
             "type": "string"
+          },
+          "reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`reason` with its values in it, for the reader's units."
           },
           "run_window": {
             "$ref": "#/components/schemas/WindowKind",
@@ -3246,6 +3290,7 @@
           "rain_skip_in",
           "already_wet_in",
           "rain_next_4h_skip_in",
+          "rain_3day_skip_in",
           "wind_forecast_slack_mph",
           "rain_observed_window_days",
           "soil_probe_configured",
@@ -3799,6 +3844,10 @@
         ],
         "type": "object"
       },
+      "Text": {
+        "description": "A sentence with its values.",
+        "type": "string"
+      },
       "TrackStatus": {
         "description": "One extra forecast model.",
         "properties": {
@@ -4061,6 +4110,10 @@
               "null"
             ]
           },
+          "soil_deferred_reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`soil_deferred_reason` with its values in it, for the reader's units."
+          },
           "soil_depletion_mm": {
             "description": "Water missing in the soil; null while it is not known well enough.",
             "type": [
@@ -4129,6 +4182,10 @@
           "today_reason": {
             "description": "Why, as a sentence.",
             "type": "string"
+          },
+          "today_reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`today_reason` with its values in it, for the reader's units."
           },
           "today_seconds": {
             "description": "How long it should run today.",
@@ -4329,6 +4386,10 @@
             "description": "The stable name of that reason.",
             "type": "string"
           },
+          "reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`reason` with its values in it, for the reader's units."
+          },
           "session_capped": {
             "description": "It would run longer if it were allowed to.",
             "type": "boolean"
@@ -4343,6 +4404,10 @@
           "water_need": {
             "description": "How much water it needs, as a sentence.",
             "type": "string"
+          },
+          "water_need_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`water_need` with its values in it, for the reader's units."
           },
           "zone": {
             "description": "The slug of the zone.",
@@ -5316,6 +5381,10 @@
           "reason_code": {
             "description": "The stable name of the rule that decided.",
             "type": "string"
+          },
+          "reason_text": {
+            "$ref": "#/components/schemas/Text",
+            "description": "`reason` with its values in it, for the reader's units."
           },
           "source": {
             "description": "What decided: the whole yard (`global`), the soil or a rule for the zone.",

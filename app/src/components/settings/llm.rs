@@ -4,7 +4,7 @@ use leptos::prelude::*;
 
 use super::page::{FormDraft, SettingsPage};
 use crate::components::settings_ui::SettingsLoadError;
-use crate::components::ui::{FormField, Panel, SecretInput, SegmentedControl};
+use crate::components::ui::{Choice, FormField, Panel, SecretInput};
 
 #[component]
 pub fn SettingsLlm() -> impl IntoView {
@@ -66,13 +66,16 @@ pub fn SettingsLlm() -> impl IntoView {
 
     // What the choice means as it stands.
     let meaning = move || match provider.get().as_str() {
-        "none" => "Verdicts still show, without the explanation in plain words.".to_string(),
-        "auto" => "Finds Ollama or llama.cpp on this machine by itself; nothing else to set up."
+        "none" => "LocalSky still says why it waters or not, only shorter.".to_string(),
+        "auto" => "Finds Ollama or llama.cpp on this machine by itself. Nothing else to set up."
             .to_string(),
-        "ollama" => "Explains verdicts through your Ollama server.".to_string(),
-        "llamacpp" => "Explains verdicts through your llama.cpp server.".to_string(),
-        "openai_compat" => "Explains verdicts through an OpenAI-compatible endpoint.".to_string(),
-        _ => "Configured.".to_string(),
+        "ollama" => "Uses your own Ollama server.".to_string(),
+        "llamacpp" => "Uses your own llama.cpp server.".to_string(),
+        "openai_compat" => {
+            "Uses a service that speaks OpenAI's interface. It receives the text to explain."
+                .to_string()
+        }
+        _ => String::new(),
     };
 
     let on_save = Callback::new(move |()| {
@@ -93,22 +96,12 @@ pub fn SettingsLlm() -> impl IntoView {
                 fallback=move || view! { <SettingsLoadError error=load_error retry=load_retry/> }
             >
             <Panel title="Provider">
-                <SegmentedControl
-                    value=provider
-                    options=vec![
-                        ("auto".into(), "Auto".into()),
-                        ("ollama".into(), "Ollama".into()),
-                        ("llamacpp".into(), "llama.cpp".into()),
-                        ("openai_compat".into(), "OpenAI-compatible".into()),
-                        ("none".into(), "None".into()),
-                    ]
-                    aria_label="AI provider".to_string()
-                />
+                <Choice value=provider options=providers() name="Provider"/>
                 <p class="form-effect">{meaning}</p>
             </Panel>
 
             <Show when=show_url>
-                <Panel title="Endpoint">
+                <Panel title="Its address">
                     <div class="grid settings-field-grid">
                         <FormField
                             label="Base URL"
@@ -139,7 +132,7 @@ pub fn SettingsLlm() -> impl IntoView {
                         <Show when=show_key>
                             <FormField
                                 label="API key"
-                                helptext="OpenAI needs one; leave it blank for a local provider."
+                                helptext="Only if the service asks for one."
                             >
                                 <SecretInput
                                     value=api_key
@@ -155,6 +148,17 @@ pub fn SettingsLlm() -> impl IntoView {
             {form.bar(on_save, fill)}
         </SettingsPage>
     }
+}
+
+/// What can write the explanations, here and in the setup guide.
+pub(crate) fn providers() -> Signal<Vec<crate::components::ui::Opt>> {
+    crate::components::ui::fixed(&[
+        ("none", "Off"),
+        ("auto", "Whatever runs on this machine"),
+        ("ollama", "Ollama"),
+        ("llamacpp", "llama.cpp"),
+        ("openai_compat", "Another service (OpenAI interface)"),
+    ])
 }
 
 #[derive(Clone, PartialEq)]

@@ -3,6 +3,10 @@
 // any historical decision can be replayed through the current engine.
 
 use super::Database;
+use crate::gates_catalog::is_the_owners;
+use crate::measure::{Depth, Text};
+use crate::model::DecisionTrace;
+use crate::say;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -34,14 +38,48 @@ pub struct VerdictRow {
 /// rather than failing the window.
 impl From<VerdictRow> for crate::history::types::DecisionRecord {
     fn from(r: VerdictRow) -> Self {
+        let mut trace: Option<DecisionTrace> = (!r.trace_json.is_empty())
+            .then(|| serde_json::from_str(&r.trace_json).ok())
+            .flatten();
+        if let Some(trace) = &mut trace {
+            keep_the_owners_words(trace);
+        }
+        let reason_text = match &trace {
+            Some(trace) if trace.reason == r.reason => trace.reason_text.clone(),
+            _ => recorded(&classify_reason_code(&r.verdict, &r.reason), &r.reason),
+        };
         Self {
             epoch: r.epoch,
             verdict: r.verdict,
             reason: r.reason,
-            trace: (!r.trace_json.is_empty())
-                .then(|| serde_json::from_str(&r.trace_json).ok())
-                .flatten(),
+            reason_text,
+            trace,
         }
+    }
+}
+
+/// The `Text` of a reason stored as plain words, by the rule id `code`. The
+/// engine wrote what has one. Anything else may be the owner's own words, and a
+/// number in those is not ours to convert.
+fn recorded(code: &str, reason: &str) -> Text {
+    if code.is_empty() {
+        Text::from(reason).beside()
+    } else {
+        Text::from_record(reason).beside()
+    }
+}
+
+/// A trace from before sentences carried their values says nothing about which
+/// words are the owner's: a restriction, a script or a custom rule. The rule
+/// does.
+fn keep_the_owners_words(trace: &mut DecisionTrace) {
+    for rule in &mut trace.rules {
+        if is_the_owners(&rule.id) && rule.detail_text.is_empty() {
+            rule.detail_text = Text::from(rule.detail.as_str()).beside();
+        }
+    }
+    if is_the_owners(&trace.reason_code) && trace.reason_text.is_empty() {
+        trace.reason_text = Text::from(trace.reason.as_str()).beside();
     }
 }
 
@@ -71,12 +109,12 @@ pub fn assess_day(
     verdict: &str,
     predicted_in: Option<f64>,
     observed_in: Option<f64>,
-) -> (String, Option<bool>) {
+) -> (Text, Option<bool>) {
     const WET: f64 = 0.05; // a meaningful rain total
     const SIG: f64 = 0.10; // enough rain that watering through it was wasteful
     let obs = match observed_in {
         Some(o) => o,
-        None => return ("no rain total recorded".to_string(), None),
+        None => return ("no rain total recorded".into(), None),
     };
     let pred = predicted_in.unwrap_or(0.0);
     let skip = verdict.starts_with("skip");
@@ -84,19 +122,21 @@ pub fn assess_day(
         // The common dry day: a correct default, but not a notable rain call.
         return (
             if skip {
-                "skipped (dry, not a rain call)".to_string()
+                "skipped (dry, not a rain call)".into()
             } else {
-                "watered (dry)".to_string()
+                "watered (dry)".into()
             },
             None,
         );
     }
+    let fell = Depth::inches(obs).hundredths();
+    let forecast = Depth::inches(pred).hundredths();
     if skip {
         if obs >= WET {
-            (format!("skipped, {obs:.2}\" rain arrived"), Some(true))
+            (say!("skipped, {} rain arrived", fell), Some(true))
         } else {
             (
-                format!("skipped for a {pred:.2}\" forecast that missed"),
+                say!("skipped for a {} forecast that missed", forecast),
                 Some(false),
             )
         }
@@ -104,13 +144,13 @@ pub fn assess_day(
         // Run while a meaningful total fell: over-watered. Use WET here too, so the
         // same rain amount is judged consistently on both the skip and run paths
         // (the old SIG threshold scored a 0.05-0.10" run as a clean win).
-        (format!("watered, then {obs:.2}\" rain fell"), Some(false))
+        (say!("watered, then {} rain fell", fell), Some(false))
     } else {
         // Stayed dry. This branch is only reached when the day is rain-relevant
         // via the forecast (pred >= SIG), so the "forecast that missed" label is
         // always coherent (pred is never 0 here).
         (
-            format!("watered through a {pred:.2}\" forecast that missed"),
+            say!("watered through a {} forecast that missed", forecast),
             Some(true),
         )
     }
@@ -152,7 +192,7 @@ pub fn classify_reason_code(verdict: &str, reason: &str) -> String {
         "live_data"
     } else if r.starts_with("Currently raining") {
         "rain_now"
-    } else if r.starts_with("Freeze risk now") {
+    } else if r.starts_with("Freeze risk now") || r.starts_with("Freeze risk during the run") {
         "freeze_now"
     } else if r.starts_with("Overnight freeze") {
         "overnight_freeze"
@@ -160,7 +200,7 @@ pub fn classify_reason_code(verdict: &str, reason: &str) -> String {
         "soil_frost"
     } else if r.starts_with("Wind too high now") {
         "wind_now"
-    } else if r.starts_with("Windy day forecast") {
+    } else if r.starts_with("Windy day forecast") || r.starts_with("Windy while the yard waters") {
         "wind_forecast"
     } else if r.contains("rain in the last") {
         // "Already wet ({:.2}\" rain in the last {} days)"
@@ -171,6 +211,8 @@ pub fn classify_reason_code(verdict: &str, reason: &str) -> String {
         "soil_saturation"
     } else if r.starts_with("Rain expected within 4h") {
         "rain_next_4h"
+    } else if r.starts_with("Rain forecast today") {
+        "rain_today_forecast"
     } else if r.starts_with("Tomorrow rain") {
         "tomorrow_rain"
     } else if r.starts_with("Heavy rain in next 3 days") {
@@ -495,14 +537,18 @@ impl VerdictHistoryStore {
                 // P1: derive the rule id from the persisted reason (additive;
                 // no DB migration). Computed before the moves below.
                 let reason_code = classify_reason_code(&verdict, &reason);
+                let reason_text = recorded(&reason_code, &reason);
+                let (assessment, assessment_text) = assessment.fields();
                 days.push(crate::model::ScoreboardDay {
                     date,
                     verdict,
                     reason,
+                    reason_text,
                     reason_code,
                     predicted_in,
                     observed_in,
                     assessment,
+                    assessment_text,
                     correct,
                 });
             }
@@ -576,6 +622,7 @@ impl VerdictHistoryStore {
 mod tests {
     use super::*;
     use crate::persistence::runner;
+    use crate::units::METRIC;
     use rusqlite::Connection;
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -602,6 +649,7 @@ mod tests {
                 margin_label: None,
                 ..Default::default()
             }],
+            ..Default::default()
         };
         store
             .insert_transition(
@@ -631,6 +679,83 @@ mod tests {
         let rows = store.window(1_600_000_000, 1_800_000_000).await.unwrap();
         let d = crate::history::types::DecisionRecord::from(rows[0].clone());
         assert!(d.trace.is_none());
+    }
+
+    /// Rows as 1.2.5 and earlier wrote them. What the engine said reads in the
+    /// reader's units; what the owner said stays as he wrote it.
+    #[test]
+    fn a_row_from_before_reads_in_the_readers_units() {
+        use crate::history::types::DecisionRecord;
+        use crate::model::RuleEval;
+        let row = |reason: &str, trace: Option<&DecisionTrace>| {
+            DecisionRecord::from(VerdictRow {
+                id: 1,
+                epoch: 1_700_000_000,
+                date_local: "2023-11-14".into(),
+                verdict: "skip".into(),
+                reason: reason.into(),
+                inputs_json: "{}".into(),
+                trace_json: trace.map_or_else(String::new, |t| serde_json::to_string(t).unwrap()),
+            })
+        };
+        let shown = |r: &DecisionRecord| Text::of(&r.reason, &r.reason_text).show(METRIC);
+        for (reason, metric) in [
+            (
+                "Freeze risk now (30°F < 38°F)",
+                "Freeze risk now (-1°C < 3°C)",
+            ),
+            (
+                "Already wet (1.50\" rain in the last 2 day(s))",
+                "Already wet (38.1 mm rain in the last 2 day(s))",
+            ),
+            (
+                "Rain forecast today (0.40\" expected, not measured)",
+                "Rain forecast today (10.2 mm expected, not measured)",
+            ),
+            (
+                "Freeze risk during the run (31°F < 36°F)",
+                "Freeze risk during the run (-1°C < 2°C)",
+            ),
+            // No rule of ours wrote these.
+            (
+                "No spray above 85°F, town rule",
+                "No spray above 85°F, town rule",
+            ),
+        ] {
+            let bare = row(reason, None);
+            assert_eq!(bare.reason, reason);
+            assert_eq!(shown(&bare), metric);
+
+            let (code, category) = match classify_reason_code("skip", reason).as_str() {
+                "" => ("heat_rule".to_string(), "condition"),
+                code => (code.to_string(), "weather"),
+            };
+            let trace = DecisionTrace {
+                verdict: "skip".into(),
+                reason: reason.into(),
+                reason_code: code.clone(),
+                rules: vec![RuleEval {
+                    id: code,
+                    category: category.into(),
+                    detail: reason.into(),
+                    outcome: "fired".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let traced = row(reason, Some(&trace));
+            assert_eq!(shown(&traced), metric);
+            let trace = traced.trace.unwrap();
+            let rule = &trace.rules[0];
+            assert_eq!(
+                Text::of(&trace.reason, &trace.reason_text).show(METRIC),
+                metric
+            );
+            assert_eq!(
+                Text::of(&rule.detail, &rule.detail_text).show(METRIC),
+                metric
+            );
+        }
     }
 
     /// Prune must target `verdict_history`, the name the v2 migration gave
@@ -701,6 +826,13 @@ mod tests {
             "rain_next_4h"
         );
         assert_eq!(
+            classify_reason_code(
+                "skip",
+                "Rain forecast today (0.40\" expected, not measured)"
+            ),
+            "rain_today_forecast"
+        );
+        assert_eq!(
             classify_reason_code("skip", "Tomorrow rain (0.40\" × 90% confidence)"),
             "tomorrow_rain"
         );
@@ -765,7 +897,8 @@ mod tests {
         // Skipped and the rain came: a win.
         let (label, ok) = assess_day("skip", Some(0.4), Some(0.30));
         assert_eq!(ok, Some(true));
-        assert!(label.contains("rain arrived"), "got: {label}");
+        assert_eq!(label.canonical(), "skipped, 0.30\" rain arrived");
+        assert_eq!(label.show(METRIC), "skipped, 7.6 mm rain arrived");
         // Skipped for a forecast that missed: an honest miss.
         assert_eq!(assess_day("skip", Some(0.3), Some(0.0)).1, Some(false));
         // Watered, then it rained: over-watered.
@@ -775,7 +908,7 @@ mod tests {
         // clean win as the old SIG-based run branch scored it.
         let (band_label, band_ok) = assess_day("run", Some(0.0), Some(0.07));
         assert_eq!(band_ok, Some(false));
-        assert!(band_label.contains("rain fell"), "got: {band_label}");
+        assert_eq!(band_label.canonical(), "watered, then 0.07\" rain fell");
         // run_extended counts as a run.
         assert_eq!(assess_day("run_extended", Some(0.0), Some(0.0)).1, None);
         // Dry default days are shown but NEVER scored (can't inflate the tally).
@@ -1068,6 +1201,14 @@ mod tests {
         assert_eq!(
             res.days[1].assessment,
             "skipped for a 0.40\" forecast that missed"
+        );
+        assert_eq!(
+            res.days[1].assessment_text.show(METRIC),
+            "skipped for a 10.2 mm forecast that missed"
+        );
+        assert_eq!(
+            res.days[1].reason_text.show(METRIC),
+            "Rain expected within 4h (10.2 mm forecast)"
         );
         // Watered through the same forecast: a win. Dry days score on both
         // sides, so dropping them is not a one-way tally bias.

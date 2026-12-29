@@ -26,15 +26,14 @@ pub fn VerdictStrip(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
         <section class="verdict-strip">
             <header class="verdict-strip-head">
                 <h3 class="verdict-strip-title">
-                    "7-Day Verdict"
+                    "The next 7 days"
                     <HelpHint topic="verdict-strip"/>
                 </h3>
                 <span class="verdict-strip-subtitle">
-                    "Today's decision and six-day weather outlook"
+                    "Today's decision and what the weather allows after it"
                 </span>
-                <SourceFreshnessPill snap/>
             </header>
-            <div class="verdict-strip-cells" role="region" aria-live="polite" aria-label="7-day irrigation verdict">
+            <div class="verdict-strip-cells" role="region" aria-live="polite" aria-label="Watering in the next 7 days">
                 {move || {
                     // Use a plain iter+collect rather than <For>. The strip
                     // is a fixed-shape 7-cell layout; the SSR-rendered DOM
@@ -61,7 +60,7 @@ pub fn VerdictStrip(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
                         return vec![view! {
                             <crate::components::forecast::ForecastPending
                                 variant="tiles"
-                                what="verdict outlook"
+                                what="outlook"
                             />
                         }
                         .into_any()];
@@ -92,7 +91,7 @@ fn VerdictCell(v: DayVerdict, prefs: UnitPrefs, tz: String) -> impl IntoView {
     // The DayVerdict carries the engine's per-day SkipCheck operands only via the
     // baked reason (the 7-day strip doesn't carry per-cell operands), so the
     // tooltip uses the baked reason text. Classification keys on reason_code.
-    let tooltip = cell_tooltip(&v, &weekday_long(v.time_epoch, v.day_offset, &tz));
+    let tooltip = cell_tooltip(&v, &weekday_long(v.time_epoch, v.day_offset, &tz), prefs);
     // temp_max_f / temp_min_f are °F; route through the unit formatter.
     let temp_str = format!(
         "{}/{}",
@@ -131,115 +130,22 @@ fn VerdictCell(v: DayVerdict, prefs: UnitPrefs, tz: String) -> impl IntoView {
     }
 }
 
-/// Inline pill that leads with the HANDLED state of the rain reading, the
-/// strip's load-bearing input. It reads the SAME taxonomy surface the STATUS
-/// agent exposes (the snapshot's live `field_sources` ownership plus the rain
-/// owner's honest `forecast.rain_nature`), NOT a `now - last_seen` staleness
-/// bucket, so it never says "stale" while a source is actually covering rain.
-///
-/// It names the active rain owner and its nature ("Rain: Open-Meteo (forecast)"
-/// / "Rain: NWS (measured)") when someone owns the rain field, a calm "All
-/// readings covered" when the rain reading is served but the provider label is
-/// not yet stamped, and goes AMBER only on a genuine coverage gap: nothing owns
-/// the rain field AND no forecast provider can stand in (zero possible owner).
-/// The chain falling through one source to the next is the engine working, not
-/// a fault, so this pill stays calm through every fall-through.
-#[component]
-fn SourceFreshnessPill(snap: ReadSignal<IrrigationSnapshot>) -> impl IntoView {
-    // The live rain owner per the snapshot `field_sources` map. The merge stamps
-    // the rain reading under the accumulation field key `rain_today_in` (the
-    // same canonical name the per-field picker + /api/health read), with the
-    // value being the FRIENDLY source label ("NWS", "Open-Meteo", "Tempest").
-    // Empty means no source owns the rain field right now.
-    let rain_owner = move || {
-        snap.with(|s| s.field_sources.get("rain_today_in").cloned())
-            .filter(|l| !l.is_empty())
-            .map(|l| crate::config::kind_labels::friendly_source_name(&l))
-    };
-    // The forecast provider standing behind the rain reading when no live owner
-    // is stamped yet (the calm cloud-only / warming-up posture): a non-empty
-    // label here means rain still HAS a possible owner, so this is never a gap.
-    let forecast_label = move || {
-        snap.with(|s| {
-            crate::config::kind_labels::friendly_source_name(
-                s.forecast.forecast_source_label.trim(),
-            )
-        })
-    };
-    // The honest nature WORD for the live rain owner, off the snapshot's
-    // `forecast.rain_nature` (Measured gauge / RadarQpe radar / Model forecast).
-    // Never says "live" on a model fill; matches the cloud-weather rain badge
-    // vocabulary so every surface speaks the same words.
-    let nature_word = move || -> &'static str {
-        match snap.with(|s| s.forecast.rain_nature) {
-            crate::model::RainNature::Measured => "measured",
-            crate::model::RainNature::RadarQpe => "radar",
-            crate::model::RainNature::Model => "forecast",
-        }
-    };
-    // A genuine coverage gap: NO source owns the rain field AND no forecast
-    // provider can stand in for it. This is the ONLY amber condition. A source
-    // covering rain (live owner OR forecast fill) is always calm, even mid
-    // fall-through.
-    let rain_gap = move || rain_owner().is_none() && forecast_label().is_empty();
-    // The handled-state line. Owner present -> name it + its nature. No owner but
-    // a forecast provider stands behind it -> name that provider as the rain
-    // source (still covered, calm). No owner and no provider -> the amber gap.
-    let line = move || {
-        if let Some(owner) = rain_owner() {
-            format!("Rain: {owner} ({})", nature_word())
-        } else {
-            let fl = forecast_label();
-            if !fl.is_empty() {
-                format!("Rain: {fl} (forecast)")
-            } else {
-                "No rain source yet".to_string()
-            }
-        }
-    };
-    view! {
-        <span
-            class="verdict-strip-freshness"
-            class:verdict-strip-freshness-stale=rain_gap
-            title=move || {
-                if rain_gap() {
-                    "No source can provide rain for this location yet. Add a cloud \
-                     weather service (NWS or Open-Meteo) under Devices to cover it."
-                        .to_string()
-                } else if let Some(owner) = rain_owner() {
-                    format!("Rain reading is covered by {owner} ({}).", nature_word())
-                } else {
-                    format!("Rain reading is covered by {} (forecast).", forecast_label())
-                }
-            }
-            aria-label=move || {
-                if rain_gap() {
-                    "No rain source for this location. Add a cloud weather service \
-                     to cover it."
-                        .to_string()
-                } else {
-                    format!("Rain reading covered. {}", line())
-                }
-            }
-        >
-            {move || format!("● {}", if rain_gap() { "No rain source".to_string() } else { line() })}
-        </span>
-    }
-}
-
 /// The hover title: the day spelled out, the verdict as the strip labels
-/// it, and the reason. The raw verdict code ("run_extended") and the
-/// chip's abbreviation ("TOM") are for the cell, not for a sentence.
-fn cell_tooltip(v: &crate::model::DayVerdict, day: &str) -> String {
+/// it, and the reason. The raw verdict code ("run_extended") is not for a
+/// sentence.
+fn cell_tooltip(v: &crate::model::DayVerdict, day: &str, p: UnitPrefs) -> String {
     let label = if v.mixed_hold {
-        "PARTIAL"
+        "Partly"
     } else {
         crate::components::verdict::verdict_label(&v.verdict)
     };
     if v.reason.is_empty() {
         format!("{day}: {label}")
     } else {
-        format!("{day}: {label} - {}", v.reason)
+        format!(
+            "{day}: {label}. {}",
+            crate::reason_render::render_day_reason(v, p)
+        )
     }
 }
 
@@ -261,17 +167,14 @@ fn weekday_long(epoch: i64, offset: u32, tz: &str) -> String {
     }
 }
 
-/// Map the day-offset + epoch to "TODAY" / "TOM" / "Wed" / etc. Always
+/// Map the day-offset + epoch to "Today" / "Wed" / etc. Always
 /// renders something even if the epoch is 0 (forecast not yet loaded). The
 /// weekday is rendered in the deployment's IANA `tz` (24h local), not the
 /// viewer's browser zone, so a traveling viewer sees the deployment's calendar
 /// day; empty `tz` falls back to browser-local (hydrate) / UTC (ssr).
 fn format_weekday(epoch: i64, offset: u32, tz: &str) -> String {
     if offset == 0 {
-        return "TODAY".to_string();
-    }
-    if offset == 1 {
-        return "TOM".to_string();
+        return "Today".to_string();
     }
     if epoch == 0 {
         return format!("+{offset}");
@@ -280,7 +183,7 @@ fn format_weekday(epoch: i64, offset: u32, tz: &str) -> String {
     if wd.is_empty() {
         format!("+{offset}")
     } else {
-        wd.to_uppercase()
+        wd
     }
 }
 
@@ -311,36 +214,36 @@ fn verdict_skip_class(v: &DayVerdict) -> &'static str {
 /// carries the full sentence).
 fn verdict_short_label(v: &DayVerdict) -> &'static str {
     if v.mixed_hold {
-        return "PARTIAL";
+        return "Partly";
     }
     match v.verdict.as_str() {
-        "run_extended" => "EXTEND",
+        "run_extended" => "Longer",
         "skip" => match crate::gates_catalog::GateFamily::of(&v.reason_code, &v.reason) {
-            crate::gates_catalog::GateFamily::Freeze => "FREEZE",
-            crate::gates_catalog::GateFamily::Wind => "WIND",
-            crate::gates_catalog::GateFamily::Water => "RAIN",
-            crate::gates_catalog::GateFamily::Pause => "PAUSE",
+            crate::gates_catalog::GateFamily::Freeze => "Freeze",
+            crate::gates_catalog::GateFamily::Wind => "Wind",
+            crate::gates_catalog::GateFamily::Water => "Rain",
+            crate::gates_catalog::GateFamily::Pause => "Paused",
             // A restriction is a legal block, not weather; the Week page
             // spells it out, the strip keeps the neutral tag.
             // A day the district refuses is a rule, not a failure of the
             // forecast, and the tag says so.
-            crate::gates_catalog::GateFamily::Restriction => "RULES",
-            crate::gates_catalog::GateFamily::SoilModel => "SOIL",
-            crate::gates_catalog::GateFamily::NoData => "NO DATA",
+            crate::gates_catalog::GateFamily::Restriction => "Rules",
+            crate::gates_catalog::GateFamily::SoilModel => "Soil",
+            crate::gates_catalog::GateFamily::NoData => "No data",
             crate::gates_catalog::GateFamily::Other if v.reason_code.is_empty() => {
                 match crate::gates_catalog::GateFamily::from_prose(&v.reason) {
-                    crate::gates_catalog::GateFamily::Freeze => "FREEZE",
-                    crate::gates_catalog::GateFamily::Wind => "WIND",
-                    crate::gates_catalog::GateFamily::Water => "RAIN",
-                    crate::gates_catalog::GateFamily::Pause => "PAUSE",
-                    crate::gates_catalog::GateFamily::Restriction => "RULES",
-                    _ => "SKIP",
+                    crate::gates_catalog::GateFamily::Freeze => "Freeze",
+                    crate::gates_catalog::GateFamily::Wind => "Wind",
+                    crate::gates_catalog::GateFamily::Water => "Rain",
+                    crate::gates_catalog::GateFamily::Pause => "Paused",
+                    crate::gates_catalog::GateFamily::Restriction => "Rules",
+                    _ => "Skip",
                 }
             }
-            crate::gates_catalog::GateFamily::Other => "SKIP",
+            crate::gates_catalog::GateFamily::Other => "Skip",
         },
-        _ if v.reason_code == "soil_model" => "SOIL",
-        _ => "RUN",
+        _ if v.reason_code == "soil_model" => "Soil",
+        _ => "Water",
     }
 }
 
@@ -369,7 +272,7 @@ mod tests {
             "Waters anyway: soil zones already count this forecast rain against their \
              deficit. (Rain expected)",
         );
-        assert_eq!(verdict_short_label(&demoted), "SOIL");
+        assert_eq!(verdict_short_label(&demoted), "Soil");
         // The partial hold is a FIELD now, not a phrase inside the
         // sentence: the strip reads what the refresher set rather than
         // searching the prose for the mixed-install note.
@@ -379,12 +282,12 @@ mod tests {
             &format!("Rain expected. {}", crate::model::MIXED_SKIP_NOTE),
         );
         mixed.mixed_hold = true;
-        assert_eq!(verdict_short_label(&mixed), "PARTIAL");
+        assert_eq!(verdict_short_label(&mixed), "Partly");
         mixed.verdict = "run".into();
         mixed.reason_code = "run".into();
         mixed.reason = "1 of 2 zones can water; 1 will be skipped".into();
-        assert_eq!(verdict_short_label(&mixed), "PARTIAL");
-        assert!(cell_tooltip(&mixed, "Today").starts_with("Today: PARTIAL"));
+        assert_eq!(verdict_short_label(&mixed), "Partly");
+        assert!(cell_tooltip(&mixed, "Today", UnitPrefs::default()).starts_with("Today: Partly"));
         // The note alone no longer makes the tag: without the flag this
         // is a whole-yard hold.
         let note_only = cell(
@@ -392,15 +295,15 @@ mod tests {
             "tomorrow_rain",
             &format!("Rain expected. {}", crate::model::MIXED_SKIP_NOTE),
         );
-        assert_eq!(verdict_short_label(&note_only), "RAIN");
+        assert_eq!(verdict_short_label(&note_only), "Rain");
         let plain_skip = cell("skip", "tomorrow_rain", "Rain expected");
-        assert_eq!(verdict_short_label(&plain_skip), "RAIN");
+        assert_eq!(verdict_short_label(&plain_skip), "Rain");
         let plain_run = cell("run", "run", "");
-        assert_eq!(verdict_short_label(&plain_run), "RUN");
+        assert_eq!(verdict_short_label(&plain_run), "Water");
 
         let mut dry_day = plain_run;
         dry_day.precip_in = Some(0.0);
-        assert_eq!(verdict_short_label(&dry_day), "RUN");
+        assert_eq!(verdict_short_label(&dry_day), "Water");
         for code in [
             "rain_now",
             "rain_today_forecast",
@@ -411,12 +314,14 @@ mod tests {
         ] {
             let mut unknown = cell("skip", code, "Rain forecast unavailable; watering skipped");
             unknown.precip_in = None;
-            assert_eq!(verdict_short_label(&unknown), "NO DATA", "{code}");
+            assert_eq!(verdict_short_label(&unknown), "No data", "{code}");
             assert_eq!(verdict_skip_class(&unknown), "verdict-cell-skip", "{code}");
             // Today's reported zero cannot supply missing rain in another interval.
             unknown.precip_in = Some(0.0);
-            assert_eq!(verdict_short_label(&unknown), "NO DATA", "{code}");
-            assert!(cell_tooltip(&unknown, "Tomorrow").contains("unavailable"));
+            assert_eq!(verdict_short_label(&unknown), "No data", "{code}");
+            assert!(
+                cell_tooltip(&unknown, "Tomorrow", UnitPrefs::default()).contains("unavailable")
+            );
         }
     }
 }
@@ -426,7 +331,7 @@ mod tooltip_tests {
     use super::*;
 
     /// The hover title speaks the strip's own labels: an extended run
-    /// reads "WATER +", never the code "run_extended", and tomorrow is
+    /// reads "Water longer", never the code "run_extended", and tomorrow is
     /// spelled out.
     #[test]
     fn the_tooltip_labels_an_extended_run() {
@@ -435,9 +340,12 @@ mod tooltip_tests {
             reason: "Heat wave ahead".into(),
             ..Default::default()
         };
-        let tip = cell_tooltip(&v, &weekday_long(0, 1, "America/New_York"));
-        assert_eq!(tip, "Tomorrow: WATER + - Heat wave ahead");
+        let tip = cell_tooltip(
+            &v,
+            &weekday_long(0, 1, "America/New_York"),
+            UnitPrefs::default(),
+        );
+        assert_eq!(tip, "Tomorrow: Water longer. Heat wave ahead");
         assert!(!tip.contains("run_extended"));
-        assert!(!tip.contains("TOM"));
     }
 }

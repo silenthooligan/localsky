@@ -186,7 +186,10 @@ impl IngestState {
                         "flow meter reads water moving while no zone is commanded on"
                     );
                     if let Some(p) = push {
-                        p.emit(crate::push::PushEvent::FlowWithoutCommand { gpm });
+                        p.emit(crate::push::PushEvent::FlowWithoutCommand {
+                            gpm,
+                            units: snapshot.units,
+                        });
                     }
                 }
             }

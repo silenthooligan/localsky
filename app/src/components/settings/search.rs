@@ -8,7 +8,7 @@ struct SearchEntry {
 }
 
 const CONTROLS: &[SearchEntry] = &[
-    SearchEntry { label: "Device notifications", section: "notifications", description: "Weather and watering alerts, quiet hours and optional daily outlook", keywords: "pwa push alerts notification midnight quiet schedule morning forecast summary per device rain wind heat freeze lightning" },
+    SearchEntry { label: "Device notifications", section: "notifications", description: "Weather and watering alerts, quiet hours and optional daily outlook", keywords: "mqtt ntfy slack web pwa push alerts notification midnight quiet schedule morning forecast summary per device rain wind heat freeze lightning" },
     SearchEntry { label: "History retention", section: "history", description: "How long to keep sensor readings and watering records", keywords: "storage cleanup delete pruning days logs database data" },
     SearchEntry { label: "Source freshness", section: "advanced#source-freshness", description: "Connection status and last reading for each source", keywords: "offline online active standby health weather" },
     SearchEntry { label: "Nerd mode & kiosk mode", section: "advanced", description: "Detailed readings and controls for shared screens", keywords: "simple detail read only readonly" },
@@ -21,6 +21,7 @@ const CONTROLS: &[SearchEntry] = &[
     SearchEntry { label: "Theme & display mode", section: "theme", description: "Field Green, Slate, or Classic Blue; light, dark, or system preference", keywords: "theme appearance color aesthetic contrast auto palette green blue upgrade" },
     SearchEntry { label: "Timezone & coordinates", section: "location", description: "Your location, elevation, and local time", keywords: "latitude longitude address clock" },
     SearchEntry { label: "Temperature, rain & wind units", section: "units", description: "Metric or imperial measurements", keywords: "celsius fahrenheit inches millimeters mph kph" },
+    SearchEntry { label: "AI explanations", section: "llm", description: "An explanation of the decision, from a service you choose", keywords: "ollama llama openai model llm" },
     SearchEntry { label: "Login & API tokens", section: "account", description: "Owner access and integration credentials", keywords: "password security authentication key" },
 ];
 

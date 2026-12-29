@@ -13,14 +13,17 @@
 // Advisory display only; nothing here feeds a skip decision.
 
 use crate::components::ui::{Fact, TemperatureValue};
-use crate::components::units_fmt::{fmt_wind, use_unit_prefs, UnitPrefs};
+use crate::components::units_fmt::{
+    fmt_altitude_ft, fmt_distance_mi, fmt_pressure_change_hpa, fmt_snow_in, fmt_wind,
+    use_unit_prefs, UnitPrefs,
+};
 use crate::forecast::snapshot::ForecastSnapshot;
+use crate::measure::Distance;
+use crate::say;
 use crate::timefmt::{format_hm, format_wday_short};
+use crate::units::{ft_to_in, ft_to_mi, FT_PER_MI};
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::IntoAny;
-
-/// Feet per statute mile, for the visibility card.
-const FT_PER_MI: f64 = 5280.0;
 
 #[derive(Default)]
 struct ConditionCard {
@@ -38,7 +41,7 @@ struct ConditionCard {
     alert: bool,
 }
 
-fn winter_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
+fn winter_card(s: &ForecastSnapshot, prefs: UnitPrefs) -> Option<ConditionCard> {
     let snow_48h: f64 = s.hourly.iter().take(48).map(|h| h.snowfall_in).sum();
     let depth_ft = s
         .hourly
@@ -51,12 +54,15 @@ fn winter_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
     }
     let mut rows = Vec::new();
     if snow_48h >= 0.1 {
-        rows.push(("Next 48h snowfall".to_string(), format!("{snow_48h:.1} in")));
+        rows.push((
+            "Next 48h snowfall".to_string(),
+            fmt_snow_in(snow_48h, prefs),
+        ));
     }
     if depth_ft >= 0.05 {
         rows.push((
             "Snow on ground".to_string(),
-            format!("{:.1} in", depth_ft * 12.0),
+            fmt_snow_in(ft_to_in(depth_ft), prefs),
         ));
     }
     let freezing_ft = s
@@ -68,7 +74,7 @@ fn winter_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
     if freezing_ft > 0.0 {
         rows.push((
             "Freezing level".to_string(),
-            format!("{:.1} kft", freezing_ft / 1000.0),
+            fmt_altitude_ft(freezing_ft, prefs),
         ));
     }
     let mut temperatures = Vec::new();
@@ -91,7 +97,7 @@ fn winter_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
     })
 }
 
-fn fog_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
+fn fog_card(s: &ForecastSnapshot, prefs: UnitPrefs) -> Option<ConditionCard> {
     // Positive-signal only: hours with visibility REPORTED and under 2 mi.
     let low: Vec<&crate::forecast::snapshot::HourlyEntry> = s
         .hourly
@@ -109,13 +115,13 @@ fn fog_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
             (
                 "Worst".to_string(),
                 format!(
-                    "{:.1} mi at {}",
-                    worst.visibility_ft / FT_PER_MI,
+                    "{} at {}",
+                    fmt_distance_mi(ft_to_mi(worst.visibility_ft), prefs),
                     format_hm(worst.time_epoch, &s.timezone)
                 ),
             ),
             (
-                "Hours under 2 mi (24h)".to_string(),
+                say!("Hours under {} (24h)", Distance::miles(2.0).whole()).show(prefs),
                 format!("{}", low.len()),
             ),
         ],
@@ -192,7 +198,7 @@ fn storm_card(s: &ForecastSnapshot, prefs: UnitPrefs) -> Option<ConditionCard> {
     if p_drop.abs() >= 1.0 {
         details.push((
             "Pressure (6h)".to_string(),
-            format!("{}{:.1} hPa", if p_drop >= 0.0 { "+" } else { "" }, p_drop),
+            fmt_pressure_change_hpa(p_drop, prefs),
         ));
     }
     // Gusts or a pressure fall alone do not establish thunderstorm potential.
@@ -278,11 +284,11 @@ fn heat_card(s: &ForecastSnapshot) -> Option<ConditionCard> {
 pub fn ConditionCards(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
     let prefs = use_unit_prefs();
     move || {
-        let s = snap.get();
+        let (s, p) = (snap.get(), prefs.get());
         let cards: Vec<ConditionCard> = [
-            winter_card(&s),
-            fog_card(&s),
-            storm_card(&s, prefs.get()),
+            winter_card(&s, p),
+            fog_card(&s, p),
+            storm_card(&s, p),
             heat_card(&s),
         ]
         .into_iter()
@@ -295,7 +301,6 @@ pub fn ConditionCards(snap: ReadSignal<ForecastSnapshot>) -> impl IntoView {
             <section class="condition-cards" aria-label="Active weather conditions">
                 <header class="forecast-section-head">
                     <h2 class="forecast-section-title">"Heads up"</h2>
-                    <span class="forecast-section-meta">"Forecast outlook"</span>
                 </header>
                 <div class="condition-cards-row">
                     {cards
@@ -369,9 +374,9 @@ mod tests {
         // All-zero extended fields = "provider doesn't report them"; every
         // trigger requires a positive signal, so nothing may render.
         let s = base();
-        assert!(winter_card(&s).is_none());
+        assert!(winter_card(&s, UnitPrefs::default()).is_none());
         assert!(
-            fog_card(&s).is_none(),
+            fog_card(&s, UnitPrefs::default()).is_none(),
             "visibility 0 means unknown, not fog"
         );
         assert!(storm_card(&s, UnitPrefs::default()).is_none());
@@ -382,18 +387,27 @@ mod tests {
     fn winter_triggers_on_snowfall_or_depth() {
         let mut s = base();
         s.hourly[3].snowfall_in = 0.4;
-        let c = winter_card(&s).expect("snowfall triggers");
+        let c = winter_card(&s, UnitPrefs::default()).expect("snowfall triggers");
         assert!(!c.alert);
+        assert_eq!(c.rows[0].1, "0.4 in");
+        let metric = winter_card(&s, crate::components::units_fmt::METRIC).unwrap();
+        assert_eq!(metric.rows[0].1, "1.0 cm");
 
         let mut s2 = base();
         s2.hourly[0].snow_depth_ft = 0.5;
-        assert!(winter_card(&s2).is_some(), "snow on ground triggers");
+        assert!(
+            winter_card(&s2, UnitPrefs::default()).is_some(),
+            "snow on ground triggers"
+        );
 
         let mut s3 = base();
         for h in s3.hourly.iter_mut().take(10) {
             h.snowfall_in = 0.5;
         }
-        assert!(winter_card(&s3).unwrap().alert, "3in+ escalates");
+        assert!(
+            winter_card(&s3, UnitPrefs::default()).unwrap().alert,
+            "3in+ escalates"
+        );
     }
 
     #[test]
@@ -401,11 +415,17 @@ mod tests {
         let mut s = base();
         s.hourly[2].visibility_ft = 0.8 * FT_PER_MI;
         s.hourly[3].visibility_ft = 6.0 * FT_PER_MI;
-        let c = fog_card(&s).expect("sub-2mi visibility triggers");
+        let c = fog_card(&s, UnitPrefs::default()).expect("sub-2mi visibility triggers");
         assert!(!c.alert, "0.8mi is low but not alert tier");
+        assert_eq!(c.rows[1].0, "Hours under 2 mi (24h)");
+        let metric = fog_card(&s, crate::components::units_fmt::METRIC).unwrap();
+        assert_eq!(metric.rows[1].0, "Hours under 3 km (24h)");
         let mut s2 = base();
         s2.hourly[1].visibility_ft = 0.3 * FT_PER_MI;
-        assert!(fog_card(&s2).unwrap().alert, "sub-half-mile escalates");
+        assert!(
+            fog_card(&s2, UnitPrefs::default()).unwrap().alert,
+            "sub-half-mile escalates"
+        );
     }
 
     #[test]

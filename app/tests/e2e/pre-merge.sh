@@ -47,6 +47,19 @@ fail() {
   cleanup
   exit 1
 }
+# A run that is cancelled is killed before it can clean up. Containers of this
+# suite that are two hours old and more belong to no run any more, and neither
+# does the network that carries their run's id.
+leftovers() {
+  docker ps -a --filter name=localsky-e2e- --format '{{.RunningFor}}|{{.Names}}' |
+    sed -nE 's/^[0-9]+ (hours|days|weeks|months|years)[^|]*\|//p' |
+    while read -r old; do
+      echo "removing $old, left by a cancelled run"
+      docker rm -f "$old" >/dev/null 2>&1 || true
+      docker network rm "localsky-e2e-net-${old##*-}" >/dev/null 2>&1 || true
+    done
+}
+leftovers
 cleanup
 # Bootstrap failures must also remove these isolated fixtures and their network.
 trap cleanup EXIT
@@ -164,11 +177,11 @@ docker create --name "$PW" --network "$NET" --ipc=host -w /e2e \
     ) >/tmp/install.log 2>&1 & install=$!
     (
       export BASE_URL="$DEMO_BASE_URL"
-      run demo first-paint.spec.ts first-rows.spec.ts smoke.spec.ts radar.spec.ts stable-ux.spec.ts calm.spec.ts first-pages.spec.ts craft.spec.ts
+      run demo first-paint.spec.ts first-rows.spec.ts smoke.spec.ts radar.spec.ts stable-ux.spec.ts calm.spec.ts first-pages.spec.ts craft.spec.ts units-everywhere.spec.ts
     ) >/tmp/demo.log 2>&1 & demo=$!
     (
       export BASE_URL="$DEMO2_BASE_URL"
-      run demo2 every-page.spec.ts demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts wide-rows.spec.ts zone-detail.spec.ts two-windows.spec.ts
+      run demo2 every-page.spec.ts demo.spec.ts devices.spec.ts visual-system.spec.ts setup-layout.spec.ts location-search.spec.ts notification-settings.spec.ts quick-run.spec.ts watering-controls.spec.ts feedback.spec.ts in-view.spec.ts history-pages.spec.ts wide-rows.spec.ts zone-detail.spec.ts two-windows.spec.ts editors.spec.ts
     ) >/tmp/demo2.log 2>&1 & demo2=$!
     (
       export BASE_URL="$DEMO_BASE_URL"

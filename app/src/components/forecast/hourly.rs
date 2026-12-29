@@ -209,8 +209,8 @@ fn HourlyChart(
             <path d={temp_path} class="hourly-temp-line"/>
             {rain_bars}
 
-            <text x="6" y={(header_h + 14.0).to_string()} class="hourly-band-label">"TEMP"</text>
-            <text x="6" y={(header_h + temp_h + 14.0).to_string()} class="hourly-band-label">"RAIN %"</text>
+            <text x="6" y={(header_h + 14.0).to_string()} class="hourly-band-label">"Temperature"</text>
+            <text x="6" y={(header_h + temp_h + 14.0).to_string()} class="hourly-band-label">"Chance of rain"</text>
         </svg>
     }
 }

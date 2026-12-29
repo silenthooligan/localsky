@@ -223,7 +223,7 @@
   //   h3       → sub-section
   //   body     → default reading text
   //   body-sm  → secondary reading text + dense lists
-  //   meta     → labels, eyebrow text, micro-stats
+  //   meta     → labels, micro-stats
   //   mono     → tabular data + code
   //
   // Bumped one notch up from v1 so data reads at glance distance,
@@ -238,8 +238,6 @@
   --text-body-sm: 0.92rem;
   --text-meta:    0.78rem;      // labels beside a value, notes, times, dense tables
   --text-micro:   0.68rem;
-  // Letter-spacing for the eyebrow / meta caps style.
-  --tracking-eyebrow: 0.16em;
   --tracking-tight: -0.02em;
   // Line-heights.
   --leading-tight: 1;

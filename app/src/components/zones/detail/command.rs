@@ -301,8 +301,8 @@ impl Commands {
                 // service-call path, where the entity is the thing that did
                 // not change.
                 _ => toast.warn(
-                    "Home Assistant accepted the command, but the zone's entity has \
-                     not changed. Check the sprinkler entities in Home Assistant.",
+                    "Home Assistant took the command, but the zone did not change \
+                     there. Check the sprinklers in Home Assistant.",
                 ),
             }
         });

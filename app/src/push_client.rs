@@ -40,7 +40,9 @@ pub fn permission_state() -> Result<String, String> {
     if !win.is_secure_context()
         || !js_sys::Reflect::has(&win.navigator(), &"serviceWorker".into()).unwrap_or(false)
     {
-        return Err("Use HTTPS or the installed PWA to enable notifications.".into());
+        return Err(
+            "Notifications need a secure address. Open LocalSky by its https address.".into(),
+        );
     }
     // Notification.permission is a static property on the Notification
     // constructor, accessed via Reflect because web-sys doesn't expose
@@ -95,7 +97,9 @@ pub async fn current_subscription() -> Result<Option<PushSubscription>, String> 
     if !win.is_secure_context()
         || !js_sys::Reflect::has(&win.navigator(), &"serviceWorker".into()).unwrap_or(false)
     {
-        return Err("Open the installed PWA or use HTTPS to manage notifications.".into());
+        return Err(
+            "Notifications need a secure address. Open LocalSky by its https address.".into(),
+        );
     }
     let sw = win.navigator().service_worker();
     let ready = sw.ready().map_err(|e| err_to_string(&e))?;
